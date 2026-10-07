@@ -5340,6 +5340,23 @@ static void onLevelCompleted(Player* p, Scene* s)
 	p->shouldCelebrate = true;
 }
 
+// HealthBlinkPlayer.Tick: at low health (and in control) the player pulses red, looping, unless another flash is
+// showing; back above it (or out of control), the pulse stops.
+static void tickHealthBlink(Player* p)
+{
+	uint8_t st = p->c.state;
+	bool hasControl = p->c.obj.active && p->c.hp > 0 && st != PLAYER_STATE_WAIT_FOR_GAME_LOAD && st != 64 && st != 88 &&
+	                  st != PLAYER_STATE_LEVEL_CELEBRATION;
+	float hpRatio = p->c.maxHP == 0 ? 0 : (float)p->c.hp / (float)p->c.maxHP;
+	bool low = hasControl && hpRatio <= gSettings.playerHealthBlinkHPRatio && gPlayerHealthBlink.count > 0;
+	TintedFlash* f = &p->c.flash;
+	bool blinking = f->active && f->anim == &gPlayerHealthBlink;
+	if (low && !f->active)
+		charStartTintedFlash(&p->c, &gPlayerHealthBlink, FLASH_LOOP);
+	else if (!low && blinking)
+		flashStop(f); // StopTintedFlashEffect
+}
+
 // Player.ProcessMessage: a cutscene that locks the players started (find it), or the lock ended.
 static void objMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
 {
@@ -5605,6 +5622,7 @@ static void playerTick(Player* p, float dt)
 	if (isOnGround(p) && onGround(p) && fabsf(p->c.obj.pos.z - p->c.previousPos.z) < 16 && p->c.obj.visibleOnScreen &&
 	    p->spawnDroppingIn)
 		p->spawnDroppingIn = false;
+	tickHealthBlink(p);
 	if (isMondo(p) && isOnGround(p)) {
 		p->hasWallJumped = false;
 		p->hasAirDodged = false;

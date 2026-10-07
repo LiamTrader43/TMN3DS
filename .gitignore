@@ -10,6 +10,9 @@
 *.ogv
 *.t3x
 
+# The game's icon (tools/make_icon.py makes it from the player's copy)
+/icon.png
+
 # Build output
 /build/
 *.3dsx

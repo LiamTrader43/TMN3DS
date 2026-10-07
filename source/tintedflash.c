@@ -10,6 +10,8 @@ static uint8_t kHurtColors[3][4] = { { 193, 33, 0, 255 }, { 0, 0, 0, 0 }, { 193,
 const FlashAnim gFlashHurt = { 0.03f, FLASH_MODE_FLASH, 3, kHurtColors };
 
 FlashAnim gEnemyDeathFlash, gEnemyDeathDimStart, gEnemyDeathDimLoop, gEnemyDeathDimStop;
+FlashAnim gPlayerHealthBlink;
+FlashAnim gBossHealthBlink[3];
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
@@ -89,6 +91,34 @@ static void createSmoothFlash(FlashAnim* a, uint8_t mode, const uint8_t pre[4], 
 	}
 }
 
+// TintedFlashAnimation.CreatePulse: the color fading in, held, fading out, then off, in `steps` opacity steps.
+static void createPulse(FlashAnim* a, uint8_t mode, const uint8_t color[4], float fadeIn, float fadeInHold, float fadeOut,
+                        float fadeOutHold, int steps)
+{
+	const float num = 0.01f;
+	fadeIn = fmaxf(fadeIn, 0);
+	fadeInHold = fmaxf(fadeInHold, 0);
+	fadeOut = fmaxf(fadeOut, 0);
+	fadeOutHold = fmaxf(fadeOutHold, 0);
+	int n = (int)ceil((double)((fadeIn + fadeInHold + fadeOut + fadeOutHold) / num));
+	setColors(a, mode, n);
+	for (int i = 0; i < n; i++) {
+		float t = (float)i * num;
+		float v;
+		if (t < fadeIn + fadeInHold)
+			v = fadeIn > 0 ? clamp01(t / fadeIn) : 1;
+		else
+			v = fadeOut > 0 ? clamp01(1 - (t - fadeIn - fadeInHold) / fadeOut) : 0;
+		v = snapToFraction(v, steps);
+		// Color.WithAlpha: XNA's Color(float...) truncates each channel
+		float alpha = (float)color[3] / 255.0f * v * 255.0f;
+		a->colors[i][0] = color[0];
+		a->colors[i][1] = color[1];
+		a->colors[i][2] = color[2];
+		a->colors[i][3] = (uint8_t)(alpha < 0 ? 0 : alpha > 255 ? 255 : alpha);
+	}
+}
+
 void flashBuildSettingsAnims(void)
 {
 	static const uint8_t kTransparent[4] = { 0, 0, 0, 0 };
@@ -103,6 +133,16 @@ void flashBuildSettingsAnims(void)
 	createLerp(&gEnemyDeathDimLoop, FLASH_MODE_ALPHA_BLEND, g->enemyDeathDimEndColor, g->enemyDeathDimEndColor, 0, 30, 0);
 	createLerp(&gEnemyDeathDimStop, FLASH_MODE_ALPHA_BLEND, g->enemyDeathDimEndColor, kTransparent, 0,
 	           g->enemyDeathDimFadeOutDuration, 0);
+	createPulse(&gPlayerHealthBlink, FLASH_MODE_FLASH, g->playerHealthBlinkColor, g->playerHealthBlinkFadeInDuration,
+	            g->playerHealthBlinkFadeInHoldDuration, g->playerHealthBlinkFadeOutDuration,
+	            g->playerHealthBlinkFadeOutHoldDuration, g->playerHealthBlinkOpacityStepCount);
+	const float bossIn[3] = { g->bossHealthBlinkStandardFadeInDuration, g->bossHealthBlinkFasterFadeInDuration,
+	                          g->bossHealthBlinkFastestFadeInDuration };
+	const float bossOut[3] = { g->bossHealthBlinkStandardFadeOutDuration, g->bossHealthBlinkFasterFadeOutDuration,
+	                           g->bossHealthBlinkFastestFadeOutDuration };
+	for (int k = 0; k < 3; k++)
+		createPulse(&gBossHealthBlink[k], FLASH_MODE_FLASH, g->bossHealthBlinkColor, bossIn[k], 0, bossOut[k], 0,
+		            g->bossHealthBlinkOpacityStepCount);
 }
 
 void flashStop(TintedFlash* f)

@@ -693,6 +693,26 @@ SETTINGS_FIELDS = [
     ("completionPreAnimDelay", "CompletionPreAnimDelay", "f"),
     ("levelCompleteScorePerLifeReward", "LevelCompleteScorePerLifeReward", "i"),
     ("specialRewardScoreBonus", "SpecialRewardScoreBonus", "i"),
+    # The player's low health blink (HealthBlinkPlayer)
+    ("playerHealthBlinkHPRatio", "PlayerHealthBlinkHPRatio", "f"),
+    ("playerHealthBlinkFadeInDuration", "PlayerHealthBlinkFadeInDuration", "f"),
+    ("playerHealthBlinkFadeInHoldDuration", "PlayerHealthBlinkFadeInHoldDuration", "f"),
+    ("playerHealthBlinkFadeOutDuration", "PlayerHealthBlinkFadeOutDuration", "f"),
+    ("playerHealthBlinkFadeOutHoldDuration", "PlayerHealthBlinkFadeOutHoldDuration", "f"),
+    ("playerHealthBlinkColor", "PlayerHealthBlinkColor", "rgba"),
+    ("playerHealthBlinkOpacityStepCount", "PlayerHealthBlinkOpacityStepCount", "i"),
+    # The bosses' (HealthBlinkBoss): three speeds as their health drops
+    ("bossHealthBlinkStandardHPRatio", "BossHealthBlinkStandardHPRatio", "f"),
+    ("bossHealthBlinkStandardFadeInDuration", "BossHealthBlinkStandardFadeInDuration", "f"),
+    ("bossHealthBlinkStandardFadeOutDuration", "BossHealthBlinkStandardFadeOutDuration", "f"),
+    ("bossHealthBlinkFasterHPRatio", "BossHealthBlinkFasterHPRatio", "f"),
+    ("bossHealthBlinkFasterFadeInDuration", "BossHealthBlinkFasterFadeInDuration", "f"),
+    ("bossHealthBlinkFasterFadeOutDuration", "BossHealthBlinkFasterFadeOutDuration", "f"),
+    ("bossHealthBlinkFastestHPRatio", "BossHealthBlinkFastestHPRatio", "f"),
+    ("bossHealthBlinkFastestFadeInDuration", "BossHealthBlinkFastestFadeInDuration", "f"),
+    ("bossHealthBlinkFastestFadeOutDuration", "BossHealthBlinkFastestFadeOutDuration", "f"),
+    ("bossHealthBlinkColor", "BossHealthBlinkColor", "rgba"),
+    ("bossHealthBlinkOpacityStepCount", "BossHealthBlinkOpacityStepCount", "i"),
 ]
 
 SIZES = {"flash": 12 + 128 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,

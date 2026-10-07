@@ -580,8 +580,26 @@ typedef struct {
 	float    completionPreAnimDelay;
 	int32_t  levelCompleteScorePerLifeReward;
 	int32_t  specialRewardScoreBonus;
+	float    playerHealthBlinkHPRatio;
+	float    playerHealthBlinkFadeInDuration;
+	float    playerHealthBlinkFadeInHoldDuration;
+	float    playerHealthBlinkFadeOutDuration;
+	float    playerHealthBlinkFadeOutHoldDuration;
+	uint8_t  playerHealthBlinkColor[4];
+	int32_t  playerHealthBlinkOpacityStepCount;
+	float    bossHealthBlinkStandardHPRatio;
+	float    bossHealthBlinkStandardFadeInDuration;
+	float    bossHealthBlinkStandardFadeOutDuration;
+	float    bossHealthBlinkFasterHPRatio;
+	float    bossHealthBlinkFasterFadeInDuration;
+	float    bossHealthBlinkFasterFadeOutDuration;
+	float    bossHealthBlinkFastestHPRatio;
+	float    bossHealthBlinkFastestFadeInDuration;
+	float    bossHealthBlinkFastestFadeOutDuration;
+	uint8_t  bossHealthBlinkColor[4];
+	int32_t  bossHealthBlinkOpacityStepCount;
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 2176, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 2248, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];

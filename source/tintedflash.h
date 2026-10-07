@@ -37,6 +37,10 @@ typedef struct {
 extern const FlashAnim gFlashHurt;
 // GameSettings' enemy death flash animations, built from the settings by flashBuildSettingsAnims.
 extern FlashAnim gEnemyDeathFlash, gEnemyDeathDimStart, gEnemyDeathDimLoop, gEnemyDeathDimStop;
+// HealthBlinkPlayer's pulse (the player's red blink at low health), built with them.
+extern FlashAnim gPlayerHealthBlink;
+// HealthBlinkBoss's pulses: standard, faster, fastest.
+extern FlashAnim gBossHealthBlink[3];
 // GameSettings.GameLoaded: (re)builds the animations above from gSettings.
 void flashBuildSettingsAnims(void);
 

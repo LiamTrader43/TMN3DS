@@ -35,6 +35,9 @@ TARGET		:=	$(notdir $(CURDIR))
 APP_TITLE	:=	TMN3DS
 APP_DESCRIPTION	:=	Shredder's Revenge engine reimplementation
 APP_AUTHOR	:=	LiamTrader
+# The game's own icon, made from your copy by tools/make_icon.py (not committed: it's the game's art); without
+# it, libctru's default icon.
+ICON		:=	$(wildcard icon.png)
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data

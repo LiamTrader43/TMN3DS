@@ -1859,12 +1859,43 @@ static bool bossIsArmoredExtra(const Character* c)
 	return e->boss && isGrudgeReactionAvailable(e);
 }
 
+// HealthBlinkBoss.Tick: the boss pulses red as its health drops (faster lower down, fastest while staggering to
+// its death, none once it falls), unless another flash is showing.
+static void tickHealthBlink(Enemy* e)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	int rate; // 0 off, then standard, faster, fastest
+	float hpRatio = c->maxHP == 0 ? 0 : (float)c->hp / (float)c->maxHP;
+	if (b->deathState == BOSS_DEATH_STAGGERING)
+		rate = 3;
+	else if (b->deathState == BOSS_DEATH_FALLING || b->deathState == BOSS_DEATH_POST_WAIT)
+		rate = 0;
+	else if (hpRatio <= gSettings.bossHealthBlinkFastestHPRatio)
+		rate = 3;
+	else if (hpRatio <= gSettings.bossHealthBlinkFasterHPRatio)
+		rate = 2;
+	else if (hpRatio <= gSettings.bossHealthBlinkStandardHPRatio)
+		rate = 1;
+	else
+		rate = 0;
+	const FlashAnim* anim = rate && gBossHealthBlink[rate - 1].count > 0 ? &gBossHealthBlink[rate - 1] : NULL;
+	TintedFlash* f = &c->flash;
+	bool blinking = f->active && f->anim && (f->anim == &gBossHealthBlink[0] || f->anim == &gBossHealthBlink[1] ||
+	                                         f->anim == &gBossHealthBlink[2]);
+	if (anim && (!f->active || (blinking && f->anim != anim)))
+		charStartTintedFlash(c, anim, FLASH_LOOP);
+	else if (!anim && f->active && blinking)
+		flashStop(f); // StopTintedFlashEffect
+}
+
 // Boss.Tick, BossHenchman.Tick and Bebop.Tick's parts (after Enemy.Tick).
 static void bossTick(Enemy* e, Scene* s, float dt)
 {
 	struct BossState* b = B(e);
 	Character* c = C(e);
 	// Boss
+	tickHealthBlink(e);
 	if (canUpdateSummons(e))
 		updateSummons(e, s, dt);
 	// BossHenchman
