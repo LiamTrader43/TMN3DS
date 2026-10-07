@@ -1,0 +1,436 @@
+#include "stage.h"
+
+#include <dirent.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SCREEN_W 400
+#define SCREEN_H 240
+// Decorative anims don't know their size until their set is loaded; treat anything this close to the
+// view as possibly visible (and worth loading).
+#define ANIM_MARGIN 320
+
+#define MAX_STAGES 64
+
+static char* stagePaths[MAX_STAGES];
+static int stageCount;
+static bool stagesScanned;
+
+static int comparePaths(const void* a, const void* b)
+{
+	return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+// Collects .stg files under TMN_DATA_ROOT/stage (paths relative to the data root).
+static void findStages(const char* rel)
+{
+	char path[256];
+	snprintf(path, sizeof(path), TMN_DATA_ROOT "%s", rel);
+	DIR* dir = opendir(path);
+	if (!dir)
+		return;
+	struct dirent* e;
+	while ((e = readdir(dir)) && stageCount < MAX_STAGES) {
+		if (e->d_name[0] == '.')
+			continue;
+		char child[256];
+		int n = snprintf(child, sizeof(child), "%s/%s", rel, e->d_name);
+		if (n < 0 || n >= (int)sizeof(child))
+			continue;
+		size_t len = strlen(e->d_name);
+		if (e->d_type == DT_DIR)
+			findStages(child);
+		else if (len > 4 && !strcmp(e->d_name + len - 4, ".stg"))
+			stagePaths[stageCount++] = strdup(child);
+	}
+	closedir(dir);
+}
+
+int stageFindAll(char* const** paths)
+{
+	if (!stagesScanned) {
+		stagesScanned = true;
+		findStages("stage");
+		qsort(stagePaths, stageCount, sizeof(char*), comparePaths);
+	}
+	*paths = stagePaths;
+	return stageCount;
+}
+
+const char* stageString(const Stage* st, uint32_t offset)
+{
+	return st->strings + offset;
+}
+
+bool stageLoad(Stage* st, const char* path)
+{
+	memset(st, 0, sizeof(*st));
+	size_t size;
+	uint8_t* p = dataReadFile(path, &size);
+	if (!p)
+		return false;
+	st->blob = p;
+	const TstgHeader* h = st->hdr = (const TstgHeader*)p;
+	if (size < sizeof(*h) || h->magic != TSTG_MAGIC || h->version != TSTG_VERSION)
+		goto fail;
+
+	p += sizeof(*h);
+	st->sheetNames = (const uint32_t*)p;       p += h->sheetCount * sizeof(uint32_t);
+	st->priorities = (const TstgPriority*)p;   p += h->priorityCount * sizeof(TstgPriority);
+	st->animSetNames = (const uint32_t*)p;     p += h->animSetCount * sizeof(uint32_t);
+	st->images = (const TstgImage*)p;          p += h->imageCount * sizeof(TstgImage);
+	st->pieces = (const TanmPiece*)p;          p += h->pieceCount * sizeof(TanmPiece);
+	st->sprites = (const TstgSprite*)p;        p += h->spriteCount * sizeof(TstgSprite);
+	st->anims = (const TstgAnim*)p;            p += h->animCount * sizeof(TstgAnim);
+	st->objects = (const TstgObject*)p;        p += h->objectCount * sizeof(TstgObject);
+	st->heights = (const int16_t*)p;           p += (size_t)h->hmWidth * h->hmHeight * sizeof(int16_t);
+	st->hmFlags = (const uint16_t*)p;          p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
+	st->pitHeights = (const int16_t*)p;        p += (size_t)h->hmWidth * h->hmHeight * sizeof(int16_t);
+	st->tileMasks = (const uint16_t*)p;        p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
+	st->tileMasksFlipped = (const uint16_t*)p; p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
+	st->path = (const float*)p;                p += h->pathCount * 2 * sizeof(float);
+	st->strings = (const char*)p;              p += h->stringBytes;
+	if ((size_t)(p - (uint8_t*)st->blob) != size)
+		goto fail;
+
+	st->sheets = calloc(h->sheetCount, sizeof(C3D_Tex));
+	st->animSets = calloc(h->animSetCount, sizeof(AnimSet));
+	st->animSetTried = calloc(h->animSetCount, sizeof(bool));
+	st->animLive = calloc(h->animCount ? h->animCount : 1, sizeof(bool));
+	st->animators = calloc(h->animCount, sizeof(Animator));
+	if (!st->sheets || !st->animSets || !st->animSetTried || !st->animators)
+		goto fail;
+	for (int i = 0; i < h->sheetCount; i++)
+		if (!dataLoadTexture(stageString(st, st->sheetNames[i]), &st->sheets[i]))
+			goto fail;
+	return true;
+
+fail:
+	stageFree(st);
+	return false;
+}
+
+void stageFree(Stage* st)
+{
+	if (st->hdr) {
+		if (st->sheets)
+			for (int i = 0; i < st->hdr->sheetCount; i++)
+				if (st->sheets[i].data)
+					C3D_TexDelete(&st->sheets[i]);
+		if (st->animSets)
+			for (int i = 0; i < st->hdr->animSetCount; i++)
+				if (st->animSets[i].blob)
+					animFree(&st->animSets[i]);
+	}
+	free(st->sheets);
+	free(st->animSets);
+	free(st->animSetTried);
+	free(st->animLive);
+	free(st->animators);
+	free(st->blob);
+	memset(st, 0, sizeof(*st));
+}
+
+int stageLoadedAnimSets(const Stage* st)
+{
+	int n = 0;
+	for (int i = 0; i < st->hdr->animSetCount; i++)
+		n += st->animSets[i].blob != NULL;
+	return n;
+}
+
+// Returns the anim's set, loading it on first use, and starts its animator once loaded.
+static AnimSet* animSetFor(Stage* st, int animIndex)
+{
+	const TstgAnim* a = &st->anims[animIndex];
+	AnimSet* set = &st->animSets[a->set];
+	if (!set->blob && !st->animSetTried[a->set]) {
+		st->animSetTried[a->set] = true;
+		animLoad(set, stageString(st, st->animSetNames[a->set]), a->palette);
+	}
+	if (!set->blob)
+		return NULL;
+	Animator* an = &st->animators[animIndex];
+	if (an->set != set) {
+		// As BasicAnimatedGameObject.Reset: set the animation (an unknown name falls back to the first one,
+		// like the game's animator), then the starting frame, keeping the first frame's delay.
+		animatorInit(an, set);
+		const char* name = stageString(st, a->anim);
+		if (*name)
+			animatorSetAnim(an, animFind(set, name));
+		animatorSetFrame(an, a->initialFrame);
+		if (a->flags & TSTG_RANDOM_FRAME)
+			animatorSetFrame(an, rand() % set->anims[an->anim].frameCount);
+	}
+	return set;
+}
+
+// Loads every drawn animated piece's set up front (otherwise each loads when it first comes into view).
+void stageLoadAnimSets(Stage* st)
+{
+	for (int i = 0; i < st->hdr->animSetCount; i++) {
+		if (st->animSets[i].blob || st->animSetTried[i])
+			continue;
+		// (with the palette of the first piece using it; pieces that start off, the cutscenes' cast, aren't drawn)
+		for (uint32_t k = 0; k < st->hdr->animCount; k++)
+			if (st->anims[k].set == i && !(st->anims[k].flags & TSTG_START_OFF) && !st->animLive[k]) {
+				st->animSetTried[i] = true;
+				animLoad(&st->animSets[i], stageString(st, st->animSetNames[i]), st->anims[k].palette);
+				break;
+			}
+	}
+}
+
+void stageUpdate(Stage* st, float dt)
+{
+	for (uint32_t i = 0; i < st->hdr->animCount; i++)
+		if (st->animators[i].set)
+			animatorTick(&st->animators[i], dt);
+}
+
+typedef struct {
+	float    key;
+	uint16_t kind; // 0 sprite, 1 anim
+	uint16_t pad;
+	uint32_t index;
+	uint32_t seq;  // insertion order: ties keep the stage's own order (qsort isn't stable)
+} DrawItem;
+
+static int compareDrawItems(const void* a, const void* b)
+{
+	const DrawItem *da = a, *db = b;
+	if (da->key != db->key)
+		return (da->key > db->key) - (da->key < db->key);
+	return (da->seq > db->seq) - (da->seq < db->seq);
+}
+
+// Back-to-front order: by priority layer, then (outside background layers) by Y like the game.
+static float sortKey(const Stage* st, int priority, float y)
+{
+	return priority * 100000.0f + (st->priorities[priority].background ? 0.0f : y);
+}
+
+// An image's pieces a sheet at a time (citro2d starts a draw call whenever the texture changes; an image's pieces
+// never overlap, so the order doesn't change what's drawn), skipping those off the screen.
+static void drawImage(const Stage* st, const TstgImage* img, float left, float top, uint8_t flags)
+{
+	const TanmPiece* pieces = &st->pieces[img->pieceFirst];
+	bool fh = flags & TSTG_FLIP_H, fv = flags & TSTG_FLIP_V;
+	uint16_t sheets[32];
+	int sheetCount = 0;
+	for (int i = 0; i < img->pieceCount; i++) {
+		int k = 0;
+		while (k < sheetCount && sheets[k] != pieces[i].sheet)
+			k++;
+		if (k == sheetCount && sheetCount < 32)
+			sheets[sheetCount++] = pieces[i].sheet;
+	}
+	for (int k = 0; k < sheetCount; k++)
+		for (int i = 0; i < img->pieceCount; i++) {
+			const TanmPiece* pc = &pieces[i];
+			if (pc->sheet != sheets[k])
+				continue;
+			// Flipping mirrors the whole image, so each piece moves to the mirrored spot within it.
+			float x = floorf(fh ? left + img->w - pc->offX - pc->w : left + pc->offX);
+			float y = floorf(fv ? top + img->h - pc->offY - pc->h : top + pc->offY);
+			if (x >= SCREEN_W || y >= SCREEN_H || x + pc->w <= 0 || y + pc->h <= 0)
+				continue;
+			animDrawPiece(&st->sheets[pc->sheet], pc, x, y, 0.5f, fh, fv);
+		}
+}
+
+CollisionMap stageCollisionMap(const Stage* st)
+{
+	const TstgHeader* h = st->hdr;
+	return (CollisionMap){
+		.width = h->hmWidth, .height = h->hmHeight, .tileSize = h->hmTileSize,
+		.heights = st->heights, .flags = st->hmFlags, .pitHeights = st->pitHeights,
+		.tileMasks = st->tileMasks, .tileMasksFlipped = st->tileMasksFlipped,
+	};
+}
+
+bool stageCell(const Stage* st, int tx, int ty, int16_t* height, uint16_t* flags)
+{
+	const TstgHeader* h = st->hdr;
+	if (tx < 0 || ty < 0 || tx >= h->hmWidth || ty >= h->hmHeight)
+		return false;
+	*height = st->heights[ty * h->hmWidth + tx];
+	if (flags)
+		*flags = st->hmFlags[ty * h->hmWidth + tx];
+	return true;
+}
+
+const TstgObject* stageFindObject(const Stage* st, const char* type)
+{
+	for (uint32_t i = 0; i < st->hdr->objectCount; i++)
+		if (!strcmp(stageString(st, st->objects[i].type), type))
+			return &st->objects[i];
+	return NULL;
+}
+
+static int findPriority(const Stage* st, const char* name)
+{
+	for (int i = 0; i < st->hdr->priorityCount; i++)
+		if (!strcmp(stageString(st, st->priorities[i].name), name))
+			return i;
+	return -1;
+}
+
+// Characters' shadows (ShadowRenderer, silhouette type): the current frame, black, squashed to a quarter
+// of its height (and to three quarters overall in mid-air) on the ground below. The game draws all
+// shadows into one layer that it lays over the stage at 75% opacity; with one character, drawing the
+// shadow directly at that opacity is the same.
+#define SHADOW_OPACITY 0.75f
+static void drawShadow(const StageActor* ac, float viewX, float viewY)
+{
+	float floorZ = ac->floorHeight;
+	if ((int)ac->z < 0 || (int)floorZ < 0)
+		return;
+	const TanmFrame* f = &ac->set->frames[ac->frame];
+	if (f->rectW <= 0)
+		return;
+	float air = fmaxf(ac->z - fmaxf(floorZ, 0), 0);
+	float shadowX = ac->x, shadowY = ac->y - fmaxf(floorZ, 0);
+	// The frame's offset from its origin, mirrored when flipped (AnimatedObject2dData.GetDrawArguments).
+	float offX = (float)-f->rectX, offY = (float)-f->rectY;
+	if (ac->flipX)
+		offX = (float)f->rectW - offX;
+	float w = (float)f->rectW, h = (float)f->rectH * 0.25f;
+	if (air >= 20) {
+		w *= 0.75f;
+		h *= 0.75f;
+	}
+	h = fmaxf((float)(int)h, 3);
+	offY = offY * 0.25f + (float)(int)(4.0f + air * 0.0f);
+	animDrawSilhouette(ac->set, 0, ac->frame, ac->flipX, shadowX - offX - viewX, shadowY - offY - viewY, w, h, 0.5f,
+	                   C2D_Color32f(0, 0, 0, SHADOW_OPACITY));
+}
+
+void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY, const StageActor* actors,
+               int actorCount)
+{
+	const TstgHeader* h = st->hdr;
+	float cx = centerX, cy = centerY;
+	static DrawItem* items;
+	static uint32_t capacity;
+	uint32_t need = h->spriteCount + h->animCount + actorCount * 2 + 1;
+	if (need > capacity) {
+		free(items);
+		items = malloc(need * sizeof(DrawItem));
+		capacity = items ? need : 0;
+		if (!items)
+			return;
+	}
+
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < h->spriteCount; i++) {
+		const TstgSprite* s = &st->sprites[i];
+		if (s->flags & TSTG_START_OFF)
+			continue;
+		const TstgImage* img = &st->images[s->image];
+		float left = s->x - s->originX + (s->x + s->originX - cx) * s->parallaxX;
+		float top = s->y - s->originY + (s->y + s->originY - cy) * s->parallaxY;
+		if (left > viewX + SCREEN_W || top > viewY + SCREEN_H || left + img->w < viewX || top + img->h < viewY)
+			continue;
+		items[n++] = (DrawItem){ sortKey(st, s->priority, s->y), 0, 0, i };
+	}
+	for (uint32_t i = 0; i < h->animCount; i++) {
+		const TstgAnim* a = &st->anims[i];
+		if ((a->flags & TSTG_START_OFF) || st->animLive[i])
+			continue;
+		float x = a->x + (a->x - cx) * a->parallaxX, y = a->y + (a->y - cy) * a->parallaxY;
+		if (x < viewX - ANIM_MARGIN || x > viewX + SCREEN_W + ANIM_MARGIN ||
+		    y < viewY - ANIM_MARGIN || y > viewY + SCREEN_H + ANIM_MARGIN)
+			continue;
+		if (!animSetFor(st, i))
+			continue;
+		items[n++] = (DrawItem){ sortKey(st, a->priority, a->y), 1, 0, i };
+	}
+	// The background color overlay (BackgroundAmbientColor), over everything behind its layer.
+	int dimPriority = findPriority(st, "BackgroundFlash");
+	if (st->backgroundDim > 0 && dimPriority >= 0 && n < capacity)
+		items[n++] = (DrawItem){ dimPriority * 100000.0f + 99999.0f, 4, 0, 0 };
+	int actorPriority = findPriority(st, "Default");
+	if (actorPriority < 0)
+		actorPriority = 0;
+	// Shadows go on the game's shadow layer, over everything else on it.
+	int shadowPriority = findPriority(st, "BG/Overlay02");
+	for (int i = 0; i < actorCount; i++) {
+		if (!actors[i].set)
+			continue;
+		int priority = actorPriority;
+		if (actors[i].layer && actors[i].layer[0]) {
+			// A named layer (one the stage lacks, such as HUD, goes over everything).
+			priority = findPriority(st, actors[i].layer);
+			if (priority < 0)
+				priority = st->hdr->priorityCount - 1;
+		}
+		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, 0, i };
+		if (actors[i].shadow) {
+			float key = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
+			items[n++] = (DrawItem){ key, 3, 0, i };
+		}
+	}
+	for (uint32_t k = 0; k < n; k++)
+		items[k].seq = k;
+	qsort(items, n, sizeof(DrawItem), compareDrawItems);
+
+	for (uint32_t k = 0; k < n; k++) {
+		if (items[k].kind == 0) {
+			const TstgSprite* s = &st->sprites[items[k].index];
+			float left = s->x - s->originX + (s->x + s->originX - cx) * s->parallaxX;
+			float top = s->y - s->originY + (s->y + s->originY - cy) * s->parallaxY;
+			drawImage(st, &st->images[s->image], left - viewX, top - viewY, s->flags);
+		} else if (items[k].kind == 1) {
+			const TstgAnim* a = &st->anims[items[k].index];
+			const Animator* an = &st->animators[items[k].index];
+			float x = a->x + (a->x - cx) * a->parallaxX, y = a->y + (a->y - cy) * a->parallaxY;
+			animDrawFrame(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H);
+		} else if (items[k].kind == 2) {
+			const StageActor* ac = &actors[items[k].index];
+			// Trail.Render: the afterimages, before (under) the character
+			for (int g = 0; g < ac->ghostCount; g++) {
+				C2D_ImageTint gt;
+				C2D_PlainImageTint(&gt, ac->ghosts[g].color, 1.0f);
+				animDrawFrameTinted(ac->set, 0, ac->ghosts[g].frame, ac->ghosts[g].x - viewX, ac->ghosts[g].y - viewY, 0.5f,
+				                    ac->ghosts[g].flipX, &gt);
+			}
+			if (ac->underlaySet)
+				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
+				              ac->flipX);
+			C2D_ImageTint tint;
+			if (ac->tinted)
+				C2D_PlainImageTint(&tint, ac->tint, ac->tintBlend);
+			else if (ac->alpha > 0 && ac->alpha < 1)
+				C2D_PlainImageTint(&tint, C2D_Color32f(1, 1, 1, ac->alpha), 0);
+			bool useTint = ac->tinted || (ac->alpha > 0 && ac->alpha < 1);
+			float scale = ac->scale > 0 ? ac->scale : 1;
+			if (ac->tinted && ac->flashMode)
+				animBeginFlash(ac->tint, ac->tintBlend);
+			if (!ac->hidden) {
+				if (scale != 1)
+					animDrawFrameScaled(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, scale,
+					                    useTint ? &tint : NULL);
+				else if (ac->flipY || ac->rotation != 0)
+					animDrawFrameEx(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, ac->flipY,
+					                ac->rotation, useTint ? &tint : NULL);
+				else
+					animDrawFrameTinted(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                    useTint ? &tint : NULL);
+			}
+			if (ac->overlaySet)
+				animDrawFrameScaled(ac->overlaySet, 0, ac->overlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
+				                    ac->flipX, scale, ac->tinted ? &tint : NULL);
+			if (ac->tinted && ac->flashMode)
+				animEndFlash();
+			if (ac->vfxSet)
+				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
+		} else if (items[k].kind == 4) {
+			C2D_DrawRectSolid(0, 0, 0.5f, SCREEN_W, SCREEN_H, C2D_Color32f(0, 0, 0, st->backgroundDim));
+		} else {
+			drawShadow(&actors[items[k].index], viewX, viewY);
+		}
+	}
+}

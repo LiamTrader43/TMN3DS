@@ -1,0 +1,64 @@
+// TMN3DS: Shredder's Revenge engine reimplementation for the New Nintendo 3DS.
+// For now the app is a menu of a movement test and debug viewers for the converted game data.
+#include <3ds.h>
+#include <citro2d.h>
+#include <stdio.h>
+
+#include "data.h"
+#include "viewers.h"
+
+// Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
+// stage's sheets plus a character's. Fixing the regular heap's size instead hands everything else to the
+// linear heap. The regular heap holds file data (the largest stage file is under 6 MB).
+u32 __ctru_heap_size = 16 * 1024 * 1024;
+
+static void printMenu(void)
+{
+	consoleClear();
+	printf("TMN3DS\n\n");
+	printf("  A      Play (Stage 1)\n");
+	printf("  X      Stage viewer\n");
+	printf("  B      Animation viewer\n");
+	printf("  START  Exit\n\n");
+	printf("Data is read from\n" TMN_DATA_ROOT "\n\n");
+	printf("Graphics memory free: %.1f MB\n", linearSpaceFree() / 1048576.0f);
+}
+
+int main(void)
+{
+	// New 3DS: run at 804 MHz with the L2 cache (homebrew otherwise gets the old model's 268 MHz). No effect on an
+	// old 3DS.
+	osSetSpeedupEnable(true);
+	gfxInitDefault();
+	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+	C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+	C2D_Prepare();
+	consoleInit(GFX_BOTTOM, NULL);
+	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+
+	printMenu();
+	while (aptMainLoop()) {
+		hidScanInput();
+		u32 down = hidKeysDown();
+		if (down & KEY_START)
+			break;
+		if (down & (KEY_A | KEY_B | KEY_X)) {
+			if (down & KEY_A)
+				gameRun(top);
+			else if (down & KEY_X)
+				stageViewerRun(top);
+			else
+				animViewerRun(top);
+			printMenu();
+		}
+
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C3D_FrameEnd(0);
+	}
+
+	C2D_Fini();
+	C3D_Fini();
+	gfxExit();
+	return 0;
+}

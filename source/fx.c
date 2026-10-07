@@ -1,0 +1,379 @@
+#include "fx.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "particles.h"
+#include "settings.h"
+
+static int animIndex(const Animator* a, const char* name) { return name && name[0] ? animFind(a->set, name) : -1; }
+
+// FX.ShouldStop
+static bool shouldStop(const FX* fx)
+{
+	if (fx->anim.finished && fx->data->dieOnAnimationFinish)
+		return true;
+	return fx->timer >= fx->timeLimit && fx->data->dieOnTimeLimit;
+}
+
+// FX.Stop
+static void fxStop(FX* fx)
+{
+	fx->dead = true;
+	if (!fx->data->persistent)
+		fx->obj.active = false; // (HandleLinkedFXParticleCleanup: no linked FX here)
+}
+
+static void fxReset(SceneObject* o, Scene* s)
+{
+	FX* fx = (FX*)o;
+	// GameObject2d.Reset, with FX's Active setter: back to its first frame, playing.
+	o->active = o->startActive;
+	sceneInvalidate(s, o);
+	o->pos = o->initialPos;
+	if (o->active) {
+		animatorSetFrame(&fx->anim, 0);
+		fx->anim.paused = false;
+	}
+	// AnimatedGameObject.Reset
+	animatorReset(&fx->anim);
+	fx->alpha = 1; // (AnimColor back to white)
+	o->flipped = !fx->data->faceRightOnStart;
+	fx->link = NULL; // (GameObject2d.Reset)
+	fx->linkAttachmentOffset = (Vec3){ 0, 0, 0 };
+	// FX.Reset
+	int start = animIndex(&fx->anim, fx->data->startAnimation);
+	animatorSetAnim(&fx->anim, start >= 0 ? start : 0);
+	animatorSetFrame(&fx->anim, 0);
+	fx->anim.paused = false;
+	fx->timer = 0;
+	fx->dead = false;
+	fx->timeLimit = sceneRandomFloat(s, "FX.Reset", fx->data->timeLimitMin, fx->data->timeLimitMax);
+}
+
+static void fxTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	FX* fx = (FX*)o;
+	animatorTick(&fx->anim, dt); // (AnimationFinished does nothing for FX)
+	if (!fx->dead) {
+		fx->timer += dt;
+		if (shouldStop(fx))
+			fxStop(fx);
+	}
+}
+
+// GameObject2d.UpdateLink: a linked FX moves as much as its parent did (drawing only).
+static void fxPostTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	(void)dt;
+	FX* fx = (FX*)o;
+	if (!fx->link || !fx->link->active)
+		return;
+	Vec3 p = fxChildPosition(fx);
+	o->pos.x += p.x - fx->linkPrevious.x;
+	o->pos.y += p.y - fx->linkPrevious.y;
+	o->pos.z += p.z - fx->linkPrevious.z;
+	fx->linkPrevious = p;
+}
+
+static const ObjectVT fxVT = {
+	.reset = fxReset,
+	.tick = fxTick,
+	.postTick = fxPostTick,
+};
+
+Vec3 fxChildPosition(const FX* fx)
+{
+	Vec3 p = fx->link->pos; // (GetChildAttachmentPoint: the parent's position)
+	return (Vec3){ p.x + fx->linkAttachmentOffset.x, p.y + fx->linkAttachmentOffset.y, p.z + fx->linkAttachmentOffset.z };
+}
+
+void fxSetLink(FX* fx, SceneObject* parent)
+{
+	fx->link = parent;
+	if (parent)
+		fx->linkPrevious = fxChildPosition(fx); // ResetLinkPosition
+}
+
+void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set, Scene* s)
+{
+	memset(fx, 0, sizeof(*fx));
+	fx->alpha = 1;
+	fx->obj.vt = &fxVT;
+	fx->obj.kind = OBJ_FX;
+	fx->obj.name = obj->name;
+	fx->obj.startActive = fx->obj.active = obj->startActive;
+	fx->obj.initialPos = fx->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
+	fx->obj.initialized = true;
+	fx->obj.pooled = (obj->flags & LVL_OBJ_POOLED) != 0;
+	fx->obj.disposed = fx->obj.pooled;
+	fx->data = data;
+	animatorInit(&fx->anim, set);
+	if (!fx->obj.pooled) // (a pooled one joins the scene when it's spawned)
+		sceneAdd(s, &fx->obj);
+}
+
+FX* fxSpawn(Scene* s, const char* path, Vec3 pos)
+{
+	SceneObject* o = sceneSpawnByPath(s, path, pos);
+	return o && o->kind == OBJ_FX ? (FX*)o : NULL;
+}
+
+void fxPlay(FX* fx, const char* anim) { animatorPlay(&fx->anim, anim, false, 1); }
+
+void fxSetAnimation(FX* fx, const char* anim)
+{
+	int i = animIndex(&fx->anim, anim);
+	if (i >= 0)
+		animatorSetAnim(&fx->anim, i);
+}
+
+int scenePoolIndex(const Scene* s, const char* path)
+{
+	for (int i = 0; i < s->poolCount; i++)
+		if (s->pools[i].key && !strcmp(s->pools[i].key, path))
+			return i;
+	return -1;
+}
+
+SceneObject* sceneSpawnByPath(Scene* s, const char* path, Vec3 pos)
+{
+	return sceneSpawnPooled(s, scenePoolIndex(s, path), pos);
+}
+
+const char* sceneSelectRandomizedFX(Scene* s, const LvlPathList* list)
+{
+	if (list->count <= 0)
+		return "";
+	// The list's sequence (GameInfo._randomizedFXSequences, by list).
+	RandomizedFX* seq = NULL;
+	for (int i = 0; i < s->randomizedFXCount && !seq; i++)
+		if (s->randomizedFX[i].list == list)
+			seq = &s->randomizedFX[i];
+	if (!seq) {
+		if (s->randomizedFXCount >= SCENE_MAX_RANDOMIZED_FX)
+			return list->paths[0];
+		seq = &s->randomizedFX[s->randomizedFXCount++];
+		seq->list = list;
+		seq->orderCount = 0;
+	}
+	// (LastPath is never set, so a pick is never redrawn: one pass of the loop.)
+	if (seq->orderCount == 0) {
+		for (int i = 0; i < list->count; i++)
+			seq->order[seq->orderCount++] = i;
+		// Helpers.Shuffle
+		for (int n = seq->orderCount - 1; n > 0; n--) {
+			int r = sceneRandomInt(s, "Helpers.Shuffle", 0, n);
+			int t = seq->order[r];
+			seq->order[r] = seq->order[n];
+			seq->order[n] = t;
+		}
+	}
+	return list->paths[seq->order[--seq->orderCount]];
+}
+
+void sceneSetObjectFlipped(SceneObject* o, bool flipped)
+{
+	if (o->kind == OBJ_PARTICLEFX)
+		particleFXSetFlipped((ParticleFX*)o, flipped);
+	else
+		o->flipped = flipped;
+}
+
+// AnimatedObject2d.TryGetAnchorPointByName (local): the current frame's anchor with that name.
+static bool anchorByName(const AnimSet* set, uint32_t frame, const char* name, float* x, float* y)
+{
+	const TanmFrame* f = &set->frames[frame];
+	for (int i = 0; i < f->anchorCount; i++) {
+		const TanmAnchor* a = &set->anchors[f->anchorFirst + i];
+		if (!strcmp(animString(set, a->name), name)) {
+			*x = a->x;
+			*y = a->y;
+			return true;
+		}
+	}
+	return false;
+}
+
+SceneObject* fxSpawnFromMessage(Scene* s, const char* message, Vec3 spawnPos, const Animator* animator, bool animatorFlipped,
+                                bool parentFlipped)
+{
+	bool link = !strncmp(message, "SpawnLinkFX:", 12);
+	if (strncmp(message, "SpawnFX:", 8) != 0 && !link)
+		return NULL;
+	// ParseSpawnFXMessage: SpawnFX:<name>[:<animation>[:<flip>[:<anchor>]]]
+	char parts[5][64] = { { 0 } };
+	int n = 0;
+	for (const char* p = message; n < 5; n++) {
+		const char* colon = strchr(p, ':');
+		size_t len = colon ? (size_t)(colon - p) : strlen(p);
+		if (len >= sizeof(parts[n]))
+			len = sizeof(parts[n]) - 1;
+		memcpy(parts[n], p, len);
+		parts[n][len] = 0;
+		if (!colon) {
+			n++;
+			break;
+		}
+		p = colon + 1;
+	}
+	char path[80];
+	snprintf(path, sizeof(path), "FX\\%s", parts[1]);
+	const char* anim = n >= 3 ? parts[2] : NULL;
+	const char* anchor = n >= 5 ? parts[4] : parts[1];
+	// FlipSettings (an unknown setting keeps Parent)
+	int flip = 0;
+	if (n >= 4) {
+		static const char* const kFlips[] = { "Parent", "InvertParent", "Flip", "NoFlip" };
+		for (int i = 0; i < 4; i++)
+			if (!strcmp(parts[3], kFlips[i]))
+				flip = i;
+	}
+	Vec3 v = { 0, 0, 0 };
+	float ax, ay;
+	if ((anchor[0] && anchorByName(animator->set, animatorFrame(animator), anchor, &ax, &ay)) ||
+	    anchorByName(animator->set, animatorFrame(animator), "FX", &ax, &ay))
+		v = (Vec3){ animatorFlipped ? -ax : ax, 0, -ay }; // To3D().InvertFacing(!flipped)
+	v.y += 0.1f;
+	SceneObject* o = sceneSpawnByPath(s, path, (Vec3){ spawnPos.x + v.x, spawnPos.y + v.y, spawnPos.z + v.z });
+	if (!o)
+		return NULL;
+	if (anim && anim[0] && o->kind == OBJ_FX)
+		fxSetAnimation((FX*)o, anim);
+	// (SpawnLinkFX would attach it to the spawner; no ported animation uses it yet.)
+	bool flipped = flip == 1 ? !parentFlipped : flip == 2 ? true : flip == 3 ? false : parentFlipped;
+	sceneSetObjectFlipped(o, flipped);
+	return o;
+}
+
+// AttackResultEx.SpawnHitFX: a spark where the boxes overlapped (a blocked spark, or hit particles).
+void attackResultSpawnHitFX(Scene* s, const AttackResult* r)
+{
+	if (!r->valid || rectIsEmpty(r->overlap))
+		return;
+	const SceneObject* victim = r->victim;
+	bool sideways = !(r->normal.x == 0 && r->normal.y == 0 && r->normal.z == 0) && fabsf(r->normal.x) > fabsf(r->normal.y);
+	switch (r->result) {
+	case RESULT_BLOCKED:
+		if (victim) {
+			Rect ov = r->overlap;
+			if (sideways && r->normal.x < 0)
+				ov.x = ov.x + ov.w - 1;
+			ov.w = 1;
+			ov.y = (int)victim->pos.y - ov.y - ov.h;
+			int rx = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.x, ov.x + ov.w);
+			int ry = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.y, ov.y + ov.h);
+			FX* fx = fxSpawn(s, gSettings.hitVFXPath, (Vec3){ (float)rx, victim->pos.y + 0.1f, (float)ry - 0.1f });
+			if (fx) {
+				fxPlay(fx, "Hitblocked"); // (Superblocked is for mutagen blocks)
+				if (sideways)
+					fx->obj.flipped = r->normal.x > 0;
+			}
+		}
+		return;
+	case RESULT_POKE_TRIGGERED:
+	case RESULT_POKE_HURT:
+		return;
+	}
+	if (!victim)
+		return;
+	Rect ov = r->overlap;
+	ov.y = (int)victim->pos.y - ov.y - ov.h;
+	int rx = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.x, ov.x + ov.w);
+	int ry = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.y, ov.y + ov.h);
+	Vec3 pos = { (float)rx, victim->pos.y + 0.1f, (float)ry - 0.1f };
+	bool heavy = r->damage.valid && r->damage.attack && r->damage.attack->isHeavyHit;
+	// (The frozen-mutation spark is for mutated players; Enemy.CanUseKOHitVFX is true for every ported enemy.)
+	const char* path = r->victimHasJustDied ? sceneSelectRandomizedFX(s, &gSettings.particleKOVFXPath)
+	                   : heavy            ? sceneSelectRandomizedFX(s, &gSettings.particleHitHeavyVFXPath)
+	                                      : sceneSelectRandomizedFX(s, &gSettings.particleHitLightVFXPath);
+	SceneObject* o = sceneSpawnByPath(s, path, pos);
+	if (o && sideways)
+		sceneSetObjectFlipped(o, r->normal.x < 0);
+}
+
+// ---- BasicAnimatedGameObject ----
+
+static void basicAnimEvent(void* ctx, const Animator* a, const char* event)
+{
+	BasicAnim* b = ctx;
+	// AnimatedGameObject.AnimationMessageReceived (GetSpawnFXPosition is the object's position)
+	fxSpawnFromMessage(b->scene, event, b->obj.pos, a, b->obj.flipped, b->obj.flipped);
+}
+
+static void basicAnimReset(SceneObject* o, Scene* s)
+{
+	BasicAnim* b = (BasicAnim*)o;
+	// GameObject2d, AnimatedGameObject
+	o->active = o->startActive;
+	sceneInvalidate(s, o);
+	o->pos = o->initialPos;
+	animatorReset(&b->anim);
+	o->flipped = false; // (FaceRightOnStart)
+	// BasicAnimatedGameObject.Reset
+	bool visible = o->startActive && b->data->startVisible;
+	int anim = b->data->currentAnimation[0] ? animFind(b->anim.set, b->data->currentAnimation) : -1;
+	if (anim >= 0)
+		animatorSetAnim(&b->anim, anim);
+	animatorSetFrame(&b->anim, b->data->initialFrame);
+	o->flipped = b->data->horizontalFlip;
+	b->anim.visible = visible;
+	b->alpha = 1;
+	if (b->data->useRandomFrame) {
+		int frames = b->anim.set->anims[b->anim.anim].frameCount;
+		animatorSetFrame(&b->anim, sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, frames - 1));
+	}
+}
+
+static void basicAnimTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	BasicAnim* b = (BasicAnim*)o;
+	animatorTick(&b->anim, dt); // (fades aren't used here)
+	// TriggerableBasicAnim.Tick: its trigger animation over, back to its own (unless it stays triggered)
+	if (b->data->isTriggerable && !b->data->stayTriggered && b->anim.finished &&
+	    b->anim.anim == animFind(b->anim.set, b->data->triggerAnimation)) {
+		int anim = animFind(b->anim.set, b->data->currentAnimation);
+		animatorSetAnim(&b->anim, anim < 0 ? 0 : anim);
+	}
+}
+
+// TriggerableBasicAnim.ProcessMessage: a wave starting with it (message 33) plays its trigger animation (the
+// freezer door opening for the Foot coming out).
+static void basicAnimMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
+{
+	(void)s;
+	(void)sender;
+	(void)param;
+	BasicAnim* b = (BasicAnim*)o;
+	if (message == MSG_WAVE_START && b->data->isTriggerable) {
+		int anim = animFind(b->anim.set, b->data->triggerAnimation);
+		animatorSetAnim(&b->anim, anim < 0 ? 0 : anim);
+	}
+}
+
+static const ObjectVT basicAnimVT = {
+	.reset = basicAnimReset,
+	.tick = basicAnimTick,
+	.message = basicAnimMessage,
+};
+
+void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj, const AnimSet* set, Scene* s)
+{
+	memset(b, 0, sizeof(*b));
+	b->obj.vt = &basicAnimVT;
+	b->obj.kind = OBJ_BASICANIM;
+	b->obj.name = obj->name;
+	b->obj.startActive = b->obj.active = obj->startActive;
+	b->obj.initialPos = b->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
+	b->obj.initialized = true;
+	b->data = data;
+	b->scene = s;
+	animatorInit(&b->anim, set);
+	b->anim.onEvent = basicAnimEvent;
+	b->anim.eventCtx = b;
+	sceneAdd(s, &b->obj);
+}

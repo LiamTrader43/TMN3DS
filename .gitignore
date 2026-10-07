@@ -1,0 +1,22 @@
+# Never commit game data or decompiled code. Players generate these from their own copy.
+/extracted/
+/decompiled/
+/romfs/
+*.zxnb
+*.zpbn
+*.pbn
+*.xnb
+*.ogg
+*.ogv
+*.t3x
+
+# Build output
+/build/
+*.3dsx
+*.elf
+*.smdh
+*.cia
+__pycache__/
+bin/
+obj/
+*.exe

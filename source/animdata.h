@@ -1,0 +1,91 @@
+// Animation set data (.anm, see include/anim_format.h) and the animator that plays it. Pure C with no 3DS
+// dependencies, so game logic using it can be built and tested on the PC; drawing lives in anim.h.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "anim_format.h"
+
+typedef struct {
+	void*                 blob;     // whole .anm file; the pointers below point into it
+	const TanmHeader*     hdr;
+	const uint32_t*       sheetNames;
+	const uint8_t*        palettes; // paletteRows * 256 RGBA8, or NULL for direct-color sets
+	const TanmFrameImage* frameImages;
+	const TanmAnim*       anims;
+	const TanmFrame*      frames;
+	const TanmPiece*      pieces;
+	const TanmBox*        boxes;
+	const TanmAnchor*     anchors;
+	const TanmMsg*        msgs;
+	const char*           strings;
+	void*                 sheets;   // anim.c: hdr->sheetCount C3D_Tex, ready to draw (NULL when data-only)
+	int                   paletteRow;
+	uint8_t*              sheetState; // views (animLoadSheets): each sheet 0 not loaded yet, 1 loaded, 2 failed
+	uint32_t*             sheetUsed;  // views: each sheet's last use (animFrameStamp), or failed load
+	// Views of one set in several palette rows (animLoadSheetsShared) share one copy of the sheets: the pixels
+	// whose colors differ between those rows are left out of it, and drawn from an alpha mask per palette
+	// index (maskCount * sheetCount, A4) in this view's row's colors.
+	void*                 masks;
+	uint8_t               maskIndex[8];
+	uint8_t               maskCount;
+	bool                  sharesSheets; // (another view owns the sheets and masks)
+} AnimSet;
+
+// Parses an .anm file already in memory; takes ownership of `blob` (freed by animDataFree).
+bool        animDataParse(AnimSet* set, void* blob, size_t size);
+void        animDataFree(AnimSet* set);
+const char* animString(const AnimSet* set, uint32_t offset);
+// Index of the animation with this name, ignoring case like the game; -1 if none.
+int         animFind(const AnimSet* set, const char* name);
+
+struct Animator;
+// Receives a frame's event messages (such as "EndOfAntic") as the animator reaches the frame.
+typedef void (*AnimEventFn)(void* ctx, const struct Animator* a, const char* event);
+
+// The game's animator (AnimatedObject2d): each frame's duration counts down; at the last frame an
+// animation either holds and pauses (CycleOnLastFrame) or reports finished for one update and then wraps.
+// Like the game, a frame's events fire whenever the animator lands on it: switching animation,
+// replaying, or advancing (not when the frame is set directly).
+typedef struct Animator {
+	const AnimSet* set;
+	int            anim;             // current animation index
+	int            frame;            // frame within the animation
+	float          delay;            // time left on the current frame
+	float          playSpeed;
+	bool           finished;
+	bool           paused;
+	bool           cycleOnLastFrame;
+	bool           justChangedFrame;
+	bool           visible;          // Visible (Stop hides; playing shows)
+	AnimEventFn    onEvent;          // optional
+	void*          eventCtx;
+} Animator;
+
+// Starts on the set's first animation, as a freshly loaded animator does (no events fire). Clears the
+// event hook; set onEvent/eventCtx afterwards.
+void        animatorInit(Animator* a, const AnimSet* set);
+// The game's CurrentAnimationID setter: switching animation restarts it; the same one is left alone;
+// an invalid index (< 0) quietly selects animation 0 without restarting anything.
+void        animatorSetAnim(Animator* a, int anim);
+// The game's AnimatedGameObject.PlayAnimation: switches by name; replays if already playing it; keepFrame
+// carries the frame and remaining delay over.
+void        animatorPlay(Animator* a, const char* name, bool keepFrame, float speed);
+void        animatorReplay(Animator* a);
+void        animatorStop(Animator* a);   // hidden and paused
+void        animatorResume(Animator* a);
+void        animatorReset(Animator* a);  // AnimatedObject2d.Reset: its animation restarts (no messages), normal speed
+void        animatorSetFrame(Animator* a, int frame);
+void        animatorTick(Animator* a, float dt);
+const char* animatorName(const Animator* a);
+uint32_t    animatorFrame(const Animator* a); // absolute index into set->frames
+
+// AnimatedObject2d.GetTimeUntilMessage for the current animation: the time from its start until the
+// frame carrying an event message; -1 if none.
+float       animTimeUntilMessage(const Animator* a, const char* message);
+// The current animation's total duration (CurrentAnimationDuration).
+float       animCurrentDuration(const Animator* a);
+// IndexOfMessage / LastIndexOfMessage: the first frame from startFrame (or the last one at or before it)
+// carrying an event message; -1 if none.
+int         animMessageIndex(const Animator* a, int anim, const char* message, int startFrame, bool backwards);

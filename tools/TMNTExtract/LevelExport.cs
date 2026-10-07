@@ -1,0 +1,318 @@
+using System.Collections;
+using System.Globalization;
+using System.Reflection;
+using System.Text;
+using Microsoft.Xna.Framework;
+using Paris.Engine;
+using Paris.Engine.Scene;
+
+// Exports a stage's gameplay objects as the game has them once the stage is set up (templates applied,
+// Reset done), in the order the game ticks them, with every public property; plus the game's attack list
+// and global settings. tools/pack_level.py packs what TMN3DS uses. Nothing here ships.
+//
+//   TMNTExtract <gameDir> level <stageIndex> <out.json>
+static class LevelExport
+{
+    const BindingFlags Inst = BindingFlags.Instance | BindingFlags.Public;
+
+    public static void Run(int stageIndex, string outPath)
+    {
+        var stage = SceneTrace.SetupStage(stageIndex, "Leo", Vector3.Zero, 1, out _, out _);
+        var scene = Scene2d.Active;
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginObject();
+        w.Key("stage"); w.Value(stageIndex);
+        w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[0]);
+        // Every object in the game's tick order (the scene's object list after setup).
+        w.Key("objects");
+        w.BeginArray();
+        foreach (var god in scene.GameObject2dList)
+        {
+            var go = god.GameObject;
+            if (go == null) continue;
+            w.BeginObject();
+            w.Key("type"); w.Value(go.GetType().Name);
+            w.Key("baseTypes"); w.BeginArray();
+            for (var t = go.GetType().BaseType; t != null && t != typeof(object); t = t.BaseType) w.Value(t.Name);
+            w.EndArray();
+            w.Key("template"); w.Value(god.GameObjectTemplate);
+            w.Key("pool"); w.Value(god.PoolObject);
+            w.Key("props"); Dump(w, go, 0, true);
+            w.EndObject();
+        }
+        w.EndArray();
+        // Object pools (GameObjectPoolManager): the objects spawners take from, as set up with the stage
+        // (initialised, not yet reset), in pool order.
+        w.Key("pools");
+        w.BeginArray();
+        var poolsField = typeof(GameObjectPoolManager).GetField("_pools", BindingFlags.Instance | BindingFlags.NonPublic);
+        var pools = (Dictionary<string, List<Paris.Engine.Graphics.Playfield.GameObjectData>>)poolsField.GetValue(GameObjectPoolManager.Singleton);
+        foreach (var kv in pools)
+        {
+            w.BeginObject();
+            w.Key("key"); w.Value(kv.Key);
+            w.Key("objects");
+            w.BeginArray();
+            foreach (var god in kv.Value)
+            {
+                var go = god.GameObject;
+                w.BeginObject();
+                w.Key("type"); w.Value(go.GetType().Name);
+                w.Key("template"); w.Value(god.GameObjectTemplate);
+                w.Key("props"); Dump(w, go, 0, true);
+                w.EndObject();
+            }
+            w.EndArray();
+            w.EndObject();
+        }
+        w.EndArray();
+        // Particle systems (ParticleSystemProject) used by the scene's and the pools' ParticleFX, by path.
+        w.Key("particles");
+        w.BeginObject();
+        var particlePaths = new List<string>();
+        void AddParticleFX(object o)
+        {
+            if (o is Paris.Engine.Graphics.ParticleFX pfx)
+                foreach (var d in pfx.Definitions)
+                    if (!string.IsNullOrEmpty(d.Path) && !particlePaths.Contains(d.Path)) particlePaths.Add(d.Path);
+            // (and projectiles' trails)
+            if (o is Paris.Game.Actor.Projectile pr && !string.IsNullOrEmpty(pr.TrailParticleSystemPath) &&
+                !particlePaths.Contains(pr.TrailParticleSystemPath))
+                particlePaths.Add(pr.TrailParticleSystemPath);
+        }
+        foreach (var god in scene.GameObject2dList) AddParticleFX(god.GameObject);
+        foreach (var kv in pools) foreach (var god in kv.Value) AddParticleFX(god.GameObject);
+        foreach (var path in particlePaths)
+        {
+            var proj = Paris.Engine.Context.ContextManager.Singleton.LoadContent<Paris.Engine.Graphics.ParticleSystemProject>(path);
+            w.Key(path); Dump(w, proj, -6, true);
+        }
+        w.EndObject();
+        // The cutscenes the scene's CutscenePlayers play (their casts, and their actions by chapter), by path.
+        w.Key("cutscenes");
+        w.BeginObject();
+        var cutscenePaths = new HashSet<string>();
+        foreach (var god in scene.GameObject2dList)
+            if (god.GameObject is Paris.Engine.Cutscenes.CutscenePlayer cp && cp.Cutscene != null && cutscenePaths.Add(cp.CutscenePath))
+            {
+                w.Key(cp.CutscenePath); Dump(w, cp.Cutscene, -2, true);
+            }
+        w.EndObject();
+        // The English text of the cutscenes' text casts (their LocIDs).
+        w.Key("strings");
+        w.BeginObject();
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        var textIds = new HashSet<string>();
+        foreach (var god in scene.GameObject2dList)
+            if (god.GameObject is Paris.Engine.Cutscenes.CutscenePlayer cp2 && cp2.Cutscene != null)
+                foreach (var cast in cp2.Cutscene.Casting)
+                    if (cast is Paris.Engine.Cutscenes.TextCutsceneCast tc && !tc.TextID.IsEmpty && textIds.Add(tc.TextID.ID))
+                    {
+                        w.Key(tc.TextID.ID); w.Value(locById.TryGetValue(tc.TextID.ID, out var str) ? str : "");
+                    }
+        w.EndObject();
+        // Object groups (camera block waves and the like): members as indices into "objects", in the order
+        // the game iterates them (the group's member dictionary).
+        var indexOf = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        int oi = 0;
+        foreach (var god in scene.GameObject2dList)
+            if (god.GameObject != null) indexOf[god.GameObject] = oi++;
+        w.Key("groups");
+        w.BeginObject();
+        foreach (var g in scene.Groups)
+        {
+            w.Key(g.Name);
+            w.BeginObject();
+            w.Key("type"); w.Value(g.Type.ToString());
+            w.Key("members");
+            w.BeginArray();
+            foreach (var m in g.Members)
+            {
+                var data = scene.GetGameObjectDataByID(m.Key);
+                w.Value(data?.GameObject != null && indexOf.TryGetValue(data.GameObject, out int idx) ? idx : -1);
+            }
+            w.EndArray();
+            w.EndObject();
+        }
+        w.EndObject();
+        // Every playable character's class settings (its actor template, as loaded).
+        w.Key("players");
+        w.BeginObject();
+        foreach (var c in Paris.Game.System.CharacterManager.Singleton.Characters)
+        {
+            string template = c.ActorTemplate;
+            string file = Path.Combine(Paris.Engine.Context.ContextManager.Singleton.GlobalContentManager.RootDirectory, @"2d\Actor2d\" + template + ".zpbn");
+            if (!File.Exists(file)) continue;
+            var player = GameData.LoadPbn(file);
+            w.Key(template.Replace(@"Player\", ""));
+            Dump(w, player, 0, true);
+        }
+        w.EndObject();
+        // Each playable character's CharacterInfo (names, FX animations), by the same key as "players".
+        w.Key("characterInfo");
+        w.BeginObject();
+        foreach (var c in Paris.Game.System.CharacterManager.Singleton.Characters)
+        {
+            w.Key(c.ActorTemplate.Replace(@"Player\", ""));
+            Dump(w, c, 1, false);
+        }
+        w.EndObject();
+        w.Key("attacks");
+        w.BeginObject();
+        foreach (var a in Paris.Game.System.AttackList.Singleton.Items)
+        {
+            w.Key(a.Name);
+            w.BeginObject();
+            w.Key("class"); w.Value(a.GetType().Name);
+            w.Key("props"); Dump(w, a, 1, false);
+            w.EndObject();
+        }
+        w.EndObject();
+        w.Key("gameSettings"); Dump(w, Paris.Game.Data.GameSettings.Singleton, 1, false);
+        // Engine settings: only gameplay values (the rest includes online service keys).
+        w.Key("engineSettings");
+        w.BeginObject();
+        foreach (var p in typeof(Paris.Engine.Data.EngineSettings).GetProperties(Inst))
+        {
+            if (!(p.Name.Contains("Attack") || p.Name.Contains("Freeze") || p.Name.Contains("Gravity") || p.Name.Contains("Camera") ||
+                  p.Name.Contains("Pushback") || p.Name.Contains("Hit") || p.Name.Contains("Shake") || p.Name.Contains("Death") || p.Name.Contains("DamageTaker")))
+                continue;
+            object pv;
+            try { pv = p.GetValue(Paris.Engine.Data.EngineSettings.Singleton); } catch { continue; }
+            w.Key(p.Name); Dump(w, pv, 1, false);
+        }
+        w.EndObject();
+        w.EndObject();
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine($"{outPath}: {scene.GameObject2dList.Count} objects");
+    }
+
+    static bool IsOpaque(Type t)
+    {
+        for (var b = t; b != null; b = b.BaseType)
+        {
+            string n = b.FullName ?? "";
+            if (n.StartsWith("Microsoft.Xna.Framework.Graphics.") || n.StartsWith("Microsoft.Xna.Framework.Audio.") ||
+                n.StartsWith("System.Threading.") || n.StartsWith("System.Reflection.") || typeof(Delegate).IsAssignableFrom(b) ||
+                n == "Paris.Engine.Graphics.Animations.AnimatedObject2d" || n == "Paris.Engine.Graphics.Animations.AnimatedObject2dData" ||
+                n.StartsWith("Paris.System.FSM") || n.StartsWith("Paris.Engine.Physic.RigidBody") ||
+                n == "Paris.Engine.Scene.Scene2d" || n.StartsWith("Paris.Engine.Graphics.Playfield.") || t == typeof(byte[]))
+                return true;
+        }
+        return false;
+    }
+
+    static bool IsCollectionID(Type t)
+    {
+        for (var b = t; b != null; b = b.BaseType)
+            if (b.Name == "CollectionID") return true;
+        return false;
+    }
+
+    // Writes a value: objects as their public properties (and public fields), at most a few levels deep.
+    static void Dump(JsonOut w, object v, int depth, bool root)
+    {
+        if (v == null) { w.Null(); return; }
+        var t = v.GetType();
+        switch (v)
+        {
+            case bool b: w.Value(b); return;
+            case string s: w.Value(s); return;
+            case float f: w.Value(f); return;
+            case double d: w.Value(d); return;
+            case Guid g: w.Value(g.ToString()); return;
+            case Vector2 v2: w.Floats(v2.X, v2.Y); return;
+            case Vector3 v3: w.Floats(v3.X, v3.Y, v3.Z); return;
+            case Vector4 v4: w.Floats(v4.X, v4.Y, v4.Z, v4.W); return;
+            case Rectangle r: w.Floats(r.X, r.Y, r.Width, r.Height); return;
+            case Point pt: w.Floats(pt.X, pt.Y); return;
+            case Color c: w.Floats(c.R, c.G, c.B, c.A); return;
+            case Paris.Engine.Types.Range rg: w.Floats(rg.Min, rg.Max); return;
+            case Paris.Engine.Game.Data.DifficultyFloat df: w.Floats(df.Easy, df.Normal, df.Hard); return;
+            case Paris.Engine.GameObject.GameObjectHandle h:
+                w.Value(h.Object?.Name ?? (h.Id == Guid.Empty ? null : "?" + h.Id)); return;
+        }
+        if (t.IsEnum) { w.Value(v.ToString()); return; }
+        if (t.IsPrimitive) { w.Raw(Convert.ToString(v, CultureInfo.InvariantCulture)); return; }
+        if (IsCollectionID(t)) { w.Value((string)t.GetProperty("ID").GetValue(v)); return; }
+        if (!root && v is GameObject2d go) { w.Value("@" + go.Name); return; }
+        if (IsOpaque(t) || depth > 4) { w.Value("<" + t.Name + ">"); return; }
+        if (v is IDictionary dict)
+        {
+            w.BeginObject();
+            foreach (DictionaryEntry e in dict) { w.Key(e.Key?.ToString() ?? "null"); Dump(w, e.Value, depth + 1, false); }
+            w.EndObject();
+            return;
+        }
+        if (v is IEnumerable seq)
+        {
+            w.BeginArray();
+            int n = 0;
+            foreach (var item in seq) { if (n++ > 2000) break; Dump(w, item, depth + 1, false); }
+            w.EndArray();
+            return;
+        }
+        w.BeginObject();
+        if (!root) { w.Key("$type"); w.Value(t.Name); }
+        var seen = new HashSet<string>();
+        foreach (var p in t.GetProperties(Inst))
+        {
+            if (p.GetIndexParameters().Length > 0 || !p.CanRead || !seen.Add(p.Name)) continue;
+            object pv;
+            try { pv = p.GetValue(v); } catch { continue; }
+            w.Key(p.Name); Dump(w, pv, depth + 1, false);
+        }
+        foreach (var f in t.GetFields(Inst))
+        {
+            if (!seen.Add(f.Name)) continue;
+            w.Key(f.Name); Dump(w, f.GetValue(v), depth + 1, false);
+        }
+        w.EndObject();
+    }
+
+    class JsonOut
+    {
+        readonly StringBuilder _sb;
+        readonly Stack<bool> _first = new();
+        bool _afterKey;
+        public JsonOut(StringBuilder sb) { _sb = sb; }
+        void Sep()
+        {
+            if (_afterKey) { _afterKey = false; return; }
+            if (_first.Count > 0) { if (!_first.Peek()) _sb.Append(','); _first.Pop(); _first.Push(false); }
+        }
+        public void BeginObject() { Sep(); _sb.Append('{'); _first.Push(true); }
+        public void EndObject() { _first.Pop(); _sb.Append('}'); }
+        public void BeginArray() { Sep(); _sb.Append('['); _first.Push(true); }
+        public void EndArray() { _first.Pop(); _sb.Append(']'); }
+        public void Key(string k) { Sep(); Str(k); _sb.Append(':'); _afterKey = true; }
+        public void Null() { Sep(); _sb.Append("null"); }
+        public void Raw(string s) { Sep(); _sb.Append(s); }
+        public void Value(bool b) { Raw(b ? "true" : "false"); }
+        public void Value(int i) { Raw(i.ToString(CultureInfo.InvariantCulture)); }
+        public void Value(float f) { Raw(float.IsFinite(f) ? f.ToString("R", CultureInfo.InvariantCulture) : "\"" + f + "\""); }
+        public void Value(double d) { Raw(double.IsFinite(d) ? d.ToString("R", CultureInfo.InvariantCulture) : "\"" + d + "\""); }
+        public void Value(string s) { Sep(); if (s == null) _sb.Append("null"); else Str(s); }
+        public void Floats(params float[] fs)
+        {
+            BeginArray();
+            foreach (var f in fs) Value(f);
+            EndArray();
+        }
+        void Str(string s)
+        {
+            _sb.Append('"');
+            foreach (char c in s)
+            {
+                if (c == '"' || c == '\\') _sb.Append('\\').Append(c);
+                else if (c < 32) _sb.Append($"\\u{(int)c:x4}");
+                else _sb.Append(c);
+            }
+            _sb.Append('"');
+        }
+    }
+}

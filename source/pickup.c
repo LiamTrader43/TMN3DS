@@ -1,0 +1,465 @@
+#include "pickup.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "fx.h"
+#include "player.h"
+#include "settings.h"
+
+enum { PICKUP_IDLE, PICKUP_COLLECTED, PICKUP_HELD_BY_NPC, PARTY_WAIT_FOR_GAME_LOAD, PARTY_MORPH };
+
+#define FLASH_IDLE_DELAY        4.0f
+#define FLASH_IDLE_DURATION     0.016f
+#define FLASH_IDLE_REPEAT_DELAY 0.1f
+#define FLASH_COLLECT_DURATION  0.1f
+#define SHAKE_DURATION          0.5f
+#define SHAKE_SPEED             30.0f
+#define SHAKE_INTENSITY         3.0f
+#define STEAM_VISIBLE_DURATION  15.0f
+#define STEAM_BLINK_DURATION    0.5f
+#define STEAM_BLINK_INTERVAL    0.05f
+
+static const LvlPickup* D(const Pickup* p) { return p->data; }
+static bool isBox(const Pickup* p) { return D(p)->kind <= PICKUP_BOX_PICKUP && D(p)->kind != PICKUP_CAMEO_PICKUP &&
+                                            D(p)->kind != PICKUP_SIDE_MISSION_COLLECTIBLE; }
+static bool isParty(const Pickup* p) { return D(p)->kind == PICKUP_PARTY_PIZZA; }
+
+static void setAnim(Animator* a, const char* name) { animatorSetAnim(a, animFind(a->set, name)); }
+static bool animValid(const Pickup* p, const char* name) { return animFind(p->anim.set, name) >= 0; }
+
+static void runState(Pickup* p, uint8_t st, int step, float dt);
+
+static void changeState(Pickup* p, uint8_t st)
+{
+	runState(p, p->state, STEP_DESTRUCTOR, 0);
+	p->state = st;
+	runState(p, st, STEP_CONSTRUCTOR, 0);
+	p->stateChanged = true;
+}
+
+static void setState(Pickup* p, uint8_t st)
+{
+	p->state = st;
+	runState(p, st, STEP_CONSTRUCTOR, 0);
+	p->stateChanged = true;
+}
+
+static Rect pickupZone(const Pickup* p) { return p->isPartyForm ? D(p)->partyPickupZone : D(p)->classPickupZone; }
+static Range pickupDepth(const Pickup* p) { return p->isPartyForm ? D(p)->partyPickupDepth : D(p)->classPickupDepth; }
+
+static bool playerCanBeHealed(const Player* pl) { return !charIsDead(&pl->c) && pl->c.hp < pl->c.maxHP; }
+
+static bool canPickup(const Pickup* p, const Player* pl)
+{
+	switch (D(p)->kind) {
+	case PICKUP_PARTY_PIZZA:
+		if (p->isPartyForm) {
+			for (int i = 0; i < p->scene->playerCount; i++)
+				if (playerCanBeHealed(p->scene->players[i]))
+					return true;
+			return false;
+		}
+		return pl && playerCanBeHealed(pl);
+	case PICKUP_PIZZA:
+		return pl && playerCanBeHealed(pl);
+	case PICKUP_SCORE_PICKUP:
+		return pl && !charIsDead(&pl->c);
+	default:
+		return true;
+	}
+}
+
+// Player.Heal(amount, maxHealIfNegativeRequested: true)
+static void healPlayer(Player* pl, int amount)
+{
+	int missing = pl->c.maxHP - pl->c.hp;
+	pl->c.hp += amount > 0 ? (amount < missing ? amount : missing) : missing;
+}
+
+// Pizza.ApplyPickupEffect's heal (its effect over the player, following it)
+static void healEffect(Pickup* p, Player* pl, int amount)
+{
+	Scene* s = p->scene;
+	const Character* c = &pl->c;
+	const TanmFrame* f = &c->anim.set->frames[animatorFrame(&c->anim)];
+	FX* fx = fxSpawn(s, gSettings.healFXPath, (Vec3){ c->obj.pos.x, c->obj.pos.y + 0.1f, c->obj.pos.z + (float)(f->rectH / 2) });
+	if (fx)
+		fxSetLink(fx, (SceneObject*)&pl->c.obj);
+	playerStartReviveFlashFX(pl);
+	healPlayer(pl, amount);
+}
+
+static void applyPickupEffect(Pickup* p)
+{
+	Player* pl = p->targetPlayer;
+	switch (D(p)->kind) {
+	case PICKUP_PARTY_PIZZA:
+		if (p->isPartyForm) {
+			for (int i = 0; i < p->scene->playerCount; i++)
+				if (!charIsDead(&p->scene->players[i]->c))
+					healEffect(p, p->scene->players[i], D(p)->partyHealAmount);
+			break;
+		}
+		// fallthrough
+	case PICKUP_PIZZA:
+		if (canPickup(p, pl))
+			healEffect(p, pl, D(p)->healAmount);
+		break;
+	case PICKUP_SCORE_PICKUP:
+		if (canPickup(p, pl))
+			pl->score += D(p)->scoreReward;
+		break;
+	default:
+		break; // (cameos and collectibles: their screens aren't ported)
+	}
+}
+
+static void despawn(Pickup* p)
+{
+	sceneInvalidate(p->scene, &p->obj);
+	p->obj.active = false;
+}
+
+static void completePickup(Pickup* p, bool canDespawn)
+{
+	if (!p->hasApplied) {
+		if (p->targetPlayer || p->isAnonymous)
+			applyPickupEffect(p);
+		p->hasApplied = true;
+	}
+	if (D(p)->killOnPickup && canDespawn)
+		despawn(p);
+}
+
+// ---- BoxPickup ----
+
+static void startOpening(Pickup* p)
+{
+	p->isOpening = true;
+	p->timeOpened = 0;
+	if (animValid(p, "Open"))
+		setAnim(&p->anim, "Open");
+	if (isParty(p) && p->isPartyForm)
+		setAnim(&p->anim, "PartypizzaOpen");
+}
+
+static bool isOpeningFinished(const Pickup* p)
+{
+	int open = animFind(p->anim.set, "Open");
+	bool base = open < 0 || (p->anim.anim == open && p->anim.finished);
+	if (base)
+		return true;
+	if (isParty(p)) {
+		int po = animFind(p->anim.set, "PartypizzaOpen");
+		return po >= 0 && p->anim.anim == po && p->anim.finished;
+	}
+	return false;
+}
+
+static void finishOpening(Pickup* p)
+{
+	p->isOpened = true;
+	p->isOpening = false;
+	if (animValid(p, "Loop"))
+		setAnim(&p->anim, "Loop");
+	if (animValid(p, "StartSteam")) {
+		setAnim(&p->steam, "StartSteam");
+		p->steam.visible = true;
+		p->steamActive = true;
+	}
+	if (isParty(p) && p->isPartyForm) {
+		setAnim(&p->anim, "PartypizzaLoop");
+		setAnim(&p->steam, "PartypizzaStartSteam");
+	}
+}
+
+// ---- States ----
+
+static void pickupStateIdle(Pickup* p, int step, float dt)
+{
+	Scene* s = p->scene;
+	switch (step) {
+	case STEP_TICK: {
+		p->flashIdleTimer += dt;
+		if (p->pickupDisabled)
+			break;
+		if (p->shakeTimer > 0) {
+			p->shakeTimer -= dt;
+			float k = (float)(0.0 + (3.0 - 0.0) * (double)(p->shakeTimer / SHAKE_DURATION));
+			float a = (float)sin((double)(p->shakeTimer * SHAKE_SPEED)) * k;
+			float cx = (float)cos((double)p->shakeDirection), sy = (float)sin((double)p->shakeDirection);
+			if (fabsf(cx) < 1e-07f)
+				cx = 0;
+			if (fabsf(sy) < 1e-07f)
+				sy = 0;
+			p->animOffset = (Vec3){ cx * a, sy * a, p->animOffset.z };
+			if (p->shakeTimer <= 0) {
+				p->shakeTimer = 0;
+				p->animOffset = (Vec3){ 0, 0, p->animOffset.z };
+			}
+		}
+		bool clear = true;
+		for (int i = 0; i < s->playerCount; i++) {
+			Player* pl = s->players[i];
+			const Character* c = &pl->c;
+			float px = c->obj.pos.x, py = c->obj.pos.y - c->obj.pos.z;
+			Rect a = { c->box.x + (int)px, c->box.y + (int)py, c->box.w, c->box.h };
+			float ya = c->obj.pos.y;
+			Range da = rangeOffset(gSettings.playerPickupCollectionDepth, ya);
+			Rect zone = pickupZone(p);
+			Rect b = { zone.x + (int)p->obj.pos.x, zone.y + (int)(p->obj.pos.y - p->obj.pos.z), zone.w, zone.h };
+			float yb = p->obj.pos.y;
+			Range db = rangeOffset(pickupDepth(p), yb);
+			// ParisMath.IntersectHitboxes
+			bool hit = false;
+			if (a.x < b.x + b.w && b.x < a.x + a.w) {
+				float na = ya - (float)a.y, nb = yb - (float)b.y;
+				hit = na > nb - (float)b.h && nb > na - (float)a.h && rangeIntersects(da, db);
+			}
+			if (!hit)
+				continue;
+			clear = false;
+			if (canPickup(p, pl)) {
+				p->targetPlayer = pl;
+				changeState(p, PICKUP_COLLECTED);
+				return;
+			}
+			if (!p->shook) {
+				float vx = c->speed.x, vy = c->speed.y;
+				if (vx != 0 || vy != 0) {
+					const float pi = 3.14159265358979323846f;
+					float ang = (float)atan2((double)vy, (double)vx); // Vector2.Angle
+					if (fabsf(ang - pi * 2.0f) < 1.401298e-45f)
+						ang = 0;
+					if (ang < 0)
+						ang = pi * 2.0f + ang;
+					float sign = !(sceneRandomDouble(s, "Pickup.StateIdle") < 0.5) ? 1.0f : -1.0f;
+					p->shakeDirection = ang + sign * ((float)sceneRandomDouble(s, "Pickup.StateIdle") * pi / 4.0f + pi / 2.0f);
+				} else {
+					p->shakeDirection = (float)sceneRandomDouble(s, "Pickup.StateIdle") * 3.14159265358979323846f * 2.0f;
+				}
+				p->shakeTimer = SHAKE_DURATION;
+				p->shook = true;
+			} else if (c->speed.x != 0 || c->speed.y != 0) {
+				clear = true;
+			}
+		}
+		if (clear && p->shakeTimer <= 0)
+			p->shook = false;
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->flashIdleTimer = 0;
+		p->animOffset = (Vec3){ 0, 0, 0 };
+		break;
+	}
+}
+
+// BoxPickup.StateIdle (after Pickup's)
+static void boxStateIdle(Pickup* p, int step, float dt)
+{
+	Scene* s = p->scene;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		if (animValid(p, "Idle"))
+			setAnim(&p->anim, "Idle");
+		p->steam.visible = false;
+		p->isOpening = p->isOpened = false;
+		p->timeOpened = 0;
+		break;
+	case STEP_TICK:
+		if (p->isOpened) {
+			p->timeOpened += dt;
+			if (p->steamActive) {
+				if (p->steam.anim == animFind(p->steam.set, "StartSteam") && animValid(p, "LoopSteam") && p->steam.finished)
+					setAnim(&p->steam, "LoopSteam");
+				if (p->timeOpened >= STEAM_VISIBLE_DURATION + STEAM_BLINK_DURATION) {
+					p->steam.visible = false;
+					p->steamActive = false;
+				} else if (p->timeOpened >= STEAM_VISIBLE_DURATION) {
+					p->steam.visible = fmodf(p->timeOpened - STEAM_VISIBLE_DURATION, 0.1f) >= STEAM_BLINK_INTERVAL;
+				}
+			}
+		} else if (p->isOpening) {
+			if (isOpeningFinished(p))
+				finishOpening(p);
+		} else {
+			float r = D(p)->openBoxDetectionRadius;
+			for (int i = 0; i < s->playerCount; i++) {
+				const Character* c = &s->players[i]->c;
+				float dx = c->obj.pos.x - p->obj.pos.x, dy = c->obj.pos.y - p->obj.pos.y, dz = c->obj.pos.z - p->obj.pos.z;
+				if (c->obj.active && !charIsDead(c) && dx * dx + dy * dy + dz * dz <= r * r)
+					startOpening(p); // (the body never moves: MaxSpeed.Z is 0)
+			}
+		}
+		break;
+	case STEP_DESTRUCTOR:
+		p->steam.visible = false;
+		break;
+	}
+}
+
+// PartyPizza.StateIdle (after BoxPickup's)
+static void partyStateIdle(Pickup* p, int step, float dt)
+{
+	(void)dt;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		p->previousPlayerCount = p->scene->playerCount;
+		p->isPartyForm = p->scene->playerCount > 1;
+		if (p->isPartyForm)
+			setAnim(&p->anim, "PartypizzaIdle");
+		break;
+	case STEP_TICK:
+		if (p->isOpened && p->steamActive && p->steam.anim == animFind(p->steam.set, "PartypizzaStartSteam") && p->steam.finished)
+			setAnim(&p->steam, "PartypizzaLoopSteam");
+		break;
+	}
+}
+
+static void stateCollected(Pickup* p, int step, float dt)
+{
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		p->localTimer = 0;
+		scenePlaySound(p->scene, D(p)->pickupSound);
+		break;
+	case STEP_TICK:
+		if (p->localTimer < FLASH_COLLECT_DURATION) {
+			p->localTimer += dt;
+			if (p->localTimer >= FLASH_COLLECT_DURATION)
+				completePickup(p, true); // (message 111 to itself)
+		}
+		break;
+	}
+}
+
+static void runState(Pickup* p, uint8_t st, int step, float dt)
+{
+	switch (st) {
+	case PICKUP_IDLE:
+		pickupStateIdle(p, step, dt);
+		if (isBox(p))
+			boxStateIdle(p, step, dt);
+		if (isParty(p))
+			partyStateIdle(p, step, dt);
+		break;
+	case PICKUP_COLLECTED:
+		stateCollected(p, step, dt);
+		break;
+	case PARTY_WAIT_FOR_GAME_LOAD:
+		if (step == STEP_CONSTRUCTOR) {
+			p->visible = false;
+			p->steam.visible = false;
+		} else if (step == STEP_TICK) { // (PlayerManager is synched, with its players)
+			p->previousPlayerCount = p->scene->playerCount;
+			p->isPartyForm = p->scene->playerCount > 1;
+			changeState(p, PICKUP_IDLE);
+		} else if (step == STEP_DESTRUCTOR) {
+			p->visible = true;
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+bool pickupShouldRenderFlash(const Pickup* p)
+{
+	if (p->state == PICKUP_COLLECTED)
+		return D(p)->canFlashDuringCollect;
+	if (!D(p)->canFlashDuringIdle)
+		return false;
+	float n = fmodf(p->flashIdleTimer, FLASH_IDLE_DELAY);
+	if (!(0 <= n) || !(n < FLASH_IDLE_DURATION))
+		return FLASH_IDLE_REPEAT_DELAY <= n && n < FLASH_IDLE_REPEAT_DELAY + FLASH_IDLE_DURATION;
+	return true;
+}
+
+// ---- Object ----
+
+static void pickupReset(SceneObject* o, Scene* s)
+{
+	Pickup* p = (Pickup*)o;
+	o->active = o->startActive;
+	sceneInvalidate(s, o);
+	o->pos = o->initialPos;
+	animatorReset(&p->anim);
+	p->visible = D(p)->visible;
+	p->animOffset = (Vec3){ 0, 0, 0 };
+	p->isPartyForm = true; // (PartyPizza, before the rest)
+	// Pickup.Reset
+	p->pickupDisabled = false;
+	p->isAnonymous = false;
+	p->flashIdleTimer = 0;
+	p->shook = false;
+	p->shakeTimer = p->shakeDirection = 0;
+	p->targetPlayer = NULL;
+	p->hasApplied = false;
+	p->state = PICKUP_IDLE;
+	setState(p, PICKUP_IDLE);
+	if (isBox(p)) {
+		// BoxPickup.Reset
+		animatorReset(&p->steam);
+		animatorStop(&p->steam);
+		if (animValid(p, "Idle"))
+			setAnim(&p->anim, "Idle");
+		p->isOpening = p->isOpened = false;
+		p->timeOpened = 0;
+	}
+	if (isParty(p))
+		setState(p, PARTY_WAIT_FOR_GAME_LOAD);
+}
+
+static void pickupPreTick(SceneObject* o, Scene* s)
+{
+	(void)s;
+	((Pickup*)o)->stateChanged = false;
+}
+
+static void pickupTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	Pickup* p = (Pickup*)o;
+	runState(p, p->state, STEP_TICK, dt);
+	animatorTick(&p->anim, dt);
+	if (isBox(p) && p->steam.visible)
+		animatorTick(&p->steam, dt);
+}
+
+static void pickupVisibility(SceneObject* o, Scene* s)
+{
+	Pickup* p = (Pickup*)o;
+	const TanmFrame* f = &p->anim.set->frames[animatorFrame(&p->anim)];
+	float ax = o->pos.x + p->animOffset.x, ay = (o->pos.y + p->animOffset.y) - (o->pos.z + p->animOffset.z);
+	int x = f->rectX, w = f->rectW;
+	if (o->flipped && w > 0)
+		x = -w - x;
+	Rect r = { x + (int)ax, f->rectY + (int)ay, w, f->rectH };
+	Rect z = sceneScreenZone(s);
+	o->visibleOnScreen = rectIntersects(r, z);
+}
+
+static const ObjectVT pickupVT = {
+	.reset = pickupReset,
+	.preTick = pickupPreTick,
+	.tick = pickupTick,
+	.updateVisibility = pickupVisibility,
+};
+
+void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const AnimSet* set, Scene* s)
+{
+	memset(p, 0, sizeof(*p));
+	p->data = data;
+	p->scene = s;
+	p->obj.vt = &pickupVT;
+	p->obj.kind = OBJ_PICKUP;
+	p->obj.name = obj->name;
+	p->obj.startActive = p->obj.active = obj->startActive;
+	p->obj.initialPos = p->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
+	animatorInit(&p->anim, set);
+	animatorInit(&p->steam, set);
+	p->steam.visible = false;
+	sceneAdd(s, &p->obj);
+}

@@ -1,0 +1,211 @@
+"""Pack exported animation sets into 3DS sprite sheets (.t3x) and .anm files (see include/anim_format.h).
+
+Usage:
+    py tools/pack_anims.py <gameDir> <animJsonDir> <romfsDir> [filter...]
+
+Each animation set gets its own sheets so the runtime can load and unload it as a unit. Frames are cut
+from the game's atlases at 1:1 scale, then trimmed, deduplicated, split and packed (see sheets.py).
+
+Sets with a shader palette (characters) store the atlas red channel, which is a palette index, in L8
+sheets plus the palette rows; the runtime applies a palette at load time. Other sets are direct color.
+"""
+import glob
+import json
+import math
+import os
+import struct
+import sys
+
+import numpy as np
+
+import xnb
+from sheets import Atlas, Strings
+
+# Effects drawn from a character's own set (FX objects whose AnimationSet is a player's: Donatello's and Usagi's
+# super flying kick zip and sonic boom, Splinter's zip, which Casey's pool uses too). They're drawn in the effects
+# palette row, not the player's, so from the whole set they'd load a second copy of every sheet; their animations
+# get a small set of their own instead, <Name>FX.anm next to the character's (see effect_subset_path).
+EFFECT_SUBSETS = {
+    "2d/Animations/Players/Donatello/Donatello": ["SpecialflyingkickvfxZip", "SpecialflyingkickvfxSonicboom"],
+    "2d/Animations/Players/Usagi/Usagi": ["SpecialflyingkickvfxZip", "SpecialflyingkickvfxSonicboom"],
+    "2d/Animations/Players/Splinter/Splinter": ["SpecialFlyingKickvfxZip"],
+}
+
+
+# Sets each of whose animations is used alone (one per character): every animation gets sheets of its own, so
+# loading one doesn't load the others'. The special attack's spark: one animation per character.
+SHEET_PER_ANIM = {"2d/Animations/FX/Attack/Attack", "2d/Animations/Cutscene/BossBanners/BossBanners"}
+
+
+def effect_subset_path(set_path):
+    """The romfs path of a set's effects-only subset (None if it has none). set_path: the game's AnimationSet."""
+    key = set_path.replace("\\", "/")
+    if key not in EFFECT_SUBSETS:
+        return None
+    return "anim/" + key.replace("2d/Animations/", "") + "FX.anm"
+
+
+def load_palette(src_dir, doc, textures):
+    """Returns (palette, index textures) for a paletted set, with index 0 remapped to mean transparent."""
+    palette = xnb.load_texture(os.path.join(src_dir, doc["palette"] + ".zxnb"))
+    clear = (palette[..., 3] == 0).all(axis=0)  # indices transparent in every palette row
+    if not clear.any():
+        raise ValueError(f"{doc['source']}: palette has no transparent index")
+    # Index 0 must mean transparent. A few palettes (e.g. M3) use another index for that, so swap.
+    remap = np.arange(256, dtype=np.uint8)
+    remap[clear[:256]] = 0
+    if not clear[0]:
+        swap = int(np.flatnonzero(clear)[0])
+        remap[0] = swap
+        palette = np.array(palette)
+        palette[:, [0, swap]] = palette[:, [swap, 0]]
+    return palette, [None if t is None else remap[t[..., 0]] for t in textures]
+
+
+def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
+    src_dir = os.path.dirname(os.path.join(content_dir, doc["source"]))
+    textures = []
+    for name in doc["textures"]:
+        path = os.path.join(src_dir, name + ".zxnb")
+        if path not in tex_cache:
+            tex_cache.clear()  # atlases are big; keep only the current set's
+            tex_cache[path] = xnb.load_texture(path) if os.path.exists(path) else None
+        textures.append(tex_cache[path])
+    palette = None
+    if doc["palette"]:
+        palette, textures = load_palette(src_dir, doc, textures)
+    base = max(1, doc["baseTextureCount"])
+    variants = max(1, len(textures) // base)
+
+    frames = [fr for anim in doc["animations"] for fr in anim["frames"]]
+    # Effect sets load their sheets as their animations are first drawn (one effect often plays only a few of a
+    # big set's animations): keep each animation's frames together.
+    own_sheets = os.path.splitext(doc["source"].replace("\\", "/"))[0] in SHEET_PER_ANIM
+    by_anim = effects or own_sheets or "/FX/" in doc["source"].replace("\\", "/")
+    frame_group = [i for i, anim in enumerate(doc["animations"]) for _ in anim["frames"]]
+
+    def layout(cell):
+        atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets)
+        frame_pieces = []  # per (variant, frame): list of (key, offX, offY)
+        for v in range(variants):
+            for fi, fr in enumerate(frames):
+                x, y, w, h = fr["rect"]
+                ti = v * base + fr["tex"]
+                tex = textures[ti] if ti < len(textures) else textures[0]
+                pieces = []
+                if w > 0 and h > 0 and tex is not None:
+                    pieces = atlas.add(tex[y:y + h, x:x + w], round(fr["pos"][0]), round(fr["pos"][1]),
+                                       frame_group[fi] if by_anim else 0, cell)
+                frame_pieces.append(pieces)
+        return atlas, frame_pieces
+
+    # Only a frame's visible 16-pixel cells are kept, as a few pieces per frame: effects are mostly empty space,
+    # and characters and scenery need 30-90% less sheet space. (Whole frames when that packs smaller.)
+    atlas, frame_pieces = layout(16 if by_anim else int(os.environ.get("ANIM_CELL", "16")))
+    if not by_anim:
+        whole = layout(0)
+        if whole[0].sheet_area() < atlas.sheet_area():
+            atlas, frame_pieces = whole
+    # (Drop sheets left from an earlier packing of this set, which may have had more.)
+    for old in glob.glob(glob.escape(os.path.join(romfs_dir, os.path.splitext(out_rel)[0])) + "_[0-9]*.t3x"):
+        os.remove(old)
+    sheet_files = atlas.write(romfs_dir, os.path.splitext(out_rel)[0])
+
+    strings = Strings()
+    sheet_offs = [strings.add(s) for s in sheet_files]
+    pieces, frame_images = [], []
+    for fp in frame_pieces:
+        frame_images.append((len(pieces), len(fp)) if fp else (0xFFFFFFFF, 0))
+        pieces += [atlas.piece(*p) for p in fp]
+
+    anims, frame_recs, boxes, anchors, msgs = [], [], [], [], []
+    for anim in doc["animations"]:
+        flags = (1 if anim["cycleOnLastFrame"] else 0) | (2 if anim["freezeOnAllowedFrames"] else 0)
+        anims.append((strings.add(anim["name"]), len(frame_recs), len(anim["frames"]), flags))
+        for fr in anim["frames"]:
+            # Some frames hold degenerate boxes (e.g. width -2^31); they can never intersect, so drop them.
+            attack = [b for b in fr["attack"] if b["w"] > 0 and b["h"] > 0]
+            vulnerable = [b for b in fr["vulnerable"] if b["w"] > 0 and b["h"] > 0]
+            box_first = len(boxes)
+            for b in attack + vulnerable:
+                boxes.append((strings.add(b["name"]), b["x"], b["y"], b["w"], b["h"]))
+            anchor_first = len(anchors)
+            for a in fr["anchors"]:
+                anchors.append((strings.add(a["name"]), a["x"], a["y"]))
+            msg_first = len(msgs)
+            for m in fr["messages"]:
+                msgs.append((1 if m["kind"] == "sound" else 0, strings.add(m["data"])))
+            rx, ry, rw, rh = fr["rect"]
+            frame_recs.append((fr["duration"], box_first, anchor_first, msg_first, len(attack),
+                               len(vulnerable), len(fr["anchors"]), len(fr["messages"]),
+                               1 if fr["freezable"] else 0,
+                               math.trunc(fr["pos"][0]), math.trunc(fr["pos"][1]), rw, rh))
+
+    palette_rows = 0 if palette is None else palette.shape[0]
+    out = bytearray(struct.pack("<IHHHHHHIIIIII", 0x4D4E4154, 2, len(sheet_files), palette_rows, 0, variants,
+                                len(anims), len(frame_recs), len(pieces), len(boxes), len(anchors), len(msgs),
+                                len(strings.blob)))
+    for off in sheet_offs:
+        out += struct.pack("<I", off)
+    if palette is not None:
+        out += np.ascontiguousarray(palette[:, :256]).tobytes()
+    for fi in frame_images:
+        out += struct.pack("<IHH", fi[0], fi[1], 0)
+    for a in anims:
+        out += struct.pack("<IIHH", *a)
+    for f in frame_recs:
+        out += struct.pack("<fIIIBBBBHhhhhH", *f, 0)
+    for p in pieces:
+        out += struct.pack("<HHHHHhhH", *p, 0)
+    for b in boxes:
+        out += struct.pack("<Ihhhh", *b)
+    for a in anchors:
+        out += struct.pack("<Iff", *a)
+    for m in msgs:
+        out += struct.pack("<II", *m)
+    out += strings.blob
+    with open(os.path.join(romfs_dir, out_rel), "wb") as f:
+        f.write(out)
+    return len(frames), len(atlas.unique), len(sheet_files), atlas.pixels()
+
+
+def main():
+    if len(sys.argv) < 4:
+        sys.exit(__doc__)
+    game_dir, json_dir, romfs_dir = sys.argv[1:4]
+    filters = [f.lower() for f in sys.argv[4:]]
+    content_dir = os.path.join(game_dir, "Content")
+    tex_cache = {}
+    failures = []
+    for root, _, files in os.walk(json_dir):
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, json_dir).replace("\\", "/")
+            if not name.endswith(".json") or (filters and not any(f in rel.lower() for f in filters)):
+                continue
+            doc = json.load(open(path, encoding="utf8"))
+            out_rel = "anim/" + rel[:-5].replace("2d/Animations/", "") + ".anm"
+            os.makedirs(os.path.dirname(os.path.join(romfs_dir, out_rel)), exist_ok=True)
+            try:
+                frames, uniq, sheets, px = pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache)
+            except Exception as e:
+                failures.append(out_rel)
+                print(f"{out_rel}: ERROR {type(e).__name__}: {e}", flush=True)
+                continue
+            print(f"{out_rel}: {frames} frames, {uniq} unique pieces, {sheets} sheets, {px / 1e6:.2f} Mpx",
+                  flush=True)
+            subset = EFFECT_SUBSETS.get(rel[:-5])
+            if subset:
+                wanted = {n.lower() for n in subset}  # (animation names are looked up ignoring case)
+                sub = dict(doc, animations=[a for a in doc["animations"] if a["name"].lower() in wanted])
+                assert len(sub["animations"]) == len(subset), f"{rel}: missing effect animations"
+                sub_rel = effect_subset_path(rel[:-5])
+                frames, uniq, sheets, px = pack_set(sub, content_dir, romfs_dir, sub_rel, tex_cache, effects=True)
+                print(f"{sub_rel}: {frames} frames, {uniq} unique pieces, {sheets} sheets, {px / 1e6:.2f} Mpx",
+                      flush=True)
+    if failures:
+        sys.exit(f"{len(failures)} set(s) failed: {', '.join(failures)}")
+
+
+if __name__ == "__main__":
+    main()
