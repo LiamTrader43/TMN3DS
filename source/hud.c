@@ -1,0 +1,1511 @@
+#include "hud.h"
+
+#include <3ds.h>
+#include <citro2d.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "anim.h"
+#include "data.h"
+#include "enemy.h"
+#include "player.h"
+#include "settings.h"
+
+#define HUD_W     480 // (the game's screen)
+#define HUD_H     270
+#define SCREEN_W  400
+#define SCREEN_H  240
+#define MAX_CTL   64
+#define MAX_GAUGE 16
+#define DEPTH     0.9f
+#define PLAYER_PALETTE 1 // (GamePlayerInfo.SelectedPalette: the first, classic one)
+
+// ---- Colors (u32 as C2D_Color32 packs them: r, g, b, a from the low byte) ----
+
+static int cr(u32 c) { return (int)(c & 0xFF); }
+static int cg(u32 c) { return (int)((c >> 8) & 0xFF); }
+static int cb(u32 c) { return (int)((c >> 16) & 0xFF); }
+static int ca(u32 c) { return (int)(c >> 24); }
+static int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+static u32 rgba(int r, int g, int b, int a)
+{
+	return (u32)clamp255(r) | (u32)clamp255(g) << 8 | (u32)clamp255(b) << 16 | (u32)clamp255(a) << 24;
+}
+static const u32 kWhite = 0xFFFFFFFF, kBlack = 0xFF000000, kTransparent = 0;
+
+// new Color(float...): each channel rounded to its byte
+static int byteOf(float v) { return clamp255((int)roundf(v * 255.0f)); }
+
+// Color.Lerp (ParisMath: each channel's int value lerped)
+static u32 colorLerp(u32 a, u32 b, float t)
+{
+	return (u32)byteOf(((float)cr(b) - (float)cr(a)) * t / 255.0f + (float)cr(a) / 255.0f) |
+	       (u32)byteOf(((float)cg(b) - (float)cg(a)) * t / 255.0f + (float)cg(a) / 255.0f) << 8 |
+	       (u32)byteOf(((float)cb(b) - (float)cb(a)) * t / 255.0f + (float)cb(a) / 255.0f) << 16 |
+	       (u32)byteOf(((float)ca(b) - (float)ca(a)) * t / 255.0f + (float)ca(a) / 255.0f) << 24;
+}
+
+// Color.WithAlpha(float): the alpha as a 0-1 float (so any value from 1 up is opaque)
+static u32 withAlpha(u32 c, float v) { return (c & 0x00FFFFFF) | (u32)byteOf(v < 0 ? 0 : v > 1 ? 1 : v) << 24; }
+
+// ColorHelper.AddRGB
+static u32 addRGB(u32 d, u32 s) { return rgba(cr(d) + cr(s), cg(d) + cg(s), cb(d) + cb(s), ca(d)); }
+
+// ColorHelper.AlphaBlendPreserve
+static u32 alphaBlendPreserve(u32 d, u32 s, int opacity)
+{
+	opacity = ca(s) * (opacity < 255 ? opacity : 255) / 255;
+	if (opacity > 255)
+		opacity = 255;
+	return rgba(opacity * (cr(s) - cr(d)) / 255 + cr(d), opacity * (cg(s) - cg(d)) / 255 + cg(d),
+	            opacity * (cb(s) - cb(d)) / 255 + cb(d), ca(d));
+}
+
+// ColorHelper.FromHSV / ToHSV (integers, as the game's)
+static u32 fromHSV(int h, int s, int v, int a)
+{
+	h = (h + 360) % 360;
+	s = clamp255(s);
+	v = clamp255(v);
+	a = clamp255(a);
+	int n = h / 60;
+	int f = (h << 8) / 60 - (n << 8);
+	int p = v * (255 - s) >> 8;
+	int q = v * (255 - (s * f >> 8)) >> 8;
+	int t = v * (255 - (s * (255 - f) >> 8)) >> 8;
+	switch (n) {
+	case 0: return rgba(v, t, p, a);
+	case 1: return rgba(q, v, p, a);
+	case 2: return rgba(p, v, t, a);
+	case 3: return rgba(p, q, v, a);
+	case 4: return rgba(t, p, v, a);
+	case 5: return rgba(v, p, q, a);
+	default: return kBlack;
+	}
+}
+
+static void toHSV(u32 c, int* h, int* s, int* v)
+{
+	int r = cr(c), g = cg(c), b = cb(c);
+	int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+	int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+	int d = mx - mn;
+	*h = 0;
+	if (d > 0) {
+		if (r == mx)
+			*h = (360 + 60 * (g - b) / d) % 360;
+		else if (g == mx)
+			*h = (120 + 60 * (b - r) / d) % 360;
+		else
+			*h = (240 + 60 * (r - g) / d) % 360;
+	}
+	*s = mx > 0 ? d * 255 / mx : 0;
+	*v = mx;
+}
+
+static u32 settingColor(const uint8_t c[4]) { return rgba(c[0], c[1], c[2], c[3]); }
+
+// ---- Controls ----
+
+typedef struct {
+	bool           visible;
+	float          x, y;          // Position2D
+	float          renderOffsetX; // RenderOffset (MenuObjectShake)
+	char           text[64];      // what a text control shows ("" for none)
+	u32            color, outline;
+	float          scale;
+	const AnimSet* set;           // an animated control's (data)
+	Animator       anim;
+	int            palette;
+	u32            animColor;     // Animator.AnimColor
+	bool           flipped;
+	float          repeatX;       // a tiled control's
+	int            gauge;         // its gauge (-1: none)
+} HudCtl;
+
+// AnimatedGaugeBar
+typedef struct {
+	int            ctl;
+	const AnimSet* set;
+	Animator       part[7];
+	bool           hasAnim[7];     // its animation is named (and found)
+	bool           partVisible[7]; // Animator.Visible (UpdateBar hides the bar's unnamed ends)
+	int            width;
+	bool           bgVisible, barVisible;
+	int            overrideLeft, overrideRight; // OverrideBarLeftEnabled / Right (-1: none)
+	float          current, previous, target, timer, duration;
+	bool           cubic;
+	u32            tint;           // ForcedTintColor (white: none)
+} Gauge;
+
+typedef struct {
+	Menu    menu;
+	HudCtl* c;
+	int     count;
+} CtlSet;
+
+// MenuTextSpecialEffect
+typedef struct {
+	float timer, duration;
+	u32   startColor, startOutline, endColor, endOutline;
+	float startScale, endScale;
+	int   ctl[2], ctlCount;
+} TextEffect;
+
+// ShakableMenuObject / MenuObjectShake
+typedef struct {
+	float timer, amplitude, halfCycle, halfCycleTimer, dir;
+	float ownerX, ownerY; // OwnerInitialPosition2D
+} Shake;
+
+struct Hud {
+	HudEnv env;
+	CtlSet hud, reminder, grab;
+	HudCtl ctls[MAX_CTL + 16];
+	Gauge  gauges[MAX_GAUGE];
+	int    gaugeCount;
+	const GameFont* fonts[3]; // NutshellNewsOutline (popups), AverageJoe (buttons), BigAppleOutline
+	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[4]; // A, A pressed, X, X pressed
+	float  flashA, flashX;
+	// The panel's controls
+	int panel, group, characterPanel, score, lives, livesIcon, livesLost, characterName, hp, hpLow, mutationHP,
+	    mutationHPLow, special[3], specialCount, specialInfinite, comboPoints, comboValue, comboText, radicalPrompt,
+	    gameOver, pressToJoin, continuePanel, livesInfinite, livesInfiniteOutline, arrowLeft, arrowsPalette,
+	    paletteSquare;
+	int   panelState; // 0 waiting for the player, 4 ready, 5 game over
+	// CharacterLifeBar (the player's; the mutation's isn't shown)
+	bool  lifeBarVisible, lifeBarWasVisible, lifeBarWasPrimary, transitionActive, transitionOpening;
+	float transitionTimer, lowHPPulseTimer, currentMaxHP, trueMaxHP;
+	// The panel's animations and shakes
+	TextEffect comboGain, comboLoss, ninjaPowerGain;
+	int   comboLastCount, ninjaPowerLastCount;
+	float blinkAccumulatedTime;
+	Shake panelShake, comboLossShake, ninjaPowerWarningShake;
+	int   lastNotEnoughNinjaPower;
+	// Lives lost
+	bool  livesLostActive;
+	float livesLostOldValueTimer, livesLostNewValueTimer, livesLostSpeed, livesLostColorChangeDuration;
+	u32   livesLostInitialText, livesLostInitialOutline, livesLostTargetText, livesLostTargetOutline;
+	int   lastLives;
+	// The boss bars
+	struct {
+		int          name, background, tip, back, gauge;
+		bool         hasText;
+		char         text[32];
+		float        shakeTimer, flashTimer;
+		bool         shakeDirection;
+		const Enemy* boss;
+		float        sentRatio;
+	} boss[2];
+	// Over the player
+	const AnimSet* spawnIDSet;
+	const AnimSet* oneUpSet;
+	Animator       oneUp;
+	bool           ok;
+};
+
+static int find(const Hud* h, const char* name, int parent)
+{
+	int i = menuFind(&h->hud.menu, name, parent);
+	return i;
+}
+
+static const MenuControlData* data(const CtlSet* s, int i) { return &s->menu.controls[i]; }
+static const MenuControlExt* ext(const CtlSet* s, int i) { return s->menu.ext ? &s->menu.ext[i] : NULL; }
+
+static const GameFont* fontOf(const Hud* h, const CtlSet* s, int i) { return h->env.font(data(s, i)->font); }
+
+static void setAnim(HudCtl* c, const char* name)
+{
+	if (!c->set)
+		return;
+	int a = animFind(c->set, name);
+	if (a >= 0)
+		animatorSetAnim(&c->anim, a);
+}
+
+// The control's animation set, as its path names it.
+static void loadAnim(Hud* h, HudCtl* c, const char* path, const char* startAnim, int palette)
+{
+	c->set = path[0] ? h->env.dataSet(path) : NULL;
+	c->palette = palette;
+	if (c->set) {
+		animatorInit(&c->anim, c->set);
+		if (startAnim && startAnim[0])
+			setAnim(c, startAnim);
+		h->env.preload(c->set, palette); // (preloaded with the level)
+	}
+}
+
+static void gaugeUpdateBar(Gauge* g);
+
+static void gaugeInit(Hud* h, CtlSet* s, int i)
+{
+	if (h->gaugeCount >= MAX_GAUGE)
+		return;
+	const MenuControlExt* e = ext(s, i);
+	Gauge* g = &h->gauges[h->gaugeCount];
+	memset(g, 0, sizeof(*g));
+	g->ctl = i;
+	g->set = e && e->animPath[0] ? h->env.dataSet(e->animPath) : NULL;
+	g->width = e ? e->width : 100;
+	g->overrideLeft = g->overrideRight = -1;
+	g->current = g->previous = g->target = 1;
+	g->cubic = true;
+	g->tint = kWhite;
+	if (g->set) {
+		h->env.preload(g->set, e->palette);
+		for (int k = 0; k < 7; k++) {
+			animatorInit(&g->part[k], g->set);
+			int a = e->gaugeAnims[k][0] ? animFind(g->set, e->gaugeAnims[k]) : -1;
+			g->hasAnim[k] = a >= 0;
+			if (a >= 0)
+				animatorSetAnim(&g->part[k], a);
+			g->partVisible[k] = true;
+		}
+	}
+	s->c[i].gauge = h->gaugeCount++;
+}
+
+static void initControls(Hud* h, CtlSet* s, HudCtl* c)
+{
+	s->c = c;
+	s->count = s->menu.count;
+	for (int i = 0; i < s->count; i++) {
+		const MenuControlData* d = data(s, i);
+		const MenuControlExt* e = ext(s, i);
+		HudCtl* t = &c[i];
+		memset(t, 0, sizeof(*t));
+		t->gauge = -1;
+		t->scale = d->scale > 0 ? d->scale : 1;
+		if (!strcmp(d->type, "AnimatedGaugeBar"))
+			gaugeInit(h, s, i);
+		else if (e && e->animPath[0])
+			loadAnim(h, t, e->animPath, e->startAnim, e->palette);
+	}
+}
+
+// GameMenu.Reset: every control where and as the menu has it.
+static void resetControls(Hud* h, CtlSet* s)
+{
+	for (int i = 0; i < s->count; i++) {
+		const MenuControlData* d = data(s, i);
+		const MenuControlExt* e = ext(s, i);
+		HudCtl* t = &s->c[i];
+		t->visible = d->visible != 0;
+		t->x = d->x;
+		t->y = d->y;
+		t->renderOffsetX = 0;
+		t->scale = d->scale > 0 ? d->scale : 1;
+		t->color = menuColor(d->textColor);
+		t->outline = menuColor(d->outlineColor);
+		snprintf(t->text, sizeof(t->text), "%s", d->overrideString[0] ? d->overrideString : d->text);
+		t->animColor = e ? menuColor(e->startAnimColor) : kWhite;
+		t->flipped = e && (e->flags & MENU_FLIPPED);
+		t->repeatX = e ? e->repeat[0] : 1;
+		if (t->set && e) {
+			animatorReset(&t->anim);
+			if (e->startAnim[0])
+				setAnim(t, e->startAnim);
+		}
+		if (t->gauge >= 0 && e) {
+			// AnimatedGaugeBar.Reset
+			Gauge* g = &h->gauges[t->gauge];
+			for (int k = 0; k < 7; k++)
+				animatorReset(&g->part[k]);
+			g->bgVisible = (e->flags & MENU_BG_START_VISIBLE) != 0;
+			g->barVisible = (e->flags & MENU_BAR_START_VISIBLE) != 0;
+			g->overrideLeft = g->overrideRight = -1;
+			g->timer = g->duration = 0;
+			gaugeUpdateBar(g);
+		}
+	}
+}
+
+// MenuObject.Position's setter: the control and everything in it move.
+static void moveControl(CtlSet* s, int i, float dx, float dy)
+{
+	if (i < 0)
+		return;
+	s->c[i].x += dx;
+	s->c[i].y += dy;
+	for (int k = i + 1; k < s->count; k++)
+		if (menuIsInside(&s->menu, k, i)) {
+			s->c[k].x += dx;
+			s->c[k].y += dy;
+		}
+}
+
+static void placeControl(CtlSet* s, int i, float x, float y)
+{
+	if (i >= 0)
+		moveControl(s, i, x - s->c[i].x, y - s->c[i].y);
+}
+
+static void setVisible(Hud* h, int i, bool v)
+{
+	if (i >= 0)
+		h->hud.c[i].visible = v;
+}
+
+// ---- Gauges (AnimatedGaugeBar) ----
+
+static void gaugeUpdateBar(Gauge* g)
+{
+	g->partVisible[GAUGE_BAR_LEFT] = g->hasAnim[GAUGE_BAR_LEFT];
+	g->partVisible[GAUGE_BAR] = g->hasAnim[GAUGE_BAR];
+	g->partVisible[GAUGE_BAR_RIGHT] = g->hasAnim[GAUGE_BAR_RIGHT];
+	g->partVisible[GAUGE_BAR_TIP] = g->hasAnim[GAUGE_BAR_TIP];
+	if (!g->hasAnim[GAUGE_BAR])
+		g->partVisible[GAUGE_BAR_LEFT] = g->partVisible[GAUGE_BAR_RIGHT] = false;
+}
+
+static void gaugeSetRatio(Gauge* g, float ratio, float animate)
+{
+	if (animate == 0) {
+		g->target = g->current = g->previous = ratio;
+	} else if (g->target != ratio) {
+		g->cubic = true;
+		g->timer = 0;
+		g->duration = animate;
+		g->previous = g->current;
+		g->target = ratio;
+	}
+}
+
+static void gaugeTick(Gauge* g, float dt)
+{
+	static const int ticked[] = { GAUGE_BG_LEFT, GAUGE_BG_MIDDLE, GAUGE_BG_RIGHT, GAUGE_BAR, GAUGE_BAR_TIP };
+	for (unsigned k = 0; k < sizeof(ticked) / sizeof(ticked[0]); k++)
+		if (g->set)
+			animatorTick(&g->part[ticked[k]], dt);
+	if (!(g->duration > 0))
+		return;
+	g->timer += dt;
+	float p = g->timer / g->duration;
+	p = p < 0 ? 0 : p > 1 ? 1 : p;
+	if (p >= 1) {
+		g->previous = g->current = g->target;
+		return;
+	}
+	if (g->cubic)
+		p = p * p * p;
+	g->current = (g->target - g->previous) * p + g->previous;
+}
+
+static int frameW(const Gauge* g, int k) { return g->set->frames[animatorFrame(&g->part[k])].rectW; }
+
+static void gaugeDrawPart(const Hud* h, const Gauge* g, int k, float x, float y, float clip)
+{
+	const AnimSet* sheet = h->env.sheetSet(g->set, 0);
+	if (sheet)
+		animDrawFrameColored(sheet, 0, animatorFrame(&g->part[k]), floorf(x), floorf(y), DEPTH, false, clip, g->tint);
+}
+
+// AnimatedGaugeBar.RenderInner at (x, y): its background (the middle repeated over the width), then the bar up to
+// its ratio (its middle repeated, the last one cut), then its tip.
+static void gaugeDraw(const Hud* h, const Gauge* g, const CtlSet* s, float x, float y)
+{
+	const MenuControlExt* e = ext(s, g->ctl);
+	if (!g->set || !e)
+		return;
+	bool bgLeft = (e->flags & MENU_BG_LEFT) != 0, bgRight = (e->flags & MENU_BG_RIGHT) != 0;
+	bool barLeft = g->overrideLeft >= 0 ? g->overrideLeft != 0 : (e->flags & MENU_BAR_LEFT) != 0;
+	bool barRight = g->overrideRight >= 0 ? g->overrideRight != 0 : (e->flags & MENU_BAR_RIGHT) != 0;
+	// UpdatePositions
+	int num = bgLeft ? frameW(g, GAUGE_BG_LEFT) : 0, num2 = bgRight ? frameW(g, GAUGE_BG_RIGHT) : 0;
+	int widthBgMiddle = (g->width <= 0 ? frameW(g, GAUGE_BG_MIDDLE) : g->width) - (num + num2);
+	int num4 = barLeft ? frameW(g, GAUGE_BAR_LEFT) : 0, num5w = barRight ? frameW(g, GAUGE_BAR_RIGHT) : 0;
+	int widthBarMiddle = (g->width <= 0 ? frameW(g, GAUGE_BAR) : g->width) - (num4 + num5w);
+	int barMaxWidth = (g->width <= 0 ? frameW(g, GAUGE_BAR) : g->width) - e->barOffsetWidth * 2;
+	float bgMiddleX = x + (float)num, bgRightX = x + (float)(num + widthBgMiddle);
+	float barX = x + (float)num4, barRightX = x + (float)(num4 + widthBarMiddle);
+	if (g->bgVisible) {
+		if (bgLeft && g->hasAnim[GAUGE_BG_LEFT])
+			gaugeDrawPart(h, g, GAUGE_BG_LEFT, x, y, -1);
+		if (g->hasAnim[GAUGE_BG_MIDDLE]) {
+			if (g->width > 0) {
+				int w = frameW(g, GAUGE_BG_MIDDLE);
+				if (w > 0) {
+					int n = widthBgMiddle;
+					for (; n > w; n -= w)
+						gaugeDrawPart(h, g, GAUGE_BG_MIDDLE, bgMiddleX + (float)(widthBgMiddle - n), y, -1);
+					gaugeDrawPart(h, g, GAUGE_BG_MIDDLE, bgMiddleX + (float)(widthBgMiddle - n), y, (float)n);
+				}
+			} else {
+				gaugeDrawPart(h, g, GAUGE_BG_MIDDLE, bgMiddleX, y, -1);
+			}
+		}
+		if (bgRight && g->hasAnim[GAUGE_BG_RIGHT])
+			gaugeDrawPart(h, g, GAUGE_BG_RIGHT, bgRightX, y, -1);
+	}
+	if (!g->barVisible)
+		return;
+	float full = (float)barMaxWidth * g->current, drawn = 0;
+	bool hasLeft = barLeft && g->hasAnim[GAUGE_BAR_LEFT], hasRight = barRight && g->hasAnim[GAUGE_BAR_RIGHT];
+	float startX = hasLeft ? x : barX;
+	float rightW = hasRight ? (float)frameW(g, GAUGE_BAR_RIGHT) : 0;
+	if (hasLeft) {
+		gaugeDrawPart(h, g, GAUGE_BAR_LEFT, x, y, -1);
+		drawn += (float)frameW(g, GAUGE_BAR_LEFT);
+	}
+	if (drawn > full)
+		return;
+	if (g->partVisible[GAUGE_BAR]) {
+		int w = frameW(g, GAUGE_BAR);
+		if (w > 0) {
+			while (drawn + (float)w < full) {
+				gaugeDrawPart(h, g, GAUGE_BAR, startX + drawn, y, -1);
+				drawn += (float)w;
+				if (drawn >= (float)barMaxWidth - rightW)
+					break;
+			}
+			if (drawn < (float)barMaxWidth - rightW) {
+				gaugeDrawPart(h, g, GAUGE_BAR, startX + drawn, y, (float)(int)(full - drawn));
+				return;
+			}
+			if (g->current > 0 && g->hasAnim[GAUGE_BAR_TIP])
+				gaugeDrawPart(h, g, GAUGE_BAR_TIP, barX + (float)(widthBarMiddle - 1), y, -1);
+		}
+	}
+	if (hasRight) {
+		float rest = full - drawn;
+		if (rest > 0)
+			gaugeDrawPart(h, g, GAUGE_BAR_RIGHT, barRightX, y, (float)(int)rest);
+	}
+}
+
+// ---- Text effects and shakes ----
+
+static void effectApply(Hud* h, TextEffect* fx)
+{
+	float progress = fx->duration > 0 ? fx->timer / fx->duration : 1;
+	progress = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+	u32 color = colorLerp(fx->startColor, fx->endColor, progress);
+	u32 outline = colorLerp(fx->startOutline, fx->endOutline, progress);
+	float sp = progress / 0.8f; // (ScaleProgress: its bias)
+	sp = sp < 0 ? 0 : sp > 1 ? 1 : sp;
+	float scale = fx->startScale + (fx->endScale - fx->startScale) * (sinf(sp * 1.5707964f - 1.5707964f) + 1); // (Sine.EaseIn)
+	for (int k = 0; k < fx->ctlCount; k++) {
+		if (fx->ctl[k] < 0)
+			continue;
+		HudCtl* c = &h->hud.c[fx->ctl[k]];
+		c->color = color;
+		c->outline = outline;
+		c->scale = scale;
+	}
+}
+
+static void effectStart(Hud* h, TextEffect* fx, float duration, u32 startColor, u32 startOutline, float startScale,
+                        u32 endColor, u32 endOutline, float endScale)
+{
+	(void)h;
+	fx->timer = 0;
+	fx->duration = duration;
+	fx->startColor = startColor;
+	fx->startOutline = startOutline;
+	fx->endColor = endColor;
+	fx->endOutline = endOutline;
+	fx->startScale = startScale;
+	fx->endScale = endScale;
+}
+
+static bool effectFinished(const TextEffect* fx) { return fx->timer >= fx->duration; }
+
+static void effectStop(Hud* h, TextEffect* fx)
+{
+	fx->timer = fx->duration = 0;
+	effectApply(h, fx);
+}
+
+static void effectTick(Hud* h, TextEffect* fx, float dt)
+{
+	if (!effectFinished(fx)) {
+		fx->timer += dt;
+		effectApply(h, fx);
+	}
+}
+
+static void shakeStart(Shake* k, float duration, float frequency, float amplitude)
+{
+	k->timer = duration;
+	k->amplitude = amplitude;
+	k->halfCycle = frequency > 0 ? 1.0f / frequency * 0.5f : 0;
+	k->halfCycleTimer = 0;
+	k->dir = 1;
+}
+
+// ShakableMenuObject.Offset
+static float shakeOffsetX(const Shake* k) { return rintf(k->ownerX + k->amplitude * k->dir); }
+static float shakeOffsetY(const Shake* k) { return rintf(k->ownerY); }
+
+// ShakableMenuObject.Tick: the control at its offset while shaking, back home when done.
+static void shakeTickMove(Shake* k, CtlSet* s, int ctl, float dt)
+{
+	if (!(k->timer > 0))
+		return;
+	k->timer -= dt;
+	if (k->timer > 0) {
+		placeControl(s, ctl, shakeOffsetX(k), shakeOffsetY(k));
+		k->halfCycleTimer += dt;
+		if (k->halfCycleTimer >= k->halfCycle) {
+			k->dir = -k->dir;
+			k->halfCycleTimer -= k->halfCycle;
+		}
+	} else {
+		k->timer = 0;
+		placeControl(s, ctl, k->ownerX, k->ownerY);
+	}
+}
+
+// MenuObjectShake.Tick: the control's render offset.
+static void shakeTickOffset(Shake* k, HudCtl* c, float dt)
+{
+	if (!(k->timer > 0))
+		return;
+	k->timer -= dt;
+	if (k->timer > 0) {
+		c->renderOffsetX = k->amplitude * k->dir;
+		k->halfCycleTimer += dt;
+		if (k->halfCycleTimer >= k->halfCycle) {
+			k->dir = -k->dir;
+			k->halfCycleTimer -= k->halfCycle;
+		}
+	} else {
+		k->timer = 0;
+		c->renderOffsetX = 0;
+	}
+}
+
+// ---- Creating ----
+
+static void loadGlyph(Hud* h, int i, const char* name)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "menu/%s.btn", name);
+	size_t size;
+	uint16_t* wh = dataReadFile(path, &size);
+	snprintf(path, sizeof(path), "menu/%s.t3x", name);
+	if (wh && size >= 4 && dataLoadTexture(path, &h->glyphs[i].tex)) {
+		h->glyphs[i].w = wh[0];
+		h->glyphs[i].h = wh[1];
+		h->glyphs[i].ok = true;
+	}
+	free(wh);
+}
+
+Hud* hudCreate(const HudEnv* env)
+{
+	Hud* h = calloc(1, sizeof(Hud));
+	if (!h)
+		return NULL;
+	h->env = *env;
+	if (!menuLoad(&h->hud.menu, "HUD") || h->hud.menu.count > MAX_CTL || !h->hud.menu.ext) {
+		hudDestroy(h);
+		return NULL;
+	}
+	menuLoad(&h->reminder.menu, "SpecialAttackReminder");
+	menuLoad(&h->grab.menu, "GrabReaction");
+	loadGlyph(h, 0, "ButtonA");
+	loadGlyph(h, 1, "ButtonA_Selected");
+	loadGlyph(h, 2, "ButtonX");
+	loadGlyph(h, 3, "ButtonX_Selected");
+	return h;
+}
+
+void hudDestroy(Hud* h)
+{
+	if (!h)
+		return;
+	menuFree(&h->hud.menu);
+	menuFree(&h->reminder.menu);
+	menuFree(&h->grab.menu);
+	for (int i = 0; i < 4; i++)
+		if (h->glyphs[i].ok)
+			C3D_TexDelete(&h->glyphs[i].tex);
+	free(h);
+}
+
+static Gauge* gaugeOf(Hud* h, int ctl) { return ctl >= 0 && h->hud.c[ctl].gauge >= 0 ? &h->gauges[h->hud.c[ctl].gauge] : NULL; }
+
+// CharacterLifeBar.UpdateLifeBar (the player's bar)
+static void updateLifeBar(Hud* h, Player* pl, bool updateVisibility, bool updateSize)
+{
+	Gauge* bar = gaugeOf(h, h->hp);
+	Gauge* low = gaugeOf(h, h->hpLow);
+	if (!bar || !low)
+		return;
+	if (updateVisibility)
+		h->lifeBarVisible = true; // (the primary bar: no mutations)
+	if (!h->lifeBarVisible) {
+		setVisible(h, h->hp, false);
+		setVisible(h, h->hpLow, false);
+	} else {
+		int hp = pl->c.hp, maxHP = pl->c.maxHP;
+		if (updateSize || h->currentMaxHP != (float)maxHP) {
+			h->currentMaxHP = (float)maxHP;
+			bar->width = (int)(62.0f * (h->currentMaxHP / h->trueMaxHP));
+			bar->width -= (bar->width - 8) % 3;
+			low->width = bar->width;
+		}
+		float ratio = (float)hp / (float)(maxHP > 1 ? maxHP : 1);
+		if (ratio <= gSettings.playerHealthBlinkHPRatio) {
+			setVisible(h, h->hpLow, true);
+			low->overrideLeft = low->overrideRight = ratio == 0 ? 0 : -1;
+			setVisible(h, h->hp, false);
+		} else {
+			setVisible(h, h->hp, true);
+			setVisible(h, h->hpLow, false);
+		}
+		gaugeSetRatio(bar, ratio, 0);
+		gaugeSetRatio(low, ratio, 0);
+	}
+	bool primary = true;
+	if ((!h->lifeBarWasVisible && h->lifeBarVisible) || (h->lifeBarWasVisible && h->lifeBarWasPrimary != primary)) {
+		h->transitionActive = true;
+		h->transitionOpening = h->lifeBarVisible && primary;
+		h->transitionTimer = 0;
+	}
+	h->lifeBarWasVisible = h->lifeBarVisible;
+	h->lifeBarWasPrimary = primary;
+}
+
+// CharacterSelectionPanel.GetComboColor
+static u32 comboColor(int count)
+{
+	int hh, s, v;
+	toHSV(settingColor(gSettings.comboColorBase), &hh, &s, &v);
+	return fromHSV(hh + count * gSettings.comboColorHueStep, (int)((float)v * 0.8f), v, 255);
+}
+
+static u32 ninjaPowerCountColor(int value)
+{
+	switch (value) {
+	case 0: return settingColor(gSettings.ninjaPowerColorStack0);
+	case 1: return settingColor(gSettings.ninjaPowerColorStack1);
+	case 2: return settingColor(gSettings.ninjaPowerColorStack2);
+	case 3: return settingColor(gSettings.ninjaPowerColorStack3);
+	default: return kWhite;
+	}
+}
+
+static void lowerCopy(char* out, size_t size, const char* s)
+{
+	size_t i = 0;
+	for (; s[i] && i + 1 < size; i++)
+		out[i] = (char)(s[i] >= 'A' && s[i] <= 'Z' ? s[i] - 'A' + 'a' : s[i]);
+	out[i] = 0;
+}
+
+void hudStart(Hud* h, Scene* s, Player* pl)
+{
+	if (!h)
+		return;
+	// (the sets were freed with the last level's: loaded again)
+	memset(h->ctls, 0, sizeof(h->ctls));
+	h->gaugeCount = 0;
+	initControls(h, &h->hud, h->ctls);
+	initControls(h, &h->reminder, h->ctls + MAX_CTL);
+	initControls(h, &h->grab, h->ctls + MAX_CTL + 8);
+	resetControls(h, &h->hud);
+	resetControls(h, &h->reminder);
+	resetControls(h, &h->grab);
+	h->fonts[0] = h->env.font("NutshellNewsOutline");
+	h->fonts[1] = h->env.font("AverageJoe");
+	h->fonts[2] = h->env.font("BigAppleOutline");
+	h->spawnIDSet = h->env.dataSet("anim/HUD/PlayerSpawnID/PlayerSpawnID.anm");
+	h->oneUpSet = h->env.dataSet("anim/HUD/OneUp/OneUp.anm");
+	if (h->spawnIDSet)
+		h->env.preload(h->spawnIDSet, 0);
+	if (h->oneUpSet) {
+		h->env.preload(h->oneUpSet, 0);
+		animatorInit(&h->oneUp, h->oneUpSet);
+	}
+	// The panel's controls
+	h->panel = find(h, "Panel0", -1);
+	h->group = find(h, "CharacterSelectGroup", h->panel);
+	h->pressToJoin = find(h, "PressToJoin", h->panel);
+	h->gameOver = find(h, "GameOver", h->panel);
+	h->continuePanel = find(h, "Continue", h->panel);
+	h->characterPanel = find(h, "CharacterPanel", h->panel);
+	h->score = find(h, "Score", h->panel);
+	h->lives = find(h, "Lives", h->panel);
+	h->livesIcon = find(h, "LivesIcon", h->panel);
+	h->livesLost = find(h, "LivesLost", h->panel);
+	h->livesInfinite = find(h, "LivesInfinite", h->panel);
+	h->livesInfiniteOutline = find(h, "LivesInfiniteOutline", h->panel);
+	h->characterName = find(h, "CharacterName", h->panel);
+	h->arrowLeft = find(h, "ArrowLeft", h->panel);
+	h->arrowsPalette = find(h, "ArrowsPalette", h->panel);
+	h->paletteSquare = find(h, "PaletteSquare", h->panel);
+	h->hp = find(h, "HP", h->panel);
+	h->hpLow = find(h, "HPLow", h->panel);
+	h->mutationHP = find(h, "MutationHP", h->panel);
+	h->mutationHPLow = find(h, "MutationHPLow", h->panel);
+	h->special[0] = find(h, "SpecialBar1", h->panel);
+	h->special[1] = find(h, "SpecialBar2", h->panel);
+	h->special[2] = find(h, "SpecialBar3", h->panel);
+	h->specialCount = find(h, "SpecialBarCount", h->panel);
+	h->specialInfinite = find(h, "SpecialInfinite", h->panel);
+	h->comboPoints = find(h, "ComboPoints", h->panel);
+	h->comboValue = find(h, "ComboPointsValue", h->panel);
+	h->comboText = find(h, "ComboPointsText", h->panel);
+	h->radicalPrompt = find(h, "RadicalPrompt", h->panel);
+	// CharacterSelectionPanel's constructor and Reset (the game's mode)
+	setVisible(h, h->group, false);
+	if (h->specialCount >= 0)
+		h->hud.c[h->specialCount].color = ninjaPowerCountColor(0);
+	setVisible(h, h->livesInfiniteOutline, false); // (no free play)
+	setVisible(h, h->livesInfinite, false);
+	setVisible(h, h->panel, false);
+	setVisible(h, h->gameOver, false);
+	setVisible(h, h->continuePanel, false);
+	for (int k = 0; k < 3; k++)
+		setVisible(h, h->special[k], false);
+	setVisible(h, h->specialCount, false);
+	setVisible(h, h->specialInfinite, false);
+	setVisible(h, h->hp, false);
+	setVisible(h, h->hpLow, false);
+	setVisible(h, h->mutationHP, false);
+	setVisible(h, h->mutationHPLow, false);
+	setVisible(h, h->score, false);
+	setVisible(h, h->comboPoints, false);
+	setVisible(h, h->radicalPrompt, false);
+	h->lifeBarVisible = h->lifeBarWasVisible = h->lifeBarWasPrimary = false;
+	h->transitionActive = h->transitionOpening = false;
+	h->transitionTimer = h->lowHPPulseTimer = 0;
+	h->trueMaxHP = (float)(gSettings.lifeBarTrueMaxHP > 0 ? gSettings.lifeBarTrueMaxHP : 16);
+	h->currentMaxHP = 16;
+	memset(&h->panelShake, 0, sizeof(h->panelShake));
+	memset(&h->comboLossShake, 0, sizeof(h->comboLossShake));
+	memset(&h->ninjaPowerWarningShake, 0, sizeof(h->ninjaPowerWarningShake));
+	memset(&h->comboGain, 0, sizeof(h->comboGain));
+	memset(&h->comboLoss, 0, sizeof(h->comboLoss));
+	memset(&h->ninjaPowerGain, 0, sizeof(h->ninjaPowerGain));
+	h->comboGain.ctl[0] = h->comboLoss.ctl[0] = h->comboValue;
+	h->comboGain.ctl[1] = h->comboLoss.ctl[1] = h->comboText;
+	h->comboGain.ctlCount = h->comboLoss.ctlCount = 2;
+	h->ninjaPowerGain.ctl[0] = h->specialCount;
+	h->ninjaPowerGain.ctlCount = 1;
+	if (h->panel >= 0) {
+		h->panelShake.ownerX = rintf(h->hud.c[h->panel].x);
+		h->panelShake.ownerY = rintf(h->hud.c[h->panel].y);
+	}
+	if (h->comboPoints >= 0) {
+		h->comboLossShake.ownerX = rintf(h->hud.c[h->comboPoints].x);
+		h->comboLossShake.ownerY = rintf(h->hud.c[h->comboPoints].y);
+	}
+	h->comboLastCount = h->ninjaPowerLastCount = 0;
+	h->blinkAccumulatedTime = 0;
+	h->livesLostActive = false;
+	h->lastNotEnoughNinjaPower = pl ? pl->notEnoughNinjaPowerCount : 0;
+	h->panelState = 0;
+	// The boss bars (MainHUD.Init/Reset: hidden)
+	for (int b = 0; b < 2; b++) {
+		char name[16];
+		snprintf(name, sizeof(name), "BossName%d", b + 1);
+		h->boss[b].name = find(h, name, -1);
+		h->boss[b].background = find(h, "BossNameBackground", h->boss[b].name);
+		h->boss[b].tip = find(h, "BossNameBackgroundTip", h->boss[b].name);
+		h->boss[b].back = find(h, "BossBackGaugeBar", h->boss[b].name);
+		h->boss[b].gauge = find(h, "BossGaugeBar", h->boss[b].name);
+		h->boss[b].hasText = false;
+		h->boss[b].text[0] = 0;
+		setVisible(h, h->boss[b].name, false);
+		h->boss[b].shakeTimer = h->boss[b].flashTimer = 0;
+		h->boss[b].shakeDirection = false;
+		h->boss[b].boss = NULL;
+	}
+	// (the character's panel, set up once the player is in: preloaded now)
+	if (pl && pl->pf) {
+		char path[96];
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", pl->pf->internalName, pl->pf->internalName);
+		const AnimSet* panelSet = h->env.dataSet(path);
+		if (panelSet)
+			h->env.preload(panelSet, PLAYER_PALETTE);
+	}
+	(void)s;
+	h->ok = true;
+}
+
+// CharacterSelectionPanel.UpdateCharacterSelection and StateReady's constructor: the panel for the character.
+static void panelReady(Hud* h, Player* pl)
+{
+	char lower[32];
+	lowerCopy(lower, sizeof(lower), pl->pf->internalName);
+	if (h->characterPanel >= 0) {
+		char path[96], anim[48];
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", pl->pf->internalName, pl->pf->internalName);
+		snprintf(anim, sizeof(anim), "Panel%s", lower);
+		loadAnim(h, &h->hud.c[h->characterPanel], path, anim, PLAYER_PALETTE);
+	}
+	if (h->characterName >= 0) {
+		snprintf(h->hud.c[h->characterName].text, sizeof(h->hud.c[0].text), "%s", pl->pf->infoShortName);
+	}
+	if (h->livesIcon >= 0) {
+		char anim[48];
+		snprintf(anim, sizeof(anim), "IconLife%s", lower);
+		setAnim(&h->hud.c[h->livesIcon], anim);
+	}
+	u32 starA = settingColor(pl->pf->infoMenuStarAColor);
+	if (h->lives >= 0)
+		h->hud.c[h->lives].color = starA;
+	if (h->livesLost >= 0)
+		h->hud.c[h->livesLost].color = starA;
+	// StateReady
+	setVisible(h, h->pressToJoin, false);
+	setVisible(h, h->group, true);
+	setVisible(h, h->arrowLeft, false);
+	setVisible(h, h->arrowsPalette, false);
+	setVisible(h, h->paletteSquare, false);
+	// SetupLifeBarSize
+	h->currentMaxHP = 16;
+	Gauge* bar = gaugeOf(h, h->hp);
+	Gauge* low = gaugeOf(h, h->hpLow);
+	if (bar && low) {
+		bar->width = (int)(62.0f * (h->currentMaxHP / h->trueMaxHP));
+		bar->width -= (bar->width - 8) % 3;
+		low->width = bar->width;
+	}
+	// ApplyNinjaPowerHUDVisibility (no infinite ninja power, no old school supers)
+	setVisible(h, h->specialInfinite, false);
+	for (int k = 0; k < 3; k++)
+		setVisible(h, h->special[k], true);
+	setVisible(h, h->specialCount, true);
+	setVisible(h, h->score, true);
+	setVisible(h, h->lives, true);
+	setVisible(h, h->livesLost, false);
+	h->livesLostActive = false;
+	setVisible(h, h->livesIcon, true);
+	updateLifeBar(h, pl, true, true);
+	if (h->comboPoints >= 0 && h->panel >= 0) {
+		const MenuControlData* cd = data(&h->hud, h->comboPoints);
+		const MenuControlData* pd = data(&h->hud, h->panel);
+		placeControl(&h->hud, h->comboPoints, h->hud.c[h->panel].x + (cd->x - pd->x), h->hud.c[h->panel].y + (cd->y - pd->y));
+		h->comboLossShake.ownerX = rintf(h->hud.c[h->comboPoints].x);
+		h->comboLossShake.ownerY = rintf(h->hud.c[h->comboPoints].y);
+	}
+	h->lastLives = pl->lifeCount;
+	h->panelState = 4;
+}
+
+// ---- Ticking ----
+
+// CharacterSelectionPanel.StateReady's tick (the game's mode)
+static void panelTickReady(Hud* h, Player* pl, float dt)
+{
+	CtlSet* s = &h->hud;
+	effectTick(h, &h->comboGain, dt);
+	effectTick(h, &h->comboLoss, dt);
+	if (h->comboPoints >= 0 && h->panel >= 0) {
+		const MenuControlData* cd = data(s, h->comboPoints);
+		const MenuControlData* pd = data(s, h->panel);
+		h->comboLossShake.ownerX = s->c[h->panel].x + (cd->x - pd->x);
+		h->comboLossShake.ownerY = s->c[h->panel].y + (cd->y - pd->y);
+	}
+	shakeTickMove(&h->comboLossShake, s, h->comboPoints, dt);
+	effectTick(h, &h->ninjaPowerGain, dt);
+	// The ninja power bars: a stack's worth each
+	int stacks = pl->ninjaPowerStacks;
+	float npRatio = gSettings.maxNP > 0 ? (float)pl->np / (float)gSettings.maxNP : 0;
+	Gauge* bars[3] = { gaugeOf(h, h->special[0]), gaugeOf(h, h->special[1]), gaugeOf(h, h->special[2]) };
+	if (bars[0])
+		gaugeSetRatio(bars[0], stacks == 0 ? npRatio : 1, 0);
+	if (bars[1])
+		gaugeSetRatio(bars[1], stacks < 1 ? 0 : stacks > 1 ? 1 : npRatio, 0);
+	if (bars[2])
+		gaugeSetRatio(bars[2], stacks < 2 ? 0 : stacks > 2 ? 1 : npRatio, 0);
+	if (h->specialCount >= 0)
+		snprintf(s->c[h->specialCount].text, sizeof(s->c[0].text), "%d", stacks);
+	if (stacks != h->ninjaPowerLastCount) {
+		u32 c = ninjaPowerCountColor(stacks);
+		effectStart(h, &h->ninjaPowerGain, 0.24f, addRGB(c, rgba(32, 32, 32, 0)), kBlack, 2, c, kBlack, 1);
+	}
+	h->ninjaPowerLastCount = stacks;
+	updateLifeBar(h, pl, false, false);
+	// The lives (and out of them: game over, one player in arcade)
+	if (h->lives >= 0)
+		snprintf(s->c[h->lives].text, sizeof(s->c[0].text), "%d", pl->lifeCount);
+	if (pl->lifeCount <= 0 && pl->c.hp == 0) {
+		// StateGameOver
+		h->panelState = 5;
+		setVisible(h, h->pressToJoin, false);
+		setVisible(h, h->characterPanel, false);
+		setVisible(h, h->gameOver, true);
+		return;
+	}
+	if (h->score >= 0)
+		snprintf(s->c[h->score].text, sizeof(s->c[0].text), "%d", pl->score);
+	// The hits
+	int combo = pl->comboPoints;
+	if (combo > 0) {
+		if (h->comboText >= 0) {
+			s->c[h->comboText].color = comboColor(combo);
+			s->c[h->comboText].outline = kBlack;
+		}
+		if (combo != h->comboLastCount) {
+			effectStop(h, &h->comboLoss);
+			effectStart(h, &h->comboGain, 0.24f, addRGB(comboColor(combo - 1), rgba(32, 32, 32, 0)), kBlack, 2,
+			            comboColor(combo), kBlack, 1);
+			const MenuControlData* cd = data(s, h->comboPoints);
+			const MenuControlData* pd = data(s, h->panel);
+			h->comboLossShake.ownerX = s->c[h->panel].x + (cd->x - pd->x);
+			h->comboLossShake.ownerY = s->c[h->panel].y + (cd->y - pd->y);
+			h->comboLossShake.timer = 0; // StopShake
+			placeControl(s, h->comboPoints, h->comboLossShake.ownerX, h->comboLossShake.ownerY);
+			h->comboLastCount = combo;
+		}
+		if (gSettings.comboExpirationTime - pl->comboPointsExpirationTimer > gSettings.comboExpirationWarningTime) {
+			h->blinkAccumulatedTime += dt;
+			if (h->blinkAccumulatedTime > gSettings.comboExpirationWarningBlinkFrequency) {
+				h->blinkAccumulatedTime -= gSettings.comboExpirationWarningBlinkFrequency;
+				setVisible(h, h->comboPoints, !s->c[h->comboPoints].visible);
+			}
+		} else {
+			setVisible(h, h->comboPoints, true);
+		}
+		if (h->comboValue >= 0)
+			snprintf(s->c[h->comboValue].text, sizeof(s->c[0].text), "%d", combo);
+		if (h->comboText >= 0)
+			snprintf(s->c[h->comboText].text, sizeof(s->c[0].text), "%s",
+			         combo > 1 ? gSettings.hudHitsText : gSettings.hudHitText);
+	} else if (h->comboLastCount > 0) {
+		setVisible(h, h->comboPoints, true);
+		int hh, ss, vv;
+		toHSV(comboColor(combo), &hh, &ss, &vv);
+		effectStop(h, &h->comboGain);
+		effectStart(h, &h->comboLoss, 1.5f,
+		            fromHSV(hh, (int)((float)ss * gSettings.comboLossSaturationScaleStart),
+		                    (int)((float)vv * gSettings.comboLossSaturationScaleStart), 255),
+		            kBlack, 1.2f,
+		            fromHSV(hh, (int)((float)ss * gSettings.comboLossSaturationScaleEnd),
+		                    (int)((float)vv * gSettings.comboLossSaturationScaleEnd), 0),
+		            kTransparent, 1);
+		shakeStart(&h->comboLossShake, gSettings.comboLossShakeDuration, gSettings.comboLossShakeFrequency,
+		           gSettings.comboLossShakeAmplitude);
+		h->comboLastCount = combo;
+	} else if (effectFinished(&h->comboLoss)) {
+		setVisible(h, h->comboPoints, false);
+	}
+	setVisible(h, h->radicalPrompt, false); // (no radical mode)
+	if (h->special[0] >= 0)
+		shakeTickOffset(&h->ninjaPowerWarningShake, &s->c[h->special[0]], dt);
+}
+
+// CharacterLifeBar.Tick: the panel pulses red at low health; the bar comes in from grey.
+static void lifeBarTick(Hud* h, float dt)
+{
+	CtlSet* s = &h->hud;
+	float num = 1;
+	if (h->transitionActive) {
+		h->transitionTimer += dt;
+		float t = h->transitionTimer / 0.3f;
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+		if (h->transitionOpening && h->transitionTimer < 0.3f)
+			num = t;
+		else if (!h->transitionOpening && h->transitionTimer < 0.3f)
+			num = 1 - t;
+		else
+			h->transitionActive = false;
+	}
+	u32 start = settingColor(gSettings.playerHUDLowHPPulseFrameColorStart);
+	u32 end = settingColor(gSettings.playerHUDLowHPPulseFrameColorEnd);
+	if (h->lifeBarVisible && h->hpLow >= 0 && s->c[h->hpLow].visible) {
+		h->lowHPPulseTimer += dt;
+		int steps = gSettings.playerHUDLowHPPulseOpacityStepCount;
+		float v = (float)round(sin((double)(h->lowHPPulseTimer * (float)gSettings.playerHUDLowHPPulseSpeed)) *
+		                       (double)steps / 2.0) /
+		              (float)(steps / 2 > 0 ? steps / 2 : 1) * gSettings.playerHUDLowHPPulseFrameAlphaIntensity +
+		          gSettings.playerHUDLowHPPulseFrameBaseAlpha;
+		v = v < 0 ? 0 : v > 1 ? 1 : v;
+		u32 c = alphaBlendPreserve(end, start, (int)roundf(v * 255.0f));
+		if (h->characterPanel >= 0)
+			s->c[h->characterPanel].animColor = c;
+		if (h->characterName >= 0)
+			s->c[h->characterName].color = c;
+	} else {
+		h->lowHPPulseTimer = 0;
+		if (h->characterPanel >= 0)
+			s->c[h->characterPanel].animColor = kWhite;
+		if (h->characterName >= 0)
+			s->c[h->characterName].color = kWhite;
+	}
+	Gauge* bar = gaugeOf(h, h->hp);
+	Gauge* low = gaugeOf(h, h->hpLow);
+	if (bar && low) {
+		u32 tint = kWhite;
+		if (h->lifeBarVisible)
+			tint = colorLerp(rgba(112, 112, 112, 255), kWhite, num < 1 ? num : 1);
+		bar->tint = low->tint = tint;
+	}
+}
+
+// The lives lost: the old count falls away while the new one comes in, and the panel shakes.
+static void livesLostTick(Hud* h, float dt)
+{
+	CtlSet* s = &h->hud;
+	if (h->lives < 0 || h->livesLost < 0)
+		return;
+	HudCtl* lives = &s->c[h->lives];
+	HudCtl* lost = &s->c[h->livesLost];
+	if (!h->livesLostActive) {
+		lives->color = withAlpha(lives->color, 1);
+		lives->outline = withAlpha(lives->outline, 1);
+		return;
+	}
+	shakeTickMove(&h->panelShake, s, h->panel, dt);
+	if (h->livesLostOldValueTimer > 0) {
+		h->livesLostOldValueTimer -= dt;
+		float t = h->livesLostOldValueTimer > 0 ? h->livesLostOldValueTimer : 0;
+		float v = (1 - t / gSettings.playerLifeLostFadeInTime) * 255.0f;
+		lives->color = withAlpha(lives->color, v);
+		lives->outline = withAlpha(lives->outline, v);
+		if (h->livesLostOldValueTimer <= 0) {
+			h->livesLostOldValueTimer = gSettings.playerLifeLostFadeInTime;
+			lives->color = withAlpha(lives->color, 1);
+			lives->outline = withAlpha(lives->outline, 1);
+		}
+	}
+	h->livesLostSpeed += gSettings.playerLifeLostGravity * dt;
+	lost->y += h->livesLostSpeed * dt;
+	h->livesLostNewValueTimer -= dt;
+	float t = h->livesLostNewValueTimer > 0 ? h->livesLostNewValueTimer : 0;
+	float amount = 1 - t / h->livesLostColorChangeDuration;
+	lost->color = colorLerp(h->livesLostInitialText, h->livesLostTargetText, amount);
+	lost->outline = colorLerp(h->livesLostInitialOutline, h->livesLostTargetOutline, amount);
+	if (h->livesLostNewValueTimer <= 0) {
+		if (ca(h->livesLostTargetText) == 0) {
+			h->livesLostActive = false;
+		} else {
+			h->livesLostInitialText = h->livesLostTargetText;
+			h->livesLostInitialOutline = h->livesLostTargetOutline;
+			h->livesLostTargetText = withAlpha(h->livesLostInitialText, 0);
+			h->livesLostTargetOutline = withAlpha(h->livesLostInitialOutline, 0);
+			h->livesLostNewValueTimer = gSettings.playerLifeLostFadeOutTime;
+			h->livesLostColorChangeDuration = gSettings.playerLifeLostFadeOutTime;
+		}
+	}
+}
+
+// Message 106 (the player's lives went down): the old count falls from where the count is.
+static void livesLost(Hud* h, int oldLives)
+{
+	CtlSet* s = &h->hud;
+	if (h->lives < 0 || h->livesLost < 0)
+		return;
+	HudCtl* lives = &s->c[h->lives];
+	HudCtl* lost = &s->c[h->livesLost];
+	lost->x = lives->x;
+	lost->y = lives->y;
+	lives->color = withAlpha(lives->color, 0);
+	lives->outline = withAlpha(lives->outline, 0);
+	h->livesLostOldValueTimer = gSettings.playerLifeLostFadeInDelay;
+	snprintf(lost->text, sizeof(lost->text), "%d", oldLives);
+	lost->visible = true;
+	h->livesLostSpeed = gSettings.playerLifeLostInitialSpeed;
+	h->livesLostNewValueTimer = gSettings.playerLifeLostFlashTime;
+	h->livesLostInitialText = lost->color;
+	h->livesLostInitialOutline = lost->outline;
+	h->livesLostTargetText = h->livesLostTargetOutline = settingColor(gSettings.playerLifeLostFlashColor);
+	h->livesLostColorChangeDuration = gSettings.playerLifeLostFlashTime;
+	h->livesLostActive = true;
+	shakeStart(&h->panelShake, gSettings.playerLifeLostShakeDuration, gSettings.playerLifeLostShakeFrequency,
+	           gSettings.playerLifeLostShakeAmplitude);
+}
+
+// BossGauge.ShakeOffset
+static float bossShakeOffset(const Hud* h, int b)
+{
+	float t = h->boss[b].shakeTimer;
+	if (!(t > 0))
+		return 0;
+	float k = t / 0.35f;
+	k = k < 0 ? 0 : k > 1 ? 1 : k;
+	return sinf((0.35f - t) * 30.0f * (h->boss[b].shakeDirection ? 1.0f : -1.0f)) * k;
+}
+
+static int tipWidth(const Hud* h, int ctl)
+{
+	const HudCtl* c = &h->hud.c[ctl];
+	return c->set ? c->set->frames[animatorFrame(&c->anim)].rectW : 0;
+}
+
+// MainHUD.UpdateBossBarPosition: a lone boss's bar centered on the screen; the name's background as wide as the name.
+static void updateBossBarPosition(Hud* h)
+{
+	CtlSet* s = &h->hud;
+	for (int i = 0; i < 2; i++) {
+		int name = h->boss[i].name;
+		if (name < 0 || !s->c[name].visible)
+			continue;
+		const GameFont* f = fontOf(h, s, name);
+		char upper[32];
+		snprintf(upper, sizeof(upper), "%s", h->boss[i].text);
+		for (char* p = upper; *p; p++)
+			*p = (char)(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
+		int num = f ? (int)fontMeasureWidth(f, upper) : 0;
+		int width = h->boss[i].tip >= 0 ? tipWidth(h, h->boss[i].tip) : 0;
+		bool flash = h->boss[i].flashTimer > 0;
+		Gauge* gauge = gaugeOf(h, h->boss[i].gauge);
+		Gauge* back = gaugeOf(h, h->boss[i].back);
+		if (gauge) {
+			gauge->barVisible = !flash;
+			gauge->bgVisible = flash;
+		}
+		HudCtl* bg = h->boss[i].background >= 0 ? &s->c[h->boss[i].background] : NULL;
+		float repeat = bg ? bg->repeatX : 0;
+		int gaugeW = gauge ? gauge->width : 0;
+		float shake = bossShakeOffset(h, i);
+		const MenuControlData* nd = data(s, name);
+		bool otherShown = h->boss[1].name >= 0 && s->c[h->boss[1].name].visible;
+		if (!otherShown) {
+			int total = width + (int)repeat + gaugeW;
+			float x = (float)width + repeat + (float)(int)((float)(HUD_W - total) / 2.0f) - 2;
+			placeControl(s, name, x + shake, nd->y);
+		} else {
+			placeControl(s, name, nd->x + shake, nd->y);
+		}
+		if (bg)
+			bg->repeatX = (float)(num + 6);
+		float nx = s->c[name].x;
+		if (i % 2 == 0) {
+			if (gauge)
+				placeControl(s, h->boss[i].gauge, nx - 4, s->c[h->boss[i].gauge].y);
+			if (back)
+				placeControl(s, h->boss[i].back, nx - 4, s->c[h->boss[i].gauge].y);
+			if (bg) {
+				placeControl(s, h->boss[i].background, nx - (float)num - 1, bg->y);
+				if (h->boss[i].tip >= 0)
+					placeControl(s, h->boss[i].tip, bg->x - (float)width, bg->y);
+			}
+		} else {
+			if (gauge)
+				placeControl(s, h->boss[i].gauge, nx - (float)gaugeW - 6, s->c[h->boss[i].gauge].y);
+			if (back)
+				placeControl(s, h->boss[i].back, nx - (float)gaugeW - 6, s->c[h->boss[i].gauge].y);
+			if (bg) {
+				placeControl(s, h->boss[i].background, nx - 4, bg->y);
+				if (h->boss[i].tip >= 0)
+					placeControl(s, h->boss[i].tip, bg->x + (bg->repeatX - 2), bg->y);
+			}
+		}
+	}
+}
+
+// Message 80 (the bosses' HUD messages), from what the bosses are doing: Started once a boss's intro is over,
+// Update whenever its health changed.
+static void bossMessages(Hud* h, Scene* s)
+{
+	if (!gSettings.bossHUDEnabled)
+		return;
+	for (int i = 0; i < s->objectCount; i++) {
+		SceneObject* o = s->objects[i];
+		if (o->kind != OBJ_ENEMY || !enemyIsBoss((Enemy*)o))
+			continue;
+		const Enemy* e = (const Enemy*)o;
+		float ratio = e->c.maxHP > 0 ? (float)e->c.hp / (float)e->c.maxHP : 0;
+		int b = h->boss[0].boss == e ? 0 : h->boss[1].boss == e ? 1 : -1;
+		const char* name = enemyBossHUDName(e);
+		if (b < 0) {
+			if (!enemyBossHUDStarted(e))
+				continue;
+			// Started: bars of bosses gone are freed, and a free one shows this boss
+			for (int k = 0; k < 2; k++) {
+				Gauge* g = gaugeOf(h, h->boss[k].gauge);
+				if (h->boss[k].hasText && g && g->current <= 0) {
+					h->boss[k].hasText = false;
+					setVisible(h, h->boss[k].name, false);
+					h->boss[k].boss = NULL;
+				}
+			}
+			bool shown = false;
+			for (int k = 0; k < 2; k++)
+				if (h->boss[k].hasText && !strcmp(h->boss[k].text, name))
+					shown = true;
+			if (shown)
+				continue;
+			int k = !h->boss[0].hasText ? 0 : !h->boss[1].hasText ? 1 : -1;
+			if (k < 0 || h->boss[k].name < 0)
+				continue;
+			h->boss[k].hasText = true;
+			snprintf(h->boss[k].text, sizeof(h->boss[k].text), "%s", name);
+			snprintf(h->hud.c[h->boss[k].name].text, sizeof(h->hud.c[0].text), "%s", name);
+			h->boss[k].boss = e;
+			setVisible(h, h->boss[k].name, true);
+			updateBossBarPosition(h);
+			Gauge* back = gaugeOf(h, h->boss[k].back);
+			Gauge* gauge = gaugeOf(h, h->boss[k].gauge);
+			if (back)
+				gaugeSetRatio(back, ratio, 0);
+			if (gauge)
+				gaugeSetRatio(gauge, ratio, 0);
+			h->boss[k].sentRatio = ratio;
+		} else if (ratio != h->boss[b].sentRatio) {
+			// Update
+			h->boss[b].sentRatio = ratio;
+			Gauge* back = gaugeOf(h, h->boss[b].back);
+			Gauge* gauge = gaugeOf(h, h->boss[b].gauge);
+			if (!gauge || !back)
+				continue;
+			float before = gauge->target;
+			setVisible(h, h->boss[b].name, true);
+			gaugeSetRatio(back, ratio, 0.5f);
+			gaugeSetRatio(gauge, ratio, 0.1f);
+			if (before > ratio) {
+				h->boss[b].shakeTimer = 0.35f;
+				h->boss[b].shakeDirection = !h->boss[b].shakeDirection;
+				h->boss[b].flashTimer = 0.04f;
+			}
+		}
+	}
+}
+
+void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
+{
+	(void)cam;
+	(void)busy;
+	if (!h || !h->ok || !pl)
+		return;
+	// The panel (CharacterSelectionPanel.Tick)
+	if (h->panelState == 0 && pl->c.obj.active)
+		panelReady(h, pl);
+	if (h->panelState == 4) {
+		// (message 26: not enough ninja power)
+		if (pl->notEnoughNinjaPowerCount != h->lastNotEnoughNinjaPower)
+			shakeStart(&h->ninjaPowerWarningShake, 0.25f, 12, 2);
+		h->lastNotEnoughNinjaPower = pl->notEnoughNinjaPowerCount;
+		// (message 106: lives lost)
+		if (pl->lifeCount < h->lastLives)
+			livesLost(h, h->lastLives);
+		h->lastLives = pl->lifeCount;
+		panelTickReady(h, pl, dt);
+	}
+	if (h->panelState != 0) {
+		lifeBarTick(h, dt);
+		livesLostTick(h, dt);
+		// CharacterSelectionContainer: the panel in its place (plus its shake)
+		setVisible(h, h->panel, true);
+		if (h->panel >= 0)
+			placeControl(&h->hud, h->panel, 0 + shakeOffsetX(&h->panelShake), 0 + shakeOffsetY(&h->panelShake));
+	}
+	// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges
+	for (int i = 0; i < h->hud.count; i++) {
+		HudCtl* c = &h->hud.c[i];
+		bool shown = true;
+		for (int k = i, guard = 0; k >= 0 && guard < 16; k = h->hud.menu.controls[k].parent, guard++)
+			if (!h->hud.c[k].visible)
+				shown = false;
+		if (!shown)
+			continue;
+		if (c->set)
+			animatorTick(&c->anim, dt);
+		if (c->gauge >= 0)
+			gaugeTick(&h->gauges[c->gauge], dt);
+	}
+	// The boss bars
+	bossMessages(h, s);
+	for (int b = 0; b < 2; b++) {
+		if (h->boss[b].shakeTimer > 0)
+			h->boss[b].shakeTimer -= dt;
+		if (h->boss[b].flashTimer > 0)
+			h->boss[b].flashTimer -= dt;
+		updateBossBarPosition(h);
+	}
+	// ButtonRender.Tick: the flashes fade
+	if (h->flashA > 0)
+		h->flashA -= dt;
+	if (h->flashX > 0)
+		h->flashX -= dt;
+	// Over the player: the 1-UP animates while it shows
+	if (h->oneUpSet && pl->hudOneUpTimer > 0)
+		animatorTick(&h->oneUp, dt);
+}
+
+void hudButtonsPressed(Hud* h, bool a, bool x)
+{
+	if (!h)
+		return;
+	if (a)
+		h->flashA = 0.08f;
+	if (x)
+		h->flashX = 0.08f;
+}
+
+// ---- Drawing ----
+
+static void drawAnimated(const Hud* h, const HudCtl* c, float x, float y)
+{
+	if (!c->set)
+		return;
+	const AnimSet* sheet = h->env.sheetSet(c->set, c->palette);
+	if (sheet)
+		animDrawFrameColored(sheet, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, c->flipped, -1, c->animColor);
+}
+
+// A button prompt ("[action=...]" alone in a text): the button's glyph, centered on the text's place (GameFont.Render
+// and ButtonRender.Render: its top 'A'-height-centered against the text, then up by its height).
+static void drawButtonText(const Hud* h, const GameFont* f, const char* text, float x, float y, int alignment)
+{
+	bool special = strstr(text, "SpecialAttack") != NULL;
+	int g = special ? (h->flashX > 0 ? 3 : 2) : (h->flashA > 0 ? 1 : 0);
+	if (!h->glyphs[g].ok)
+		g &= ~1;
+	if (!h->glyphs[g].ok)
+		return;
+	int w = h->glyphs[g].w, hh = h->glyphs[g].h;
+	if (alignment == 1)
+		x -= ceilf((float)w * 0.5f);
+	else if (alignment == 2)
+		x -= (float)w;
+	int aHeight = f ? fontGlyphHeight(f, 'A') : 0;
+	float top = floorf(roundf(y) - (float)((aHeight - hh) / 2 - 1)) - (float)hh - 1;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)w, .height = (u16)hh,
+		.left = 0, .right = (float)w / h->glyphs[g].tex.width,
+		.top = 1.0f, .bottom = 1.0f - (float)hh / h->glyphs[g].tex.height,
+	};
+	C2D_Image img = { (C3D_Tex*)&h->glyphs[g].tex, &sub };
+	C2D_DrawImageAt(img, floorf(roundf(x)), top, DEPTH, NULL, 1.0f, 1.0f);
+}
+
+static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, float oy)
+{
+	const HudCtl* c = &s->c[i];
+	const MenuControlData* d = data(s, i);
+	const MenuControlExt* e = ext(s, i);
+	const GameFont* f = fontOf(h, s, i);
+	if (!c->text[0] || !f)
+		return;
+	float x = ox + c->x + c->renderOffsetX + (e ? e->textOffset[0] : 0);
+	float y = oy + c->y + (e ? e->textOffset[1] : 0);
+	if (!strncmp(c->text, "[action=", 8)) {
+		drawButtonText(h, f, c->text, x, y, d->alignment);
+		return;
+	}
+	char text[64];
+	snprintf(text, sizeof(text), "%s", c->text);
+	if (e && e->textCase == 2)
+		for (char* p = text; *p; p++)
+			*p = (char)(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
+	if (d->dropShadowOffset[0] != 0 || d->dropShadowOffset[1] != 0)
+		menuDrawTextAligned(f, text, x + d->dropShadowOffset[0], y + d->dropShadowOffset[1], d->alignment, c->scale,
+		                    menuColor(d->dropShadowColor), kTransparent);
+	menuDrawTextAligned(f, text, x, y, d->alignment, c->scale, c->color, c->outline);
+}
+
+static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy);
+
+static void drawChildren(const Hud* h, const CtlSet* s, int i, float ox, float oy)
+{
+	for (int k = i + 1; k < s->count; k++)
+		if (s->menu.controls[k].parent == i)
+			drawControl(h, s, k, ox, oy);
+}
+
+// MenuObject.Render by type: text controls draw what's in them first, the rest themselves first.
+static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy)
+{
+	const HudCtl* c = &s->c[i];
+	if (!c->visible)
+		return;
+	const char* type = s->menu.controls[i].type;
+	bool text = !strcmp(type, "MenuTextControl") || !strcmp(type, "FloatTextControl") || !strcmp(type, "DialogControl");
+	if (text) {
+		drawChildren(h, s, i, ox, oy);
+		drawTextControl(h, s, i, ox, oy);
+		return;
+	}
+	if (c->gauge >= 0) {
+		gaugeDraw(h, &h->gauges[c->gauge], s, ox + c->x + c->renderOffsetX, oy + c->y);
+	} else if (!strcmp(type, "TiledAnimatedObject")) {
+		const MenuControlExt* e = ext(s, i);
+		for (int t = 0; (float)t < c->repeatX; t++)
+			drawAnimated(h, c, ox + c->x + (float)t * (e ? e->tileOffset[0] : 0), oy + c->y);
+	} else if (c->set) {
+		drawAnimated(h, c, ox + c->x + c->renderOffsetX, oy + c->y);
+	}
+	drawChildren(h, s, i, ox, oy);
+}
+
+void hudDraw(Hud* h, Scene* s, Player* pl)
+{
+	(void)s;
+	(void)pl;
+	if (!h || !h->ok)
+		return;
+	const CtlSet* hs = &h->hud;
+	// The panel: the screen's top left (the game's is there too)
+	if (h->panel >= 0)
+		drawControl(h, hs, h->panel, 0, 0);
+	// The boss bars: the game screen's bottom, centered (its middle on the 3DS screen's)
+	for (int b = 0; b < 2; b++)
+		if (h->boss[b].name >= 0)
+			drawControl(h, hs, h->boss[b].name, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H));
+}
+
+// The score popups' colors (Player.SCORE_POPUP_COLORS)
+static const u32 kScorePopupColors[4] = { 0xFF3FFBFF, 0xFFFE9E27, 0xFFFFFFFF, 0xFFAF0808 };
+
+void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
+{
+	(void)s;
+	if (!h || !h->ok || !pl || !pl->c.obj.active)
+		return;
+	float px = pl->c.obj.pos.x - drawX, py = pl->c.obj.pos.y - pl->c.obj.pos.z - drawY; // (Position.To2D)
+	const float spawnIDOffset[2] = { 0, -62 };
+	if (playerHasControl(pl)) {
+		// The spawn ID bubble, its first 3 seconds in control: the underlay and the "P1" flashing
+		if (pl->hudSpawnIDShowTimer > 0 && pl->hudSpawnIDShowTimer <= 3 && h->spawnIDSet) {
+			const AnimSet* sheet = h->env.sheetSet(h->spawnIDSet, 0);
+			bool flash = fmodf(pl->hudSpawnIDShowTimer, 0.4f) < 0.2f;
+			u32 base = settingColor(pl->pf->infoSpawnIDBaseColor), fl = settingColor(pl->pf->infoSpawnIDFlashColor);
+			u32 c1 = flash ? base : kBlack, c2 = flash ? fl : base;
+			const char* anims[3] = { "Bubbleunderlay", "Bubbleframe", "Bubbleoverlayp1" };
+			u32 colors[3] = { c1, kWhite, c2 };
+			float x = px + (pl->c.obj.flipped ? -spawnIDOffset[0] : spawnIDOffset[0]), y = py + spawnIDOffset[1];
+			for (int k = 0; k < 3 && sheet; k++) {
+				int a = animFind(h->spawnIDSet, anims[k]);
+				if (a >= 0)
+					animDrawFrameColored(sheet, 0, h->spawnIDSet->anims[a].firstFrame, floorf(x), floorf(y), DEPTH, false,
+					                     -1, colors[k]);
+			}
+		}
+	}
+	// The score popups: rising and cycling colors
+	const GameFont* nutshell = h->fonts[0];
+	for (int i = 0; i < pl->scorePopupCount && nutshell; i++) {
+		float t = 0.8f - pl->scorePopups[i].timer;
+		float k = t / 0.5f;
+		k = k < 0 ? 0 : k > 1 ? 1 : k;
+		u32 color = kScorePopupColors[(int)(t / 0.05f) % 4];
+		float x = px + spawnIDOffset[0];
+		float y = py + spawnIDOffset[1] - k * 12 - (12 * (float)pl->scorePopups[i].lineCount - 1);
+		for (int l = 0; l < pl->scorePopups[i].lineCount; l++, y += 12)
+			menuDrawTextAligned(nutshell, pl->scorePopups[i].lines[l], x, y, 1, 1, color, kBlack);
+	}
+	// The 1-UP: rising, blinking out
+	if (pl->hudOneUpTimer > 0 && h->oneUpSet) {
+		bool on = pl->hudOneUpTimer < 0.3f ? fmodf(pl->hudOneUpTimer, 0.1f) < 0.05f : true;
+		if (on) {
+			float k = (0.8f - pl->hudOneUpTimer) / 0.3f;
+			k = k < 0 ? 0 : k > 1 ? 1 : k;
+			const AnimSet* sheet = h->env.sheetSet(h->oneUpSet, 0);
+			if (sheet)
+				animDrawFrame(sheet, 0, animatorFrame(&h->oneUp), floorf(px + spawnIDOffset[0]),
+				              floorf(py + spawnIDOffset[1] - k * 16), DEPTH, false);
+		}
+	}
+	// The grab reaction's prompt, and the special attack reminder
+	if (pl->showGrabReactionHUD && h->grab.count > 0) {
+		CtlSet* g = &h->grab;
+		placeControl(g, 0, px + (-16), py + (-82)); // (GrabReactionHUDOffset)
+		drawControl(h, g, 0, 0, 0);
+	}
+	if (pl->showSpecialAttackReminderHUD && h->reminder.count > 0) {
+		CtlSet* r = &h->reminder;
+		placeControl(r, 0, px + gSettings.specialAttackReminderHUDOffset[0], py + gSettings.specialAttackReminderHUDOffset[1]);
+		drawControl(h, r, 0, 0, 0);
+	}
+}

@@ -50,6 +50,8 @@ struct BossState {
 	int          deathBounceCounter;
 	float        deathShakeTimer, deathWaitTimer;
 	bool         cleanupApplied, postDeathApplied;
+	bool         shouldPlayKOVO;
+	bool         hudStarted; // (StopIntro has sent the HUD its boss bar: drawing only)
 	int          summonOptions[8], summonOptionCount, summonIndex;
 	float        summonHPRatio, summonCooldownTimer;
 	bool         summonOnceCompleted;
@@ -612,6 +614,23 @@ static bool allBossesKO(const Scene* s)
 	return true;
 }
 
+// Boss.GetAverageBossHPRatio: the counted bosses' still standing (0 if none). (IsBossDeathCounted: every boss's
+// outside survival.)
+static float averageBossHPRatio(const Scene* s)
+{
+	float sum = 0;
+	int n = 0;
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		const Enemy* e = (const Enemy*)o;
+		if (o->kind == OBJ_ENEMY && e->boss && o->active && !charIsDead(&e->c)) {
+			sum += e->c.maxHP == 0 ? 0 : (float)e->c.hp / (float)e->c.maxHP;
+			n++;
+		}
+	}
+	return n == 0 ? 0 : sum / (float)n;
+}
+
 static bool allBossesDeathCompleted(const Scene* s)
 {
 	for (int i = 0; i < s->objectCount; i++) {
@@ -632,8 +651,12 @@ static void stopIntro(Enemy* e, Scene* s)
 	// ComputeBossMaxHP: nothing more for one player on normal difficulty (MaxHPGainPerAdditionalPlayer per extra
 	// player, and one more on hard, aren't ported). (The boss bar's message is the HUD's.)
 	e->c.hp = e->c.maxHP;
+	B(e)->hudStarted = true; // (HasBossBar: message 80, Started, for the HUD)
 	sceneBroadcast(s, &e->c.obj, MSG_BOSS_STARTED, &e->c.obj);
 }
+
+bool enemyBossHUDStarted(const Enemy* e) { return e->boss && e->boss->hudStarted; }
+const char* enemyBossHUDName(const Enemy* e) { return e->boss ? e->boss->d->hudName : ""; }
 
 // ---- BossHenchman: patterns and reactions ----
 
@@ -1445,6 +1468,7 @@ static void henchStateChargeBounce(Enemy* e, Scene* s, int step, float dt)
 		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
 		c->accel = (Vec3){ c->cls->groundHorizontalBounce.deceleration, 0, c->cls->gravityAcceleration };
 		play(e, BD(e)->chargeImpactAnim);
+		scenePlaySound(s, BD(e)->chargeImpactSound);
 		sceneCameraShake(s, 3, 3, 0.15f);
 		Rect r = { c->box.x + (int)pos(e).x, c->box.y + (int)pos(e).y, c->box.w, c->box.h };
 		FX* fx = fxSpawn(s, gSettings.hitVFXPath, (Vec3){ (float)(isFacingRight(e) ? r.x + r.w : r.x), pos(e).y - 0.1f,
@@ -1597,7 +1621,7 @@ static void bossDeathStaggering(Enemy* e, Scene* s, int step, float dt)
 		break;
 	case STEP_TICK:
 		if (isOnGround(e) && !b->deathLanded) {
-			scenePlaySound(s, "Boss_Down"); // (BossDeathStaggerStartSound)
+			scenePlaySound(s, BD(e)->bossDeathStaggerStartSound);
 			if (F(e)->hitstunAnim[0] && !animIs(e, F(e)->hitstunAnim))
 				play(e, F(e)->hitstunAnim);
 			float d = BD(e)->bossDeathShakeDuration;
@@ -1641,8 +1665,9 @@ static void bossDeathFalling(Enemy* e, Scene* s, int step, float dt)
 			if (b->deathBounceCounter == 0) {
 				s->freezeFrameDuration = 0.1f;
 				spawnDustFX(e, s, "Dustjumplanding", "DustjumpfallingBigcharacters", -0.1f);
-				scenePlaySound(s, "Boss_Dead"); // (KOSound)
+				scenePlaySound(s, d->koSound);
 				play(e, F(e)->koAnim);
+				b->shouldPlayKOVO = true;
 			}
 			sceneCameraShake(s, 3, 3, 0.5f);
 			b->deathBounceCounter++;
@@ -1705,6 +1730,8 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 			c->cameraMarginOverrideX = BD(e)->bossDeathCameraBoundsOffsetHorizontal;
 			cleanupSpawnedObjects(e, s, true);
 			sceneBroadcast(s, &e->c.obj, MSG_BOSS_DEFEATED, &e->c.obj);
+			if (gAudioHooks)
+				gAudioHooks->stopMusic(1.5f);
 			b->cleanupApplied = true;
 		}
 		if (b->deathState == BOSS_DEATH_POST_WAIT)
@@ -1896,6 +1923,16 @@ static void bossTick(Enemy* e, Scene* s, float dt)
 	Character* c = C(e);
 	// Boss
 	tickHealthBlink(e);
+	const LvlBoss* bd = BD(e);
+	if (gAudioHooks && strcmp(bd->musicLow, bd->music) != 0 && !strcmp(gAudioHooks->currentMusic(), bd->music) &&
+	    averageBossHPRatio(s) <= gSettings.bossHealthBlinkStandardHPRatio && bd->shouldChangeMusic && !charIsDead(c)) {
+		gAudioHooks->stopMusic(0);
+		gAudioHooks->playMusic(bd->musicLow, bd->musicLowIntro, true, false, 1);
+	}
+	if (b->shouldPlayKOVO && !(gAudioHooks && gAudioHooks->isPlaying(gAudioHooks->find(bd->bossDeathStaggerStartSound)))) {
+		scenePlaySound(s, bd->koVOSound);
+		b->shouldPlayKOVO = false;
+	}
 	if (canUpdateSummons(e))
 		updateSummons(e, s, dt);
 	// BossHenchman
@@ -1934,6 +1971,8 @@ static void bossReset(Enemy* e, Scene* s)
 	b->summonCooldownTimer = sceneRandomFloat(s, "Boss.Reset", d->initialSummonCooldown.min, d->initialSummonCooldown.max);
 	b->summonOnceCompleted = false;
 	b->activeSummonCount = 0;
+	b->shouldPlayKOVO = false;
+	b->hudStarted = false;
 	for (int i = 0; gBossGroups && i < d->summonCount; i++) {
 		int gi = summonGroup(d, i);
 		if (gi < 0 || gi >= gBossGroups->groupCount)

@@ -1,0 +1,52 @@
+// The game's sound (Paris.Engine.Audio.AudioManager, SFX, SFXGroup, SFXChannel, Song) on the 3DS DSP.
+//
+// Every sound's logic runs as in the game whatever audio a level has loaded: its instances play for the sound's
+// own length (the game's 48 kHz one, at the instance's pitch), so cooldowns, channels, queued plays and the random
+// picks (variant, chance, pitch: the game's shared random generator) come out the same. The audio itself is DSP-ADPCM
+// (tools/pack_sounds.py): a level's bank and the player character's, and music streamed from the data.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+// The game's shared random generator, as the scene draws from it (ParisMath.GetRandom(int, int) inclusive and
+// GetRandom(float, float); site names as the game's call stacks).
+typedef struct {
+	int   (*randInt)(void* ctx, const char* site, int start, int end);
+	float (*randFloat)(void* ctx, const char* site, float start, float end);
+	void* ctx;
+} AudioRandom;
+
+// Starts the DSP (false if it can't: no dspfirm.cdc; the logic runs silently then) and reads sound/sounds.bin.
+bool audioInit(void);
+void audioExit(void);
+bool audioHasDSP(void);
+void audioSetRandom(const AudioRandom* random);
+// Loads sound/<name>.bnk's audio (a level's or a character's) / frees all loaded banks.
+bool audioLoadBank(const char* name);
+void audioFreeBanks(void);
+bool audioBankLoaded(const char* name);
+// Every sound and its instances back to silent and stopped (a new level).
+void audioResetAll(void);
+
+// AudioManager.GetSFXIDByName: a sound's or group's index (-1 if none).
+int  audioFind(const char* name);
+// AudioManager.PlaySound (the index or name): a sound plays (or a group picks one); playerID -1 for none.
+void audioPlay(int id, int playerID);
+void audioPlayName(const char* name);
+void audioStop(int id, bool immediate);
+void audioStopName(const char* name, bool immediate);
+bool audioIsPlaying(int id);
+bool audioIsLooped(int id); // (a sound's own; a group's is never)
+void audioStopAll(void);
+void audioPauseAll(bool paused);
+// AudioManager.Tick: queued plays, cooldowns, looping sounds kept only while played each frame, channels, music.
+void audioTick(float dt);
+
+// AudioManager.PlayMusic / StopMusic (music/<song>.mus; the intro is in the same file).
+void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume);
+void audioStopMusic(float fadeDuration);
+const char* audioCurrentMusic(void);
+// Memory the loaded banks take (bytes).
+uint32_t audioBankBytes(void);
+// The most DSP voices sound effects have used at once, and the plays that found none free.
+void audioVoiceStats(int* peak, int* fails);

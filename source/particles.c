@@ -165,6 +165,8 @@ static void particleReset(ParticleSystem* sys, Particle* pt)
 	pt->animRotation = pp->rotationSnap90 ? snapAngleToQuarterTau(pt->rotation) : pt->rotation;
 	pt->animFlipX = (in->horizontalFlipped != 0) ^ pt->flipped;
 	pt->animFlipY = in->verticalFlipped != 0;
+	pt->audioEnabled = pp->audioMessageEnabled; // (sounds only from the patterns that allow them)
+	pt->anim.audible = &pt->audioEnabled;
 	pt->rotationDelay = pt->initialRotationDelay;
 	pt->state = pp->startAnimationEnabled ? STATE_START : STATE_IDLE;
 	if (set) {
@@ -262,8 +264,10 @@ static void particleTick(ParticleSystem* sys, Particle* pt, float dt)
 		}
 	}
 	const AnimSet* set = patternSet(sys, pp);
-	if (set)
+	if (set) {
+		pt->anim.audible = &pt->audioEnabled; // (the particles move in their array)
 		animatorTick(&pt->anim, dt);
+	}
 	bool finished = set ? pt->anim.finished : true;
 	switch (pt->state) {
 	case STATE_START:

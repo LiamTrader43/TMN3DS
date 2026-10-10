@@ -44,6 +44,7 @@ switch (args[1])
     case "survey": Survey(contentDir); break;
     case "anims": ExportAnims(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "anims")); break;
     case "objects": ListObjects(contentDir, args.Skip(2)); break;
+    case "stagelist": ExportStageList(contentDir, Path.GetFullPath(args[2])); break;
     case "stages": ExportStages(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "stages")); break;
     case "physics": TracePhysics(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "physics")); break;
     case "camera": TraceCamera(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "camera")); break;
@@ -53,10 +54,12 @@ switch (args[1])
             float.Parse(args[6]), Path.GetFullPath(args[7]), int.Parse(args[8]), int.Parse(args[9]));
         break;
     case "level": LevelExport.Run(int.Parse(args[2]), Path.GetFullPath(args[3])); break;
+    case "cutscene": LevelExport.RunCutscene(args[2], Path.GetFullPath(args[3])); break;
     case "random": RandomTrace.Run(Path.GetFullPath(args[2])); break;
     case "intros": ExportIntros(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "intros.json")); break;
     case "font": ExportFont(contentDir, args[2], Path.GetFullPath(args[3])); break;
     case "menu": MenuExport.Run(contentDir, args[2], Path.GetFullPath(args[3])); break;
+    case "sounds": SoundExport.Run(contentDir, Path.GetFullPath(args[2])); break;
     case "dump":
         Console.WriteLine(ObjectDumper.Dump(LoadPbn(Path.Combine(contentDir, args[2])),
             args.Length > 3 ? int.Parse(args[3]) : 3, args.Length > 4 ? int.Parse(args[4]) : 8));
@@ -184,6 +187,21 @@ static void TracePlayer(string contentDir, string outDir)
         foreach (var character in characters)
             PlayerTrace.Run(contentDir, $@"2d\Level\Scene2d\Stage\{stage}\Level_{stage[^2..]}_complete",
                 $@"2d\Actor2d\Player\{character}", Path.Combine(outDir, $"{character}_{stage}.ply"), 3600, seed++);
+}
+
+// The game's stage list (StageData): each stage's scenes, its arcade successor and its endings.
+static void ExportStageList(string contentDir, string outPath)
+{
+    var stages = (Paris.Game.System.StageList)LoadPbn(Path.Combine(contentDir, "StageData", "StagesData.zpbn"));
+    var list = new List<object>();
+    foreach (var s in stages.Items)
+        list.Add(new Dictionary<string, object> {
+            ["Name"] = s.Name, ["Index"] = s.Index, ["ScenePaths"] = s.ScenePaths,
+            ["ArcadeNextScenePath"] = s.ArcadeNextScenePath, ["GeneralEnding"] = s.GeneralEnding,
+            ["HasCharacterSpecificEnding"] = s.HasCharacterSpecificEnding, ["IsLastLevel"] = s.IsLastLevel,
+        });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true }));
+    Console.WriteLine($"{list.Count} stages -> {outPath}");
 }
 
 // Exports every scene listed in the game's stage list.

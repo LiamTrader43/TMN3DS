@@ -1,0 +1,40 @@
+// The game's HUD (MainHUD and what it shows), for the one player: the player's panel (CharacterSelectionPanel in
+// the game's mode: portrait, score, lives, health, ninja power and hits), the boss bars, the go arrow, and what
+// the player shows over itself (Player.RenderOverlay: the spawn ID bubble, the 1-UP, the score popups, and the grab
+// reaction's and special attack reminder's prompts). Laid out from the game's menus (tools/pack_menu.py).
+#pragma once
+#include <stdbool.h>
+
+#include "animdata.h"
+#include "camera.h"
+#include "font.h"
+#include "menu.h"
+#include "scene.h"
+
+struct Player;
+
+typedef struct {
+	const AnimSet* (*dataSet)(const char* path);                  // an animation set's data (NULL if none)
+	const AnimSet* (*sheetSet)(const AnimSet* data, int palette); // ...drawable with that palette row
+	const GameFont* (*font)(const char* name);
+	void (*preload)(const AnimSet* data, int palette);            // ...every sheet of it loaded now
+} HudEnv;
+
+typedef struct Hud Hud;
+
+// Loads the HUD's menus (once); NULL if they're missing.
+Hud* hudCreate(const HudEnv* env);
+void hudDestroy(Hud* h);
+// MainHUD.Reset and the panel's StateReady, at a level's start: everything as the menus have it, the panel for
+// the player's character, the boss bars hidden.
+void hudStart(Hud* h, Scene* s, struct Player* pl);
+// MainHUD.Tick (unpaused): the panel, the go arrow (not while `busy`: the completion screen), the boss bars.
+void hudTick(Hud* h, Scene* s, struct Player* pl, const StageCamera* cam, bool busy, float dt);
+// The HUD screen's parts, each kept to its 3DS screen edge (the game's 480x270 screen's are its own): the panel at
+// the top left, the go arrow at the top right, the boss bars along the bottom, centered.
+void hudDraw(Hud* h, Scene* s, struct Player* pl);
+// Player.RenderOverlay, over the player in the stage ((drawX, drawY): the view's top left in the world).
+void hudDrawOverlay(Hud* h, Scene* s, struct Player* pl, float drawX, float drawY);
+// ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, or X, the special's) shows its pressed
+// look for a moment wherever a prompt shows it.
+void hudButtonsPressed(Hud* h, bool a, bool x);

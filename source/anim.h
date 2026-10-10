@@ -45,6 +45,13 @@ void animEndFlash(void);
 // ...with a tint over it (NULL for none).
 void animDrawFrameTinted(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                          const C2D_ImageTint* tint);
+// ...only its first clipWidth columns (from its rectangle's left: the game's frame drawn with a smaller size, as
+// gauges draw their bars' last units), unflipped.
+void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth,
+                          float clipWidth, const C2D_ImageTint* tint);
+// ...multiplied by a color (Animator.AnimColor; white: as it is), and clipped as above unless clipWidth < 0.
+void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
+                          float clipWidth, u32 color);
 // ...scaled around its origin (Animator.Scale, as SpriteBatch draws it).
 void animDrawFrameScaled(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                          float scale, const C2D_ImageTint* tint);

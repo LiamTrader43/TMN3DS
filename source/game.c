@@ -17,6 +17,10 @@
 #include <string.h>
 
 #include "anim.h"
+#include "audio.h"
+#include "hud.h"
+#include "titlecard.h"
+#include "ending.h"
 #include "breakable.h"
 #include "camblock.h"
 #include "camera.h"
@@ -136,8 +140,8 @@ static PlayerInput readInput(float* oldStickX, float* oldStickY)
 // Game logic needs only a set's data, loaded with the level. Drawing needs its sheets in the object's
 // palette row: loaded the first time something is drawn with them (the level's pools reference many sets,
 // mostly projectiles that never appear), except the enemies', loaded up front so fights don't stall.
-#define MAX_DATA_SETS  96
-#define MAX_SHEET_SETS 128
+#define MAX_DATA_SETS  160
+#define MAX_SHEET_SETS 256
 
 typedef struct {
 	char    path[96];
@@ -277,6 +281,8 @@ static void preloadSheets(const AnimSet* data, int row, const char* const* anims
 	for (int i = 0; i < animCount; i++)
 		animLoadAnimSheets(v, animFind(v, anims[i]));
 }
+
+static void preloadAllSheets(const AnimSet* data, int row) { preloadSheets(data, row, NULL, 0); }
 
 static void freeSets(void)
 {
@@ -497,6 +503,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* s, const Attack
 	L->cutsceneLib = (CutsceneLibrary){
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
 		(const LvlCutsceneAction*)(lvl + lh->cutsceneActionsOffset),
+		(const LvlCutsceneVO*)(lvl + lh->cutsceneVOsOffset),
 	};
 	L->patternSets = calloc(lh->particlePatternCount ? lh->particlePatternCount : 1, sizeof(AnimSet*));
 	if (!L->fxs || !L->particleFXs || !L->basicAnims || !L->pickups || !L->patternSets || !L->triggers || !L->enemies || !L->projectiles || !L->breakables || !L->spawners || !L->blocks || !L->proxies || !L->bumpers) {
@@ -689,6 +696,10 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* s, const Attack
 		if (L->spawners[i].anim.set)
 			preloadSheets(L->spawners[i].anim.set, OBJECT_PALETTE, NULL, 0);
 	preloadSheets(dataSet("anim/FX/Dizzy/Dizzy.anm"), FX_PALETTE, NULL, 0); // (the enemies' dizzy stars)
+	{
+		static const char* const ok[] = { "OkWhite" }; // (the completion screen's Accept prompt)
+		preloadSheets(dataSet("anim/Menu/Common/Icons/Icons.anm"), OBJECT_PALETTE, ok, 1);
+	}
 	// The pickups (in their palette and their flashing one; an opened box's steam) and the heal's effect.
 	for (uint32_t i = 0; i < lh->pickupCount; i++) {
 		const Pickup* p = &L->pickups[i];
@@ -735,8 +746,68 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* s, const Attack
 static C2D_TextBuf gTextBuf;
 
 // The game's fonts the cutscenes and the completion screen use (FontID names), loaded with the game.
-static const char* const kFontNames[] = { "HamatoYoshiOutline", "NutshellNewsOutline", "BigAppleEmboss" };
+static const char* const kFontNames[] = { "HamatoYoshiOutline", "NutshellNewsOutline", "BigAppleEmboss",
+                                          "BigAppleOutline", "AverageJoe" };
 static GameFont gFonts[sizeof(kFontNames) / sizeof(kFontNames[0])];
+
+// The HUD's Accept button glyph (tools/pack_buttons.py: the game's Switch A, Nintendo's layout like the 3DS's).
+static struct {
+	C3D_Tex tex;
+	int     w, h;
+	bool    ok;
+} gButtonA;
+
+static void loadButtonGlyphs(void)
+{
+	size_t size;
+	uint16_t* wh = dataReadFile("menu/ButtonA.btn", &size);
+	if (wh && size >= 4 && dataLoadTexture("menu/ButtonA.t3x", &gButtonA.tex)) {
+		gButtonA.w = wh[0];
+		gButtonA.h = wh[1];
+		gButtonA.ok = true;
+	}
+	free(wh);
+}
+
+static void freeButtonGlyphs(void)
+{
+	if (gButtonA.ok)
+		C3D_TexDelete(&gButtonA.tex);
+	gButtonA.ok = false;
+}
+
+static const char kIconsSet[] = "anim/Menu/Common/Icons/Icons.anm";
+
+// MainHUD's ButtonDisplay with only Accept active (the completion screen waiting for A): the A button, then the
+// OK icon, at the game screen's bottom right, 9 pixels in (ButtonDisplay.RefreshLayout and Render, horizontal).
+// (ox, oy): where the game screen's (0, 0) is drawn.
+static void drawAcceptPrompt(float ox, float oy)
+{
+	const AnimSet* icons = sheetSet(dataSet(kIconsSet), OBJECT_PALETTE);
+	int icon = icons ? animFind(icons, "OkWhite") : -1;
+	if (!gButtonA.ok || icon < 0)
+		return;
+	uint32_t iconFrame = icons->anims[icon].firstFrame;
+	const float* bo = gSettings.buttonDisplayButtonOffset;
+	const float* to = gSettings.buttonDisplayTextOffset;
+	const float* io = gSettings.buttonDisplayIconOffset;
+	// RefreshLayout: from the origin, left by the icon (no text with an icon), the offsets and the button
+	float x = (float)CAMERA_FRAME_W - 9, y = (float)CAMERA_FRAME_H - 9;
+	x -= (float)((int)icons->frames[iconFrame].rectW + (int)bo[0] + (int)to[0] + gButtonA.w);
+	x += bo[0] + to[0];
+	// Render: the button (ButtonRender.Render: its bottom a pixel above the baseline), then the icon
+	float by = gSettings.buttonDisplayButtonVerticalCenter ? (float)(int)((float)gButtonA.h / 4.0f) + bo[1] : bo[1];
+	float bx = floorf(x), btop = floorf(y + by) - (float)gButtonA.h - 1;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)gButtonA.w, .height = (u16)gButtonA.h,
+		.left = 0, .right = (float)gButtonA.w / gButtonA.tex.width,
+		.top = 1.0f, .bottom = 1.0f - (float)gButtonA.h / gButtonA.tex.height,
+	};
+	C2D_Image img = { &gButtonA.tex, &sub };
+	C2D_DrawImageAt(img, ox + bx, oy + btop, 0.9f, NULL, 1.0f, 1.0f);
+	x += (float)gButtonA.w + io[0];
+	animDrawFrame(icons, 0, iconFrame, ox + x, oy + y + io[1], 0.9f, false);
+}
 
 static const GameFont* fontNamed(const char* name)
 {
@@ -828,16 +899,216 @@ static bool canShowCompletionHUD(const Player* pl)
 	return !((!charIsOnGround(c) && c->state != PLAYER_STATE_LEVEL_CELEBRATION) || (ko && pl->lifeCount > 0));
 }
 
+// ---- MainHUD's go arrow (UpdateGoArrow) ----
+// Once an enemy is down, a player in control and the camera free but standing still a while, the HUD flashes an
+// arrow the way the camera path goes (announced by "Go!" the first time after each camera block).
+
+static const char kGoArrowSet[] = "anim/HUD/Go/Go.anm";
+static const float kGoArrowPos[2] = { 396, 73 }; // (the HUD's GoArrow control, on its 480x270 screen)
+
+static struct {
+	Animator anim;
+	bool     visible, foundPlayer, unlocked, hasCameraPos, playedVO, killedOneEnemy;
+	float    cameraX, cameraY;
+	float    initialNagTimer, repeatNagTimer;
+	int      repeatNagCount;
+} gGo;
+
+static void goArrowReset(void)
+{
+	const AnimSet* set = dataSet(kGoArrowSet);
+	memset(&gGo, 0, sizeof(gGo));
+	if (set) {
+		animatorInit(&gGo.anim, set);
+		gGo.anim.visible = false; // (hidden: its sound isn't heard as it loads)
+		int a = animFind(set, "Go"); // (StartAnim)
+		if (a >= 0)
+			animatorSetAnim(&gGo.anim, a);
+	}
+	gGo.unlocked = true;
+	gGo.initialNagTimer = 3.5f;
+	if (set)
+		preloadSheets(set, 0, NULL, 0); // (preloaded with the level)
+}
+
+// The arrow's animation for the camera path where the screen is: up or down where it climbs or drops more than it
+// goes along, else across.
+static const char* goArrowAnim(const StageCamera* cam)
+{
+	const char* anim = "Go";
+	int sx = (int)cam->x, sy = (int)cam->y; // GetScreenZone
+	for (int i = 1; i < cam->waypointCount; i++) {
+		float x0 = cam->waypoints[i - 1][0], y0 = cam->waypoints[i - 1][1];
+		float vx = cam->waypoints[i][0] - x0, vy = cam->waypoints[i][1] - y0;
+		int rx = (int)x0, ry = vy < 0 ? (int)(y0 + vy) : (int)y0, rw = (int)vx, rh = (int)fabsf(vy);
+		if (!(rx < sx + CAMERA_FRAME_W && sx < rx + rw && ry < sy + CAMERA_FRAME_H && sy < ry + rh)) // (Intersects)
+			continue;
+		anim = "Go";
+		float len = sqrtf(vx * vx + vy * vy);
+		if (len > 0) {
+			vx /= len;
+			vy /= len;
+		}
+		if (!(fabsf(vy) >= fabsf(vx)))
+			continue;
+		if (vy < 0)
+			anim = "Goup";
+		else if (gGo.anim.set && animFind(gGo.anim.set, "Godown") >= 0)
+			anim = "Godown";
+	}
+	return anim;
+}
+
+static void goArrowUpdate(Scene* s, const StageCamera* cam, bool hudBusy, float dt)
+{
+	if (!gGo.anim.set)
+		return;
+	// (_goArrowCanBeDisplayed: a camera path, no auto scroll, not survival: this stage's)
+	if (gGo.visible) // (the HUD's own tick of the arrow)
+		animatorTick(&gGo.anim, dt);
+	bool foundPlayerBefore = gGo.foundPlayer, unlockedBefore = gGo.unlocked;
+	bool hadCameraPos = gGo.hasCameraPos;
+	float cameraXBefore = gGo.cameraX, cameraYBefore = gGo.cameraY;
+	gGo.foundPlayer = false; // IsAnyPlayerInControl
+	for (int i = 0; i < s->playerCount; i++) {
+		if (playerHasControl(s->players[i]))
+			gGo.foundPlayer = true;
+		if (s->players[i]->enemiesDefeated > 0)
+			gGo.killedOneEnemy = true;
+	}
+	gGo.unlocked = !cam->blocked;
+	gGo.cameraX = cam->x;
+	gGo.cameraY = cam->y;
+	gGo.hasCameraPos = true;
+	if (!foundPlayerBefore && gGo.foundPlayer && gGo.killedOneEnemy) {
+		cameraXBefore = gGo.cameraX;
+		cameraYBefore = gGo.cameraY;
+		hadCameraPos = true;
+	}
+	if (cutsceneDetectLock(s) || hudBusy) // (a cutscene, or the completion screen)
+		gGo.unlocked = false;
+	if (gGo.unlocked && gGo.foundPlayer && gGo.killedOneEnemy) {
+		if (!unlockedBefore) {
+			gGo.initialNagTimer = 0.35f;
+			gGo.repeatNagTimer = 0;
+			gGo.playedVO = false;
+		}
+		if (hadCameraPos && (gGo.cameraX != cameraXBefore || gGo.cameraY != cameraYBefore)) {
+			gGo.initialNagTimer = 3.5f;
+			gGo.repeatNagTimer = 0;
+			gGo.repeatNagCount = 0;
+		} else {
+			gGo.initialNagTimer -= dt;
+		}
+		if (gGo.initialNagTimer <= 0 && !gGo.visible) {
+			gGo.repeatNagTimer -= dt;
+			if (gGo.repeatNagTimer <= 0) {
+				if (!gGo.playedVO) {
+					audioPlayName("VO\\GoMessage");
+					gGo.playedVO = true;
+				}
+				gGo.visible = true;
+				gGo.anim.visible = true;
+				animatorReplay(&gGo.anim);
+				// Play: only a different animation starts over
+				const char* anim = goArrowAnim(cam);
+				if (strcmp(animatorName(&gGo.anim), anim) != 0)
+					animatorSetAnim(&gGo.anim, animFind(gGo.anim.set, anim));
+				gGo.repeatNagTimer = 0.7f;
+				if (++gGo.repeatNagCount >= 3) {
+					gGo.repeatNagTimer = 3;
+					gGo.repeatNagCount = 0;
+				}
+			}
+		}
+	} else {
+		gGo.initialNagTimer = 3.5f;
+		gGo.repeatNagCount = 0;
+		gGo.visible = false;
+	}
+	if (gGo.visible && gGo.anim.finished)
+		gGo.visible = false;
+}
+
+static void goArrowDraw(float ox, float oy)
+{
+	if (!gGo.visible || !gGo.anim.set)
+		return;
+	const AnimSet* set = sheetSet(gGo.anim.set, 0); // (its control's palette)
+	if (set)
+		animDrawFrame(set, 0, animatorFrame(&gGo.anim), ox + kGoArrowPos[0], oy + kGoArrowPos[1], 0.9f, false);
+}
+
 // MainHUD at the level's end: the level complete message gives the completion screen its tally; once the boss's
 // outro is over it shows (when the player can), A has it disappear, then the post-credit cutscene plays.
+// The stage's end (message 75, GameInfo.OnEndStage): the screen fades to black over a second (the context
+// switch: the stage stops ticking meanwhile, and the music fades out with the screen), then the stage unloads,
+// fading its music out over 1.5 s (Stage.Uninit), and the CutsceneContext plays the stage's endings (its general
+// one, then the player's character's if it has them: stages.txt, tools/pack_stagelist.py); once they're over, the
+// context switch to the next arcade stage fades the music out over a second, the screen black, then that stage
+// loads (state 10). (After the last stage the arcade's leaderboard isn't ported: the screen stays black.)
+#define END_STAGE_FADE 1.0f
+static float gEndStageFade;
+static Ending* gEnding;
+static char gEndings[2][64]; // CutsceneContext.CutscenesToLoad
+static int gEndingCount, gEndingNext;
+static int gNextStage; // CutsceneContext.NextContext: the next arcade stage's number (0: none)
+
+// The stage's line of stages.txt: its endings (for the character) and its arcade successor.
+static void readStageEnd(int stage, const char* character)
+{
+	gEndingCount = gEndingNext = gNextStage = 0;
+	size_t size;
+	char* text = dataReadFile("stages.txt", &size);
+	if (!text)
+		return;
+	char* t = realloc(text, size + 1);
+	if (!t) {
+		free(text);
+		return;
+	}
+	t[size] = 0;
+	for (char* line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) {
+		char* f[5] = { line, NULL, NULL, NULL, NULL };
+		for (int k = 1; k < 5; k++) {
+			char* tab = f[k - 1] ? strchr(f[k - 1], '\t') : NULL;
+			if (tab) {
+				*tab = 0;
+				f[k] = tab + 1;
+			}
+		}
+		if (atoi(f[0]) != stage || !f[3])
+			continue;
+		gNextStage = f[1] ? atoi(f[1]) : 0;
+		if (f[2][0])
+			snprintf(gEndings[gEndingCount++], sizeof(gEndings[0]), "%s", f[2]);
+		if (f[3][0]) // (StageData.GetCharacterEnding)
+			snprintf(gEndings[gEndingCount++], sizeof(gEndings[0]), "%s%s", f[3], character);
+	}
+	free(t);
+}
+
+// CutsceneContext: the next ending that's there (NULL once they're over).
+static Ending* nextEnding(void)
+{
+	while (gEndingNext < gEndingCount) {
+		Ending* e = endingCreate(gEndings[gEndingNext++]);
+		if (e)
+			return e;
+	}
+	return NULL;
+}
+
 static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, bool* postCreditStarted, u32 down,
                         int stageIndex, char* const* stagePaths)
 {
-	if (s->levelCompleted && !hud->hasInfo) {
+	// (message 74 comes once: not again after the screen has gone, which clears its tally)
+	if (s->levelCompleted && !hud->hasInfo && state == 0) {
 		LevelCompleteInfo info = { s->levelCompleteTime, s->levelCompleteHits, s->levelCompleteStreak, s->levelCompleteKOs };
 		// (GameInfo.CurrentStageData.Index: the stage's number)
 		const char* n = strstr(stagePaths[stageIndex], "Stage_");
 		completionSetInfo(hud, &info, n ? atoi(n + 6) : 1);
+		audioPlayMusic(gSettings.completionMusic, "", false, false, 1); // (MainHUD on message 74)
 	}
 	if (s->levelCompletionRequested && canShowCompletionHUD(pl)) {
 		if (state != 4) {
@@ -864,7 +1135,38 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 			if (o)
 				sceneSetActive(s, o, true);
 			*postCreditStarted = true;
+		} else if (*postCreditStarted) {
+			SceneObject* o = s->postCreditCutscene ? sceneFindByName(s, s->postCreditCutscene) : NULL;
+			if (!o || !o->active || o->kind != OBJ_CUTSCENE || cutscenePlayerIsDone((CutscenePlayer*)o)) {
+				state = 6; // (message 75: the stage ends)
+				gEndStageFade = 0;
+				audioStopMusic(END_STAGE_FADE); // (CutsceneContext.SwitchTo: fadeOutMusic)
+			}
 		}
+	} else if (state == 6) {
+		gEndStageFade += FRAME_TIME;
+		if (gEndStageFade >= END_STAGE_FADE) {
+			audioStopMusic(1.5f);
+			readStageEnd(s->stageNumber, pl->pf->internalName);
+			gEnding = nextEnding();
+			state = 8;
+		}
+	} else if (state == 8) {
+		endingTick(gEnding, FRAME_TIME);
+		if (endingIsDone(gEnding)) {
+			endingDestroy(gEnding);
+			gEnding = nextEnding();
+			if (!gEnding) {
+				// SwitchToContext(NextContext, 1 s black, fadeOutMusicEnd)
+				audioStopMusic(END_STAGE_FADE);
+				gEndStageFade = 0;
+				state = 9;
+			}
+		}
+	} else if (state == 9) {
+		gEndStageFade += FRAME_TIME;
+		if (gEndStageFade >= END_STAGE_FADE)
+			state = gNextStage > 0 ? 10 : 7;
 	}
 	return state;
 }
@@ -903,6 +1205,75 @@ static int findStageIndex(char* const* paths, int count, const char* needle)
 }
 
 // The level file for a stage: level/<the stage's folder>.lvl.
+// ---- Sound ----
+
+// The scene's random generator for the sounds' picks (the game's shared one).
+static int audioRandInt(void* ctx, const char* site, int start, int end) { return sceneRandomInt(ctx, site, start, end); }
+static float audioRandFloat(void* ctx, const char* site, float start, float end)
+{
+	return sceneRandomFloat(ctx, site, start, end);
+}
+
+static void playSoundHook(const char* name) { audioPlayName(name); }
+static void playHook(int id) { audioPlay(id, -1); }
+static const AudioHooks kAudioHooks = { audioFind, audioIsLooped, playHook, audioStop, audioIsPlaying,
+                                        audioPlayMusic, audioStopMusic, audioCurrentMusic };
+
+// Stage's generic level intro line: whether it's still to come, and its retry delay.
+static bool  gPlayedLevelIntroVO;
+static float gDelayLevelIntroVO = 0.5f;
+
+// A level's sounds: its bank (sound/<level>.bnk) and the player character's (sound/<its animation folder>.bnk),
+// every sound's state fresh, and its stage music (Stage.Init: Scene2d.PlayMusic).
+static void startLevelAudio(Scene* s, const char* levelPath, const char* charAnimSet)
+{
+	audioStopMusic(0);
+	char name[64];
+	const char* base = strrchr(levelPath, '/');
+	base = base ? base + 1 : levelPath;
+	snprintf(name, sizeof(name), "%.*s", (int)strcspn(base, "."), base);
+	if (!audioBankLoaded(name)) // (the title card loads the level's bank before it)
+		audioFreeBanks();
+	audioResetAll();
+	AudioRandom r = { audioRandInt, audioRandFloat, s };
+	audioSetRandom(&r);
+	audioLoadBank(name);
+	// (the character's bank: its animation folder, anim/Players/<Folder>/<Folder>.anm)
+	char folder[64] = "";
+	const char* p = strstr(charAnimSet, "Players/");
+	if (p) {
+		p += 8;
+		snprintf(folder, sizeof(folder), "%.*s", (int)strcspn(p, "/"), p);
+		audioLoadBank(folder);
+	}
+	char txt[96];
+	snprintf(txt, sizeof(txt), "sound/%s.txt", name);
+	size_t size;
+	char* raw = dataReadFile(txt, &size);
+	if (raw) {
+		char t[256];
+		size_t n = size < sizeof(t) - 1 ? size : sizeof(t) - 1;
+		memcpy(t, raw, n);
+		t[n] = 0;
+		free(raw);
+		char music[64] = "", intro[64] = "";
+		char* m = strstr(t, "music=");
+		char* i = strstr(t, "musicIntro=");
+		char* skip = strstr(t, "skipGenericIntroVO=");
+		// Stage.Reset: the generic intro line plays at the stage's chance (the draw is the game's, played or not)
+		gPlayedLevelIntroVO = (skip && skip[19] == '1') ||
+		                      sceneRandomInt(s, "Stage.Reset", 0, 100) > gSettings.levelIntroChangeToPlay;
+		gDelayLevelIntroVO = 0.5f;
+		if (m)
+			sscanf(m + 6, "%63[^\r\n]", music);
+		if (i)
+			sscanf(i + 11, "%63[^\r\n]", intro);
+		snprintf(s->music, sizeof(s->music), "%s", music);
+		snprintf(s->musicIntro, sizeof(s->musicIntro), "%s", intro);
+		// (it starts once the title card is over: Stage.ContextFadeIn's Scene2d.PlayMusic)
+	}
+}
+
 static void levelPathFor(const char* stagePath, char* out, size_t size)
 {
 	const char* end = strrchr(stagePath, '/');
@@ -1259,6 +1630,41 @@ static bool levelIntroSpawnsPlayer(const Level* L)
 	return false;
 }
 
+#ifdef BOSS_TEST
+// Test build (make BOSS_TEST=1): the stage starts just before its boss's camera block. The intro cutscenes that
+// bring the player in are off, and the camera blocks before the boss's are dropped (the camera would lock onto them).
+#define BOSS_TEST_BLOCK "CamBlockBoss"
+static bool bossTestSetup(Level* L, Scene* s, float* x, float* y)
+{
+	CamBlock* boss = NULL;
+	for (int i = 0; i < s->objectCount; i++)
+		if (s->objects[i]->kind == OBJ_CAMBLOCK && s->objects[i]->name && !strcmp(s->objects[i]->name, BOSS_TEST_BLOCK))
+			boss = (CamBlock*)s->objects[i];
+	if (!boss)
+		return false;
+	for (uint32_t i = 0; i < L->lh->cutscenePlayerCount; i++) {
+		CutscenePlayer* cp = &L->cutscenePlayers[i];
+		if (!cp->proxy.obj.startActive)
+			continue;
+		for (int k = 0; k < cp->cs->actionCount; k++)
+			if (cp->actionData[k].kind == CS_SPAWN_PLAYER)
+				cp->proxy.obj.startActive = false;
+	}
+	sceneReset(s);
+	cameraObjectCollectBlocks(&L->camObj, s);
+	CameraObject* c = &L->camObj;
+	int n = 0;
+	for (int i = 0; i < c->blockCount; i++)
+		if (c->blocks[i]->data->pathPosRatio >= boss->data->pathPosRatio)
+			c->blocks[n++] = c->blocks[i];
+	c->blockCount = n;
+	// (a little left of the block's zone, on the floor)
+	*x = boss->obj.pos.x + boss->data->zone.x - 120;
+	*y = boss->obj.pos.y + boss->data->zone.y + boss->data->zone.h - 30;
+	return true;
+}
+#endif
+
 // Each BasicAnim with its stage anim (same place and animation): the scene object draws it from then on, on the
 // anim's layer and palette.
 static void linkStageAnims(Level* L, Stage* st)
@@ -1281,6 +1687,76 @@ static void linkStageAnims(Level* L, Stage* st)
 	}
 }
 
+// ---- The title card (GameContextManager, while a stage loads) ----
+
+#define TITLE_CARD_FADE 0.5f  // (ColorFadeFX, in and out)
+#define TITLE_CARD_SONG 6.0f  // (_songPlayingTimer: the card stays at least this long once in)
+
+static void drawTitleCardFrame(C3D_RenderTarget* top, const TitleCard* tc, float fade)
+{
+	animNextFrame();
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+	C2D_SceneBegin(top);
+	titleCardDraw(tc, fade);
+	C3D_FrameEnd(0);
+}
+
+// SwitchToContext to a stage and the card's ticks: the card fades in from black; once in, the title card jingle
+// plays, its voice line a second later, and it stays until its song's 6 seconds are up. (The game loads the stage
+// meanwhile; here the stage is loaded first, its sounds with it, then titleCardOut fades the card out.) NULL if the
+// stage has no card.
+static TitleCard* titleCardIn(C3D_RenderTarget* top, int stage)
+{
+	TitleCard* tc = titleCardCreate(stage, fontNamed);
+	if (!tc)
+		return NULL;
+	float fade = TITLE_CARD_FADE, song = TITLE_CARD_SONG, delayVO = 1;
+	bool fadedIn = false, playedJingle = false;
+	while (aptMainLoop()) {
+		hidScanInput();
+		if (!fadedIn) {
+			fade -= FRAME_TIME;
+			if (fade <= 0)
+				fadedIn = true;
+		}
+		titleCardTick(tc, FRAME_TIME);
+		if (fadedIn) {
+			if (!playedJingle) {
+				playedJingle = true;
+				audioPlayMusic("MISC_Title_Card", "", false, false, 1);
+			}
+			if (delayVO > 0) {
+				delayVO -= FRAME_TIME;
+				if (delayVO <= 0)
+					audioPlayName(titleCardVO(tc));
+			}
+			if (song > 0)
+				song -= FRAME_TIME;
+		}
+		audioTick(FRAME_TIME);
+		drawTitleCardFrame(top, tc, fadedIn ? 0 : fade / TITLE_CARD_FADE);
+		if (fadedIn && song <= 0)
+			break;
+	}
+	return tc;
+}
+
+// The stage loaded: the card fades out to black (then the stage shows), and goes.
+static void titleCardOut(C3D_RenderTarget* top, TitleCard* tc)
+{
+	if (!tc)
+		return;
+	for (float t = TITLE_CARD_FADE; t > 0 && aptMainLoop();) {
+		hidScanInput();
+		t -= FRAME_TIME;
+		titleCardTick(tc, FRAME_TIME);
+		audioTick(FRAME_TIME);
+		drawTitleCardFrame(top, tc, 1 - (t > 0 ? t : 0) / TITLE_CARD_FADE);
+	}
+	titleCardDestroy(tc);
+}
+
 void gameRun(C3D_RenderTarget* top)
 {
 	consoleClear();
@@ -1297,6 +1773,12 @@ void gameRun(C3D_RenderTarget* top)
 		fontLoad(&gFonts[i], kFontNames[i]);
 	static CompletionHUD completionHUD;
 	completionLoad(&completionHUD);
+	loadButtonGlyphs();
+	static const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets };
+	Hud* hud = hudCreate(&hudEnv);
+	audioInit(); // (without the DSP firmware the sounds' logic still runs, silently)
+	gPlaySoundHook = playSoundHook;
+	gAudioHooks = &kAudioHooks;
 	char* const* stagePaths;
 	int stageCount = stageFindAll(&stagePaths);
 	int stageIndex = findStageIndex(stagePaths, stageCount, "Stage_01/");
@@ -1314,7 +1796,8 @@ void gameRun(C3D_RenderTarget* top)
 	float tickMs = 0, tickMsMax = 0, cpuMs = 0, gpuMs = 0, cpuMsMax = 0, gpuMsMax = 0;
 	int maxParticles = 0, maxFX = 0, frames = 0, slowFrames = 0;
 	int statusTimer = 0;
-	// MainHUD's states for the level's end: 0 playing, 4 the completion screen, 5 the post-credit cutscene.
+	// MainHUD's states for the level's end: 0 playing, 4 the completion screen, 5 the post-credit cutscene, 6 the
+	// stage ending (fading out), 7 ended, 8 the stage's ending cutscenes, 9 switching to the next stage, 10 loading it.
 	int hudState = 0;
 	bool postCreditStarted = false;
 
@@ -1323,6 +1806,10 @@ void gameRun(C3D_RenderTarget* top)
 			needLoad = false;
 			hudState = 0;
 			postCreditStarted = false;
+			gEndStageFade = 0;
+			endingDestroy(gEnding);
+			gEnding = NULL;
+			memset(&gGo, 0, sizeof(gGo)); // (its set is freed with the others: set up again once the level is in)
 			completionReset(&completionHUD);
 			consoleClear();
 			if (loaded || stageLoaded) {
@@ -1337,6 +1824,11 @@ void gameRun(C3D_RenderTarget* top)
 				printf("\x1b[31mNo stages found.\x1b[0m START for the menu.\n");
 			} else {
 				const TchrCharacter* chr = &chars.chars[character];
+				// (black while it loads: the title card comes after)
+				C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+				C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+				C2D_SceneBegin(top);
+				C3D_FrameEnd(0);
 				printf("Loading %s...\n", stagePaths[stageIndex]);
 				stageLoaded = stageLoad(&st, stagePaths[stageIndex]);
 				char levelPath[96];
@@ -1366,6 +1858,10 @@ void gameRun(C3D_RenderTarget* top)
 						const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
 						if (cls)
 							playerSetClass(pl, cls);
+#ifdef BOSS_TEST
+						float bossX = 0, bossY = 0;
+						bool bossTest = hasLevel && bossTestSetup(&gLevel, scene, &bossX, &bossY);
+#endif
 						gPlayerIn = !hasLevel || !levelIntroSpawnsPlayer(&gLevel);
 						if (!gPlayerIn) {
 							// The intro brings it in: out of the scene until then (it joined it last).
@@ -1389,6 +1885,10 @@ void gameRun(C3D_RenderTarget* top)
 								spawn = stageFindObject(&st, "PlayerSpawnPoint");
 							playerSpawn(pl, spawn ? spawn->x : 120, spawn ? spawn->y : st.hdr->playfieldH / 2.0f,
 							            spawn ? spawn->z : 0);
+#ifdef BOSS_TEST
+							if (bossTest)
+								playerSpawn(pl, bossX, bossY, 0);
+#endif
 							cameraStart(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight);
 						}
 						viewUpdate(&view, cam, &st, gPlayerIn ? pl : NULL, true);
@@ -1418,6 +1918,14 @@ void gameRun(C3D_RenderTarget* top)
 							preloadAttackProjectile(&gLevel, scene, pl->attackStats[k]);
 						// The stage's animated scenery.
 						stageLoadAnimSets(&st);
+						startLevelAudio(scene, levelPath, chr->animSet);
+						goArrowReset();
+						{
+							// (StageData.Index: the stage's number)
+							const char* n = strstr(stagePaths[stageIndex], "Stage_");
+							scene->stageNumber = n ? atoi(n + 6) : 0;
+						}
+						hudStart(hud, scene, pl);
 						animResetLateLoads(); // (from here on, a sheet loading is one the preload missed)
 						loaded = true;
 						consoleClear();
@@ -1425,6 +1933,13 @@ void gameRun(C3D_RenderTarget* top)
 				}
 				if (blob && gLevel.blob != blob)
 					free(blob);
+				if (loaded) {
+					// The stage's title card, then its music
+					titleCardOut(top, titleCardIn(top, scene->stageNumber));
+					scenePlayMusic(scene);
+					animResetLateLoads(); // (the card's own sheets aren't the level's)
+					consoleClear();
+				}
 				if (!loaded) {
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the stage");
 					printf("Graphics memory free: %.1f MB\n", linearSpaceFree() / 1048576.0f);
@@ -1478,6 +1993,7 @@ void gameRun(C3D_RenderTarget* top)
 				changed = false;
 			}
 			if (!menu.open) {
+				audioPauseAll(false);
 				consoleClear();
 				statusTimer = 0;
 			} else if (changed) {
@@ -1486,6 +2002,7 @@ void gameRun(C3D_RenderTarget* top)
 			if (needLoad || quit)
 				continue;
 		} else if (down & KEY_START) {
+			audioPauseAll(true);
 			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character };
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
 		}
@@ -1495,7 +2012,25 @@ void gameRun(C3D_RenderTarget* top)
 			continue;
 		}
 
-		if (!menu.open) {
+		// (From the stage's end on, the context switch's fade: ContextManager doesn't tick the stage any more.)
+		if (!menu.open && hudState >= 6) {
+			audioTick(FRAME_TIME);
+			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, stageIndex,
+			                        stagePaths);
+			if (hudState == 10) {
+				// The next arcade stage (GameInfo.CurrentStageData = its successor): loaded like any
+				hudState = 7;
+				char want[16];
+				snprintf(want, sizeof(want), "Stage_%02d", gNextStage);
+				for (int k = 0; k < stageCount; k++)
+					if (strstr(stagePaths[k], want)) {
+						stageIndex = k;
+						needLoad = true;
+						break;
+					}
+				continue;
+			}
+		} else if (!menu.open) {
 			PlayerInput in = readInput(&oldStickX, &oldStickY);
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
@@ -1506,6 +2041,29 @@ void gameRun(C3D_RenderTarget* top)
 			scene->timeInStage += FRAME_TIME;
 			if (scene->timeInStage > 3599.99f)
 				scene->timeInStage = 3599.99f;
+			// ...and the generic intro line, by a random player in control (retried every half second)
+			if (!gPlayedLevelIntroVO) {
+				gDelayLevelIntroVO -= FRAME_TIME;
+				if (gDelayLevelIntroVO <= 0) {
+					Player* list[SCENE_MAX_PLAYERS];
+					int n = 0;
+					for (int k = 0; k < scene->playerCount; k++)
+						list[n++] = scene->players[k];
+					while (n > 0 && !gPlayedLevelIntroVO) {
+						int r = sceneRandomInt(scene, "Stage.Tick", 0, n - 1);
+						if (playerHasControl(list[r])) {
+							audioPlayName(list[r]->pf->infoLevelIntroSound);
+							gPlayedLevelIntroVO = true;
+						} else {
+							for (int j = r; j < n - 1; j++) // (RemoveAt)
+								list[j] = list[j + 1];
+							n--;
+						}
+					}
+					gDelayLevelIntroVO = 0.5f;
+				}
+			}
+			audioTick(FRAME_TIME); // (AudioManager.Tick, after the stage's in the game's frame)
 			float ms = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 			tickMs = tickMs * 0.9f + ms * 0.1f;
 			if (ms > tickMsMax)
@@ -1524,6 +2082,9 @@ void gameRun(C3D_RenderTarget* top)
 			viewUpdate(&view, cam, &st, gPlayerIn ? pl : NULL, false);
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, stageIndex,
 			                        stagePaths);
+			goArrowUpdate(scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
+			hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0);
+			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
 		}
 
 		animSetSheetEvictor(evictEffectSheet);
@@ -1541,7 +2102,25 @@ void gameRun(C3D_RenderTarget* top)
 		st.backgroundDim = scene->backgroundDim > ambient ? scene->backgroundDim : ambient;
 		stageDraw(&st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 		drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
-		completionDraw(&completionHUD, cam->x - view.x, cam->y - view.y, fontNamed);
+		// Player.RenderOverlay, then MainHUD's screen
+		if (gPlayerIn)
+			hudDrawOverlay(hud, scene, pl, drawX, drawY);
+		if (loaded)
+			hudDraw(hud, scene, pl);
+		// The HUD is the screen's, not the stage's: the game's 480x270 screen centered on the top screen (wherever the
+		// 3DS view sits within the camera's frame).
+		// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
+		goArrowDraw(400.0f - CAMERA_FRAME_W, 0);
+		completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
+		// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
+		if (completionIsIdle(&completionHUD))
+			drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
+		if (hudState >= 6 && !gEnding) {
+			float a = hudState == 6 ? gEndStageFade / END_STAGE_FADE : 1; // (black from then on)
+			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (a > 1 ? 1 : a))));
+		}
+		if (gEnding)
+			endingDraw(gEnding);
 		if (overlay)
 			drawCollision(&st, drawX, drawY);
 		C3D_FrameEnd(0);
@@ -1591,7 +2170,13 @@ void gameRun(C3D_RenderTarget* top)
 				maxParticles = particles;
 			if (effects > maxFX)
 				maxFX = effects;
-			printf("linear free %.1f MB\x1b[K\n", linearSpaceFree() / 1048576.0f);
+			printf("linear free %.1f MB  sets %d/%d, sheets %d/%d\x1b[K\n", linearSpaceFree() / 1048576.0f,
+			       gDataSetCount, MAX_DATA_SETS, gSheetSetCount, MAX_SHEET_SETS);
+			int voicePeak, voiceFails;
+			audioVoiceStats(&voicePeak, &voiceFails);
+			printf("sound %s, %.1f MB, voices %d/22 (%d dropped)  %s\x1b[K\n",
+			       audioHasDSP() ? "on" : "off (no /3ds/dspfirm.cdc)", audioBankBytes() / 1048576.0f, voicePeak,
+			       voiceFails, audioCurrentMusic());
 			const char* lastLate;
 			int late = animLateLoads(&lastLate);
 			printf("late sheets %d %.30s\x1b[K\n", late, late ? lastLate + (strlen(lastLate) > 30 ? strlen(lastLate) - 30 : 0) : "");
@@ -1612,6 +2197,11 @@ void gameRun(C3D_RenderTarget* top)
 	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
 		fontFree(&gFonts[i]);
 	completionFree(&completionHUD);
+	hudDestroy(hud);
+	freeButtonGlyphs();
+	gPlaySoundHook = NULL;
+	gAudioHooks = NULL;
+	audioExit();
 	free(attackBlob);
 	free(chars.blob);
 }

@@ -86,6 +86,12 @@ static const FontGlyph* glyphFor(const GameFont* f, uint32_t code)
 	return g;
 }
 
+int fontGlyphHeight(const GameFont* f, uint32_t code)
+{
+	const FontGlyph* g = f->ok ? glyphFor(f, code) : NULL;
+	return g ? g->h : 0;
+}
+
 float fontMeasureWidth(const GameFont* f, const char* text)
 {
 	if (!f->ok)

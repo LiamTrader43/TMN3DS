@@ -26,7 +26,7 @@ static bool isBox(const Pickup* p) { return D(p)->kind <= PICKUP_BOX_PICKUP && D
 static bool isParty(const Pickup* p) { return D(p)->kind == PICKUP_PARTY_PIZZA; }
 
 static void setAnim(Animator* a, const char* name) { animatorSetAnim(a, animFind(a->set, name)); }
-static bool animValid(const Pickup* p, const char* name) { return animFind(p->anim.set, name) >= 0; }
+static bool animValid(const Pickup* p, const char* name) { return name[0] && animFind(p->anim.set, name) >= 0; } // (AnimationID.IsValid)
 
 static void runState(Pickup* p, uint8_t st, int step, float dt);
 
@@ -108,7 +108,7 @@ static void applyPickupEffect(Pickup* p)
 		break;
 	case PICKUP_SCORE_PICKUP:
 		if (canPickup(p, pl))
-			pl->score += D(p)->scoreReward;
+			playerIncrementScoreWithPopup(pl, D(p)->scoreReward, gSettings.scorePopupFormat); // (ScorePickup)
 		break;
 	default:
 		break; // (cameos and collectibles: their screens aren't ported)
@@ -138,15 +138,15 @@ static void startOpening(Pickup* p)
 {
 	p->isOpening = true;
 	p->timeOpened = 0;
-	if (animValid(p, "Open"))
-		setAnim(&p->anim, "Open");
+	if (animValid(p, D(p)->openingAnim))
+		setAnim(&p->anim, D(p)->openingAnim);
 	if (isParty(p) && p->isPartyForm)
 		setAnim(&p->anim, "PartypizzaOpen");
 }
 
 static bool isOpeningFinished(const Pickup* p)
 {
-	int open = animFind(p->anim.set, "Open");
+	int open = animFind(p->anim.set, D(p)->openingAnim);
 	bool base = open < 0 || (p->anim.anim == open && p->anim.finished);
 	if (base)
 		return true;
@@ -161,10 +161,10 @@ static void finishOpening(Pickup* p)
 {
 	p->isOpened = true;
 	p->isOpening = false;
-	if (animValid(p, "Loop"))
-		setAnim(&p->anim, "Loop");
-	if (animValid(p, "StartSteam")) {
-		setAnim(&p->steam, "StartSteam");
+	if (animValid(p, D(p)->openedIdleAnim))
+		setAnim(&p->anim, D(p)->openedIdleAnim);
+	if (animValid(p, D(p)->openingSteamAnim)) {
+		setAnim(&p->steam, D(p)->openingSteamAnim);
 		p->steam.visible = true;
 		p->steamActive = true;
 	}
@@ -262,8 +262,8 @@ static void boxStateIdle(Pickup* p, int step, float dt)
 	Scene* s = p->scene;
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		if (animValid(p, "Idle"))
-			setAnim(&p->anim, "Idle");
+		if (animValid(p, D(p)->unopenedIdleAnim))
+			setAnim(&p->anim, D(p)->unopenedIdleAnim);
 		p->steam.visible = false;
 		p->isOpening = p->isOpened = false;
 		p->timeOpened = 0;
@@ -272,8 +272,9 @@ static void boxStateIdle(Pickup* p, int step, float dt)
 		if (p->isOpened) {
 			p->timeOpened += dt;
 			if (p->steamActive) {
-				if (p->steam.anim == animFind(p->steam.set, "StartSteam") && animValid(p, "LoopSteam") && p->steam.finished)
-					setAnim(&p->steam, "LoopSteam");
+				if (p->steam.anim == animFind(p->steam.set, D(p)->openingSteamAnim) && animValid(p, D(p)->openedIdleSteamAnim) &&
+				    p->steam.finished)
+					setAnim(&p->steam, D(p)->openedIdleSteamAnim);
 				if (p->timeOpened >= STEAM_VISIBLE_DURATION + STEAM_BLINK_DURATION) {
 					p->steam.visible = false;
 					p->steamActive = false;
@@ -324,6 +325,14 @@ static void stateCollected(Pickup* p, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		p->localTimer = 0;
 		scenePlaySound(p->scene, D(p)->pickupSound);
+		if (p->targetPlayer) {
+			// CharacterCommonInfo.PlayPickupVO
+			const LvlPlayerFields* pf = p->targetPlayer->pf;
+			const char* vo[] = { "", pf->infoPizzaPickupSound, pf->infoNinjaPowerPizzaPickupSound,
+			                     pf->infoSuperPizzaPickupSound, pf->infoSushiPickupSound };
+			if (D(p)->pickupVO > 0 && D(p)->pickupVO < 5)
+				scenePlaySound(p->scene, vo[D(p)->pickupVO]);
+		}
 		break;
 	case STEP_TICK:
 		if (p->localTimer < FLASH_COLLECT_DURATION) {
@@ -403,13 +412,18 @@ static void pickupReset(SceneObject* o, Scene* s)
 		// BoxPickup.Reset
 		animatorReset(&p->steam);
 		animatorStop(&p->steam);
-		if (animValid(p, "Idle"))
-			setAnim(&p->anim, "Idle");
+		if (animValid(p, D(p)->unopenedIdleAnim))
+			setAnim(&p->anim, D(p)->unopenedIdleAnim);
 		p->isOpening = p->isOpened = false;
 		p->timeOpened = 0;
 	}
 	if (isParty(p))
 		setState(p, PARTY_WAIT_FOR_GAME_LOAD);
+	// CameoPickup.Reset and SideMissionCollectible.Reset in an arcade game: gone (story mode's collectables).
+	if (D(p)->kind == PICKUP_CAMEO_PICKUP || D(p)->kind == PICKUP_SIDE_MISSION_COLLECTIBLE) {
+		o->active = false;
+		sceneInvalidate(s, o);
+	}
 }
 
 static void pickupPreTick(SceneObject* o, Scene* s)
@@ -460,6 +474,7 @@ void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const An
 	p->obj.initialPos = p->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	animatorInit(&p->anim, set);
 	animatorInit(&p->steam, set);
+	p->anim.audible = p->steam.audible = &p->obj.visibleOnScreen;
 	p->steam.visible = false;
 	sceneAdd(s, &p->obj);
 }

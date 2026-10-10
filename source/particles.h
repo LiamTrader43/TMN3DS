@@ -52,6 +52,7 @@ typedef struct {
 	AnglePair initialAngle;
 	float     initialRotationDelay, speedRatio;
 	bool      active, shouldRelease, flipped;
+	bool      audioEnabled;     // the animator's AudioMessageEnabled (its pattern's)
 	Vec3      offset;
 	AnglePair angle;
 	Vec3      speed, maxSpeed, accel, gravitySpeed;

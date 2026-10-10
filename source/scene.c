@@ -454,11 +454,40 @@ void sceneUpdateCameraShake(Scene* s, float dt)
 	}
 }
 
+void sceneUpdateAnimVisibility(Scene* s, SceneObject* o, const Animator* a)
+{
+	if (!a->set || !s->camera)
+		return;
+	const TanmAnim* an = &a->set->anims[a->anim < 0 ? 0 : a->anim];
+	float ax = o->pos.x, ay = o->pos.y - o->pos.z;
+	int x = (int)ax, y = (int)ay, w = 20, h = 20;
+	if (a->frame < (int)an->frameCount) {
+		const TanmFrame* f = &a->set->frames[animatorFrame(a)];
+		x = f->rectX, y = f->rectY, w = f->rectW, h = f->rectH;
+		if (w > 0) {
+			if (o->flipped)
+				x = -w - x;
+			x += (int)ax;
+			y += (int)ay;
+		}
+	}
+	int cx = (int)s->camera->x, cy = (int)s->camera->y;
+	o->visibleOnScreen = !s->camera->forceReset && x < cx + CAMERA_FRAME_W && cx < x + w && y < cy + CAMERA_FRAME_H &&
+	                     cy < y + h;
+}
+
 void scenePlaySound(Scene* s, const char* sound)
 {
 	(void)s;
-	(void)sound;
-	// (Sound effects and their random variant picks aren't ported yet.)
+	// AudioManager.PlaySound (the game's hook; the tests play none)
+	if (gPlaySoundHook && sound && sound[0])
+		gPlaySoundHook(sound);
+}
+
+void scenePlayMusic(Scene* s)
+{
+	if (gAudioHooks && s->music[0] && strcmp(gAudioHooks->currentMusic(), s->music) != 0)
+		gAudioHooks->playMusic(s->music, s->musicIntro, true, false, 1);
 }
 
 int sceneHomingCandidates(Scene* s, const Character* attacker, Character** out, int max)

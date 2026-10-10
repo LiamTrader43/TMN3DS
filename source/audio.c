@@ -1,0 +1,1027 @@
+#include "audio.h"
+
+#include <3ds.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "data.h"
+
+#define DSP_RATE      32728.0f
+#define MUSIC_CH_L    0
+#define MUSIC_CH_R    1
+#define FIRST_SFX_CH  2
+#define CHANNELS      24
+#define MAX_POOL      2
+#define MAX_USERS     16
+#define MUSIC_BUFS    4
+
+// ---- Definitions (sound/sounds.bin) ----
+
+typedef struct {
+	uint32_t name;
+	float    volume;
+	int32_t  maxSounds, playOnlyIfFree;
+} ChannelDef;
+
+typedef struct {
+	uint32_t id;
+	float    volume;
+	int32_t  poolSize, loopType, cutOff;
+	float    pitchMin, pitchMax;
+	int32_t  isVO;
+	float    cooldown;
+	uint32_t samples48k;
+	uint8_t  channels[4];
+} SoundDef;
+
+typedef struct {
+	uint32_t id;
+	float    cooldown;
+	int32_t  chance;
+	uint32_t first, count;
+} GroupDef;
+
+enum { LOOP_NONE, LOOP_LOOP, LOOP_NO_INTERRUPT };
+enum { CUT_OFF, CUT_NONE, CUT_MUTE_UNTIL_FREE };
+enum { INST_STOPPED, INST_PLAYING, INST_PAUSED };
+enum { FADE_NONE, FADE_IN, FADE_OUT, FADED_OUT };
+
+// A sound's audio in a bank: per channel the coefs, the loop history and the frames.
+typedef struct {
+	int            channels;
+	uint32_t       samples;
+	const int16_t* coefs[2];
+	int16_t        loopHist[2][2];
+	const uint8_t* frames[2];
+} Audio;
+
+// SoundEffectInstance: plays for the sound's length at its pitch (game time), on DSP channels when it has audio.
+typedef struct {
+	int    state;
+	double start, end;   // game time; end < 0: looping
+	double pausedLeft;
+	float  pitch, volume;
+	int    voice[2];     // DSP channels (-1: none)
+} Instance;
+
+// SFX (a sound; groups are SFXGroups).
+typedef struct {
+	const SoundDef* def;
+	const Audio*    audio;
+	Instance        inst[MAX_POOL];
+	Instance*       order[MAX_POOL]; // _soundEffectInstance (the game's rotation can repeat entries)
+	int             count;           // instances (a looping sound has one)
+	float           cooldownTimer;
+	bool            requestPlay, keepPlaying, muted;
+	int             playerIdRequest;
+	double          lastPlayed;      // (DateTime.Now; never: -1)
+	float           playVolume, mutedVolume;
+	int             fadeState;
+	float           fadeTimer, fadeDuration;
+} Sfx;
+
+typedef struct {
+	const GroupDef* def;
+	float           cooldownTimer;
+	double          lastPlayed;
+} Group;
+
+// SFXChannel
+typedef struct {
+	const ChannelDef* def;
+	Sfx*              users[MAX_USERS];
+	int               userCount;
+} Channel;
+
+static struct {
+	void*             blob;
+	const ChannelDef* channelDefs;
+	const SoundDef*   soundDefs;
+	const GroupDef*   groupDefs;
+	const uint32_t*   members;
+	const char*       strings;
+	int               soundCount, groupCount, channelCount;
+	Sfx*              sfx;
+	Group*            groups;
+	Channel*          channels;
+	Audio*            audio;      // per sound (channels 0: none loaded)
+	void*             banks[4];
+	uint32_t          bankSizes[4];
+	char              bankNames[4][32];
+	int               bankCount;
+	bool              dsp, ok, paused;
+	double            time;       // game time (seconds)
+	double            playSeq;    // (orders plays within a frame, as DateTime.Now does)
+	AudioRandom       random;
+	float             soundVolume, voVolume, musicVolume;
+	bool              voiceUsed[CHANNELS];
+	int               voicePeak, voiceFails; // (diagnostics: the most voices in use, plays that found none free)
+} A;
+
+static const char* str(uint32_t off) { return A.strings + off; }
+
+// ParisMath.GetRandom(int, int) inclusive, and GetRandom(float, float), from the shared generator.
+static int drawInt(const char* site, int lo, int hi)
+{
+	return A.random.randInt ? A.random.randInt(A.random.ctx, site, lo, hi) : lo + rand() % (hi - lo + 1);
+}
+
+static float drawFloat(const char* site, float lo, float hi)
+{
+	return A.random.randFloat ? A.random.randFloat(A.random.ctx, site, lo, hi) : lo + (float)rand() / (float)RAND_MAX * (hi - lo);
+}
+
+// ---- DSP voices ----
+
+static int allocVoice(void)
+{
+	for (int c = FIRST_SFX_CH; c < CHANNELS; c++)
+		if (!A.voiceUsed[c]) {
+			A.voiceUsed[c] = true;
+			int used = 0;
+			for (int k = FIRST_SFX_CH; k < CHANNELS; k++)
+				used += A.voiceUsed[k];
+			if (used > A.voicePeak)
+				A.voicePeak = used;
+			return c;
+		}
+	A.voiceFails++;
+	return -1;
+}
+
+static void freeVoice(int* v)
+{
+	if (*v >= 0) {
+		if (A.dsp)
+			ndspChnWaveBufClear(*v);
+		A.voiceUsed[*v] = false;
+		*v = -1;
+	}
+}
+
+static ndspWaveBuf gWaveBufs[CHANNELS];
+static ndspAdpcmData gAdpcm[CHANNELS];
+
+static void startVoice(int ch, const Audio* a, int c, bool looping, float pitch, float volume, int pan)
+{
+	ndspChnReset(ch);
+	ndspChnSetInterp(ch, NDSP_INTERP_POLYPHASE);
+	ndspChnSetRate(ch, DSP_RATE * powf(2.0f, pitch)); // (XNA's pitch: octaves)
+	ndspChnSetFormat(ch, NDSP_FORMAT_MONO_ADPCM);
+	ndspChnSetAdpcmCoefs(ch, (u16*)a->coefs[c]);
+	float mix[12] = { 0 };
+	mix[0] = pan <= 0 ? volume : 0;
+	mix[1] = pan >= 0 ? volume : 0;
+	ndspChnSetMix(ch, mix);
+	ndspWaveBuf* wb = &gWaveBufs[ch];
+	memset(wb, 0, sizeof(*wb));
+	gAdpcm[ch].index = a->frames[c][0];
+	gAdpcm[ch].history0 = looping ? a->loopHist[c][0] : 0;
+	gAdpcm[ch].history1 = looping ? a->loopHist[c][1] : 0;
+	wb->data_adpcm = (u8*)a->frames[c];
+	wb->nsamples = a->samples;
+	wb->adpcm_data = &gAdpcm[ch];
+	wb->looping = looping;
+	ndspChnWaveBufAdd(ch, wb);
+}
+
+static void setVoiceVolume(int ch, float volume, int pan)
+{
+	if (ch < 0 || !A.dsp)
+		return;
+	float mix[12] = { 0 };
+	mix[0] = pan <= 0 ? volume : 0;
+	mix[1] = pan >= 0 ? volume : 0;
+	ndspChnSetMix(ch, mix);
+}
+
+// ---- Instances ----
+
+static bool isLooped(const Sfx* s) { return s->def->samples48k > 0 && s->def->loopType != LOOP_NONE; } // (IsLooped)
+static bool hasSound(const Sfx* s) { return s->def->samples48k > 0; } // (_soundEffect != null)
+
+static void instUpdate(Instance* in)
+{
+	if (in->state == INST_PLAYING && in->end >= 0 && A.time >= in->end) {
+		in->state = INST_STOPPED;
+		freeVoice(&in->voice[0]);
+		freeVoice(&in->voice[1]);
+	}
+}
+
+static int instState(Instance* in)
+{
+	instUpdate(in);
+	return in->state;
+}
+
+static void instStop(Instance* in)
+{
+	in->state = INST_STOPPED;
+	freeVoice(&in->voice[0]);
+	freeVoice(&in->voice[1]);
+}
+
+static void instApplyVolume(Instance* in)
+{
+	setVoiceVolume(in->voice[0], in->volume, in->voice[1] >= 0 ? -1 : 0);
+	setVoiceVolume(in->voice[1], in->volume, 1);
+}
+
+// SoundEffectInstance.Play (stopped: from the start)
+static void instPlay(Sfx* s, Instance* in)
+{
+	if (in->state == INST_PLAYING)
+		return;
+	in->state = INST_PLAYING;
+	in->start = A.time;
+	bool loop = s->def->loopType != LOOP_NONE;
+	in->end = loop ? -1 : A.time + (double)s->def->samples48k / 48000.0 / pow(2.0, in->pitch);
+	const Audio* a = s->audio;
+	if (A.dsp && a && a->channels > 0) {
+		in->voice[0] = allocVoice();
+		in->voice[1] = a->channels > 1 ? allocVoice() : -1;
+		if (in->voice[0] >= 0)
+			startVoice(in->voice[0], a, 0, loop, in->pitch, in->volume, a->channels > 1 ? -1 : 0);
+		if (in->voice[1] >= 0)
+			startVoice(in->voice[1], a, 1, loop, in->pitch, in->volume, 1);
+	}
+}
+
+// ---- SFX ----
+
+static bool sfxIsPlaying(Sfx* s)
+{
+	if (!hasSound(s))
+		return false;
+	for (int i = 0; i < s->count; i++)
+		if (instState(s->order[i]) == INST_PLAYING)
+			return true;
+	return false;
+}
+
+static float sfxVolume(const Sfx* s) { return hasSound(s) && s->count > 0 ? s->order[0]->volume : s->playVolume; }
+
+static void setVolumeDirect(Sfx* s, float v)
+{
+	if (!hasSound(s))
+		return;
+	for (int i = 0; i < s->count; i++) {
+		s->order[i]->volume = v;
+		instApplyVolume(s->order[i]);
+	}
+}
+
+static void setVolumeInternal(Sfx* s, float v, bool ignoreMuted)
+{
+	if (s->muted && !ignoreMuted)
+		s->mutedVolume = v * s->playVolume;
+	else
+		setVolumeDirect(s, v * s->playVolume);
+}
+
+static void setMuted(Sfx* s, bool m)
+{
+	if (m) {
+		if (!s->muted) {
+			s->mutedVolume = sfxVolume(s);
+			setVolumeInternal(s, 0, true);
+		}
+	} else {
+		setVolumeDirect(s, s->mutedVolume);
+	}
+	s->muted = m;
+}
+
+static void sfxSetVolume(Sfx* s, float v)
+{
+	if (s->fadeState == FADE_NONE)
+		setVolumeInternal(s, v, false);
+}
+
+static bool wantsToPlay(const Sfx* s) { return s->requestPlay; }
+
+// SFXChannel
+static void channelCleanup(Channel* ch)
+{
+	for (int i = ch->userCount - 1; i >= 0; i--) {
+		Sfx* u = ch->users[i];
+		if (!sfxIsPlaying(u) && !wantsToPlay(u)) {
+			memmove(&ch->users[i], &ch->users[i + 1], (size_t)(ch->userCount - i - 1) * sizeof(Sfx*));
+			ch->userCount--;
+			for (int k = 0; k < ch->userCount; k++) {
+				Sfx* o = ch->users[k];
+				if (o->def->cutOff == CUT_MUTE_UNTIL_FREE && o->muted && sfxIsPlaying(o)) {
+					setMuted(o, false);
+					break;
+				}
+			}
+		}
+	}
+}
+
+static bool channelAllows(const Channel* ch) { return !ch->def->playOnlyIfFree || ch->userCount < ch->def->maxSounds; }
+
+static void sfxStop(Sfx* s, bool immediate);
+
+static void channelPlay(Channel* ch, Sfx* s)
+{
+	int n = 0;
+	for (int i = ch->userCount - 1; i >= 0; i--) {
+		Sfx* u = ch->users[i];
+		if (u != s && !u->muted && (sfxIsPlaying(u) || wantsToPlay(u)) && u->def->cutOff != CUT_NONE && ++n >= ch->def->maxSounds) {
+			if (u->def->cutOff == CUT_MUTE_UNTIL_FREE)
+				setMuted(u, true);
+			else if (s->def->cutOff == CUT_MUTE_UNTIL_FREE)
+				setMuted(s, true);
+			else
+				sfxStop(u, true);
+		}
+	}
+	if (ch->userCount < MAX_USERS)
+		ch->users[ch->userCount++] = s;
+}
+
+static void channelRemove(Channel* ch, Sfx* s)
+{
+	if (s->muted)
+		setMuted(s, false);
+	for (int i = 0; i < ch->userCount; i++)
+		if (ch->users[i] == s) {
+			memmove(&ch->users[i], &ch->users[i + 1], (size_t)(ch->userCount - i - 1) * sizeof(Sfx*));
+			ch->userCount--;
+			break;
+		}
+}
+
+static void channelStop(Channel* ch, Sfx* s)
+{
+	channelRemove(ch, s);
+	for (int k = 0; k < ch->userCount; k++) {
+		Sfx* o = ch->users[k];
+		if (o->def->cutOff == CUT_MUTE_UNTIL_FREE && o->muted) {
+			setMuted(o, false);
+			break;
+		}
+	}
+}
+
+#define FOR_CHANNELS(s, ch)                                                                                         \
+	for (int _k = 0; _k < 4; _k++)                                                                                  \
+		for (Channel* ch = (s)->def->channels[_k] < A.channelCount ? &A.channels[(s)->def->channels[_k]] : NULL; ch; \
+		     ch = NULL)
+
+static void markAsPlayed(Sfx* s)
+{
+	s->cooldownTimer = s->def->cooldown;
+	s->lastPlayed = A.time + (A.playSeq += 1e-9);
+}
+
+static void playInternal(Sfx* s)
+{
+	if (s->muted)
+		setMuted(s, false);
+	FOR_CHANNELS(s, ch)
+		channelPlay(ch, s);
+	markAsPlayed(s);
+}
+
+// SFX.Play
+static void sfxPlay(Sfx* s, bool forcePlay, int playerID)
+{
+	if (!hasSound(s)) {
+		markAsPlayed(s);
+		return;
+	}
+	if (s->cooldownTimer > 0)
+		return;
+	FOR_CHANNELS(s, ch)
+		channelCleanup(ch);
+	FOR_CHANNELS(s, ch)
+		if (!channelAllows(ch))
+			return;
+	s->keepPlaying = true;
+	for (int num = s->count - 1; num >= 0; num--) {
+		Instance* in = s->order[num];
+		if (instState(in) == INST_STOPPED) {
+			if (s->def->pitchMin != 0 || s->def->pitchMax != 0)
+				in->pitch = drawFloat("SFX.Play", s->def->pitchMin, s->def->pitchMax);
+			instPlay(s, in);
+			if (s->count > 1) {
+				// (as the game: the played one first, every other entry the old first)
+				Instance* played = s->order[num];
+				for (int j = 0; j < s->count - 1; j++)
+					s->order[j + 1] = s->order[j];
+				s->order[0] = played;
+			}
+			s->requestPlay = false;
+			s->playerIdRequest = -1;
+			playInternal(s);
+			return;
+		}
+	}
+	if (forcePlay && !s->requestPlay && s->def->loopType == LOOP_NONE) {
+		s->playerIdRequest = playerID;
+		instStop(s->order[s->count - 1]);
+		s->requestPlay = true;
+		playInternal(s);
+	}
+}
+
+static void sfxStop(Sfx* s, bool immediate)
+{
+	if (hasSound(s))
+		for (int i = 0; i < s->count; i++) {
+			Instance* in = s->order[i];
+			bool now = (s->def->loopType != LOOP_NONE && s->def->loopType != LOOP_NO_INTERRUPT) || immediate;
+			if (now)
+				instStop(in);
+			else if (in->state == INST_PLAYING && in->end < 0) {
+				// (a looping sound let go: it plays out its current pass)
+				double len = (double)s->def->samples48k / 48000.0 / pow(2.0, in->pitch);
+				double played = fmod(A.time - in->start, len);
+				in->end = A.time + (len - played);
+			}
+		}
+	s->requestPlay = false;
+	FOR_CHANNELS(s, ch)
+		channelStop(ch, s);
+}
+
+static void sfxTick(Sfx* s, float dt)
+{
+	if (s->cooldownTimer > 0)
+		s->cooldownTimer -= dt;
+	if (s->requestPlay)
+		sfxPlay(s, false, s->playerIdRequest);
+	// (ContextManager.FrameChanged every frame: a looping sound not played again this frame stops)
+	if (!s->keepPlaying && sfxIsPlaying(s) && isLooped(s))
+		sfxStop(s, false);
+	s->keepPlaying = false;
+	if (!sfxIsPlaying(s))
+		return;
+	switch (s->fadeState) {
+	case FADE_IN:
+		s->fadeTimer -= dt;
+		if (s->fadeTimer < 0) {
+			s->fadeTimer = 0;
+			s->fadeState = FADE_NONE;
+		}
+		setVolumeInternal(s, A.soundVolume * (1 - s->fadeTimer / s->fadeDuration), false);
+		break;
+	case FADE_OUT:
+		s->fadeTimer -= dt;
+		if (s->fadeTimer < 0) {
+			s->fadeTimer = 0;
+			s->fadeState = FADED_OUT;
+		}
+		setVolumeInternal(s, A.soundVolume * (s->fadeTimer / s->fadeDuration), false);
+		break;
+	case FADED_OUT:
+		setVolumeInternal(s, 0, false);
+		break;
+	}
+}
+
+// ---- Groups (SFXGroup) ----
+
+static void groupPlay(Group* g, int playerID)
+{
+	if (g->cooldownTimer > 0)
+		return;
+	if (g->def->chance < 100 && g->def->chance < drawInt("SFXGroup.Play", 0, 100))
+		return;
+	// (SFX.Play with no sound of its own)
+	g->cooldownTimer = g->def->cooldown;
+	g->lastPlayed = A.time + (A.playSeq += 1e-9);
+	int count = (int)g->def->count;
+	if (count <= 0)
+		return;
+	int num = drawInt("SFXGroup.Play", 0, count - 1);
+	// GetLastPlayedID: the member played last
+	int last = -1;
+	double lastTime = -1;
+	for (int i = 0; i < count; i++) {
+		const Sfx* m = &A.sfx[A.members[g->def->first + (uint32_t)i]];
+		if (m->lastPlayed >= 0 && m->lastPlayed > lastTime) {
+			lastTime = m->lastPlayed;
+			last = i;
+		}
+	}
+	if (num == last)
+		num++;
+	if (num >= count)
+		num = 0;
+	audioPlay((int)A.members[g->def->first + (uint32_t)num], playerID);
+}
+
+// ---- Public ----
+
+bool audioInit(void)
+{
+	memset(&A, 0, sizeof(A));
+	size_t size;
+	uint8_t* b = dataReadFile("sound/sounds.bin", &size);
+	if (!b || size < 20 || memcmp(b, "TSND", 4) != 0) {
+		free(b);
+		return false;
+	}
+	uint32_t hdr[4];
+	memcpy(hdr, b + 4, 16);
+	A.soundCount = (int)hdr[0];
+	A.groupCount = (int)hdr[1];
+	A.channelCount = (int)hdr[2];
+	uint8_t* p = b + 20;
+	A.channelDefs = (const ChannelDef*)p;
+	p += A.channelCount * sizeof(ChannelDef);
+	A.soundDefs = (const SoundDef*)p;
+	p += A.soundCount * sizeof(SoundDef);
+	A.groupDefs = (const GroupDef*)p;
+	p += A.groupCount * sizeof(GroupDef);
+	uint32_t memberCount = 0;
+	for (int i = 0; i < A.groupCount; i++)
+		memberCount += A.groupDefs[i].count;
+	A.members = (const uint32_t*)p;
+	p += memberCount * 4;
+	A.strings = (const char*)p;
+	A.blob = b;
+	A.sfx = calloc((size_t)A.soundCount, sizeof(Sfx));
+	A.groups = calloc((size_t)(A.groupCount ? A.groupCount : 1), sizeof(Group));
+	A.channels = calloc((size_t)(A.channelCount ? A.channelCount : 1), sizeof(Channel));
+	A.audio = calloc((size_t)A.soundCount, sizeof(Audio));
+	for (int i = 0; i < A.channelCount; i++)
+		A.channels[i].def = &A.channelDefs[i];
+	for (int i = 0; i < A.soundCount; i++)
+		A.sfx[i].def = &A.soundDefs[i];
+	for (int i = 0; i < A.groupCount; i++)
+		A.groups[i].def = &A.groupDefs[i];
+	// The game's mix: the settings' master and sound volumes (35% and 75%, music 42%), the options at full.
+	A.soundVolume = 0.35f * 0.75f;
+	A.voVolume = 0.35f * 0.75f;
+	A.musicVolume = 0.35f * 0.42f;
+	A.ok = true;
+	audioResetAll();
+	A.dsp = R_SUCCEEDED(ndspInit());
+	if (A.dsp) {
+		ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+		ndspSetOutputCount(1);
+		ndspSetMasterVol(1.0f);
+	}
+	return true;
+}
+
+static void musicFree(void);
+
+void audioExit(void)
+{
+	musicFree();
+	audioFreeBanks();
+	if (A.dsp)
+		ndspExit();
+	free(A.sfx);
+	free(A.groups);
+	free(A.channels);
+	free(A.audio);
+	free(A.blob);
+	memset(&A, 0, sizeof(A));
+}
+
+bool audioHasDSP(void) { return A.dsp; }
+
+void audioSetRandom(const AudioRandom* random)
+{
+	if (random)
+		A.random = *random;
+	else
+		memset(&A.random, 0, sizeof(A.random));
+}
+
+void audioResetAll(void)
+{
+	if (!A.ok)
+		return;
+	for (int c = 0; c < CHANNELS; c++)
+		if (A.dsp && c >= FIRST_SFX_CH)
+			ndspChnWaveBufClear(c);
+	memset(A.voiceUsed, 0, sizeof(A.voiceUsed));
+	for (int i = 0; i < A.soundCount; i++) {
+		Sfx* s = &A.sfx[i];
+		const SoundDef* d = s->def;
+		const Audio* a = s->audio;
+		memset(s, 0, sizeof(*s));
+		s->def = d;
+		s->audio = a && a->channels ? a : NULL;
+		int pool = d->poolSize < 1 ? 1 : d->poolSize > MAX_POOL ? MAX_POOL : d->poolSize;
+		s->count = d->loopType != LOOP_NONE ? 1 : pool;
+		for (int k = 0; k < s->count; k++) {
+			s->inst[k].voice[0] = s->inst[k].voice[1] = -1;
+			s->order[k] = &s->inst[k];
+		}
+		s->lastPlayed = -1;
+		s->playVolume = d->volume;
+		s->playerIdRequest = -1;
+		setVolumeInternal(s, 1, false); // (the SFX constructor's Volume = 1)
+	}
+	for (int i = 0; i < A.groupCount; i++) {
+		A.groups[i].cooldownTimer = 0;
+		A.groups[i].lastPlayed = -1;
+	}
+	for (int i = 0; i < A.channelCount; i++)
+		A.channels[i].userCount = 0;
+}
+
+bool audioBankLoaded(const char* name)
+{
+	for (int i = 0; A.ok && i < A.bankCount; i++)
+		if (!strcmp(A.bankNames[i], name))
+			return true;
+	return false;
+}
+
+bool audioLoadBank(const char* name)
+{
+	if (audioBankLoaded(name))
+		return true;
+	if (!A.ok || A.bankCount >= 4)
+		return false;
+	char path[256];
+	snprintf(path, sizeof(path), TMN_DATA_ROOT "sound/%s.bnk", name);
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return false;
+	fseek(f, 0, SEEK_END);
+	long len = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	uint8_t* b = linearAlloc((size_t)len); // (the DSP reads it)
+	if (!b || fread(b, 1, (size_t)len, f) != (size_t)len || len < 8 || memcmp(b, "TBNK", 4) != 0) {
+		if (b)
+			linearFree(b);
+		fclose(f);
+		return false;
+	}
+	fclose(f);
+	uint32_t count;
+	memcpy(&count, b + 4, 4);
+	for (uint32_t i = 0; i < count; i++) {
+		const uint8_t* e = b + 8 + i * 16;
+		uint32_t index, off, samples;
+		memcpy(&index, e, 4);
+		memcpy(&off, e + 4, 4);
+		memcpy(&samples, e + 8, 4);
+		int channels = e[12];
+		if (index >= (uint32_t)A.soundCount || channels < 1 || channels > 2)
+			continue;
+		Audio* a = &A.audio[index];
+		a->channels = channels;
+		a->samples = samples;
+		uint32_t frameBytes = (samples + 13) / 14 * 8;
+		const uint8_t* p = b + off;
+		for (int c = 0; c < channels; c++) {
+			a->coefs[c] = (const int16_t*)p;
+			memcpy(a->loopHist[c], p + 32, 4);
+			a->frames[c] = p + 36;
+			p += 36 + frameBytes;
+		}
+		A.sfx[index].audio = a;
+	}
+	DSP_FlushDataCache(b, (u32)len);
+	A.banks[A.bankCount] = b;
+	snprintf(A.bankNames[A.bankCount], sizeof(A.bankNames[0]), "%s", name);
+	A.bankSizes[A.bankCount++] = (uint32_t)len;
+	return true;
+}
+
+void audioFreeBanks(void)
+{
+	if (!A.ok)
+		return;
+	for (int c = FIRST_SFX_CH; c < CHANNELS && A.dsp; c++)
+		ndspChnWaveBufClear(c);
+	memset(A.voiceUsed, 0, sizeof(A.voiceUsed));
+	for (int i = 0; i < A.soundCount; i++) {
+		A.sfx[i].audio = NULL;
+		for (int k = 0; k < MAX_POOL; k++)
+			A.sfx[i].inst[k].voice[0] = A.sfx[i].inst[k].voice[1] = -1;
+	}
+	memset(A.audio, 0, (size_t)A.soundCount * sizeof(Audio));
+	for (int i = 0; i < A.bankCount; i++)
+		linearFree(A.banks[i]);
+	A.bankCount = 0;
+}
+
+void audioVoiceStats(int* peak, int* fails)
+{
+	*peak = A.voicePeak;
+	*fails = A.voiceFails;
+}
+
+uint32_t audioBankBytes(void)
+{
+	uint32_t t = 0;
+	for (int i = 0; i < A.bankCount; i++)
+		t += A.bankSizes[i];
+	return t;
+}
+
+int audioFind(const char* name)
+{
+	if (!A.ok || !name || !name[0])
+		return -1;
+	for (int i = 0; i < A.soundCount; i++)
+		if (!strcasecmp(str(A.soundDefs[i].id), name))
+			return i;
+	for (int i = 0; i < A.groupCount; i++)
+		if (!strcasecmp(str(A.groupDefs[i].id), name))
+			return A.soundCount + i;
+	return -1;
+}
+
+void audioPlay(int id, int playerID)
+{
+	if (!A.ok || id < 0 || A.paused)
+		return;
+	if (id >= A.soundCount) {
+		if (id - A.soundCount < A.groupCount)
+			groupPlay(&A.groups[id - A.soundCount], playerID);
+		return;
+	}
+	Sfx* s = &A.sfx[id];
+	sfxPlay(s, true, playerID);
+	sfxSetVolume(s, s->def->isVO ? A.voVolume : A.soundVolume);
+}
+
+void audioPlayName(const char* name) { audioPlay(audioFind(name), -1); }
+
+void audioStop(int id, bool immediate)
+{
+	if (A.ok && id >= 0 && id < A.soundCount)
+		sfxStop(&A.sfx[id], immediate);
+}
+
+void audioStopName(const char* name, bool immediate) { audioStop(audioFind(name), immediate); }
+
+bool audioIsPlaying(int id)
+{
+	return A.ok && id >= 0 && id < A.soundCount && sfxIsPlaying(&A.sfx[id]);
+}
+
+bool audioIsLooped(int id) { return A.ok && id >= 0 && id < A.soundCount && isLooped(&A.sfx[id]); }
+
+void audioStopAll(void)
+{
+	for (int i = 0; A.ok && i < A.soundCount; i++)
+		sfxStop(&A.sfx[i], true);
+}
+
+void audioPauseAll(bool paused)
+{
+	if (!A.ok || A.paused == paused)
+		return;
+	A.paused = paused;
+	for (int i = 0; i < A.soundCount; i++) {
+		Sfx* s = &A.sfx[i];
+		for (int k = 0; k < s->count; k++) {
+			Instance* in = &s->inst[k];
+			if (paused && instState(in) == INST_PLAYING) {
+				in->state = INST_PAUSED;
+				in->pausedLeft = in->end >= 0 ? in->end - A.time : -1;
+			} else if (!paused && in->state == INST_PAUSED) {
+				in->state = INST_PLAYING;
+				if (in->end >= 0)
+					in->end = A.time + in->pausedLeft;
+			}
+		}
+	}
+	for (int c = FIRST_SFX_CH; c < CHANNELS && A.dsp; c++)
+		ndspChnSetPaused(c, paused);
+	if (A.dsp) {
+		ndspChnSetPaused(MUSIC_CH_L, paused);
+		ndspChnSetPaused(MUSIC_CH_R, paused);
+	}
+}
+
+// ---- Music (Song) ----
+
+typedef struct {
+	FILE*    f;
+	char     name[64];
+	uint32_t introSamples, loopSamples, blockFrames;
+	int16_t  coefs[2][16];
+	int16_t  loopHist[2][2];
+	uint32_t introBlocks, loopBlocks;
+	long     dataStart;
+	uint32_t nextBlock;       // in intro + loop block order
+	bool     loop, playing, stopping;
+	float    volume, fade, fadeDuration;
+	uint8_t* buf[MUSIC_BUFS]; // L then R per buffer (linear memory)
+	ndspWaveBuf wb[MUSIC_BUFS][2];
+	ndspAdpcmData adpcm[MUSIC_BUFS][2];
+} Song;
+
+static Song gSong;
+static struct {
+	char name[64], intro[64];
+	bool loop, pending;
+	float volume;
+} gNextSong;
+
+static void musicFree(void)
+{
+	if (A.dsp) {
+		ndspChnWaveBufClear(MUSIC_CH_L);
+		ndspChnWaveBufClear(MUSIC_CH_R);
+	}
+	if (gSong.f)
+		fclose(gSong.f);
+	for (int i = 0; i < MUSIC_BUFS; i++)
+		if (gSong.buf[i])
+			linearFree(gSong.buf[i]);
+	memset(&gSong, 0, sizeof(gSong));
+}
+
+static void musicMix(void)
+{
+	if (!A.dsp)
+		return;
+	float v = gSong.volume * gSong.fade * A.musicVolume;
+	float l[12] = { v, 0 }, r[12] = { 0, v };
+	ndspChnSetMix(MUSIC_CH_L, l);
+	ndspChnSetMix(MUSIC_CH_R, r);
+}
+
+// Queues the next block into buffer i (false: the song is over).
+static bool musicQueue(int i)
+{
+	uint32_t total = gSong.introBlocks + gSong.loopBlocks;
+	if (gSong.nextBlock >= total) {
+		if (!gSong.loop || !gSong.loopBlocks)
+			return false;
+		gSong.nextBlock = gSong.introBlocks;
+	}
+	uint32_t blk = gSong.nextBlock++;
+	uint32_t bytes = gSong.blockFrames * 8;
+	fseek(gSong.f, gSong.dataStart + (long)blk * (long)bytes * 2, SEEK_SET);
+	if (fread(gSong.buf[i], 1, bytes * 2, gSong.f) != bytes * 2)
+		return false;
+	DSP_FlushDataCache(gSong.buf[i], bytes * 2);
+	bool inLoop = blk >= gSong.introBlocks;
+	uint32_t partBlk = inLoop ? blk - gSong.introBlocks : blk;
+	uint32_t partBlocks = inLoop ? gSong.loopBlocks : gSong.introBlocks;
+	uint32_t partSamples = inLoop ? gSong.loopSamples : gSong.introSamples;
+	uint32_t samples = gSong.blockFrames * 14;
+	if (partBlk == partBlocks - 1)
+		samples = partSamples - partBlk * gSong.blockFrames * 14;
+	for (int c = 0; c < 2; c++) {
+		ndspWaveBuf* wb = &gSong.wb[i][c];
+		memset(wb, 0, sizeof(*wb));
+		wb->data_adpcm = gSong.buf[i] + (uint32_t)c * bytes;
+		wb->nsamples = samples;
+		if (partBlk == 0) {
+			// (a part's start: the decoder's history as the encoder had it)
+			gSong.adpcm[i][c].index = wb->data_adpcm[0];
+			gSong.adpcm[i][c].history0 = inLoop ? gSong.loopHist[c][0] : 0;
+			gSong.adpcm[i][c].history1 = inLoop ? gSong.loopHist[c][1] : 0;
+			wb->adpcm_data = &gSong.adpcm[i][c];
+		}
+		ndspChnWaveBufAdd(c == 0 ? MUSIC_CH_L : MUSIC_CH_R, wb);
+	}
+	return true;
+}
+
+static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
+{
+	musicFree();
+	char path[256];
+	snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return false;
+	uint8_t head[16 + 64 + 8];
+	if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "TMUS", 4) != 0) {
+		fclose(f);
+		return false;
+	}
+	gSong.f = f;
+	snprintf(gSong.name, sizeof(gSong.name), "%s", name);
+	memcpy(&gSong.introSamples, head + 4, 4);
+	memcpy(&gSong.loopSamples, head + 8, 4);
+	memcpy(&gSong.blockFrames, head + 12, 4);
+	memcpy(gSong.coefs, head + 16, 64);
+	memcpy(gSong.loopHist, head + 80, 8);
+	uint32_t blockSamples = gSong.blockFrames * 14;
+	gSong.introBlocks = (gSong.introSamples + blockSamples - 1) / blockSamples;
+	gSong.loopBlocks = (gSong.loopSamples + blockSamples - 1) / blockSamples;
+	gSong.dataStart = (long)sizeof(head);
+	gSong.nextBlock = hasIntro ? 0 : gSong.introBlocks;
+	gSong.loop = loop;
+	gSong.volume = volume;
+	gSong.fade = 1;
+	gSong.playing = true;
+	if (!A.dsp)
+		return true;
+	for (int c = 0; c < 2; c++) {
+		int ch = c == 0 ? MUSIC_CH_L : MUSIC_CH_R;
+		ndspChnReset(ch);
+		ndspChnSetInterp(ch, NDSP_INTERP_POLYPHASE);
+		ndspChnSetRate(ch, DSP_RATE);
+		ndspChnSetFormat(ch, NDSP_FORMAT_MONO_ADPCM);
+		ndspChnSetAdpcmCoefs(ch, (u16*)gSong.coefs[c]);
+	}
+	musicMix();
+	for (int i = 0; i < MUSIC_BUFS; i++) {
+		gSong.buf[i] = linearAlloc(gSong.blockFrames * 8 * 2);
+		if (!gSong.buf[i] || !musicQueue(i))
+			break;
+	}
+	return true;
+}
+
+void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume)
+{
+	if (!A.ok || !song)
+		return;
+	if (strcasecmp(song, gSong.name) != 0 || !allowResume) {
+		if (gSong.playing) {
+			// (the current one fades out over 0.2 s, then this one starts)
+			gSong.stopping = true;
+			gSong.fadeDuration = 0.2f;
+			snprintf(gNextSong.name, sizeof(gNextSong.name), "%s", song);
+			snprintf(gNextSong.intro, sizeof(gNextSong.intro), "%s", intro ? intro : "");
+			gNextSong.loop = loop;
+			gNextSong.volume = volume;
+			gNextSong.pending = true;
+			return;
+		}
+		if (!song[0])
+			return;
+		musicStart(song, intro && intro[0], loop, volume);
+	} else if (gSong.stopping) {
+		gSong.stopping = false;
+		gSong.fade = 1;
+		gSong.volume = volume;
+		musicMix();
+	}
+}
+
+void audioStopMusic(float fadeDuration)
+{
+	gNextSong.pending = false;
+	if (!gSong.playing)
+		return;
+	if (fadeDuration <= 0) {
+		musicFree();
+		return;
+	}
+	gSong.stopping = true;
+	gSong.fadeDuration = fadeDuration;
+}
+
+const char* audioCurrentMusic(void) { return gSong.playing && !gSong.stopping ? gSong.name : ""; }
+
+static void musicTick(float dt)
+{
+	if (gSong.playing && gSong.stopping) {
+		gSong.fade -= dt / (gSong.fadeDuration > 0 ? gSong.fadeDuration : 0.001f);
+		if (gSong.fade <= 0) {
+			musicFree();
+		} else {
+			musicMix();
+		}
+	}
+	if (gSong.playing && A.dsp && !A.paused) {
+		for (int i = 0; i < MUSIC_BUFS; i++) {
+			if (!gSong.buf[i])
+				continue;
+			int st = gSong.wb[i][0].status, st2 = gSong.wb[i][1].status;
+			if ((st == NDSP_WBUF_DONE || st == NDSP_WBUF_FREE) && (st2 == NDSP_WBUF_DONE || st2 == NDSP_WBUF_FREE))
+				if (!musicQueue(i) && !ndspChnIsPlaying(MUSIC_CH_L)) {
+					musicFree(); // (a song that doesn't loop: over)
+					break;
+				}
+		}
+	}
+	if (!gSong.playing && gNextSong.pending) {
+		gNextSong.pending = false;
+		musicStart(gNextSong.name, gNextSong.intro[0] != 0, gNextSong.loop, gNextSong.volume);
+	}
+}
+
+void audioTick(float dt)
+{
+	if (!A.ok)
+		return;
+	if (!A.paused) {
+		A.time += dt;
+		for (int i = 0; i < A.soundCount; i++)
+			sfxTick(&A.sfx[i], dt);
+		for (int i = 0; i < A.groupCount; i++)
+			if (A.groups[i].cooldownTimer > 0)
+				A.groups[i].cooldownTimer -= dt;
+		for (int i = 0; i < A.channelCount; i++)
+			channelCleanup(&A.channels[i]);
+	}
+	musicTick(dt);
+}

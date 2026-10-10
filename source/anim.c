@@ -355,6 +355,8 @@ static void flashPost(int layer)
 
 // A frame's layers: 0 the sheet itself, then a mask layer per masked palette color (drawn in that color). The
 // colors are the same for every sheet, so they're worked out once per frame. maskOf[l]: layer l's mask.
+static bool gMultiply; // (animDrawFrameColored: the tint multiplies, as Animator.AnimColor does)
+
 static int frameLayers(const AnimSet* set, const C2D_ImageTint* tint, C2D_ImageTint tints[9],
                        const C2D_ImageTint* layerTint[9], int maskOf[9])
 {
@@ -379,6 +381,11 @@ static int frameLayers(const AnimSet* set, const C2D_ImageTint* tint, C2D_ImageT
 				t = t > 1 ? 1 : t;
 				rgb[j] = rgb[j] + (t - rgb[j]) * gFlashBlend;
 			}
+		} else if (tint && gMultiply) {
+			u32 tc = tint->corners[0].color;
+			for (int j = 0; j < 3; j++)
+				rgb[j] *= (float)((tc >> (8 * j)) & 0xFF) / 255.0f;
+			a = (float)(tc >> 24) / 255.0f;
 		} else if (tint) {
 			// lerp(color, tint, blend), and the tint's alpha
 			u32 tc = tint->corners[0].color;
@@ -407,6 +414,8 @@ typedef struct {
 	float     rotation, c, s;  // PLACE_ROTATED
 	float     kx, ky;          // PLACE_SILHOUETTE: the rectangle's stretch
 	const TanmFrame* frame;    // PLACE_SILHOUETTE
+	bool      clip;            // PLACE_PIXEL: nothing right of clipRight (unflipped frames)
+	float     clipRight;
 } Placement;
 
 // The screen the frames are drawn to (the top screen): pieces wholly outside it are skipped.
@@ -441,6 +450,14 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		// Mirror by swapping texture coordinates rather than with a negative scale, so the piece always
 		// covers exactly [left, left + w) x [top, top + h).
 		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, p->flipY);
+		if (p->clip && left + pc->w > p->clipRight) { // (clipped: the piece's left part)
+			int w = (int)(p->clipRight - left);
+			if (w <= 0)
+				return false;
+			TanmPiece part = *pc;
+			part.w = (uint16_t)w;
+			sub = pieceSub(tex, &part, false, p->flipY);
+		}
 		C2D_Image img = { tex, &sub };
 		C2D_DrawImageAt(img, left, top, p->depth, tint, 1.0f, 1.0f);
 		return true;
@@ -542,6 +559,33 @@ void animDrawFrameTinted(const AnimSet* set, int variant, uint32_t frame, float 
                          const C2D_ImageTint* tint)
 {
 	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .flipX = flipX };
+	drawFrame(set, frameImage(set, variant, frame), tint, &p);
+}
+
+void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
+                          float clipWidth, u32 color)
+{
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, color, 1.0f);
+	bool white = color == 0xFFFFFFFF;
+	if (!white) {
+		C2D_SetTintMode(C2D_TintMult);
+		gMultiply = true;
+	}
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .flipX = flipX, .clip = clipWidth >= 0,
+	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
+	drawFrame(set, frameImage(set, variant, frame), white ? NULL : &tint, &p);
+	if (!white) {
+		gMultiply = false;
+		C2D_SetTintMode(C2D_TintSolid);
+	}
+}
+
+void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth,
+                          float clipWidth, const C2D_ImageTint* tint)
+{
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .clip = true,
+	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
 	drawFrame(set, frameImage(set, variant, frame), tint, &p);
 }
 

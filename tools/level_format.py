@@ -198,6 +198,10 @@ BOSS_FIELDS = [
     ("standardAttack", "@standardAttack", "attack"), ("chargeAttack", "@chargeAttack", "attack"),
     ("blastAttack", "@blastAttack", "attack"), ("laserFrenzyAttack", "@laserFrenzyAttack", "attack"),
     ("introCutsceneObjectName", "IntroCutsceneObjectName", "s48"),
+    ("hudName", "@hudName", "s32"),  # (its HUD name's English text)
+    ("bossDeathStaggerStartSound", "BossDeathStaggerStartSound", "s48"), ("koSound", "KOSound", "s48"),
+    ("koVOSound", "KOVOSound", "s48"), ("music", "Music", "s48"), ("musicLow", "MusicLow", "s48"),
+    ("musicLowIntro", "MusicLowIntro", "s48"), ("shouldChangeMusic", "@shouldChangeMusic", "b"),
     ("outroCutsceneObjectName", "OutroCutsceneObjectName", "s48"),
     ("postCreditCutsceneObjectName", "PostCreditCutsceneObjectName", "s48"),
     ("summonMaxCount", "SummonMaxCount", "i"), ("initialSummonCooldown", "InitialSummonCooldown", "rng"),
@@ -253,7 +257,7 @@ BOSS_FIELDS = [
     ("canDoSuperSpecialAttackAsPostGrudgeReaction", "CanDoSuperSpecialAttackAsPostGrudgeReaction", "b"),
     ("canPostGrudgeSpecialOverrideSuperSpecial", "CanPostGrudgeSpecialOverrideSuperSpecial", "b"),
     ("tauntAnim", "TauntAnim", "s32"), ("chargeRecoveryAnim", "ChargeRecoveryAnim", "s32"),
-    ("chargeImpactAnim", "ChargeImpactAnim", "s32"),
+    ("chargeImpactAnim", "ChargeImpactAnim", "s32"), ("chargeImpactSound", "ChargeImpactSound", "s32"),
     # Bebop
     ("laserFrenzyWaveCountNormal", "LaserFrenzyWaveCountNormal", "i"),
     ("laserFrenzyWaveCountEnraged", "LaserFrenzyWaveCountEnraged", "i"),
@@ -263,6 +267,7 @@ BOSS_FIELDS = [
 
 # Breakable (a Character too: its class settings come first, as for enemies)
 BREAKABLE_FIELDS = [
+    ("preDeathSound", "PreDeathSound", "s48"),  # (Breakable.GetDeathSound)
     ("animSet", "@animSet", "s64"),
     ("idleAnim", "IdleAnim", "s32"), ("preDeathAnimation", "PreDeathAnimation", "s32"),
     ("deathAnimation", "DeathAnimation", "s32"), ("postDeathAnimation", "PostDeathAnimation", "s32"),
@@ -284,10 +289,14 @@ BREAKABLE_FIELDS = [
     ("faceRightOnStart", "FaceRightOnStart", "b"),
     ("pickupToDrop", "@pickupToDrop", "i"),  # level object index of the pickup it drops (-1 for none)
     ("hasPickupPath", "@hasPickupPath", "b"),
+    # Character.SnapRewardToLocation: the dropped pickup appears where this is (plus the offset)
+    ("snapRewardToLocation", "SnapRewardToLocation", "b"), ("snapRewardOffset", "SnapRewardOffset", "f3"),
 ]
 
 # Projectile (and Throwable, its carried and falling kind)
 PROJECTILE_FIELDS = [
+    ("hitWallSound", "HitWallSound", "s48"), ("deathSound", "DeathSound", "s48"),
+    ("postDeathSound", "PostDeathSound", "s48"),
     ("projClass", "@projClass", "i"),  # 0 Projectile/Throwable, 1 SplinterSuperFlyingKick, 2 KaraiSuperFlyingKick,
     # 3 KaraiSpecialAttackProjectile
     ("maxDistance", "MaxDistance", "f"),  # (SplinterSuperFlyingKick)
@@ -356,6 +365,29 @@ WAVE_FIELDS = [
 
 # Player-only class settings (Player), next to each playable character's LvlCharClass.
 PLAYER_FIELDS = [
+    # The player's sounds (Player's) and its character's voice lines (CharacterInfo's, "info" prefixed)
+    ("ninjaPowerBar1FilledSound", "NinjaPowerBar1FilledSound", "s32"),
+    ("ninjaPowerBar2FilledSound", "NinjaPowerBar2FilledSound", "s32"),
+    ("ninjaPowerBar3FilledSound", "NinjaPowerBar3FilledSound", "s32"),
+    ("chargeAttackSoundLoop", "ChargeAttackSoundLoop", "s48"), ("slidingKickSound", "SlidingKickSound", "s32"),
+    ("koSound", "KOSound", "s32"),
+    # The HUD's: the character's short name (English), its lives' color, its spawn ID bubble's colors
+    ("infoShortName", "@infoShortName", "s32"), ("infoMenuStarAColor", "@infoMenuStarAColor", "rgba"),
+    ("infoSpawnIDBaseColor", "@infoSpawnIDBaseColor", "rgba"), ("infoSpawnIDFlashColor", "@infoSpawnIDFlashColor", "rgba"),
+    ("infoShoulderThrowSound", "@infoShoulderThrowSound", "s48"),
+    ("infoComboFinisherSound", "@infoComboFinisherSound", "s48"),
+    ("infoSpawnSound", "@infoSpawnSound", "s48"),
+    ("infoTauntSound", "@infoTauntSound", "s48"),
+    ("infoKOSound", "@infoKOSound", "s48"),
+    ("infoVictorySound", "@infoVictorySound", "s48"),
+    ("infoKnockDownSound", "@infoKnockDown", "s48"),
+    ("infoLevelIntroSound", "@infoLevelIntroSound", "s48"),
+    ("infoNinjaPowerDepletedSound", "@infoNinjaPowerDepletedSound", "s48"),
+    ("infoActivateTrapSound", "@infoActivateTrap", "s48"),
+    ("infoPizzaPickupSound", "@infoPizzaPickupSound", "s48"),
+    ("infoNinjaPowerPizzaPickupSound", "@infoNinjaPowerPizzaPickupSound", "s48"),
+    ("infoSuperPizzaPickupSound", "@infoSuperPizzaPickupSound", "s48"),
+    ("infoSushiPickupSound", "@infoSushiPickupSound", "s48"),
     # Karai's slam (Karai's class settings; zero for the others)
     ("slamUpwardMaxSpeed", "SlamUpwardMaxSpeed", "f"), ("slamUpwardAcceleration", "SlamUpwardAcceleration", "f"),
     ("slamUpwardDuration", "SlamUpwardDuration", "f"), ("slamGroundImpactReach", "SlamGroundImpactReach", "f2"),
@@ -456,7 +488,11 @@ PICKUP_FIELDS = [
     ("scoreReward", "@scoreReward", "i"), ("collisionBox", "CollisionBox", "rect"), ("visible", "Visible", "b"),
     ("canFlashDuringIdle", "CanFlashDuringIdle", "b"), ("canFlashDuringCollect", "CanFlashDuringCollect", "b"),
     ("flashPalette", "FlashPalette", "i"), ("openBoxDetectionRadius", "@openBoxDetectionRadius", "f"),
-    ("pickupSound", "PickupSound", "s48"), ("shaderPaletteIndex", "ShaderPaletteIndex", "i"),
+    ("pickupSound", "PickupSound", "s48"), ("pickupVO", "@pickupVO", "i"), ("shaderPaletteIndex", "ShaderPaletteIndex", "i"),
+    # BoxPickup's animations (empty: none; the sushi box has no steam)
+    ("unopenedIdleAnim", "@unopenedIdleAnim", "s32"), ("openedIdleAnim", "@openedIdleAnim", "s32"),
+    ("openedIdleSteamAnim", "@openedIdleSteamAnim", "s32"), ("openingAnim", "@openingAnim", "s32"),
+    ("openingSteamAnim", "@openingSteamAnim", "s32"),
 ]
 
 BASICANIM_FIELDS = [
@@ -497,7 +533,13 @@ CUTSCENE_ACTION_FIELDS = [
     ("bgFromCurrent", "BackgroundColorFromCurrent", "b"), ("bgStart", "BackgroundColorStart", "rgba"),
     ("bgEnd", "BackgroundColorEnd", "rgba"), ("fgFromCurrent", "ForegroundColorFromCurrent", "b"),
     ("fgStart", "ForegroundColorStart", "rgba"), ("fgEnd", "ForegroundColorEnd", "rgba"),
+    # PlaySFX's SndID / PlayMusic's Music and IntroMusic; PlayVoiceOverOnCharacterFromList's VOs (LvlCutsceneVO
+    # entries) and NeedsToBeAlive
+    ("sound", "@sound", "s48"), ("introMusic", "IntroMusic", "s48"), ("firstVO", "@firstVO", "i"),
+    ("voCount", "@voCount", "i"), ("needsToBeAlive", "NeedsToBeAlive", "b"),
 ]
+# CharacterVOInfo: a voice line and the character (internal name) that says it.
+CUTSCENE_VO_FIELDS = [("character", "Character", "s32"), ("sound", "Sound", "s48")]
 # CutscenePlayer: plays one cutscene (an index into the level's) when active.
 CUTSCENE_PLAYER_FIELDS = [
     ("cutscene", "@cutscene", "i"), ("canSendCutsceneLock", "CanSendCutsceneLock", "b"),
@@ -571,6 +613,7 @@ PARTICLE_INSTANCE_FIELDS = [
 ]
 PARTICLE_PATTERN_FIELDS = [
     ("disabled", "Disabled", "b"), ("hidden", "Hidden", "b"), ("animSet", "@animSet", "s96"),
+    ("audioMessageEnabled", "AudioMesssageEnabled", "b"),
     ("startAnimation", "StartAnimation", "s32"), ("startAnimationEnabled", "StartAnimationEnabled", "b"),
     ("idleAnimation", "IdleAnimation", "s32"), ("idleAnimationLoopCount", "IdleAnimationLoopCount", "i"),
     ("endAnimation", "EndAnimation", "s32"), ("endAnimationEnabled", "EndAnimationEnabled", "b"),
@@ -687,12 +730,21 @@ SETTINGS_FIELDS = [
     ("superDiveKickImpactFadeOutDuration", "SuperDiveKickImpactFadeOutDuration", "f"),
     ("damageTakerInvulnerabilityDuration", "E:DamageTakerInvulnerabilityDuration", "f"),
     ("damageTakerInvulnerabilityBlinkFrequency", "E:DamageTakerInvulnerabilityBlinkFrequency", "f"),
+    # The HUD's button prompts (ButtonDisplay)
+    ("buttonDisplayButtonOffset", "E:ButtonDisplayButtonOffset", "f2"),
+    ("buttonDisplayTextOffset", "E:ButtonDisplayTextOffset", "f2"),
+    ("buttonDisplayIconOffset", "E:ButtonDisplayIconOffset", "f2"),
+    ("buttonDisplayButtonVerticalCenter", "E:ButtonDisplayButtonVerticalCenter", "b"),
     # Pickups
     ("playerPickupCollectionDepth", "PlayerPickupCollectionDepth", "rng"), ("healFXPath", "HealFXPath", "s32"),
     # Level completion
     ("completionPreAnimDelay", "CompletionPreAnimDelay", "f"),
     ("levelCompleteScorePerLifeReward", "LevelCompleteScorePerLifeReward", "i"),
     ("specialRewardScoreBonus", "SpecialRewardScoreBonus", "i"),
+    # Arcade mode (the port's): the level's reward, a life every so many points, the lives to start with
+    ("arcadeLevelCompleteScoreReward", "ArcadeLevelCompleteScoreReward", "difi"),
+    ("arcadeScoreForLife", "ArcadeScoreForLife", "i"),
+    ("arcadeStartingLifeCount", "ArcadeStartingLifeCount", "difi"),
     # The player's low health blink (HealthBlinkPlayer)
     ("playerHealthBlinkHPRatio", "PlayerHealthBlinkHPRatio", "f"),
     ("playerHealthBlinkFadeInDuration", "PlayerHealthBlinkFadeInDuration", "f"),
@@ -713,6 +765,49 @@ SETTINGS_FIELDS = [
     ("bossHealthBlinkFastestFadeOutDuration", "BossHealthBlinkFastestFadeOutDuration", "f"),
     ("bossHealthBlinkColor", "BossHealthBlinkColor", "rgba"),
     ("bossHealthBlinkOpacityStepCount", "BossHealthBlinkOpacityStepCount", "i"),
+    ("levelIntroChangeToPlay", "LevelIntroChangeToPlay", "i"), ("completionMusic", "CompletionMusic", "s48"),
+    # The HUD's
+    ("specialAttackReminderInitialDelay", "SpecialAttackReminderInitialDelay", "f"),
+    ("specialAttackReminderRepeatDelay", "SpecialAttackReminderRepeatDelay", "f"),
+    ("specialAttackReminderDuration", "SpecialAttackReminderDuration", "f"),
+    ("specialAttackReminderBlinkInterval", "SpecialAttackReminderBlinkInterval", "f"),
+    ("specialAttackReminderBlinkInDuration", "SpecialAttackReminderBlinkInDuration", "f"),
+    ("specialAttackReminderBlinkOutDuration", "SpecialAttackReminderBlinkOutDuration", "f"),
+    ("specialAttackReminderHUDOffset", "SpecialAttackReminderHUDOffset", "f2"),
+    ("playerHUDLowHPPulseSpeed", "PlayerHUDLowHPPulseSpeed", "i"),
+    ("playerHUDLowHPPulseFrameColorStart", "PlayerHUDLowHPPulseFrameColorStart", "rgba"),
+    ("playerHUDLowHPPulseFrameColorEnd", "PlayerHUDLowHPPulseFrameColorEnd", "rgba"),
+    ("playerHUDLowHPPulseFrameBaseAlpha", "PlayerHUDLowHPPulseFrameBaseAlpha", "f"),
+    ("playerHUDLowHPPulseFrameAlphaIntensity", "PlayerHUDLowHPPulseFrameAlphaIntensity", "f"),
+    ("playerHUDLowHPPulseOpacityStepCount", "PlayerHUDLowHPPulseOpacityStepCount", "i"),
+    ("comboColorBase", "ComboColorBase", "rgba"),
+    ("comboColorHueStep", "ComboColorHueStep", "i"),
+    ("comboExpirationWarningTime", "ComboExpirationWarningTime", "f"),
+    ("comboExpirationWarningBlinkFrequency", "ComboExpirationWarningBlinkFrequency", "f"),
+    ("comboLossShakeDuration", "ComboLossShakeDuration", "f"),
+    ("comboLossShakeAmplitude", "ComboLossShakeAmplitude", "f"),
+    ("comboLossShakeFrequency", "ComboLossShakeFrequency", "f"),
+    ("comboLossSaturationScaleStart", "ComboLossSaturationScaleStart", "f"),
+    ("comboLossSaturationScaleEnd", "ComboLossSaturationScaleEnd", "f"),
+    ("playerLifeLostInitialSpeed", "PlayerLifeLostInitialSpeed", "f"),
+    ("playerLifeLostGravity", "PlayerLifeLostGravity", "f"),
+    ("playerLifeLostFlashColor", "PlayerLifeLostFlashColor", "rgba"),
+    ("playerLifeLostFlashTime", "PlayerLifeLostFlashTime", "f"),
+    ("playerLifeLostFadeInDelay", "PlayerLifeLostFadeInDelay", "f"),
+    ("playerLifeLostFadeInTime", "PlayerLifeLostFadeInTime", "f"),
+    ("playerLifeLostFadeOutTime", "PlayerLifeLostFadeOutTime", "f"),
+    ("playerLifeLostShakeDuration", "PlayerLifeLostShakeDuration", "f"),
+    ("playerLifeLostShakeAmplitude", "PlayerLifeLostShakeAmplitude", "f"),
+    ("playerLifeLostShakeFrequency", "PlayerLifeLostShakeFrequency", "f"),
+    ("ninjaPowerColorStack0", "NinjaPowerColorStack0", "rgba"),
+    ("ninjaPowerColorStack1", "NinjaPowerColorStack1", "rgba"),
+    ("ninjaPowerColorStack2", "NinjaPowerColorStack2", "rgba"),
+    ("ninjaPowerColorStack3", "NinjaPowerColorStack3", "rgba"),
+    ("bossHUDEnabled", "BossHUDEnabled", "b"),
+    ("lifeBarTrueMaxHP", "@lifeBarTrueMaxHP", "i"),  # (CharacterLifeBar: 16 HP and every power level's extra)
+    # The HUD's English text: "Hit", "Hits", the score popups' "+{0} Pts."
+    ("hudHitText", "@hudHitText", "s32"), ("hudHitsText", "@hudHitsText", "s32"),
+    ("scorePopupFormat", "@scorePopupFormat", "s32"),
 ]
 
 SIZES = {"flash": 12 + 128 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,
@@ -879,6 +974,7 @@ typedef struct {
 	uint32_t cutscenePlayerCount, cutscenePlayersOffset; // LvlCutscenePlayer[]
 	uint32_t bossCount, bossesOffset;             // LvlBoss[]
 	uint32_t pickupCount, pickupsOffset;          // LvlPickup[]
+	uint32_t cutsceneVOCount, cutsceneVOsOffset;  // LvlCutsceneVO[]
 	uint32_t stringsOffset;
 } LvlHeader;
 
@@ -976,6 +1072,7 @@ def gen_header():
     parts.append(gen_struct("LvlCutscene", CUTSCENE_FIELDS))
     parts.append(gen_struct("LvlCutsceneCast", CUTSCENE_CAST_FIELDS))
     parts.append(gen_struct("LvlCutsceneAction", CUTSCENE_ACTION_FIELDS))
+    parts.append(gen_struct("LvlCutsceneVO", CUTSCENE_VO_FIELDS))
     parts.append(gen_struct("LvlCutscenePlayer", CUTSCENE_PLAYER_FIELDS))
     parts.append(gen_struct("LvlBoss", BOSS_FIELDS))
     parts.append(gen_struct("LvlPickup", PICKUP_FIELDS))

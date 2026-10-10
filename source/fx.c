@@ -52,9 +52,12 @@ static void fxReset(SceneObject* o, Scene* s)
 	fx->timeLimit = sceneRandomFloat(s, "FX.Reset", fx->data->timeLimitMin, fx->data->timeLimitMax);
 }
 
+// GameObject2d.UpdateScreenVisibility (on spawning, JustSpawned, and after every frame): whether its animation's
+// sounds are heard.
+static void fxVisibility(SceneObject* o, Scene* s) { sceneUpdateAnimVisibility(s, o, &((FX*)o)->anim); }
+
 static void fxTick(SceneObject* o, Scene* s, float dt)
 {
-	(void)s;
 	FX* fx = (FX*)o;
 	animatorTick(&fx->anim, dt); // (AnimationFinished does nothing for FX)
 	if (!fx->dead) {
@@ -83,6 +86,7 @@ static const ObjectVT fxVT = {
 	.reset = fxReset,
 	.tick = fxTick,
 	.postTick = fxPostTick,
+	.updateVisibility = fxVisibility,
 };
 
 Vec3 fxChildPosition(const FX* fx)
@@ -112,6 +116,7 @@ void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set,
 	fx->obj.disposed = fx->obj.pooled;
 	fx->data = data;
 	animatorInit(&fx->anim, set);
+	fx->anim.audible = &fx->obj.visibleOnScreen;
 	if (!fx->obj.pooled) // (a pooled one joins the scene when it's spawned)
 		sceneAdd(s, &fx->obj);
 }
@@ -328,9 +333,10 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 	}
 }
 
+static void basicAnimVisibility(SceneObject* o, Scene* s) { sceneUpdateAnimVisibility(s, o, &((BasicAnim*)o)->anim); }
+
 static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 {
-	(void)s;
 	BasicAnim* b = (BasicAnim*)o;
 	animatorTick(&b->anim, dt); // (fades aren't used here)
 	// TriggerableBasicAnim.Tick: its trigger animation over, back to its own (unless it stays triggered)
@@ -359,6 +365,7 @@ static const ObjectVT basicAnimVT = {
 	.reset = basicAnimReset,
 	.tick = basicAnimTick,
 	.message = basicAnimMessage,
+	.updateVisibility = basicAnimVisibility,
 };
 
 void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj, const AnimSet* set, Scene* s)
@@ -373,6 +380,7 @@ void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj,
 	b->data = data;
 	b->scene = s;
 	animatorInit(&b->anim, set);
+	b->anim.audible = &b->obj.visibleOnScreen;
 	b->anim.onEvent = basicAnimEvent;
 	b->anim.eventCtx = b;
 	sceneAdd(s, &b->obj);

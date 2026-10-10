@@ -1,0 +1,231 @@
+#include "titlecard.h"
+
+#include <3ds.h>
+#include <citro2d.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "anim.h"
+#include "data.h"
+#include "menu.h"
+
+#define HUD_W    480
+#define HUD_H    270
+#define SCREEN_W 400
+#define SCREEN_H 240
+#define DEPTH    0.9f
+
+// One of the card's animated controls: its set (its own copy), its animator.
+typedef struct {
+	int      ctl;
+	AnimSet  data, view; // (the card's sets are loaded for it and freed with it)
+	bool     hasData, hasView, eager;
+	Animator anim;
+} CardAnim;
+
+struct TitleCard {
+	Menu     menu;
+	CardAnim background, boss, header, footer;
+	int      episodeNumber, episodeTitle, location, locationName;
+	char     numberText[32], titleText[64], locationTitle[32], locationText[64], vo[64];
+	const GameFont* (*font)(const char* name);
+};
+
+static void upper(char* s)
+{
+	for (; *s; s++)
+		*s = (char)(*s >= 'a' && *s <= 'z' ? *s - 'a' + 'A' : *s);
+}
+
+// The control's animation set, loaded: the title cards' (one big set of every stage's) only for its own
+// animations, the header's and footer's whole.
+static bool loadAnim(TitleCard* tc, CardAnim* a, int ctl, bool lazy)
+{
+	a->ctl = ctl;
+	if (ctl < 0 || !tc->menu.ext)
+		return false;
+	const MenuControlExt* e = &tc->menu.ext[ctl];
+	if (!e->animPath[0])
+		return false;
+	if (lazy) {
+		size_t size;
+		void* blob = dataReadFile(e->animPath, &size);
+		if (!blob || !animDataParse(&a->data, blob, size))
+			return false;
+		a->hasData = true;
+		if (!animLoadSheets(&a->view, &a->data, e->palette))
+			return false;
+		a->hasView = true;
+		animatorInit(&a->anim, &a->data);
+		int i = e->startAnim[0] ? animFind(&a->data, e->startAnim) : 0;
+		if (i >= 0) {
+			animatorSetAnim(&a->anim, i);
+			animLoadAnimSheets(&a->view, i);
+		}
+	} else {
+		if (!animLoad(&a->view, e->animPath, e->palette))
+			return false;
+		a->hasView = a->eager = true;
+		animatorInit(&a->anim, &a->view);
+		int i = e->startAnim[0] ? animFind(&a->view, e->startAnim) : 0;
+		if (i >= 0)
+			animatorSetAnim(&a->anim, i);
+	}
+	return true;
+}
+
+static void freeAnim(CardAnim* a)
+{
+	if (a->eager) {
+		animFree(&a->view);
+	} else {
+		if (a->hasView)
+			animFreeSheets(&a->view);
+		if (a->hasData)
+			animDataFree(&a->data);
+	}
+	memset(a, 0, sizeof(*a));
+}
+
+// menu/TitleCards.txt: the "format" line (the episode number's format, the location's title) and the stage's.
+static bool readStage(TitleCard* tc, int stage)
+{
+	size_t size;
+	char* text = dataReadFile("menu/TitleCards.txt", &size);
+	if (!text)
+		return false;
+	char* t = realloc(text, size + 1);
+	if (!t) {
+		free(text);
+		return false;
+	}
+	t[size] = 0;
+	bool found = false;
+	char format[32] = "{0}";
+	for (char* line = strtok(t, "\n"); line; line = strtok(NULL, "\n")) {
+		char* f[4] = { line, NULL, NULL, NULL };
+		for (int k = 1; k < 4; k++) {
+			char* tab = f[k - 1] ? strchr(f[k - 1], '\t') : NULL;
+			if (tab) {
+				*tab = 0;
+				f[k] = tab + 1;
+			}
+		}
+		if (!strcmp(f[0], "format")) {
+			snprintf(format, sizeof(format), "%s", f[1] ? f[1] : "{0}");
+			snprintf(tc->locationTitle, sizeof(tc->locationTitle), "%s", f[2] ? f[2] : "");
+		} else if (atoi(f[0]) == stage && f[1] && f[2]) {
+			snprintf(tc->titleText, sizeof(tc->titleText), "%s", f[1]);
+			snprintf(tc->locationText, sizeof(tc->locationText), "%s", f[2]);
+			snprintf(tc->vo, sizeof(tc->vo), "%s", f[3] ? f[3] : "");
+			found = tc->titleText[0] != 0;
+		}
+	}
+	free(t);
+	// (EpisodeNumber: FormatLocID "lvlEpisodeNumber" with the stage's number)
+	const char* at = strstr(format, "{0}");
+	if (at)
+		snprintf(tc->numberText, sizeof(tc->numberText), "%.*s%d%s", (int)(at - format), format, stage, at + 3);
+	else
+		snprintf(tc->numberText, sizeof(tc->numberText), "%s", format);
+	return found;
+}
+
+TitleCard* titleCardCreate(int stage, const GameFont* (*font)(const char* name))
+{
+	TitleCard* tc = calloc(1, sizeof(TitleCard));
+	if (!tc)
+		return NULL;
+	tc->font = font;
+	char name[16];
+	snprintf(name, sizeof(name), "Stage_%02d", stage);
+	if (!menuLoad(&tc->menu, "TitleCard") || !readStage(tc, stage) || menuFind(&tc->menu, name, -1) < 0) {
+		titleCardDestroy(tc);
+		return NULL;
+	}
+	int stageCtl = menuFind(&tc->menu, name, -1);
+	char bossName[16];
+	snprintf(bossName, sizeof(bossName), "Boss_%02d", stage);
+	loadAnim(tc, &tc->background, stageCtl, true);
+	loadAnim(tc, &tc->boss, menuFind(&tc->menu, bossName, stageCtl), true);
+	int header = menuFind(&tc->menu, "Header", -1);
+	loadAnim(tc, &tc->header, header, false);
+	loadAnim(tc, &tc->footer, menuFind(&tc->menu, "Footer", header), false);
+	tc->episodeNumber = menuFind(&tc->menu, "EpisodeNumber", header);
+	tc->episodeTitle = menuFind(&tc->menu, "EpisodeTitle", header);
+	tc->location = menuFind(&tc->menu, "Location", header);
+	tc->locationName = menuFind(&tc->menu, "LocationName", header);
+	upper(tc->numberText); // (their Case: uppercase)
+	upper(tc->locationText);
+	return tc;
+}
+
+void titleCardDestroy(TitleCard* tc)
+{
+	if (!tc)
+		return;
+	freeAnim(&tc->background);
+	freeAnim(&tc->boss);
+	freeAnim(&tc->header);
+	freeAnim(&tc->footer);
+	menuFree(&tc->menu);
+	free(tc);
+}
+
+const char* titleCardVO(const TitleCard* tc) { return tc ? tc->vo : ""; }
+
+void titleCardTick(TitleCard* tc, float dt)
+{
+	if (!tc)
+		return;
+	CardAnim* anims[4] = { &tc->background, &tc->boss, &tc->header, &tc->footer };
+	for (int i = 0; i < 4; i++)
+		if (anims[i]->hasView)
+			animatorTick(&anims[i]->anim, dt);
+}
+
+static void drawAnim(const TitleCard* tc, const CardAnim* a, float ox, float oy)
+{
+	if (!a->hasView || a->ctl < 0)
+		return;
+	const MenuControlData* d = &tc->menu.controls[a->ctl];
+	animDrawFrame(&a->view, 0, animatorFrame(&a->anim), floorf(ox + d->x), floorf(oy + d->y), DEPTH, false);
+}
+
+static void drawText(const TitleCard* tc, int ctl, const char* text, float ox, float oy)
+{
+	if (ctl < 0)
+		return;
+	const MenuControlData* d = &tc->menu.controls[ctl];
+	const GameFont* f = tc->font(d->font);
+	menuDrawTextAligned(f, text, ox + d->x, oy + d->y, d->alignment, d->scale > 0 ? d->scale : 1,
+	                    menuColor(d->textColor), menuColor(d->outlineColor));
+}
+
+void titleCardDraw(const TitleCard* tc, float fade)
+{
+	if (!tc)
+		return;
+	// The game's screen centered across the 3DS's, its top at the top (the card's text is in its upper part: only
+	// the art below it is cut)
+	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = 0;
+	drawAnim(tc, &tc->background, ox, oy);
+	drawAnim(tc, &tc->boss, ox, oy);
+	// The header in the screen's top left corner, the footer in its bottom right
+	drawAnim(tc, &tc->header, 0, 0);
+	drawAnim(tc, &tc->footer, (float)(SCREEN_W - HUD_W), (float)(SCREEN_H - HUD_H));
+	drawText(tc, tc->episodeNumber, tc->numberText, ox, oy);
+	if (tc->episodeTitle >= 0) {
+		const MenuControlData* d = &tc->menu.controls[tc->episodeTitle];
+		menuDrawTitle(tc->font(d->font), tc->titleText, ox + d->x, oy + d->y, d->alignment, d->scale > 0 ? d->scale : 1,
+		              menuColor(d->textColor), menuColor(d->textColor2), menuColor(d->innerOutlineColor),
+		              menuColor(d->outerOutlineColor));
+	}
+	drawText(tc, tc->location, tc->locationTitle, ox, oy);
+	drawText(tc, tc->locationName, tc->locationText, ox, oy);
+	// ColorFadeFX: black over it
+	if (fade > 0)
+		C2D_DrawRectSolid(0, 0, 1, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, (u8)(255 * (fade > 1 ? 1 : fade))));
+}

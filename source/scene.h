@@ -145,6 +145,8 @@ struct Scene {
 	// GameInfo.TimeInStage (the game adds each unpaused frame), and GameInfo.CreateLevelCompleteInfo's tally when
 	// the level complete message went out (the player fills it).
 	float               timeInStage;
+	char                music[48], musicIntro[48]; // Scene2d.Music, MusicIntro: the stage's music
+	int                 stageNumber;               // StageData.Index (the HUD's: 0 when unknown)
 	bool                levelCompleted;
 	float               levelCompleteTime;
 	int                 levelCompleteHits, levelCompleteStreak, levelCompleteKOs;
@@ -200,6 +202,12 @@ static inline bool sceneTickedBefore(const SceneObject* a, const SceneObject* b)
 
 // AudioManager.PlaySound: sound groups draw from the game's random generator.
 void scenePlaySound(Scene* s, const char* sound);
+// Scene2d.PlayMusic: the stage's music, unless it's already on.
+void scenePlayMusic(Scene* s);
+// GameObject2d.UpdateScreenVisibility for an object drawn by one animator (an effect, a decoration): its current
+// frame's rectangle at the object's position against the camera (what its animation's sounds need).
+struct Animator;
+void sceneUpdateAnimVisibility(Scene* s, SceneObject* o, const struct Animator* a);
 // The characters an attacker's homing considers: enemies for players, players for enemies.
 int sceneHomingCandidates(Scene* s, const struct Character* attacker, struct Character** out, int max);
 

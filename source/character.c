@@ -176,6 +176,7 @@ void charInitEquipment(Character* c, const AnimSet* set, const LvlEquipPair* pai
 	if (!set)
 		return;
 	animatorInit(&c->equip, set);
+	c->equip.audible = &c->obj.visibleOnScreen;
 	c->equip.onEvent = c->anim.onEvent;
 	c->equip.eventCtx = c;
 	c->equipPairs = pairs;
@@ -1987,6 +1988,7 @@ void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const 
 	c->cameraMarginOverrideX = -1;
 	c->shadowVisible = true;
 	animatorInit(&c->anim, set);
+	c->anim.audible = &c->obj.visibleOnScreen; // (IsAudibleOnScreen: on screen)
 	c->anim.onEvent = onAnimationEvent;
 	c->anim.eventCtx = c;
 	c->box = cls->collisionBox;
@@ -2034,7 +2036,6 @@ void charOnThrowImpactEvent(Character* c, Scene* s, const char* event)
 			if (o)
 				sceneSetObjectFlipped(o, c->obj.flipped);
 		}
-		// (its bounce sound isn't ported yet)
 	}
 }
 

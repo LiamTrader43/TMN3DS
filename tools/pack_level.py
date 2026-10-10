@@ -49,7 +49,7 @@ def main():
                         "KaraiSpecialAttackProjectile")
     breakables, triggers, bosses, pickups = [], [], [], []
     # Cutscenes, their casts and their actions (every chapter's, in order).
-    cutscenes, cutscene_casts, cutscene_actions, cutscene_players = [], [], [], []
+    cutscenes, cutscene_casts, cutscene_actions, cutscene_players, cutscene_vos = [], [], [], [], []
     cutscene_index = {}
     for path, cs in level.get("cutscenes", {}).items():
         cutscene_index[path] = len(cutscenes)
@@ -81,6 +81,11 @@ def main():
             v["@anim"] = a.get("AnimationName") or a.get("Animation") or ""
             v["@flag"] = a.get("IsVisible", a.get("IsFlipped", a.get("EnableCollisions", False)))
             v["@fadeOut"] = a.get("AlphaFadeType") == "Out"
+            v["@sound"] = a.get("SndID") or a.get("Music") or ""
+            v["@firstVO"] = len(cutscene_vos)
+            v["@voCount"] = len(a.get("VOs") or [])
+            for o in a.get("VOs") or []:
+                cutscene_vos.append(lf.pack(lf.CUTSCENE_VO_FIELDS, o, attack_index))
             cutscene_actions.append(lf.pack(lf.CUTSCENE_ACTION_FIELDS, v, attack_index))
     fxs, particle_fxs, basic_anims = [], [], []
     FX_TYPES = ("FX", "ParticleFX")
@@ -127,10 +132,19 @@ def main():
                                               "@count": len(pl["objects"]), "@sceneObject": scene_obj}, attack_index))
         pooled.extend(pl["objects"])
 
+    # Scene2d.Init in an arcade game: objects in any GameMode group not named for it (story mode's) are removed.
+    # (They keep their slot here, as nothing.)
+    other_modes = set()
+    for name, g in level["groups"].items():
+        if g["type"] == "GameMode" and "Arcade" not in name:
+            other_modes.update(g["members"])
+
     for oi, o in enumerate(level["objects"] + pooled):
         p = o["props"]
         kind, data = 0, -1
-        if o["type"] in ENEMY_ATTACKS:
+        if oi in other_modes:
+            pass
+        elif o["type"] in ENEMY_ATTACKS:
             kind, data = 1, len(enemies)
             values = dict(p)
             values["@kind"] = o["type"]
@@ -154,6 +168,8 @@ def main():
                     bv["@" + k[0].lower() + k[1:]] = p[k]["Values"][0]  # (MultiplayerInt/Float.Get: one player)
                 bv["@bossPostDeathWaitDuration"] = level["gameSettings"]["BossPostDeathWaitDuration"]
                 bv["@blastFXAnimSet"] = anim_or_empty(p.get("BlastFXAnimationSet"))
+                bv["@shouldChangeMusic"] = o["type"] not in ("Krang", "Rahzar")  # (their ShouldChangeMusic)
+                bv["@hudName"] = level.get("strings", {}).get(p.get("HUDName") or "", "")
                 bosses.append(lf.pack(lf.BOSS_FIELDS, bv, attack_index))
             values["AnimationSet"] = anim_path(p["AnimationSet"])
             values["@hasPreDeathFX"] = bool(p.get("PreDeathFXPath"))
@@ -232,7 +248,12 @@ def main():
             values["@healAmount"] = p.get("HealAmount", -1)
             values["@partyHealAmount"] = p.get("PartyHealAmount", -1)
             values["@scoreReward"] = p.get("ScoreReward", 0)
+            for key, default in (("UnopenedIdleAnim", "Idle"), ("OpenedIdleAnim", "Loop"), ("OpenedIdleSteamAnim", "LoopSteam"),
+                                 ("OpeningAnim", "Open"), ("OpeningSteamAnim", "StartSteam")):
+                values["@" + key[0].lower() + key[1:]] = p[key] if key in p else default
             values["@openBoxDetectionRadius"] = p.get("OpenBoxDetectionRadius", 0)
+            # CharacterInfo.PickupVO: None, Pizza, NinjaPower, SuperPizza, Sushi
+            values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
             pickups.append(lf.pack(lf.PICKUP_FIELDS, values, attack_index))
         elif o["type"] == "FX":
             kind, data = 10, len(fxs)
@@ -283,6 +304,11 @@ def main():
     settings_values = dict(level["gameSettings"])
     for k, v in level["engineSettings"].items():
         settings_values["E:" + k] = v
+    settings_values["@lifeBarTrueMaxHP"] = level.get("lifeBarTrueMaxHP", 16)
+    strings = level.get("strings", {})
+    settings_values["@hudHitText"] = strings.get("hudHit", "Hit")
+    settings_values["@hudHitsText"] = strings.get("hudHits", "Hits")
+    settings_values["@scorePopupFormat"] = strings.get("mnuScorePopupFormat", "+{0} Pts.")
     settings = lf.pack(lf.SETTINGS_FIELDS, settings_values, attack_index)
 
     players = b""
@@ -293,6 +319,12 @@ def main():
         values["@hasCustomSlam"] = name in ("Karai", "Mona")  # (their HasCustomSlam overrides)
         info = level.get("characterInfo", {}).get(name, {})
         values["@internalName"] = info.get("InternalName", "")
+        values["@infoShortName"] = level.get("strings", {}).get(info.get("ShortName") or "", "")
+        values["@infoMenuStarAColor"] = info.get("MenuStarAColor", [255, 255, 255, 255])
+        values["@infoSpawnIDBaseColor"] = info.get("PlayerSpawnIDBaseColor", [255, 255, 255, 255])
+        values["@infoSpawnIDFlashColor"] = info.get("PlayerSpawnIDFlashColor", [255, 255, 255, 255])
+        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound']:
+            values["@info" + k] = info.get(k) or ""
         values["@superJumpFXAnimation"] = info.get("SuperJumpFXAnimation", "")
         values["@specialFlashColor"] = info.get("SpecialFlashColor", [0, 0, 255, 255])
         values["@specialTrailColor"] = info.get("SpecialTrailColor", [0, 0, 139, 255])
@@ -307,8 +339,8 @@ def main():
                 b"".join(triggers), b"".join(fxs), b"".join(particle_fxs), b"".join(projects), b"".join(emitter_instances),
                 b"".join(emitter_patterns), b"".join(particle_instances), b"".join(particle_patterns), b"".join(basic_anims),
                 b"".join(cutscenes), b"".join(cutscene_casts), b"".join(cutscene_actions), b"".join(cutscene_players),
-                b"".join(bosses), b"".join(pickups)]
-    header_size = 4 * 62
+                b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos)]
+    header_size = 4 * 64
     offsets, pos = [], header_size
     for sec in sections:
         offsets.append(pos)
@@ -332,7 +364,7 @@ def main():
     hdr += struct.pack("<II", len(triggers), offsets[14])
     for i, table in enumerate((fxs, particle_fxs, projects, emitter_instances, emitter_patterns, particle_instances,
                                particle_patterns, basic_anims, cutscenes, cutscene_casts, cutscene_actions,
-                               cutscene_players, bosses, pickups)):
+                               cutscene_players, bosses, pickups, cutscene_vos)):
         hdr += struct.pack("<II", len(table), offsets[15 + i])
     hdr += struct.pack("<I", pos)
     assert len(hdr) == header_size
@@ -341,6 +373,34 @@ def main():
         f.write(hdr + b"".join(sections))
     print(f"{dst}: {len(objects)} objects, {len(enemies)} enemies, {len(camblocks)} camera blocks, {len(waves)} waves, "
           f"{len(groups)} groups, {len(pools)} pools ({len(pooled)} objects), {len(spawners)} spawners")
+    write_title_cards(level, os.path.join(os.path.dirname(os.path.dirname(dst)), "menu", "TitleCards.txt"))
+
+
+# GameContextManager._titleCardLocation: each stage's location
+TITLE_CARD_LOCATIONS = ["ChannelSix", "Streets", "Broadway", "CentralPark", "Sewers", "CrystalPalace", "Rooftops",
+                        "Skyline", "ConeyIsland", "SiliconAlley", "Museum", "Lab", "Balaraphon", "Asteroid", "Hideout",
+                        "TimeSquare"]
+
+
+def write_title_cards(level, path):
+    """menu/TitleCards.txt, the stages' title cards (tab separated): "format", the episode number's format and the
+    location's title; then per stage its number, episode name, location and title card voice line (each level's
+    own, kept from the file for the others)."""
+    strings = level.get("strings", {})
+    vos = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8").read().splitlines():
+            parts = line.split("\t")
+            if len(parts) == 4 and parts[0].isdigit():
+                vos[int(parts[0])] = parts[3]
+    vos[int(level["stage"])] = level.get("titleCardVO") or ""
+    lines = ["\t".join(["format", strings.get("lvlEpisodeNumber", "Episode {0}:"), strings.get("lvlLocation", "Location:")])]
+    for n in range(1, 17):
+        lines.append("\t".join([str(n), strings.get("lvlEpisodeName%02d" % n, ""),
+                                strings.get("lvlLocation" + TITLE_CARD_LOCATIONS[n - 1], ""), vos.get(n, "")]))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 def lf_magic():

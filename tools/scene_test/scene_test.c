@@ -64,6 +64,9 @@ static int gQueueCount;
 static bool gRandomError;
 static int gFrame;
 
+// SCNSOUNDS=1: every sound the port plays, by frame (printing only: no random draws).
+static void printSound(const char* name) { printf("  frame %d: sound %s\n", gFrame, name); }
+
 static SiteQueue* queueFor(const char* key, bool create)
 {
 	for (int i = 0; i < gQueueCount; i++)
@@ -425,6 +428,8 @@ int main(int argc, char** argv)
 	const char* romfs = argv[1];
 	int maxFrames = argc > 7 ? atoi(argv[7]) : 0;
 	bool verbose = argc > 8 && !strcmp(argv[8], "-v");
+	if (getenv("SCNSOUNDS"))
+		gPlaySoundHook = printSound;
 
 	CollisionMap map;
 	const float* camPath;
@@ -500,6 +505,7 @@ int main(int argc, char** argv)
 	CutsceneLibrary cutsceneLib = {
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
 		(const LvlCutsceneAction*)(lvl + lh->cutsceneActionsOffset),
+		(const LvlCutsceneVO*)(lvl + lh->cutsceneVOsOffset),
 	};
 	const LvlCutscenePlayer* cutscenePlayerData = (const LvlCutscenePlayer*)(lvl + lh->cutscenePlayersOffset);
 	CutscenePlayer* cutscenePlayers = calloc(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, sizeof(CutscenePlayer));

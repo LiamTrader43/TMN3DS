@@ -332,7 +332,8 @@ static void onHitWall(Projectile* p, Scene* s, bool hasHitGround)
 	if (!c->obj.active || c->state == PROJ_DEAD)
 		return;
 	p->isDeathByGroundHit = hasHitGround;
-	// (HitWallSound: sounds aren't played yet.)
+	if (c->obj.visibleOnScreen)
+		scenePlaySound(s, p->data->hitWallSound);
 	if (p->bounceCounter < p->bounceTotal) {
 		const float k = 0.7f, f = 1.2f, minSpeed = 30;
 		Vec3 v = c->speed;
@@ -518,7 +519,8 @@ static void stateDead(Projectile* p, Scene* s, int step, float dt)
 		charResetSpeed(c);
 		if (!p->deathFX && d->deathParticleFXPath[0])
 			p->deathFX = sceneSpawnByPath(s, d->deathParticleFXPath, c->obj.pos);
-		// (DeathSound: sounds aren't played yet.)
+		scenePlaySound(s, d->deathSound);
+		p->hasPlayedPostDeathSound = false;
 		if (!currentDeathAnimation(p)[0])
 			c->visible = false;
 		else
@@ -547,6 +549,10 @@ static void stateDead(Projectile* p, Scene* s, int step, float dt)
 				    (d->deathAnimationDuration > 0 && p->deathTimer >= d->deathAnimationDuration)) {
 					if (!p->postDeathFX && d->postDeathParticleFXPath[0])
 						p->postDeathFX = sceneSpawnByPath(s, d->postDeathParticleFXPath, c->obj.pos);
+					if (!p->hasPlayedPostDeathSound) {
+						scenePlaySound(s, d->postDeathSound);
+						p->hasPlayedPostDeathSound = true;
+					}
 					p->hasPlayedPostDeathSound = true;
 					if (!d->nullifyDamageOnDeath && d->activateDamageOnPostDeath && p->currentAttack &&
 					    c->currentAttackDamage.valid && c->currentAttackDamage.attackId == 0) {

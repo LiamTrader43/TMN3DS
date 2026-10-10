@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "animdata.h"
 #include "data.h"
 #include "settings.h"
 
@@ -202,8 +203,11 @@ static void runState(CompletionHUD* h, int state, int step, float dt)
 			*t = 0;
 		else if (step == STEP_TICK) {
 			*t += dt;
-			if (*t >= gSettings.completionPreAnimDelay)
+			if (*t >= gSettings.completionPreAnimDelay) {
+				if (gAudioHooks && strcmp(gAudioHooks->currentMusic(), gSettings.completionMusic) != 0)
+					gAudioHooks->playMusic(gSettings.completionMusic, "", true, false, 1);
 				changeState(h, CS_FADE_TO_BLACK);
+			}
 		}
 		break;
 	case CS_FADE_TO_BLACK: {
@@ -418,6 +422,13 @@ static void runState(CompletionHUD* h, int state, int step, float dt)
 		}
 		break;
 	}
+	case CS_ACTIVE_IDLE:
+		if (step == STEP_CONSTRUCTOR) {
+			*t = 0;
+			if (gPlaySoundHook)
+				gPlaySoundHook("VO\\LevelComplete");
+		}
+		break;
 	default:
 		if (step == STEP_CONSTRUCTOR)
 			*t = 0;

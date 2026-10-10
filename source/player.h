@@ -113,6 +113,7 @@ typedef struct Player {
 	// plays; and whether the cutscene lets it collide (CutsceneCollisionsEnabled).
 	struct CutscenePlayer* currentCutscene;
 	bool                   shouldCelebrate;        // the level is complete: celebrate once on the ground
+	bool                   shouldCelebrateWithVO;  // ...with the character's victory line (the local player)
 	bool                   postBossInvincibility;  // a boss is beaten: nothing hurts anymore
 	bool  cutsceneCollisionsEnabled;
 
@@ -225,6 +226,21 @@ typedef struct Player {
 	int                  lifeCount;           // the player info's lives (an arcade game starts with the game's)
 	bool                 isKOAtRest;          // out of lives, down for good
 
+	// What the HUD shows over the player (drawing only): the spawn ID bubble's and the 1-UP's timers, the score
+	// popups, and the grab reaction's and the special attack reminder's prompts.
+	float hudSpawnIDShowTimer, hudOneUpTimer;
+	struct {
+		int   type;          // 0 score, 1 infinite ninja power
+		char  lines[3][32];  // (wrapped)
+		int   lineCount;
+		float timer;
+	} scorePopups[4];
+	int   scorePopupCount;
+	bool  showGrabReactionHUD, showSpecialAttackReminderHUD;
+	float specialAttackReminderDelayTimer, specialAttackReminderShowTimer;
+	int   hudLastNinjaPowerStacks;
+	int   notEnoughNinjaPowerCount; // (message 26 each time: the panel's ninja power bar shakes)
+
 	// Safety net: where to put the player back (the last plain floor it stood on, on screen) when the
 	// camera crushes it against a wall
 	Vec3  climbOutPos;
@@ -261,6 +277,8 @@ void playerSetInput(Player* p, const PlayerInput* in);
 void playerSetClass(Player* p, const LvlPlayerClass* cls);
 // Player.ShouldCameraTarget: a downed player (not still falling, not waiting for a revive) isn't followed.
 bool playerShouldCameraTarget(const Player* p);
+// Player.HasControl: in play (alive, not waiting, not in a cutscene or celebrating).
+bool playerHasControl(const Player* p);
 // For cutscenes: Player.IsReadyForCutsceneLock, and the CutsceneCollisionsEnabled setter.
 bool playerIsReadyForCutsceneLock(const Player* p);
 void playerSetCutsceneCollisions(Player* p, bool enabled);
@@ -292,5 +310,9 @@ bool playerIsInDiveKick(const Player* p);
 Vec3 playerGroundPosition(const Player* p, const Scene* s);
 void playerIncreaseCombo(Player* p, bool increaseNP);
 void playerRewardKO(Player* p, int score);
+// Player.IncrementScore: the score goes up (a life for every ArcadeScoreForLife points crossed).
+void playerIncrementScore(Player* p, int value);
+// Player.IncrementScore with its popup (Player.SpawnScorePopup: "+{0} Pts." over the player).
+void playerIncrementScoreWithPopup(Player* p, int value, const char* format);
 // Player.StartReviveFlashFX: the flash over a player healed by a pizza (or revived).
 void playerStartReviveFlashFX(Player* p);

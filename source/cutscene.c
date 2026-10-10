@@ -117,6 +117,8 @@ static float easeAxis(float from, float to, double step, int type, int dir)
 	return (float)((double)from + ((double)to - (double)from) * (double)e);
 }
 
+float cutsceneEase(float from, float to, double step, int type, int dir) { return easeAxis(from, to, step, type, dir); }
+
 // ---- Casts ----
 
 static Player* playerOf(SceneObject* o) { return o && o->kind == OBJ_PLAYER ? (Player*)o : NULL; }
@@ -329,7 +331,7 @@ static bool actionIsDone(CutscenePlayer* cp, int i)
 	case CS_PLAY_VOICE_OVER:
 	case CS_STOP_MUSIC:
 	case CS_PLAY_MUSIC:
-		return false; // (their IsDone; sounds aren't played)
+		return false; // (kept as the recordings', whose sounds' and music's playing isn't the game's own)
 	default:
 		return true;
 	}
@@ -356,6 +358,35 @@ static void actionEnd(CutscenePlayer* cp, int i)
 		break;
 	default:
 		break;
+	}
+}
+
+// CharacterVORandomizer.GetRandomSoundID(VOs, NeedsToBeAlive): the list's sounds whose character is a player's
+// (an active, not KO'd one's if it needs to be alive), one of them at random; played.
+static void playVoiceOverFromList(CutscenePlayer* cp, const LvlCutsceneAction* a)
+{
+	Scene* s = cp->scene;
+	const char* sounds[8];
+	int count = 0;
+	for (int i = 0; i < a->voCount && count < 8; i++) {
+		const LvlCutsceneVO* vo = &cp->vos[a->firstVO + i];
+		for (int k = 0; k < s->playerCount; k++) {
+			Player* p = s->players[k];
+			if (a->needsToBeAlive && (!p->c.obj.active || charIsDead(&p->c)))
+				continue;
+			if (!strcmp(vo->character, p->pf->internalName)) {
+				sounds[count++] = vo->sound; // (every VO the lists name is one of the game's sounds)
+				break;
+			}
+		}
+	}
+	if (count <= 0)
+		return;
+	const char* pick = sounds[sceneRandomInt(s, "CharacterVORandomizer.GetRandomSoundID", 0, count - 1)];
+	if (gAudioHooks) {
+		int id = gAudioHooks->find(pick);
+		if (id >= 0)
+			gAudioHooks->play(id);
 	}
 }
 
@@ -483,8 +514,36 @@ static void actionStart(CutscenePlayer* cp, int i)
 		hopTick(st, 0);
 		break;
 	}
+	case CS_PLAY_SFX:
+		if (gAudioHooks) {
+			int id = gAudioHooks->find(a->sound);
+			if (id >= 0) {
+				if (gAudioHooks->isLooped(id)) {
+					if (cp->loopingCount < (int)(sizeof(cp->loopingSounds) / sizeof(cp->loopingSounds[0])))
+						cp->loopingSounds[cp->loopingCount++] = id;
+				} else {
+					gAudioHooks->play(id);
+				}
+			}
+		}
+		break;
+	case CS_PLAY_VOICE_OVER:
+		if (!cast || canDoActions(cast))
+			playVoiceOverFromList(cp, a);
+		break;
+	case CS_STOP_MUSIC:
+		if (gAudioHooks)
+			gAudioHooks->stopMusic(a->duration > 0 ? a->duration : 0.2f);
+		break;
+	case CS_PLAY_MUSIC:
+		if (gAudioHooks) {
+			const char* cur = gAudioHooks->currentMusic();
+			if ((!a->introMusic[0] || strcmp(cur, a->introMusic) != 0) && (!a->sound[0] || strcmp(cur, a->sound) != 0))
+				gAudioHooks->playMusic(a->sound, a->introMusic, a->loop != 0, false, 1);
+		}
+		break;
 	default:
-		break; // (sounds and music)
+		break;
 	}
 }
 
@@ -612,6 +671,7 @@ static void cutsceneStop(CutscenePlayer* cp, bool sendMessage)
 	cp->running = false;
 	cp->current = -1;
 	cp->waitUntilReady = false;
+	cp->loopingCount = 0;
 	if (sendMessage && cp->canSendCutsceneLock) {
 		cp->lockOwner = false; // (StopRequestSpawnerDisabled)
 		if (cp->cs->canSendCutsceneUnlockIfLocked)
@@ -672,6 +732,8 @@ static void cutsceneTick(CutscenePlayer* cp, float dt)
 	for (int i = 0; i < cp->cs->actionCount; i++)
 		if (cp->actions[i].started)
 			actionTick(cp, i, dt);
+	for (int i = 0; i < cp->loopingCount && gAudioHooks; i++)
+		gAudioHooks->play(cp->loopingSounds[i]);
 	if (cp->running && cp->current >= 0 && actionIsDone(cp, cp->current))
 		startNextActions(cp);
 }
@@ -762,6 +824,7 @@ void cutscenePlayerInit(CutscenePlayer* cp, const LvlCutscenePlayer* data, const
 	cp->cs = &lib->cutscenes[data->cutscene];
 	cp->castData = lib->casts + cp->cs->firstCast;
 	cp->actionData = lib->actions + cp->cs->firstAction;
+	cp->vos = lib->vos;
 	cp->scene = s;
 	cp->current = -1;
 	cp->casts = calloc(cp->cs->castCount ? cp->cs->castCount : 1, sizeof(CutsceneCast));
@@ -781,6 +844,9 @@ void cutscenePlayerInit(CutscenePlayer* cp, const LvlCutscenePlayer* data, const
 
 void cutscenePlayerFree(CutscenePlayer* cp)
 {
+	for (int i = 0; i < cp->loopingCount && gAudioHooks; i++)
+		gAudioHooks->stop(cp->loopingSounds[i], false);
+	cp->loopingCount = 0;
 	free(cp->casts);
 	free(cp->actions);
 	cp->casts = NULL;
@@ -793,6 +859,7 @@ void cutscenePlayerResolve(CutscenePlayer* cp)
 }
 
 bool cutscenePlayerIsPlaying(const CutscenePlayer* cp) { return cp->state == CP_PLAYING && !cutsceneIsDone(cp); }
+bool cutscenePlayerIsDone(const CutscenePlayer* cp) { return cp->state == CP_FINISHED; }
 
 CutscenePlayer* cutsceneDetectLock(Scene* s)
 {

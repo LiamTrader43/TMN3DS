@@ -338,6 +338,9 @@ static bool tryStartAttack(Player* p, int slot)
 		p->ninjaPowerStacks--;
 		return true;
 	}
+	if (!(gAudioHooks && gAudioHooks->isPlaying(gAudioHooks->find(p->pf->infoNinjaPowerDepletedSound))))
+		scenePlaySound(S(p), p->pf->infoNinjaPowerDepletedSound);
+	p->notEnoughNinjaPowerCount++; // (message 26, NotEnoughNinjaPowerPoints)
 	return false;
 }
 
@@ -1651,6 +1654,9 @@ static void stateComboAttack(Ctx* c, int step, float dt)
 		    state != PLAYER_STATE_AERIAL_ATTACK && state != PLAYER_STATE_BACK_KICK)
 			checkChangeDirection(c);
 		setAttackSlot(p, slots[state - 6]);
+		if (state == PLAYER_STATE_STATIONARY_ATTACK_FINISHER || state == PLAYER_STATE_MOVING_ATTACK_FINISHER ||
+		    state == PLAYER_STATE_AERIAL_ATTACK_FINISHER)
+			scenePlaySound(S(p), p->pf->infoComboFinisherSound);
 		if (state == PLAYER_STATE_STATIONARY_ATTACK)
 			p->c.localTimer = 0.02f;
 		if (aerial)
@@ -1744,6 +1750,8 @@ static void stateHeavySwingCharging(Ctx* c, int step, float dt)
 				playAnimation(p, a->animLoop, false, 1);
 				p->c.hasAttackLoopTimer = true;
 				p->c.attackLoopTimer = 0;
+			} else {
+				scenePlaySound(S(p), p->pf->chargeAttackSoundLoop);
 			}
 		} else if (animIs(p, chargingAnim)) {
 			if (holding) {
@@ -2260,7 +2268,10 @@ static void stateLevelCelebration(Ctx* c, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		p->shouldCelebrate = false;
-		// (The victory voice line isn't ported.)
+		if (p->shouldCelebrateWithVO) {
+			p->shouldCelebrateWithVO = false;
+			scenePlaySound(S(p), p->pf->infoVictorySound);
+		}
 		charSetBodyEnabled(&p->c, p->c.scene, false);
 		sceneInvalidate(p->c.scene, &p->c.obj);
 		playAnimation(p, animFind(p->c.anim.set, "LevelCompleteStartup") >= 0 ? "LevelcompleteStartup" : "LevelcompleteLoop",
@@ -2286,6 +2297,7 @@ static void stateTaunt(Ctx* c, int step, float dt)
 		p->c.speed = (Vec3){ 0, 0, 0 };
 		p->c.accel = (Vec3){ 0, 0, ch->gravityAcceleration };
 		p->c.maxSpeed = (Vec3){ 0, 0, ch->gravityMaxSpeed };
+		scenePlaySound(S(p), p->pf->infoTauntSound);
 		playAnimation(p, "Taunt", false, 1);
 		// (The Trickster perk is survival only.)
 		break;
@@ -4227,8 +4239,10 @@ static void stateSlidingKick(Ctx* c, int step, float dt)
 		updateSprintCheck(p, dt, moving);
 		int attackStateBefore = p->c.attackState;
 		bool finished = updateAttack(p, dt, HOMING_NORMAL);
-		if (attackStateBefore != ATTACK_DELIVERY && p->c.attackState == ATTACK_DELIVERY)
-			spawnEnvFX(p, "Slideattackdust", 0.1f, p->c.obj.flipped); // (and SlidingKickSound)
+		if (attackStateBefore != ATTACK_DELIVERY && p->c.attackState == ATTACK_DELIVERY) {
+			spawnEnvFX(p, "Slideattackdust", 0.1f, p->c.obj.flipped);
+			scenePlaySound(S(p), p->pf->slidingKickSound);
+		}
 		if (!isOnGround(p)) {
 			changeState(c, PLAYER_STATE_FALL);
 			break;
@@ -4425,6 +4439,7 @@ static void stateGrabReaction(Ctx* c, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		charResetSpeed(ch);
 		playAnimation(p, "Held", false, 1);
+		p->showGrabReactionHUD = true;
 		p->grabReactionDuration = ch->grabInstigator && ch->grabInstigator->obj.kind == OBJ_ENEMY
 		                              ? ((const Enemy*)ch->grabInstigator)->data->e.grabDuration
 		                              : 2.0f;
@@ -4447,6 +4462,7 @@ static void stateGrabReaction(Ctx* c, int step, float dt)
 	case STEP_DESTRUCTOR:
 		if (ch->grabInstigator && ch->grabInstigator->obj.active)
 			charStopGrabReactionV(ch, s, ch->nextState == 51 ? STOP_GRAB_VICTIM_NORMAL_REACTION : STOP_GRAB_VICTIM_INTERRUPTED);
+		p->showGrabReactionHUD = false;
 		break;
 	}
 }
@@ -4563,7 +4579,8 @@ static void stateGrabAbort(Ctx* c, int step, float dt)
 			charInitializePushback(p->grabAbortTarget, gSettings.weakGrabAbortPushbackImpulse, r.normal);
 			charApplyPushback(p->grabAbortTarget, &p->c);
 		}
-		attackResultSpawnHitFX(S(p), &r); // (and BlockSound)
+		attackResultSpawnHitFX(S(p), &r);
+		scenePlaySound(S(p), p->c.cls->blockSound);
 		p->grabTriggerTimer = 0;
 		setupCheckHeavyAttack(c);
 		break;
@@ -4594,7 +4611,9 @@ static void stateGrabAttack(Ctx* c, int step, float dt, const AttackStats* attac
 		playAnimation(p, attack->anim, false, 1);
 		if (st == PLAYER_STATE_THROW)
 			p->enemiesThrown++;
-		// (Shoulder throw sounds and the fling messages for the HUD aren't ported.)
+		if (st == PLAYER_STATE_THROW || st == PLAYER_STATE_SUPLEX)
+			scenePlaySound(S(p), p->pf->infoShoulderThrowSound);
+		// (The fling messages for the HUD aren't ported.)
 		break;
 	case STEP_TICK: {
 		startSprintCheck(c);
@@ -4771,7 +4790,8 @@ static void stateKO(Ctx* c, int step, float dt)
 		ch->maxSpeed = (Vec3){ 0, 0, ch->maxSpeed.z };
 		ch->localTimer = gSettings.koDurationSingle; // (KODurationMulti with another player standing)
 		p->lifeCount--;
-		// (KO sounds aren't played yet.)
+		scenePlaySound(s, p->pf->koSound);
+		scenePlaySound(s, p->pf->infoKOSound);
 		charEnableFallOffBottomIfKO(ch);
 		p->isKOAtRest = false;
 		break;
@@ -4786,7 +4806,15 @@ static void stateKO(Ctx* c, int step, float dt)
 			p->isKOAtRest = true;
 			break;
 		}
-		// (A cutscene or a celebration would take it instead.)
+		// A cutscene running or the level won: it stands up into that instead (no vehicles here to put back).
+		if (p->currentCutscene) {
+			changeState(c, PLAYER_STATE_CUTSCENE);
+			break;
+		}
+		if (p->shouldCelebrate) {
+			changeState(c, PLAYER_STATE_LEVEL_CELEBRATION);
+			break;
+		}
 		ch->isInvulnerable = true; // DamageTaker.StartInvulnerability
 		ch->invulnerabilityTimer = gSettings.damageTakerInvulnerabilityDuration;
 		ch->blinkAccumulatedTime = 0;
@@ -4800,6 +4828,8 @@ static void stateKO(Ctx* c, int step, float dt)
 		ch->speed = (Vec3){ 0, 0, 0 };
 		ch->accel = (Vec3){ 0, 0, p->chr->gravityAcceleration };
 		ch->maxSpeed = (Vec3){ 0, 0, p->chr->gravityMaxSpeed };
+		p->hudSpawnIDShowTimer = 0;
+		scenePlaySound(s, p->pf->infoSpawnSound);
 		changeState(c, PLAYER_STATE_FALL);
 		break;
 	case STEP_DESTRUCTOR:
@@ -4994,7 +5024,7 @@ static void stateKnockdownFall(Ctx* c, int step, float dt)
 		ch->hasSpawnedLandingDust = false;
 		p->knockdownEscapeRollWindowTimer = gSettings.rollFromKnockdownDuration;
 		charEnableFallOffBottomIfKO(ch);
-		// (The character's knockdown voice is a sound.)
+		scenePlaySound(S(p), p->pf->infoKnockDownSound);
 		break;
 	case STEP_TICK: {
 		charUpdateKnockdownHit(ch, ch->scene, dt);
@@ -5323,9 +5353,9 @@ static void objPostTick(SceneObject* o, Scene* s, float dt);
 static void objVisibility(SceneObject* o, Scene* s);
 static void objTickFreezeFrame(SceneObject* o, Scene* s, float dt);
 
-// Player.OnLevelCompleted (story mode): a reward per life left, the award's bonus to its winner, then celebrate.
-// (Alone, the award winner is the player whenever an award is valid: here, having defeated enemies; level 1 can't
-// be completed without.)
+// Player.OnLevelCompleted (arcade mode): the level's reward for the difficulty, the award's bonus to its winner,
+// then celebrate. (Alone, the award winner is the player whenever an award is valid: here, having defeated enemies;
+// level 1 can't be completed without.)
 static void onLevelCompleted(Player* p, Scene* s)
 {
 	// (GameInfo.CreateLevelCompleteInfo, made just before)
@@ -5334,10 +5364,61 @@ static void onLevelCompleted(Player* p, Scene* s)
 	s->levelCompleteHits = p->totalHitCount;
 	s->levelCompleteStreak = p->longestStreak;
 	s->levelCompleteKOs = p->enemiesDefeated;
-	p->score += gSettings.levelCompleteScorePerLifeReward * p->lifeCount;
+	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
+	playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
 	if (p->enemiesDefeated > 0)
-		p->score += gSettings.specialRewardScoreBonus;
+		playerIncrementScore(p, gSettings.specialRewardScoreBonus);
 	p->shouldCelebrate = true;
+	p->shouldCelebrateWithVO = true; // (the local host player: there are no award winners alone)
+}
+
+// The HUD over the player, as Player.Tick keeps it: the 1-UP's time, the special attack reminder (stage 1 and 2's:
+// after a while with a stack, blinking in and out), the spawn ID bubble's time while in control, and the score popups.
+static void tickHUD(Player* p, float dt)
+{
+	// (NinjaPowerStackCount's setter: losing a stack, or having one, starts the reminder's wait over)
+	if (p->ninjaPowerStacks < p->hudLastNinjaPowerStacks ||
+	    (p->ninjaPowerStacks != p->hudLastNinjaPowerStacks && p->ninjaPowerStacks == 1))
+		p->specialAttackReminderDelayTimer = gSettings.specialAttackReminderInitialDelay;
+	p->hudLastNinjaPowerStacks = p->ninjaPowerStacks;
+	if (p->hudOneUpTimer > 0)
+		p->hudOneUpTimer -= dt;
+	// UpdateSpecialAttackReminder
+	p->showSpecialAttackReminderHUD = false;
+	if (p->ninjaPowerStacks > 0 && !charIsDead(&p->c)) {
+		p->specialAttackReminderDelayTimer -= dt;
+		if (p->specialAttackReminderDelayTimer <= 0) {
+			p->specialAttackReminderShowTimer += dt;
+			float duration = gSettings.specialAttackReminderDuration, interval = gSettings.specialAttackReminderBlinkInterval;
+			if (p->specialAttackReminderShowTimer >= duration) {
+				p->specialAttackReminderShowTimer = 0;
+				p->specialAttackReminderDelayTimer = gSettings.specialAttackReminderRepeatDelay;
+			}
+			float t = p->specialAttackReminderShowTimer;
+			bool on = false;
+			if (t >= gSettings.specialAttackReminderBlinkInDuration) {
+				if (t < duration - gSettings.specialAttackReminderBlinkOutDuration)
+					on = true;
+				else if (interval > 0 && fmodf(duration - t, interval * 2) < interval)
+					on = true;
+			} else if (interval > 0 && fmodf(t, interval * 2) < interval) {
+				on = true;
+			}
+			// (only on the first two stages)
+			if (on && p->c.scene->stageNumber >= 1 && p->c.scene->stageNumber <= 2)
+				p->showSpecialAttackReminderHUD = playerHasControl(p) && p->c.state != PLAYER_STATE_GRAB_REACTION &&
+				                                  playerCanBeAttacked(p);
+		}
+	}
+	if (playerHasControl(p))
+		p->hudSpawnIDShowTimer += dt;
+	for (int i = p->scorePopupCount - 1; i >= 0; i--) {
+		p->scorePopups[i].timer -= dt;
+		if (p->scorePopups[i].timer <= 0) {
+			memmove(&p->scorePopups[i], &p->scorePopups[i + 1], (size_t)(p->scorePopupCount - i - 1) * sizeof(p->scorePopups[0]));
+			p->scorePopupCount--;
+		}
+	}
 }
 
 // HealthBlinkPlayer.Tick: at low health (and in control) the player pulses red, looping, unless another flash is
@@ -5455,6 +5536,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.obj.name = chr->name;
 	p->c.obj.active = p->c.obj.startActive = true;
 	charInit(&p->c, &playerVT, &p->cls, set, s);
+	p->c.blinkWhenInvulnerable = true; // (Player.Init: it blinks while invulnerable, as after respawning)
 	if (chr->kind == TCHR_KIND_KARAI) {
 		// Karai's chain: an equipment animator on her own set, with no animation pairs
 		charInitEquipment(&p->c, set, NULL, 0);
@@ -5463,6 +5545,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.canStepHop = true;
 	p->c.faceRightOnStart = true;
 	animatorInit(&p->underlay, set);
+	p->underlay.audible = &p->c.obj.visibleOnScreen;
 	p->underlay.onEvent = underlayEvent;
 	p->underlay.eventCtx = p;
 	if (attacks)
@@ -5471,6 +5554,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 		p->usagiAirSuperDiveKick = attackFind(attacks, "UsagiAirSuperDiveKick");
 	// Player.Init/Reset: the VFX layer uses the player's set, hidden until an animation has an "Fx" one.
 	animatorInit(&p->vfxLayer, set);
+	p->vfxLayer.audible = &p->c.obj.visibleOnScreen;
 	animatorReset(&p->vfxLayer);
 	p->vfxLayer.visible = false;
 	ringInit(&p->ring, p);
@@ -5486,7 +5570,11 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.collideWithBoundaryX = p->c.collideWithBoundaryY = true;
 	// The player's health lives in its player info: an arcade game starts with the game's starting HP.
 	p->c.maxHP = gSettings.startingMaxHP > 0 ? gSettings.startingMaxHP : 1;
-	p->lifeCount = gSettings.startingLifeCount;
+	{
+		// (an arcade game's: CharacterSelectionPanel sets the lives for the difficulty)
+		int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
+		p->lifeCount = gSettings.arcadeStartingLifeCount[difficulty];
+	}
 	p->c.hp = p->c.maxHP;
 	p->c.canBeHurt = true;
 	p->c.canDoDamage = true;
@@ -5505,6 +5593,13 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->movementSpeedMultiplier = 1;
 	p->lightningModeActive = false; // (Karai.Reset)
 	p->lightningModeComboPointsHigh = 0;
+	// (the HUD over it)
+	p->hudSpawnIDShowTimer = p->hudOneUpTimer = 0;
+	p->scorePopupCount = 0;
+	p->showGrabReactionHUD = p->showSpecialAttackReminderHUD = false;
+	p->specialAttackReminderDelayTimer = gSettings.specialAttackReminderInitialDelay;
+	p->specialAttackReminderShowTimer = 0;
+	p->hudLastNinjaPowerStacks = p->ninjaPowerStacks;
 	sceneInvalidate(s, &p->c.obj);
 	Ctx c = ctxOf(p);
 	changeState(&c, PLAYER_STATE_WAIT_FOR_GAME_LOAD);
@@ -5514,6 +5609,7 @@ void playerSpawn(Player* p, float x, float y, float z)
 {
 	p->c.obj.pos = p->c.previousPos = p->climbOutPos = (Vec3){ x, y, z };
 	p->climbOutRepositionDelay = 0;
+	p->hudSpawnIDShowTimer = 0; // (Player.JustSpawned)
 	// Player.SpawnIn at the start of a stage, then SelectStartState.
 	float ground = (float)physicsHeightAt(p->c.scene->map, x, y, NULL);
 	p->spawnDroppingIn = z > ground;
@@ -5527,6 +5623,12 @@ void playerSpawn(Player* p, float x, float y, float z)
 }
 
 void playerSetInput(Player* p, const PlayerInput* in) { p->in = in; }
+
+bool playerHasControl(const Player* p)
+{
+	uint8_t st = p->c.state;
+	return p->c.obj.active && p->c.hp > 0 && st != PLAYER_STATE_WAIT_FOR_GAME_LOAD && st != 64 && st != 88 && st != 73;
+}
 
 bool playerShouldCameraTarget(const Player* p)
 {
@@ -5558,9 +5660,9 @@ static void playerTick(Player* p, float dt)
 	// Player.Tick: pushed into a wall by the camera's edge (or far outside it) for over a second, the
 	// player is put back on safe ground and drops in.
 	Vec3 cc = p->c.col.camera, pf = p->c.col.correction;
-	if ((fabsf(cc.x) > 4 && fabsf(pf.x) > 4 && (cc.x > 0) == (pf.x < 0)) ||
+	if (!charIsDead(&p->c) && ((fabsf(cc.x) > 4 && fabsf(pf.x) > 4 && (cc.x > 0) == (pf.x < 0)) ||
 	    (fabsf(cc.y) > 4 && fabsf(pf.y) > 4 && (cc.y > 0) == (pf.y < 0)) ||
-	    (!p->spawnDroppingIn && fabsf(cc.x) > (float)CAMERA_FRAME_W * 0.5f)) {
+	    (!p->spawnDroppingIn && fabsf(cc.x) > (float)CAMERA_FRAME_W * 0.5f))) {
 		p->crushedTimer += dt;
 		if (p->crushedTimer > 1) {
 			float dx = p->c.obj.pos.x - p->climbOutPos.x, dy = p->c.obj.pos.y - p->climbOutPos.y;
@@ -5574,10 +5676,8 @@ static void playerTick(Player* p, float dt)
 	} else {
 		p->crushedTimer = 0;
 	}
-	// HasControl (in play: alive, not waiting, not in a cutscene or celebrating)
 	uint8_t st = p->c.state;
-	bool hasControl = p->c.obj.active && p->c.hp > 0 && st != PLAYER_STATE_WAIT_FOR_GAME_LOAD && st != 64 && st != 88 && st != 73;
-	if (hasControl && st != 65)
+	if (playerHasControl(p) && st != 65)
 		updateClimbOutPosition(&c, dt); // (and while reviving on a conveyor: no conveyors here)
 	// The camera holds the player on screen, except while down, in a cutscene, or falling into a pit.
 	setCollideWithCamera(p, !(st == PLAYER_STATE_KO || st == 64 || st == 65 ||
@@ -5623,6 +5723,7 @@ static void playerTick(Player* p, float dt)
 	    p->spawnDroppingIn)
 		p->spawnDroppingIn = false;
 	tickHealthBlink(p);
+	tickHUD(p, dt);
 	if (isMondo(p) && isOnGround(p)) {
 		p->hasWallJumped = false;
 		p->hasAirDodged = false;
@@ -5630,8 +5731,7 @@ static void playerTick(Player* p, float dt)
 	tickSuperDiveKickImpact(p, dt);
 	// Karai.Tick (after Player's): her lightning mode wears off once the combo has ended, and keeps her animations
 	// sped up while she's in control. (Its overlay is drawing only.)
-	st = p->c.state; // (HasControl as it is now)
-	hasControl = p->c.obj.active && p->c.hp > 0 && st != PLAYER_STATE_WAIT_FOR_GAME_LOAD && st != 64 && st != 88 && st != 73;
+	bool hasControl = playerHasControl(p); // (as it is now)
 	if (p->chr->kind == TCHR_KIND_KARAI && p->lightningModeActive && hasControl) {
 		if (p->comboPoints == 0) {
 			p->lightningModeComboPointsHigh -= gSettings.karaiLightningModeDecay * dt;
@@ -5699,7 +5799,10 @@ Vec3 playerGroundPosition(const Player* p, const Scene* s)
 // Player.StartNinjaPowerGainFX: a flash over the player as a stack fills.
 static void startNinjaPowerGainFX(Player* p)
 {
-	// (The rumble, sounds and the tinted NinjaPowerGainFlash aren't ported yet.)
+	// (The rumble and the tinted NinjaPowerGainFlash aren't ported yet.)
+	scenePlaySound(S(p), p->ninjaPowerStacks == 1 ? p->pf->ninjaPowerBar1FilledSound
+	                     : p->ninjaPowerStacks == 2 ? p->pf->ninjaPowerBar2FilledSound : p->pf->ninjaPowerBar3FilledSound);
+	scenePlaySound(S(p), p->pf->ninjaPowerBar1FilledSound);
 	const TanmFrame* f = &p->c.anim.set->frames[animatorFrame(&p->c.anim)];
 	Vec3 pos = p->c.obj.pos;
 	pos.z += (float)(f->rectH / 4); // GetVisibilityZone().Height / 4
@@ -5744,10 +5847,43 @@ void playerStartReviveFlashFX(Player* p)
 		charStartTintedFlash(&p->c, &p->reviveFlash, FLASH_PLAY_ONCE);
 }
 
+// Player.IncrementScore and the Score setter (arcade mode): kept within 0 to 999999, and a life for every
+// ArcadeScoreForLife points crossed (IncreaseLifeCount; lives stay within 99).
+void playerIncrementScore(Player* p, int value)
+{
+	int old = p->score;
+	int now = old + value;
+	p->score = now < 0 ? 0 : now > 999999 ? 999999 : now;
+	float per = (float)gSettings.arcadeScoreForLife;
+	if (per > 0 && (int)((float)now / per) > (int)((float)old / per) && p->lifeCount < 99) {
+		p->lifeCount++;
+		p->hudOneUpTimer = 0.8f; // (IncreaseLifeCount)
+	}
+}
+
+void playerIncrementScoreWithPopup(Player* p, int value, const char* format)
+{
+	playerIncrementScore(p, value);
+	// SpawnScorePopup: the text wrapped to 65 pixels (one line here: the score popups' are short)
+	if (p->scorePopupCount >= (int)(sizeof(p->scorePopups) / sizeof(p->scorePopups[0])))
+		return;
+	char text[64];
+	const char* at = strstr(format, "{0}");
+	if (at)
+		snprintf(text, sizeof(text), "%.*s%d%s", (int)(at - format), format, value, at + 3);
+	else
+		snprintf(text, sizeof(text), "%s", format);
+	int i = p->scorePopupCount++;
+	p->scorePopups[i].type = 0;
+	snprintf(p->scorePopups[i].lines[0], sizeof(p->scorePopups[i].lines[0]), "%.31s", text);
+	p->scorePopups[i].lineCount = 1;
+	p->scorePopups[i].timer = 0.8f;
+}
+
 void playerRewardKO(Player* p, int score)
 {
 	p->enemiesDefeated++;
-	p->score += score;
+	playerIncrementScore(p, score);
 }
 
 const char* playerStateName(int state)

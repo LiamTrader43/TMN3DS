@@ -247,7 +247,9 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 		}
 		break;
 	case CAMBLOCK_DONE:
-		// (End-of-block activations, cameos and the music: none of this stage's blocks use the first two.)
+		// (End-of-block activations and cameos: none of this stage's blocks use them.)
+		if (step == 0 && !b->data->neverUnlockCamera)
+			scenePlayMusic(s);
 		break;
 	}
 }

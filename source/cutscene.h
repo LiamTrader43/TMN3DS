@@ -40,6 +40,7 @@ typedef struct CutscenePlayer {
 	const LvlCutscene*       cs;
 	const LvlCutsceneCast*   castData;
 	const LvlCutsceneAction* actionData;
+	const LvlCutsceneVO*     vos;
 	Scene*                   scene;
 	int                      state;     // 0 idle, 1 playing, 2 finished
 	float                    time;
@@ -50,6 +51,8 @@ typedef struct CutscenePlayer {
 	bool                     waitUntilReady;
 	bool                     canSendCutsceneLock; // the cutscene's (the player's, copied on reset)
 	bool                     lockOwner;
+	int                      loopingSounds[4]; // Cutscene.LoopingSounds: played again every tick
+	int                      loopingCount;
 } CutscenePlayer;
 
 // The level's cutscene data, for the players to look theirs up in.
@@ -57,6 +60,7 @@ typedef struct {
 	const LvlCutscene*       cutscenes;
 	const LvlCutsceneCast*   casts;
 	const LvlCutsceneAction* actions;
+	const LvlCutsceneVO*     vos;
 } CutsceneLibrary;
 
 // The level's animation sets by path, for animation casts.
@@ -68,9 +72,15 @@ void cutscenePlayerFree(CutscenePlayer* cp);
 // Cutscene.Init: every cast finds its object (once the scene has all of them).
 void cutscenePlayerResolve(CutscenePlayer* cp);
 bool cutscenePlayerIsPlaying(const CutscenePlayer* cp);
+// CutscenePlayer.IsDone: its cutscene has played out.
+bool cutscenePlayerIsDone(const CutscenePlayer* cp);
 
 // Player.DetectCutsceneLock: the first active cutscene player playing one that locks the players (NULL if none).
 CutscenePlayer* cutsceneDetectLock(Scene* s);
+
+// EasingTranslationAction's easing: from `from` to `to` at step (0..1) with an EASING_TYPES type and direction
+// (tools/level_format.py).
+float cutsceneEase(float from, float to, double step, int type, int dir);
 
 // Scene2d.GetGameObject2dByName: the first object in the scene's list with that name.
 SceneObject* sceneFindByName(Scene* s, const char* name);

@@ -2733,8 +2733,7 @@ const char* enemyKnockdownAscendingAnim(const Enemy* e) { return F(e)->knockdown
 
 void enemyFakeHit(Enemy* e, Player* instigator, bool increaseNP)
 {
-	(void)e;
-	// (Its hurt sound isn't played: sounds aren't ported.)
+	scenePlaySound(e->c.scene, e->c.cls->hurtSound);
 	extern void playerIncreaseCombo(Player * p, bool increaseNP);
 	if (instigator)
 		playerIncreaseCombo(instigator, increaseNP); // NonPlayerCharacter.IncreasePlayerCombo
@@ -2783,8 +2782,10 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 		c->cvt->onAttackAnticEnd(c, s);
 	else if (!strcmp(event, "StartOfRecovery"))
 		c->cvt->onAttackRecoveryStart(c, s);
-	else if (!strcmp(event, "Hurt"))
+	else if (!strcmp(event, "Hurt")) {
 		c->cvt->hurt(c, s, &c->reactionDamage);
+		scenePlaySound(s, c->cls->bounceSound);
+	}
 	else if (!strcmp(event, "Throw") && isThrower((Enemy*)c))
 		throwThrowable((Enemy*)c, s); // (message 69 to itself)
 	else if (!strcmp(event, "Slammed")) {
@@ -3349,6 +3350,7 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 	memset(e, 0, sizeof(*e));
 	if (gDizzySet) {
 		animatorInit(&e->dizzyFX, gDizzySet);
+		e->dizzyFX.audible = &e->c.obj.visibleOnScreen;
 		e->hasDizzyFX = true;
 	}
 	e->data = data;

@@ -49,6 +49,12 @@ static void processPickup(Breakable* b, Scene* s, int event)
 		p->startActive = true;
 		if (p->vt->reset)
 			p->vt->reset(p, s);
+		if (D(b)->snapRewardToLocation) {
+			// (SnapRewardToLocation: where the breakable is, as the arcade door's sushi does)
+			const float* off = D(b)->snapRewardOffset;
+			p->pos = (Vec3){ b->c.obj.pos.x + off[0], b->c.obj.pos.y + off[1], b->c.obj.pos.z + off[2] };
+			sceneInvalidate(s, p);
+		}
 	}
 	// (Death triggers and PickupPath spawns: none on this stage.)
 }
@@ -292,7 +298,19 @@ static void processAttackResult(Character* c, Scene* s, const AttackResult* r, b
 			charStopNormalHit(c, true);
 		}
 	}
-	// (PlayProcessedAttackSounds: sounds aren't played yet.)
+	// Character.PlayProcessedAttackSounds (Breakable.GetDeathSound: its pre-death sound; CanDie is false, so any
+	// damaging hit counts as the killing one)
+	bool flag = r->victimHasJustDied || attackResultDidDamage(r);
+	if (!charIsDead(c) || flag) {
+		if (r->result == RESULT_HURT || r->result == RESULT_JUGGLE || r->result == RESULT_ARMORED)
+			scenePlaySound(s, c->cls->hurtSound);
+		else if (r->result == RESULT_KNOCKDOWN)
+			scenePlaySound(s, c->cls->knockdownSound);
+	}
+	if (charIsDead(c) && flag)
+		scenePlaySound(s, D(b)->preDeathSound);
+	if (charIsDead(c) && !flag && r->damage.valid && r->damage.damageType != DAMAGE_NO_KO)
+		scenePlaySound(s, c->cls->hurtSound);
 }
 
 static bool isInStateKO(const Character* c)

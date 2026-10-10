@@ -15,6 +15,17 @@ static class LevelExport
 {
     const BindingFlags Inst = BindingFlags.Instance | BindingFlags.Public;
 
+    // A cutscene file on its own (as the CutsceneContext plays one: the stages' endings), dumped as the level's are.
+    public static void RunCutscene(string cutscenePath, string outPath)
+    {
+        var cs = Paris.Engine.Context.ContextManager.Singleton.LoadContent<Paris.Engine.Cutscenes.Cutscene>(cutscenePath, false, true);
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        Dump(w, cs, -2, true);
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine($"{outPath}: {cs.Casting.Count} casts");
+    }
+
     public static void Run(int stageIndex, string outPath)
     {
         var stage = SceneTrace.SetupStage(stageIndex, "Leo", Vector3.Zero, 1, out _, out _);
@@ -24,6 +35,9 @@ static class LevelExport
         w.BeginObject();
         w.Key("stage"); w.Value(stageIndex);
         w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[0]);
+        // The stage's voice lines (Stage.Reset's generic intro line, GameContextManager's title card one)
+        w.Key("skipGenericIntroVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
+        w.Key("titleCardVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
         // Every object in the game's tick order (the scene's object list after setup).
         w.Key("objects");
         w.BeginArray();
@@ -114,7 +128,34 @@ static class LevelExport
                     {
                         w.Key(tc.TextID.ID); w.Value(locById.TryGetValue(tc.TextID.ID, out var str) ? str : "");
                     }
+        // ...and the HUD's: hits, score popups, the characters' short names, the bosses' bar names.
+        var hudIds = new List<string> { "hudHit", "hudHits", "mnuScorePopupFormat", "mnuInfiniteNinjaPowerPopup" };
+        // (and the stages' title cards: GameContextManager's episode names, numbers and locations)
+        hudIds.Add("lvlEpisodeNumber");
+        hudIds.Add("lvlLocation");
+        for (int ep = 1; ep <= 16; ep++) hudIds.Add("lvlEpisodeName" + ep.ToString("00"));
+        hudIds.AddRange(new[] { "lvlLocationChannelSix", "lvlLocationStreets", "lvlLocationBroadway", "lvlLocationCentralPark",
+            "lvlLocationSewers", "lvlLocationCrystalPalace", "lvlLocationRooftops", "lvlLocationSkyline", "lvlLocationConeyIsland",
+            "lvlLocationSiliconAlley", "lvlLocationMuseum", "lvlLocationLab", "lvlLocationBalaraphon", "lvlLocationAsteroid",
+            "lvlLocationHideout", "lvlLocationTimeSquare" });
+        foreach (var ch in Paris.Game.System.CharacterManager.Singleton.Characters)
+            if (ch?.ShortName != null && !ch.ShortName.IsEmpty) hudIds.Add(ch.ShortName.ID);
+        foreach (var god in scene.GameObject2dList)
+            if (god.GameObject is Paris.Game.Actor.Boss boss && boss.HUDName != null && !boss.HUDName.IsEmpty) hudIds.Add(boss.HUDName.ID);
+        foreach (var id in hudIds)
+            if (textIds.Add(id)) { w.Key(id); w.Value(locById.TryGetValue(id, out var s2) ? s2 : ""); }
         w.EndObject();
+        // CharacterLifeBar's full size: 16 HP and every power level's extra HP (the arcade bar is that share of it).
+        int trueMaxHP = 16;
+        if (Paris.Game.System.Progression.PowerLevelList.Singleton == null)
+            Paris.Game.System.Progression.PowerLevelList.Load();
+        for (int lv = 1; ; lv++)
+        {
+            var pl = Paris.Game.System.Progression.PowerLevelList.Singleton.GetPowerLevel(lv);
+            if (pl == null) break;
+            if (pl.Type == Paris.Game.System.Progression.PowerLevelUnlockType.ExtraHP) trueMaxHP += pl.Amount;
+        }
+        w.Key("lifeBarTrueMaxHP"); w.Value(trueMaxHP);
         // Object groups (camera block waves and the like): members as indices into "objects", in the order
         // the game iterates them (the group's member dictionary).
         var indexOf = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
@@ -179,7 +220,8 @@ static class LevelExport
         foreach (var p in typeof(Paris.Engine.Data.EngineSettings).GetProperties(Inst))
         {
             if (!(p.Name.Contains("Attack") || p.Name.Contains("Freeze") || p.Name.Contains("Gravity") || p.Name.Contains("Camera") ||
-                  p.Name.Contains("Pushback") || p.Name.Contains("Hit") || p.Name.Contains("Shake") || p.Name.Contains("Death") || p.Name.Contains("DamageTaker")))
+                  p.Name.Contains("Pushback") || p.Name.Contains("Hit") || p.Name.Contains("Shake") || p.Name.Contains("Death") || p.Name.Contains("DamageTaker") ||
+                  p.Name.Contains("ButtonDisplay")))
                 continue;
             object pv;
             try { pv = p.GetValue(Paris.Engine.Data.EngineSettings.Singleton); } catch { continue; }

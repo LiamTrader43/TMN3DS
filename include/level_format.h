@@ -40,6 +40,7 @@ typedef struct {
 	uint32_t cutscenePlayerCount, cutscenePlayersOffset; // LvlCutscenePlayer[]
 	uint32_t bossCount, bossesOffset;             // LvlBoss[]
 	uint32_t pickupCount, pickupsOffset;          // LvlPickup[]
+	uint32_t cutsceneVOCount, cutsceneVOsOffset;  // LvlCutsceneVO[]
 	uint32_t stringsOffset;
 } LvlHeader;
 
@@ -349,6 +350,30 @@ typedef struct {
 _Static_assert(sizeof(LvlEnemyFields) == 1868, "LvlEnemyFields layout");
 
 typedef struct {
+	char     ninjaPowerBar1FilledSound[32];
+	char     ninjaPowerBar2FilledSound[32];
+	char     ninjaPowerBar3FilledSound[32];
+	char     chargeAttackSoundLoop[48];
+	char     slidingKickSound[32];
+	char     koSound[32];
+	char     infoShortName[32];
+	uint8_t  infoMenuStarAColor[4];
+	uint8_t  infoSpawnIDBaseColor[4];
+	uint8_t  infoSpawnIDFlashColor[4];
+	char     infoShoulderThrowSound[48];
+	char     infoComboFinisherSound[48];
+	char     infoSpawnSound[48];
+	char     infoTauntSound[48];
+	char     infoKOSound[48];
+	char     infoVictorySound[48];
+	char     infoKnockDownSound[48];
+	char     infoLevelIntroSound[48];
+	char     infoNinjaPowerDepletedSound[48];
+	char     infoActivateTrapSound[48];
+	char     infoPizzaPickupSound[48];
+	char     infoNinjaPowerPizzaPickupSound[48];
+	char     infoSuperPizzaPickupSound[48];
+	char     infoSushiPickupSound[48];
 	float    slamUpwardMaxSpeed;
 	float    slamUpwardAcceleration;
 	float    slamUpwardDuration;
@@ -423,7 +448,7 @@ typedef struct {
 	float    superFlyingKickSmallHitShakeIntensity[2];
 	float    superFlyingKickStartupVerticalSpeed;
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 1508, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 2432, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -575,11 +600,18 @@ typedef struct {
 	float    superDiveKickImpactFadeOutDuration;
 	float    damageTakerInvulnerabilityDuration;
 	float    damageTakerInvulnerabilityBlinkFrequency;
+	float    buttonDisplayButtonOffset[2];
+	float    buttonDisplayTextOffset[2];
+	float    buttonDisplayIconOffset[2];
+	int32_t  buttonDisplayButtonVerticalCenter;
 	Range    playerPickupCollectionDepth;
 	char     healFXPath[32];
 	float    completionPreAnimDelay;
 	int32_t  levelCompleteScorePerLifeReward;
 	int32_t  specialRewardScoreBonus;
+	int32_t  arcadeLevelCompleteScoreReward[3];
+	int32_t  arcadeScoreForLife;
+	int32_t  arcadeStartingLifeCount[3];
 	float    playerHealthBlinkHPRatio;
 	float    playerHealthBlinkFadeInDuration;
 	float    playerHealthBlinkFadeInHoldDuration;
@@ -598,8 +630,51 @@ typedef struct {
 	float    bossHealthBlinkFastestFadeOutDuration;
 	uint8_t  bossHealthBlinkColor[4];
 	int32_t  bossHealthBlinkOpacityStepCount;
+	int32_t  levelIntroChangeToPlay;
+	char     completionMusic[48];
+	float    specialAttackReminderInitialDelay;
+	float    specialAttackReminderRepeatDelay;
+	float    specialAttackReminderDuration;
+	float    specialAttackReminderBlinkInterval;
+	float    specialAttackReminderBlinkInDuration;
+	float    specialAttackReminderBlinkOutDuration;
+	float    specialAttackReminderHUDOffset[2];
+	int32_t  playerHUDLowHPPulseSpeed;
+	uint8_t  playerHUDLowHPPulseFrameColorStart[4];
+	uint8_t  playerHUDLowHPPulseFrameColorEnd[4];
+	float    playerHUDLowHPPulseFrameBaseAlpha;
+	float    playerHUDLowHPPulseFrameAlphaIntensity;
+	int32_t  playerHUDLowHPPulseOpacityStepCount;
+	uint8_t  comboColorBase[4];
+	int32_t  comboColorHueStep;
+	float    comboExpirationWarningTime;
+	float    comboExpirationWarningBlinkFrequency;
+	float    comboLossShakeDuration;
+	float    comboLossShakeAmplitude;
+	float    comboLossShakeFrequency;
+	float    comboLossSaturationScaleStart;
+	float    comboLossSaturationScaleEnd;
+	float    playerLifeLostInitialSpeed;
+	float    playerLifeLostGravity;
+	uint8_t  playerLifeLostFlashColor[4];
+	float    playerLifeLostFlashTime;
+	float    playerLifeLostFadeInDelay;
+	float    playerLifeLostFadeInTime;
+	float    playerLifeLostFadeOutTime;
+	float    playerLifeLostShakeDuration;
+	float    playerLifeLostShakeAmplitude;
+	float    playerLifeLostShakeFrequency;
+	uint8_t  ninjaPowerColorStack0[4];
+	uint8_t  ninjaPowerColorStack1[4];
+	uint8_t  ninjaPowerColorStack2[4];
+	uint8_t  ninjaPowerColorStack3[4];
+	int32_t  bossHUDEnabled;
+	int32_t  lifeBarTrueMaxHP;
+	char     hudHitText[32];
+	char     hudHitsText[32];
+	char     scorePopupFormat[32];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 2248, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 2608, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -688,8 +763,19 @@ typedef struct {
 	int32_t  fgFromCurrent;
 	uint8_t  fgStart[4];
 	uint8_t  fgEnd[4];
+	char     sound[48];
+	char     introMusic[48];
+	int32_t  firstVO;
+	int32_t  voCount;
+	int32_t  needsToBeAlive;
 } LvlCutsceneAction;
-_Static_assert(sizeof(LvlCutsceneAction) == 300, "LvlCutsceneAction layout");
+_Static_assert(sizeof(LvlCutsceneAction) == 408, "LvlCutsceneAction layout");
+
+typedef struct {
+	char     character[32];
+	char     sound[48];
+} LvlCutsceneVO;
+_Static_assert(sizeof(LvlCutsceneVO) == 80, "LvlCutsceneVO layout");
 
 typedef struct {
 	int32_t  cutscene;
@@ -707,6 +793,14 @@ typedef struct {
 	int32_t  blastAttack;
 	int32_t  laserFrenzyAttack;
 	char     introCutsceneObjectName[48];
+	char     hudName[32];
+	char     bossDeathStaggerStartSound[48];
+	char     koSound[48];
+	char     koVOSound[48];
+	char     music[48];
+	char     musicLow[48];
+	char     musicLowIntro[48];
+	int32_t  shouldChangeMusic;
 	char     outroCutsceneObjectName[48];
 	char     postCreditCutsceneObjectName[48];
 	int32_t  summonMaxCount;
@@ -807,13 +901,14 @@ typedef struct {
 	char     tauntAnim[32];
 	char     chargeRecoveryAnim[32];
 	char     chargeImpactAnim[32];
+	char     chargeImpactSound[32];
 	int32_t  laserFrenzyWaveCountNormal;
 	int32_t  laserFrenzyWaveCountEnraged;
 	int32_t  disableLaserFrenzy;
 	char     blastFXAnimSet[96];
 	char     blastFXChargingAnimation[32];
 } LvlBoss;
-_Static_assert(sizeof(LvlBoss) == 900, "LvlBoss layout");
+_Static_assert(sizeof(LvlBoss) == 1256, "LvlBoss layout");
 
 typedef struct {
 	int32_t  kind;
@@ -834,9 +929,15 @@ typedef struct {
 	int32_t  flashPalette;
 	float    openBoxDetectionRadius;
 	char     pickupSound[48];
+	int32_t  pickupVO;
 	int32_t  shaderPaletteIndex;
+	char     unopenedIdleAnim[32];
+	char     openedIdleAnim[32];
+	char     openedIdleSteamAnim[32];
+	char     openingAnim[32];
+	char     openingSteamAnim[32];
 } LvlPickup;
-_Static_assert(sizeof(LvlPickup) == 256, "LvlPickup layout");
+_Static_assert(sizeof(LvlPickup) == 420, "LvlPickup layout");
 
 typedef struct {
 	float    timeLimit;
@@ -930,6 +1031,7 @@ typedef struct {
 	int32_t  disabled;
 	int32_t  hidden;
 	char     animSet[96];
+	int32_t  audioMessageEnabled;
 	char     startAnimation[32];
 	int32_t  startAnimationEnabled;
 	char     idleAnimation[32];
@@ -961,7 +1063,7 @@ typedef struct {
 	float    timeLimitMax;
 	int32_t  spawnEmitterOnDeathClusterId;
 } LvlParticlePattern;
-_Static_assert(sizeof(LvlParticlePattern) == 400, "LvlParticlePattern layout");
+_Static_assert(sizeof(LvlParticlePattern) == 404, "LvlParticlePattern layout");
 
 typedef struct {
 	int32_t  group;
@@ -996,6 +1098,9 @@ typedef struct {
 _Static_assert(sizeof(LvlSpawner) == 192, "LvlSpawner layout");
 
 typedef struct {
+	char     hitWallSound[48];
+	char     deathSound[48];
+	char     postDeathSound[48];
 	int32_t  projClass;
 	float    maxDistance;
 	int32_t  trailProject;
@@ -1066,9 +1171,10 @@ typedef struct {
 	int32_t  attackTargets;
 	int32_t  blockWaveCompletion;
 } LvlProjectile;
-_Static_assert(sizeof(LvlProjectile) == 864, "LvlProjectile layout");
+_Static_assert(sizeof(LvlProjectile) == 1008, "LvlProjectile layout");
 
 typedef struct {
+	char     preDeathSound[48];
 	char     animSet[64];
 	char     idleAnim[32];
 	char     preDeathAnimation[32];
@@ -1099,8 +1205,10 @@ typedef struct {
 	int32_t  faceRightOnStart;
 	int32_t  pickupToDrop;
 	int32_t  hasPickupPath;
+	int32_t  snapRewardToLocation;
+	float    snapRewardOffset[3];
 } LvlBreakableFields;
-_Static_assert(sizeof(LvlBreakableFields) == 304, "LvlBreakableFields layout");
+_Static_assert(sizeof(LvlBreakableFields) == 368, "LvlBreakableFields layout");
 
 typedef struct {
 	LvlCharClass       cls;

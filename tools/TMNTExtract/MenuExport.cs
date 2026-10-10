@@ -23,7 +23,14 @@ static class MenuExport
             Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
         var locById = new Dictionary<string, string>();
         foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        // (menus with input bindings, as the HUD, look their actions up while loading: an empty action manager will do)
+        if (Paris.System.Input.InputActionManager.Singleton == null)
+            new Paris.System.Input.InputActionManager();
+        // (and dialog boxes lay their text out as they load, unless in editor mode)
+        bool editor = Paris.Engine.Context.ContextManager.Singleton.EditorMode;
+        Paris.Engine.Context.ContextManager.Singleton.EditorMode = menuPath.EndsWith("HUD") && !menuPath.EndsWith("CompletionHUD");
         var menu = Paris.Engine.Context.ContextManager.Singleton.LoadContent<Paris.Engine.GameMenu>(menuPath, false, true);
+        Paris.Engine.Context.ContextManager.Singleton.EditorMode = editor;
         try { menu.Init(); } catch (Exception) { } // (needs a running scene; the loaded data has what is exported)
         var sb = new StringBuilder("[");
         bool first = true;
@@ -49,6 +56,18 @@ static class MenuExport
             object v;
             try { v = p.GetValue(o); } catch { continue; }
             sb.Append(",\"").Append(name).Append("\":");
+            WriteValue(sb, v, loc);
+        }
+        // Every control's own settings too (a gauge's animations and sizes, a tiled control's size...): the
+        // settable public properties its class declares.
+        foreach (var p in t.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
+        {
+            if (Array.IndexOf(Props, p.Name) >= 0 || p.GetIndexParameters().Length > 0 || p.SetMethod == null ||
+                !p.SetMethod.IsPublic)
+                continue;
+            object v;
+            try { v = p.GetValue(o); } catch { continue; }
+            sb.Append(",\"").Append(p.Name).Append("\":");
             WriteValue(sb, v, loc);
         }
         if (o is Paris.Engine.GameObject2d go && go.Children != null && go.Children.Count > 0)

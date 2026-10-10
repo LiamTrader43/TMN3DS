@@ -68,17 +68,25 @@ static const TanmFrame* currentFrame(const Animator* a)
 	return &a->set->frames[animatorFrame(a)];
 }
 
-// AnimatedObject2d.ProcessAnimationMessages for the current frame (the event messages; sounds aren't
-// played yet).
+void (*gPlaySoundHook)(const char* name);
+const AudioHooks* gAudioHooks;
+static bool gNoMessages; // (an animator restarting without its messages)
+
+// AnimatedObject2d.ProcessAnimationMessages for the current frame: its events, and its sounds (played while the
+// animator is visible and its object audible on screen), in order.
 static void fireEvents(Animator* a)
 {
-	if (!a->onEvent)
+	if (gNoMessages)
 		return;
 	const TanmFrame* f = currentFrame(a);
 	for (int i = 0; i < f->msgCount; i++) {
 		const TanmMsg* m = &a->set->msgs[f->msgFirst + i];
-		if (m->kind == TANM_MSG_EVENT)
-			a->onEvent(a->eventCtx, a, animString(a->set, m->data));
+		if (m->kind == TANM_MSG_EVENT) {
+			if (a->onEvent)
+				a->onEvent(a->eventCtx, a, animString(a->set, m->data));
+		} else if (m->kind == TANM_MSG_SOUND && gPlaySoundHook && a->visible && (!a->audible || *a->audible)) {
+			gPlaySoundHook(animString(a->set, m->data));
+		}
 	}
 }
 
@@ -137,12 +145,11 @@ void animatorResume(Animator* a)
 void animatorReset(Animator* a)
 {
 	// The current animation again from its start, without its messages.
-	AnimEventFn fn = a->onEvent;
-	a->onEvent = NULL;
+	gNoMessages = true;
 	int anim = a->anim < 0 ? 0 : a->anim;
 	a->anim = -1;
 	animatorSetAnim(a, anim);
-	a->onEvent = fn;
+	gNoMessages = false;
 	a->playSpeed = 1;
 }
 

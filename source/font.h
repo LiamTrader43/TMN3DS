@@ -26,6 +26,8 @@ bool fontLoad(GameFont* f, const char* name);
 void fontFree(GameFont* f);
 // GameFont.MeasureString's width (UTF-8 text).
 float fontMeasureWidth(const GameFont* f, const char* text);
+// A glyph's height (its zone's; 0 if the font hasn't it): GameFont.MeasureString("A").Y is the 'A's.
+int fontGlyphHeight(const GameFont* f, uint32_t code);
 // GameFont.Render: each glyph at pos + its offsetY (pos is on the baseline), its outline under it.
 void fontDraw(const GameFont* f, const char* text, float x, float y, float scale, u32 color, u32 outline, float depth);
 // GameFont.Render under the GradientFontShader (smooth): each glyph from the text color at its top to color2 at its

@@ -61,7 +61,26 @@ typedef struct Animator {
 	bool           visible;          // Visible (Stop hides; playing shows)
 	AnimEventFn    onEvent;          // optional
 	void*          eventCtx;
+	const bool*    audible;          // its object's IsAudibleOnScreen (NULL: always, as an animator's own default)
 } Animator;
+
+// AudioManager.PlaySound for animations' sound messages (and the game's other sounds by name): set by the game
+// (NULL: sounds aren't played, as in the tests).
+extern void (*gPlaySoundHook)(const char* name);
+
+// The rest of AudioManager the game code reaches (cutscenes' sounds and music, bosses' music): set by the game
+// (NULL: none, as in the tests).
+typedef struct {
+	int  (*find)(const char* name);          // GetSFXIDByName (-1: none)
+	bool (*isLooped)(int id);                // GetSFX(id).IsLooped
+	void (*play)(int id);
+	void (*stop)(int id, bool immediate);
+	bool (*isPlaying)(int id);               // IsSoundPlaying
+	void (*playMusic)(const char* song, const char* intro, bool loop, bool allowResume, float volume);
+	void (*stopMusic)(float fadeDuration);
+	const char* (*currentMusic)(void);       // CurrentMusicName
+} AudioHooks;
+extern const AudioHooks* gAudioHooks;
 
 // Starts on the set's first animation, as a freshly loaded animator does (no events fire). Clears the
 // event hook; set onEvent/eventCtx afterwards.

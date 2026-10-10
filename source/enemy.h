@@ -123,6 +123,9 @@ void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, con
 void enemyFreeBoss(Enemy* e);
 void enemySetBossGroups(const struct LevelGroups* groups);
 bool enemyIsBoss(const Enemy* e);
+// The boss bar: whether the boss has started (its intro over: message 80's Started), and its name on the bar.
+bool enemyBossHUDStarted(const Enemy* e);
+const char* enemyBossHUDName(const Enemy* e);
 // Bebop's blast effect, drawn at his first anchor while it plays (NULL otherwise).
 const Animator* enemyBossOverlay(const Enemy* e);
 
