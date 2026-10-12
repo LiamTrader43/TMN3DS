@@ -20,6 +20,7 @@ typedef struct {
 	const int16_t*      pitHeights;
 	const uint16_t*     tileMasks;        // collision tile flags
 	const uint16_t*     tileMasksFlipped; // ...with the tile's horizontal flip applied
+	const uint8_t*      tileIds;          // the collision tiles' ids (NULL: a version 3 stage, none)
 	const float*        path;         // camera path, pathCount (x, y) pairs
 	const char*         strings;
 	C3D_Tex*            sheets;
@@ -27,12 +28,19 @@ typedef struct {
 	bool*               animSetTried; // load attempted (failed loads aren't retried)
 	Animator*           animators;    // one per TstgAnim
 	bool*               animLive;     // one per TstgAnim: a scene object (BasicAnim) draws it instead
-	float               backgroundDim; // the scene's BackgroundAmbientColor (black, this opaque) on BackgroundFlash
+	uint8_t             backgroundColor[4]; // the color overlays' colors: behind (on BackgroundFlash)
+	uint8_t             foregroundColor[4]; // ...and over everything (on AboveForegroundVFX)
 } Stage;
 
 // Lists the .stg files on the SD card (paths relative to the data root), sorted. Scans once.
 int         stageFindAll(char* const** paths);
 bool        stageLoad(Stage* st, const char* path);
+// A stage in two parts (a stage of several rooms keeps every room's data, but only the current room's graphics):
+// its data (layout, collision, camera path), then its sheets; stageFreeGraphics lets go of the sheets and animation
+// sets, keeping the data. stageLoad does both.
+bool        stageLoadData(Stage* st, const char* path);
+bool        stageLoadGraphics(Stage* st);
+void        stageFreeGraphics(Stage* st);
 void        stageFree(Stage* st);
 const char* stageString(const Stage* st, uint32_t offset);
 int         stageLoadedAnimSets(const Stage* st);
@@ -54,6 +62,7 @@ typedef struct {
 	uint32_t       underlayFrame;
 	const AnimSet* overlaySet;    // drawn just over the actor (an enemy's weapon), or NULL
 	uint32_t       overlayFrame;
+	bool           overlayBehind; // (EquipmentRenderInFront false: drawn just beneath it instead)
 	const AnimSet* vfxSet;        // drawn over everything of the actor, untinted (a player's VFX layer), or NULL
 	uint32_t       vfxFrame;
 	float          alpha;         // opacity (Animator.AnimColor's alpha); 0 means opaque
@@ -70,6 +79,12 @@ typedef struct {
 	bool           flashMode;     // the tint is the game's Flash mode (lerp toward min(lightness + tint, 1)), not a plain lerp
 	bool           shadow;        // the game's silhouette shadow on the ground at floorHeight
 	float          floorHeight;
+	const AnimSet* boardSet;      // its board (riding, RenderFlat): drawn flat with the shadows, at boardX/boardY, or NULL
+	uint32_t       boardFrame;
+	float          boardX, boardY;
+	bool           boardFlipX;
+	bool           clipped;       // only its part within [clipL, clipR) x [clipT, clipB) (world screen space), unflipped
+	float          clipL, clipT, clipR, clipB;
 } StageActor;
 
 void stageLoadAnimSets(Stage* st);

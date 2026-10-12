@@ -6,6 +6,7 @@
 // Flag values shared with the stage format (the original game's playfield flags).
 enum {
 	FLAG_PHYSICALS = 0x0083,
+	FLAG_MODIFY_SPEED = 0x0010,
 	FLAG_PIT       = 0x0200,
 	FLAG_DIAG_TLBR = 0x1000,
 	FLAG_DIAG_TRBL = 0x2000,
@@ -94,10 +95,29 @@ int16_t physicsFloorHeight(const CollisionMap* m, BodyBox box, float x, float y)
 
 // Whether the body, at height z, is stopped by cell (tx, ty) when moving along an axis: a higher cell
 // than the one it comes from blocks unless the body is already at or above both.
+static bool gIgnoreWalls;
+static Vec3 gBodySpeed; // the colliding body's displacement speed (its playfield passive speed's direction)
+
+void physicsSetBodySpeed(Vec3 speed) { gBodySpeed = speed; }
+
+// CollisionMaskData.TILE_SPEED_MODIFIERS: a tile's speed added up, down, left and right (the rest: none)
+static const float* speedModifier(int tileId)
+{
+	static const float none[4] = { 0, 0, 0, 0 };
+	static const float mods[][4] = {
+		[11] = { 0, 0, -60, -60 }, [12] = { 0, 0, 60, 60 },
+		[19] = { 42.4f, 42.4f, -42.4f, -42.4f }, [20] = { -42.4f, -42.4f, 42.4f, 42.4f },
+	};
+	return tileId > 0 && tileId < (int)(sizeof(mods) / sizeof(mods[0])) ? mods[tileId] : none;
+}
+void physicsSetIgnoreWalls(bool ignore) { gIgnoreWalls = ignore; }
+
 static bool cellBlocks(const CollisionMap* m, int tx, int ty, float z, int axis, float move)
 {
 	if (axis == AXIS_Z)
 		return true;
+	if (gIgnoreWalls)
+		return false;
 	int fx = tx - (axis == AXIS_X ? sign(move) : 0), fy = ty - (axis == AXIS_Y ? sign(move) : 0);
 	if (fx < 0 || fx >= m->width || fy < 0 || fy >= m->height || tx < 0 || tx >= m->width || ty < 0 || ty >= m->height)
 		return true;
@@ -233,64 +253,73 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 					int cell = ty * m->width + tx;
 					if (!cellBlocks(m, tx, ty, prev.z, axis, amount))
 						continue;
-					if (!(groundHeight > pos.z))
-						continue;
+					do {
+						if (!(groundHeight > pos.z))
+							break;
 
-					Vec3 push = { 0, 0, 0 };
-					if (pos.z < groundHeight && axis == AXIS_Z && !(m->tileMasks[cell] & FLAG_PIT))
-						push.z = pos.z - groundHeight;
-					if (pos.z < groundHeight && !comingDown) {
-						Vec2 along = axis != AXIS_Z ? (Vec2){ axis == AXIS_X ? amount : 0, axis == AXIS_Y ? amount : 0 }
-						                            : (Vec2){ move.x, move.y };
-						Vec2 d = cellOverlap(m, cell, (Vec2){ pos.x, pos.y }, box, along, tx, ty, &m->flags[ground]);
-						push = (Vec3){ d.x, d.y, 0 };
-						if (fabsf(getAxis(push, axis)) > fabsf(amount))
-							*axisOf(&push, axis) = -amount;
-					}
-					if (push.x == 0 && push.y == 0 && push.z == 0)
-						continue;
-
-					bool applied = false;
-					if (axis == AXIS_Z) {
-						if (push.z != 0) {
-							if (pos.z < groundHeight) {
-								res->correction.z = push.z;
-								res->landed = true;
-							}
-							if (move.z != 0) {
-								pos.z = groundHeight;
-								applied = true;
-							}
+						Vec3 push = { 0, 0, 0 };
+						if (pos.z < groundHeight && axis == AXIS_Z && !(m->tileMasks[cell] & FLAG_PIT))
+							push.z = pos.z - groundHeight;
+						if (pos.z < groundHeight && !comingDown) {
+							Vec2 along = axis != AXIS_Z ? (Vec2){ axis == AXIS_X ? amount : 0, axis == AXIS_Y ? amount : 0 }
+							                            : (Vec2){ move.x, move.y };
+							Vec2 d = cellOverlap(m, cell, (Vec2){ pos.x, pos.y }, box, along, tx, ty, &m->flags[ground]);
+							push = (Vec3){ d.x, d.y, 0 };
+							if (fabsf(getAxis(push, axis)) > fabsf(amount))
+								*axisOf(&push, axis) = -amount;
 						}
-					} else if (getAxis(move, axis) != 0) {
-						float p = getAxis(push, axis);
-						*axisOf(&move, axis) += p;
-						*axisOf(&pos, axis) += p;
-						applied = true;
-						// If the push lands the probe in a neighboring diagonal cell that also overlaps,
-						// give up on this axis for the step (back to where the move started).
-						Vec2 moved = probe;
-						if (axis == AXIS_X) moved.x += p; else moved.y += p;
-						int nx = clampi((int)moved.x / ts, 0, m->width - 1);
-						int ny = (int)clampf((moved.y - pos.z) / ts, 0, (float)(m->height - 1));
-						if (fabsf(p) < ts && (nx != tx || ny != ty)) {
-							int hx, hy;
-							heightCell(m, moved.x, moved.y, &hx, &hy);
-							int neighbor = ny * m->width + nx;
-							if (m->tileMasks[neighbor] & FLAG_DIAGONALS) {
-								Vec2 d2 = cellOverlap(m, neighbor, moved, box, (Vec2){ move.x, move.y }, hx, hy,
-								                      &m->flags[ground]);
-								if (d2.x * d2.x + d2.y * d2.y != 0) {
-									*axisOf(&pos, axis) = getAxis(start, axis);
-									*axisOf(&move, axis) += p;
+						if (push.x == 0 && push.y == 0 && push.z == 0)
+							break;
+
+						bool applied = false;
+						if (axis == AXIS_Z) {
+							if (push.z != 0) {
+								if (pos.z < groundHeight) {
+									res->correction.z = push.z;
+									res->landed = true;
+								}
+								if (move.z != 0) {
+									pos.z = groundHeight;
+									applied = true;
 								}
 							}
+						} else if (getAxis(move, axis) != 0) {
+							float p = getAxis(push, axis);
+							*axisOf(&move, axis) += p;
+							*axisOf(&pos, axis) += p;
+							applied = true;
+							// If the push lands the probe in a neighboring diagonal cell that also overlaps,
+							// give up on this axis for the step (back to where the move started).
+							Vec2 moved = probe;
+							if (axis == AXIS_X) moved.x += p; else moved.y += p;
+							int nx = clampi((int)moved.x / ts, 0, m->width - 1);
+							int ny = (int)clampf((moved.y - pos.z) / ts, 0, (float)(m->height - 1));
+							if (fabsf(p) < ts && (nx != tx || ny != ty)) {
+								int hx, hy;
+								heightCell(m, moved.x, moved.y, &hx, &hy);
+								int neighbor = ny * m->width + nx;
+								if (m->tileMasks[neighbor] & FLAG_DIAGONALS) {
+									Vec2 d2 = cellOverlap(m, neighbor, moved, box, (Vec2){ move.x, move.y }, hx, hy,
+									                      &m->flags[ground]);
+									if (d2.x * d2.x + d2.y * d2.y != 0) {
+										*axisOf(&pos, axis) = getAxis(start, axis);
+										*axisOf(&move, axis) += p;
+									}
+								}
+							}
+							float* rec = axisOf(&res->correction, axis);
+							if (fabsf(p) > fabsf(*rec))
+								*rec += p;
 						}
-						float* rec = axisOf(&res->correction, axis);
-						if (fabsf(p) > fabsf(*rec))
-							*rec += p;
+						hit |= applied;
+					} while (0);
+					// Landed coming down on a speed modifying tile (a conveyor): its push, the way the body goes
+					if (comingDown && axis == AXIS_Z && pos.z == groundHeight && gBodySpeed.z < 0 && m->tileIds &&
+					    (m->tileMasks[cell] & FLAG_MODIFY_SPEED) == FLAG_MODIFY_SPEED) {
+						const float* add = speedModifier(m->tileIds[cell]);
+						res->hasPassiveSpeed = true;
+						res->passiveSpeed = (Vec3){ gBodySpeed.x < 0 ? add[2] : add[3], gBodySpeed.y < 0 ? add[0] : add[1], 0 };
 					}
-					hit |= applied;
 				}
 			}
 		}

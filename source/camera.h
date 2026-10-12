@@ -56,6 +56,17 @@ void cameraAddTarget(StageCamera* c, float x, float y, float floorHeight);
 void cameraUpdateNoTarget(StageCamera* c, float dt);
 void cameraUpdate(StageCamera* c, float x, float y, float floorHeight, float dt);
 
+// Sets the frame's position (GameCamera2d.Position: a cutscene moving the camera as its cast).
+void cameraSetPosition(StageCamera* c, float x, float y);
+// BeatEmUpCamera.SnapToClosestWaypoint: on the path at the point closest to (x, y) (GetClosestPos, flat projection),
+// centred there (a room's players coming in at its spawn point)
+void cameraSnapToClosestWaypoint(StageCamera* c, float x, float y);
+// The camera's update before anyone's in for it to follow: it holds (a pending force reset spent)
+void cameraUpdateNoPlayer(StageCamera* c);
+// A cutscene that took the camera over is over (BeatEmUpCamera on message 15): its path progress picks up
+// again from the point nearest its center.
+void cameraEndTakeover(StageCamera* c);
+
 // Locks the camera to a camera block's zone (BeatEmUpCamera.TriggerCameraBlock).
 void cameraSetBlock(StageCamera* c, const int zone[4], float pathMin, float pathMax);
 // Releases it (BeatEmUpCamera.StopCamBlock): the path progress jumps to the point nearest the camera's

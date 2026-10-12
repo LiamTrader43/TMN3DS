@@ -26,6 +26,18 @@ static class MenuExport
         // (menus with input bindings, as the HUD, look their actions up while loading: an empty action manager will do)
         if (Paris.System.Input.InputActionManager.Singleton == null)
             new Paris.System.Input.InputActionManager();
+        // (dialog boxes lay their text out as they load: the renderer and the game's fonts, as SceneTrace makes them)
+        if (Paris.Engine.Graphics.Renderer.Singleton == null && !menuPath.EndsWith("HUD"))
+        {
+            PlayerTrace.InitGameGlobals();
+            Paris.Engine.Data.EngineSettings.Singleton.GameLoaded();
+            var all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            var renderer = new Paris.Engine.Graphics.Renderer(GameData.Graphics.GraphicsDevice, true, GameData.Game.Window);
+            typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", all).SetValue(renderer, GameData.Graphics);
+            typeof(Paris.Engine.Graphics.Renderer).GetField("_game", all).SetValue(renderer, GameData.Game);
+            renderer.Init();
+            renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList);
+        }
         // (and dialog boxes lay their text out as they load, unless in editor mode)
         bool editor = Paris.Engine.Context.ContextManager.Singleton.EditorMode;
         Paris.Engine.Context.ContextManager.Singleton.EditorMode = menuPath.EndsWith("HUD") && !menuPath.EndsWith("CompletionHUD");

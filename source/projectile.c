@@ -1,10 +1,15 @@
 #include "projectile.h"
+#include "autoscroll.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "camblock.h"
+#include "enemy.h"
 #include "fx.h"
+#include "player.h"
 #include "settings.h"
 
 #define P(c) ((Projectile*)(c))
@@ -36,8 +41,23 @@ static void playIdle(Projectile* p)
 static void changeState(Projectile* p, Scene* s, uint8_t st) { charChangeState(&p->c, s, st); }
 
 // GameObject2d.Despawn (Actor2d's Active setter takes the body along).
+static bool isMissile(const Projectile* p) { return p->data->projClass == PROJ_CLASS_METALHEAD_MISSILE; }
+static bool isCDMissile(const Projectile* p) { return p->data->projClass == PROJ_CLASS_CHROME_DOME_MISSILE; }
+
+// GameObject2d.Despawn of a missile's target marker
+static void despawnTargetFX(Projectile* p, Scene* s)
+{
+	if (p->mhTargetFX) {
+		p->mhTargetFX->obj.active = false;
+		sceneInvalidate(s, &p->mhTargetFX->obj);
+	}
+	p->mhTargetFX = NULL;
+}
+
 static void despawn(Projectile* p, Scene* s)
 {
+	if (isMissile(p)) // (MetalheadMissile.Despawn: its marker with it)
+		despawnTargetFX(p, s);
 	charSetBodyEnabled(&p->c, s, false);
 	sceneInvalidate(s, &p->c.obj);
 	p->c.obj.active = false;
@@ -49,6 +69,8 @@ const SceneObject* projectileIgnored(const Character* c) { return ((const Projec
 // Projectile.Kill (its death) or GameObject2d.Despawn, for a boss clearing its shots away.
 void projectileKillOrDespawn(Projectile* p, Scene* s, bool kill)
 {
+	if (kill && isMissile(p) && p->data->mhIsDud) // (MetalheadMissile.Kill: a dud killed leaves nothing)
+		p->mhWasKilled = true;
 	if (kill)
 		changeState(p, s, PROJ_DEAD);
 	else
@@ -206,7 +228,8 @@ void projectileThrow(Projectile* p, Scene* s, SceneObject* owner, const AttackSt
                      Vec3 maxSpeed)
 {
 	p->ignore = NULL;
-	if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK || p->data->projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK) {
+	if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK || p->data->projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK ||
+	    p->data->projClass == PROJ_CLASS_BOOMERANG) {
 		// SplinterSuperFlyingKick / KaraiSuperFlyingKick.Throw: remember where it starts (the owner's palette: drawing)
 		baseThrow(p, s, owner, attack, acceleration, speed, maxSpeed);
 		p->throwStart = p->c.obj.pos;
@@ -244,7 +267,7 @@ void throwableDrop(Projectile* p, Scene* s)
 	changeState(p, s, THROWABLE_DROPPED);
 }
 
-Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 pos, Vec3 dir)
+static Projectile* spawnFromPool(Scene* s, const AttackStats* attack, Vec3 pos)
 {
 	if (!attack || !attack->projectilePath[0])
 		return NULL;
@@ -252,7 +275,21 @@ Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* att
 	for (int i = 0; i < s->poolCount && pool < 0; i++)
 		if (!strcmp(s->pools[i].key, attack->projectilePath))
 			pool = i;
-	Projectile* p = (Projectile*)sceneSpawnPooled(s, pool, pos);
+	return (Projectile*)sceneSpawnPooled(s, pool, pos);
+}
+
+Projectile* projectileSpawnEx(Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 pos, Vec3 accel, Vec3 speed,
+                              Vec3 maxSpeed)
+{
+	Projectile* p = spawnFromPool(s, attack, pos);
+	if (p)
+		projectileThrow(p, s, owner, attack, accel, speed, maxSpeed);
+	return p;
+}
+
+Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 pos, Vec3 dir)
+{
+	Projectile* p = spawnFromPool(s, attack, pos);
 	if (!p)
 		return NULL;
 	Vec3 a = { attack->projAcceleration[0] * fabsf(dir.x), attack->projAcceleration[1] * fabsf(dir.y),
@@ -267,6 +304,20 @@ Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* att
 	// (Userdata: the shooter's animation number, unused by this stage's projectiles.)
 	return p;
 }
+
+float projectileAnimDuration(const Projectile* p, const char* name)
+{
+	const AnimSet* set = p->c.anim.set;
+	int a = set && name[0] ? animFind(set, name) : -1;
+	if (a < 0)
+		return 0;
+	float t = 0;
+	for (uint32_t k = 0; k < set->anims[a].frameCount; k++)
+		t += set->frames[set->anims[a].firstFrame + k].duration;
+	return t;
+}
+
+void projectileSetAnim(Projectile* p, const char* name) { animatorSetAnim(&p->c.anim, animFind(p->c.anim.set, name)); }
 
 bool projectileIsBlockingWave(const Projectile* p)
 {
@@ -304,6 +355,8 @@ static bool collidedZ(const Character* c)
 uint16_t projectileAttackBoxType(const Character* c)
 {
 	const Projectile* p = (const Projectile*)c;
+	if (isMissile(p) && p->data->mhIsDud) // (MetalheadMissile: a dud hits nothing)
+		return 0;
 	if (c->collisionType == COL_PLAYER)
 		return p->wasDeflected ? (COL_PLAYER | COL_BREAKABLE) : (COL_ENEMY | COL_BREAKABLE);
 	if (c->collisionType == COL_ENEMY)
@@ -321,9 +374,20 @@ static bool pushedAgainstBreakableWhileHittingThem(const Projectile* p)
 	return false; // (no breakable bodies yet: a bumper is no breakable)
 }
 
+static void boomerangChangeDirection(Projectile* p);
+
 static void onHitWall(Projectile* p, Scene* s, bool hasHitGround)
 {
 	Character* c = &p->c;
+	if (p->data->projClass == PROJ_CLASS_BOOMERANG) {
+		// Boomerang.OnHitWall: it turns back
+		if (c->obj.active && c->state != PROJ_DEAD) {
+			if (c->obj.visibleOnScreen)
+				scenePlaySound(s, p->data->hitWallSound);
+			boomerangChangeDirection(p);
+		}
+		return;
+	}
 	if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK)
 		play(p, "SpecialflyingkickTeleportOut"); // (then Projectile's)
 	// Throwable: a heavy landing shakes the camera.
@@ -365,17 +429,60 @@ static void onHitWall(Projectile* p, Scene* s, bool hasHitGround)
 	}
 }
 
+bool projectileCanBeDeflected(const Projectile* p)
+{
+	const Character* c = &p->c;
+	Vec3 v = c->speed;
+	return p->data->deflectable && !p->wasDeflected && c->state == PROJ_IDLE && v.x * v.x + v.y * v.y + v.z * v.z > 0;
+}
+
+void projectileDeflect(Projectile* p, Scene* s, SceneObject* instigator)
+{
+	(void)instigator; // (Deflector: only the save stats use it)
+	Character* c = &p->c;
+	if (p->data->dieOnDeflect) {
+		scenePlaySound(s, p->data->hitWallSound);
+		changeState(p, s, PROJ_DEAD); // Kill
+		return;
+	}
+	applyThrowDirection(p, (Vec3){ -p->throwDirection.x, -p->throwDirection.y, -p->throwDirection.z });
+	c->speed = (Vec3){ -c->speed.x, -c->speed.y, -c->speed.z };
+	c->maxSpeed = (Vec3){ -c->maxSpeed.x, -c->maxSpeed.y, -c->maxSpeed.z };
+	sceneInvalidate(s, &c->obj);
+	p->wasDeflected = true;
+	if (p->data->projClass == PROJ_CLASS_BOOMERANG) // Boomerang.Deflect: on its way back
+		p->isComingBack = true;
+}
+
+Rect projectileVulnBox(const Projectile* p, int index)
+{
+	const Character* c = &p->c;
+	if (charVulnBoxCount(c) > 0)
+		return charVulnBox(c, index, true);
+	if (charAttackBoxCount(c) > 0)
+		return charAttackBox(c, index);
+	return (Rect){ c->box.x + (int)c->obj.pos.x, c->box.y + (int)c->obj.pos.y, c->box.w, c->box.h };
+}
+
 // Projectile.OnAttackOutcome
 void projectileOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 {
 	Projectile* p = P(c);
-	if (attackResultDidDamage(r) && c->obj.active) {
+	if (attackResultDidDamage(r) && c->obj.active && p->data->projClass == PROJ_CLASS_BOOMERANG) {
+		// Boomerang.OnHitTarget: it flies on (unless it hit its thrower); its message (25) only matters to players
+		if (c->obj.visibleOnScreen && !p->wasDeflected)
+			scenePlaySound(s, p->data->hitTargetSound);
+		if (p->data->dieOnHitTarget || r->victim == p->owner)
+			changeState(p, s, PROJ_DEAD);
+	} else if (attackResultDidDamage(r) && c->obj.active) {
 		// OnHitTarget, and its message (25) to the owner
 		if (c->state != PROJ_DEAD && p->data->dieOnHitTarget)
 			changeState(p, s, PROJ_DEAD);
 		if (p->owner && p->owner->kind == OBJ_PLAYER) {
 			extern void playerOnProjectileHit(struct Player * pl, Projectile * proj, const AttackResult* r);
 			playerOnProjectileHit((struct Player*)p->owner, p, r);
+		} else if (p->owner && p->owner->kind == OBJ_ENEMY) {
+			enemyOnProjectileHit((Enemy*)p->owner, p, r);
 		}
 	}
 	attackResultSpawnHitFX(s, r);
@@ -419,7 +526,7 @@ static void stateIdle(Projectile* p, Scene* s, int step, float dt)
 			applyThrowDirection(p, p->throwDirection);
 	}
 	p->timeAlive += dt;
-	if (d->dieOnTimeLimit && p->timeAlive >= d->timeLimit) {
+	if (d->dieOnTimeLimit && p->timeAlive >= (p->overrideTimeLimit >= 0 ? p->overrideTimeLimit : d->timeLimit)) { // (CurrentTimeLimit)
 		changeState(p, s, PROJ_DEAD); // OnTimeLimit
 		return;
 	}
@@ -473,6 +580,12 @@ static void stateIdleSubclass(Projectile* p, Scene* s, int step)
 	} else if (p->data->projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK) {
 		if (c->anim.finished)
 			changeState(p, s, PROJ_DEAD);
+	} else if (p->data->projClass == PROJ_CLASS_RAHZAR_BURP) {
+		// RahzarBurp.StateIdle: the gas ignites, then hangs as a cloud
+		if (c->anim.finished && charAnimIs(c, "Burpgasignite")) {
+			animatorSetAnim(&c->anim, animFind(c->anim.set, "Burpgascloudloop")); // (CurrentAnimationName)
+			sceneInvalidate(s, &c->obj);
+		}
 	}
 }
 
@@ -601,12 +714,33 @@ static void runState(Character* ch, Scene* s, uint8_t st, int step, float dt)
 	case PROJ_IDLE:
 		stateIdle(p, s, step, dt);
 		stateIdleSubclass(p, s, step);
+		if (isCDMissile(p) && step == STEP_TICK && charAnimIs(c, d->activeAnimation) && c->speed.z < 0)
+			play(p, d->activeVerticalDownAnimation); // (ChromeDomeMissile.StateIdle: coming down)
+		if (isMissile(p) && step == STEP_TICK) { // MetalheadMissile.StateIdle: coming down; a dud settling
+			if (charAnimIs(c, d->activeAnimation) && c->speed.z < 0)
+				play(p, d->activeVerticalDownAnimation);
+			if (d->mhIsDud && c->anim.finished && charAnimIs(c, "Missiledud"))
+				play(p, "Missiledudidle");
+		}
 		break;
 	case PROJ_DEAD:
+		if (isCDMissile(p) && step == STEP_CONSTRUCTOR) // (ChromeDomeMissile.StateDead: its marker goes)
+			despawnTargetFX(p, s);
+		if (isMissile(p) && step == STEP_CONSTRUCTOR) { // MetalheadMissile.StateDead: a dud landing leaves a ground dud
+			despawnTargetFX(p, s);
+			if (d->mhIsDud && !p->mhWasKilled) {
+				sceneSpawnPooled(s, d->mhGroundDudPool, c->obj.pos);
+				despawn(p, s);
+				break;
+			}
+		}
 		if (d->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK || d->projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK)
 			stateDeadSubclass(p, s, step, dt);
 		else
 			stateDead(p, s, step, dt);
+		// Boomerang.StateDead: its thrower is told it's back (or destroyed)
+		if (d->projClass == PROJ_CLASS_BOOMERANG && step == STEP_CONSTRUCTOR && p->owner && p->owner->kind == OBJ_ENEMY)
+			enemyOnBoomerangDone((Enemy*)p->owner, s, p->wasDestroyed);
 		break;
 	case THROWABLE_PICKED_UP:
 		if (step == STEP_CONSTRUCTOR)
@@ -641,7 +775,15 @@ static void runState(Character* ch, Scene* s, uint8_t st, int step, float dt)
 			if (!d->warningAnimation[0] && !d->visibleWhenWaiting)
 				animatorStop(&c->anim);
 			p->warningMarkerVisible = d->showWarningMarker;
-			// (Auto-scrolling stages move the drop ahead; this one doesn't scroll.)
+			// An autoscroll stage moves the drop ahead by how far the scroll takes it while it falls
+			AutoScroll* as = sceneAutoScroll(s);
+			if (as && as->maxSpeed.x != 0) {
+				float h = (float)physicsHeightAt(s->map, c->obj.pos.x, c->obj.pos.y, NULL);
+				float g = d->gravityFactor;
+				float t = charTimeToReachPosition(c->obj.pos.z, gSettings.gravityAcceleration * g, 0, gSettings.gravityMaxSpeed * g, h);
+				c->obj.pos.x += as->maxSpeed.x * gSettings.autoScrollAirHazardSpeedFactor * t;
+				sceneInvalidate(s, &c->obj);
+			}
 		} else if (step == STEP_TICK) {
 			c->localTimer += dt;
 			if ((d->warningAnimation[0] && c->anim.finished) || (!d->warningAnimation[0] && c->localTimer >= 0.7f)) {
@@ -708,7 +850,7 @@ static void projReset(SceneObject* o, Scene* s)
 	c->visible = true;
 	c->timeOffGround = 0;
 	o->flipped = !d->faceRightOnStart;
-	if (d->projClass != PROJ_CLASS_BASE) { // (their Freezable.Reset)
+	if (projectileClassIsFreezable(d->projClass)) { // (their Freezable.Reset)
 		charStopFreeze(c);
 		c->freezeIgnoreTimer = 0;
 	}
@@ -717,6 +859,8 @@ static void projReset(SceneObject* o, Scene* s)
 	c->pushedAgainst = NULL;
 	charSetBodyEnabled(c, s, o->startActive);
 	c->displacementEnabled = true;
+	c->affectedByPassiveSpeed = true; // (RigidBody.Reset)
+	p->hasDirtyRef = false;
 	// Projectile
 	c->collisionMask = COL_PLAYFIELD | COL_PLAYER | COL_ENEMY | COL_PROJECTILE | COL_BREAKABLE;
 	if (!d->canCollideWithTiles)
@@ -725,6 +869,7 @@ static void projReset(SceneObject* o, Scene* s)
 	p->offscreenTimer = p->armingDelayTimer = 0;
 	p->isDeathByGroundHit = false;
 	p->timeAlive = 0;
+	p->overrideTimeLimit = -1;
 	p->deathComplete = false;
 	p->deathTimer = 0;
 	p->currentAttack = NULL;
@@ -734,6 +879,11 @@ static void projReset(SceneObject* o, Scene* s)
 	p->bounceTotal = sceneRandomInt(s, "Projectile.Reset", (int)d->bounceCount.min, (int)d->bounceCount.max);
 	p->playedPreActive = false;
 	p->preActiveTimer = 0;
+	p->mhHasTarget = p->mhHasStartedFalling = p->mhWasKilled = false; // (MetalheadMissile.Reset)
+	p->mhTargetFX = NULL;
+	p->mhTarget[0] = p->mhTarget[1] = 0;
+	if (!isCDMissile(p)) // (ChromeDomeMissile's isn't reset: its field's initial value, then where it left it)
+		p->mhScreenEdgeHeight = 3.4028235e38f;
 	p->deathFX = p->postDeathFX = NULL;
 	if (p->hasTrail) {
 		particleFXOwnedReset(&p->trail, trailChildPosition(p));
@@ -744,6 +894,11 @@ static void projReset(SceneObject* o, Scene* s)
 	p->owner = NULL;
 	p->throwDirection = (Vec3){ 0, 0, 0 };
 	charSetState(c, s, PROJ_IDLE);
+	if (d->projClass == PROJ_CLASS_BOOMERANG) { // Boomerang.Reset: the camera's edges stop it too
+		c->collisionMask |= COL_CAMERA;
+		p->wasDestroyed = false;
+		p->isComingBack = false;
+	}
 	// Throwable
 	if (isThrowable(p)) {
 		p->warningMarkerVisible = false;
@@ -753,17 +908,58 @@ static void projReset(SceneObject* o, Scene* s)
 	}
 }
 
+// ---- Boomerang ----
+
+// Boomerang.ChangeDirection: once, it turns around and flies back.
+static void boomerangChangeDirection(Projectile* p)
+{
+	if (p->isComingBack)
+		return;
+	p->isComingBack = true;
+	p->c.obj.flipped = !p->c.obj.flipped;
+	p->c.speed.x = -p->c.speed.x;
+	p->c.maxSpeed.x = -p->c.maxSpeed.x; // (message 84 to itself: online only)
+}
+
+// Boomerang.Tick (after Projectile's): against a wall or the camera's edge it turns back (or, on its way back,
+// it's done, destroyed); past its range it turns back; back where it was thrown from, it's done.
+static void boomerangTick(Projectile* p, Scene* s)
+{
+	Character* c = &p->c;
+	if (c->col.camera.x != 0 || c->col.correction.x != 0) {
+		if (p->isComingBack || p->wasDeflected) {
+			p->wasDestroyed = true;
+			changeState(p, s, PROJ_DEAD);
+		} else {
+			boomerangChangeDirection(p);
+		}
+	} else if (fabsf(p->throwStart.x - c->obj.pos.x) > p->range && !p->isComingBack) {
+		boomerangChangeDirection(p);
+	} else if (p->isComingBack && c->obj.active && !p->wasDeflected &&
+	           ((c->obj.flipped && c->obj.pos.x <= p->throwStart.x) || (!c->obj.flipped && c->obj.pos.x >= p->throwStart.x))) {
+		changeState(p, s, PROJ_DEAD);
+	}
+}
+
+static void missileTick(Projectile* p, Scene* s);
+static void cdMissileTick(Projectile* p, Scene* s);
+
 static void projTick(SceneObject* o, Scene* s, float dt)
 {
 	Projectile* p = P(o);
 	Character* c = &p->c;
+	if (isMissile(p))
+		p->mhHasStartedFalling = false;
 	// AnimatedGameObject.Tick, then Actor2d's state
 	animatorTick(&c->anim, dt);
 	charRunState(c, s, STEP_TICK, dt);
 	if (p->hasTrail)
 		particleFXOwnedTick(&p->trail, dt); // (Projectile.Tick, even if it just went)
-	if (!o->active)
+	if (!o->active) {
+		if (p->data->projClass == PROJ_CLASS_BOOMERANG)
+			boomerangTick(p, s);
 		return;
+	}
 	// Projectile.Tick: off screen and moving away from the screen's centre for a moment, it's gone.
 	const TanmFrame* f = &c->anim.set->frames[animatorFrame(&c->anim)];
 	if (o->visibleOnScreen || f->rectW <= 1) {
@@ -784,7 +980,7 @@ static void projTick(SceneObject* o, Scene* s, float dt)
 			p->offscreenTimer = 0;
 		} else {
 			p->offscreenTimer += dt;
-			if (p->offscreenTimer >= p->data->minimumOffScreenTimeBeforeDestroying) {
+			if (p->offscreenTimer >= (p->neverOffscreenDestroyed ? 3.4028235e38f : p->data->minimumOffScreenTimeBeforeDestroying)) {
 				despawn(p, s);
 				p->offscreenTimer = 0;
 			}
@@ -792,13 +988,172 @@ static void projTick(SceneObject* o, Scene* s, float dt)
 	}
 	if (p->armingDelayTimer > 0)
 		p->armingDelayTimer -= dt;
-	if (p->data->projClass != PROJ_CLASS_BASE)
+	if (projectileClassIsFreezable(p->data->projClass))
 		charTickFreezable(c, dt); // (their Freezable, after Projectile's tick)
+	if (p->data->projClass == PROJ_CLASS_BOOMERANG)
+		boomerangTick(p, s);
+	if (isMissile(p))
+		missileTick(p, s);
+	if (isCDMissile(p))
+		cdMissileTick(p, s);
+}
+
+// Rectangle.Contains(Vector2)
+static bool rectHas(Rect r, float x, float y)
+{
+	return (float)r.x <= x && x < (float)(r.x + r.w) && (float)r.y <= y && y < (float)(r.y + r.h);
+}
+
+// A spot it may come down on: clear of the playfield's walls (its box there, 16 bigger all round) and on screen
+static bool missileSpotOk(const Projectile* p, Scene* s, Rect zone, float x, float y)
+{
+	const BodyBox* b = &p->c.box;
+	Rect r = { b->x + (int)x - 16, b->y + (int)y - 16, b->w + 32, b->h + 32 }; // (OffsetExt, InflateExt)
+	if (sceneRectCollidesWithPlayfield(s, r, 0x0083)) // (PHYSICALS, fall-throughs ignored)
+		return false;
+	return rectHas(zone, x, y);
+}
+
+// MetalheadMissile.Tick (after Projectile's): off screen a moment, it picks a spot (a living target's, else around
+// its owner) and marks it; a moment later it comes down there from above the screen
+static void missileTick(Projectile* p, Scene* s)
+{
+	Character* c = &p->c;
+	const LvlProjectile* d = p->data;
+	SceneObject* o = &c->obj;
+	if (!o->active)
+		return;
+	const TanmFrame* fr = &c->anim.set->frames[animatorFrame(&c->anim)];
+	if (!o->visibleOnScreen && p->mhScreenEdgeHeight == 3.4028235e38f)
+		p->mhScreenEdgeHeight = o->pos.z + (float)fr->rectH;
+	if (p->offscreenTimer > d->mhTimeBeforeTargeting && !p->mhHasTarget) {
+		float tx = 0, ty = 0;
+		Rect zone = sceneScreenZone(s);
+		zone = (Rect){ zone.x + 16, zone.y + 16, zone.w - 32, zone.h - 32 }; // (Inflate(-16, -16))
+		uint16_t type = projectileAttackBoxType(c);
+		static SceneObject* list[SCENE_MAX_OBJECTS];
+		int n = 0;
+		if (type & COL_ENEMY) // (NonPlayerCharacters: enemies, breakables)
+			for (int i = 0; i < s->objectCount; i++) {
+				SceneObject* t = s->objects[i];
+				if ((t->kind == OBJ_ENEMY || t->kind == OBJ_BREAKABLE) && t->active && t->visibleOnScreen &&
+				    !charIsDead((Character*)t))
+					list[n++] = t;
+			}
+		if (type & COL_PLAYER)
+			for (int i = 0; i < s->playerCount; i++) {
+				SceneObject* t = &s->players[i]->c.obj;
+				if (t->active && t->visibleOnScreen && !charIsDead((Character*)t))
+					list[n++] = t;
+			}
+		if (n > 0) {
+			int tries = 30;
+			do {
+				SceneObject* t = list[sceneRandomInt(s, "MetalheadMissile.Tick", 0, n - 1)];
+				float rx = sceneRandomFloat(s, "MetalheadMissile.Tick", -1, 1);
+				float ry = sceneRandomFloat(s, "MetalheadMissile.Tick", -1, 1);
+				tx = t->pos.x + rx * 16;
+				ty = t->pos.y + ry * 16;
+				if (!missileSpotOk(p, s, zone, tx, ty))
+					tx = ty = 0;
+			} while (--tries > 0 && tx == 0 && ty == 0);
+		}
+		if (tx == 0 && ty == 0 && p->owner) {
+			int tries = 30;
+			do {
+				int dist = sceneRandomInt(s, "MetalheadMissile.Tick", 72, 128);
+				float a = sceneRandomFloat(s, "MetalheadMissile.Tick", 0, 3.14159265f * 2.0f);
+				float vx = (float)cos((double)a), vy = (float)sin((double)a);
+				if (fabsf(vx) < 1e-07f)
+					vx = 0;
+				if (fabsf(vy) < 1e-07f)
+					vy = 0;
+				tx = p->owner->pos.x + (float)dist * vx;
+				ty = p->owner->pos.y + (float)dist * vy;
+				if (!missileSpotOk(p, s, zone, tx, ty))
+					tx = ty = 0;
+			} while (--tries > 0 && tx == 0 && ty == 0);
+		}
+		if (tx == 0 && ty == 0) {
+			despawn(p, s);
+			return;
+		}
+		p->mhTarget[0] = tx;
+		p->mhTarget[1] = ty;
+		uint16_t flags = 0;
+		p->mhTargetFX = fxSpawn(s, "FX\\MetalheadMissileTarget", (Vec3){ tx, ty, (float)physicsHeightAt(s->map, tx, ty, &flags) });
+		p->mhHasTarget = true;
+		p->offscreenTimer = 0;
+	} else if (p->offscreenTimer > d->mhTimeBeforeFalling && p->mhHasTarget && !p->mhHasStartedFalling) {
+		c->speed = (Vec3){ -c->speed.x, -c->speed.y, -c->speed.z };
+		c->maxSpeed = (Vec3){ -c->maxSpeed.x, -c->maxSpeed.y, -c->maxSpeed.z };
+		o->pos = (Vec3){ p->mhTarget[0], p->mhTarget[1], p->mhScreenEdgeHeight + (float)fr->rectH };
+		sceneInvalidate(s, o);
+		p->mhHasStartedFalling = true;
+		p->mhScreenEdgeHeight = 3.4028235e38f;
+	}
+}
+
+// ChromeDomeMissile.Tick (after Projectile's): off screen a moment, it picks its spot (a random player's, or a random
+// one in its area clear of its owner and every player: it tries until it finds one) and marks it; a moment later it
+// comes down there from above the screen
+static void cdMissileTick(Projectile* p, Scene* s)
+{
+	Character* c = &p->c;
+	const LvlProjectile* d = p->data;
+	SceneObject* o = &c->obj;
+	const TanmFrame* fr = &c->anim.set->frames[animatorFrame(&c->anim)];
+	if (!o->visibleOnScreen && p->mhScreenEdgeHeight == 3.4028235e38f)
+		p->mhScreenEdgeHeight = o->pos.z + (float)fr->rectH;
+	if (p->offscreenTimer > d->mhTimeBeforeTargeting && !p->mhHasTarget) {
+		uint16_t flags = 0;
+		if (p->cdShouldTargetPlayer) {
+			if (s->playerCount > 0) { // (GetGameObjectsOfType<Player>: the scene's players)
+				const SceneObject* t = &s->players[sceneRandomInt(s, "ChromeDomeMissile.Tick", 0, s->playerCount - 1)]->c.obj;
+				p->mhTarget[0] = t->pos.x;
+				p->mhTarget[1] = t->pos.y;
+				p->mhTargetFX = fxSpawn(s, "FX\\MetalheadMissileTarget",
+				                        (Vec3){ t->pos.x, t->pos.y, (float)physicsHeightAt(s->map, t->pos.x, t->pos.y, &flags) });
+			}
+		} else {
+			for (;;) {
+				Rect a = p->cdTargetArea; // (Rectangle.GetRandom: Left to Right, Top to Bottom)
+				p->mhTarget[0] = (float)sceneRandomInt(s, "ChromeDomeMissile.Tick", a.x, a.x + a.w);
+				p->mhTarget[1] = (float)sceneRandomInt(s, "ChromeDomeMissile.Tick", a.y, a.y + a.h);
+				float tx = p->mhTarget[0], ty = p->mhTarget[1];
+				if (p->owner) {
+					float dx = tx - p->owner->pos.x, dy = ty - p->owner->pos.y;
+					if (dx * dx + dy * dy < 4096.0f)
+						continue;
+				}
+				bool near = false;
+				for (int i = 0; i < s->playerCount; i++) {
+					float dx = tx - s->players[i]->c.obj.pos.x, dy = ty - s->players[i]->c.obj.pos.y;
+					if (dx * dx + dy * dy < 4096.0f)
+						near = true;
+				}
+				if (!near) {
+					p->mhTargetFX = fxSpawn(s, "FX\\MetalheadMissileTarget",
+					                        (Vec3){ tx, ty, (float)physicsHeightAt(s->map, tx, ty, &flags) });
+					break;
+				}
+			}
+		}
+		p->mhHasTarget = true;
+		p->offscreenTimer = 0;
+	} else if (p->offscreenTimer > d->mhTimeBeforeFalling && p->mhHasTarget) {
+		c->speed = (Vec3){ -c->speed.x, -c->speed.y, -c->speed.z };
+		c->maxSpeed = (Vec3){ -c->maxSpeed.x, -c->maxSpeed.y, -c->maxSpeed.z };
+		o->pos = (Vec3){ p->mhTarget[0], p->mhTarget[1], p->mhScreenEdgeHeight + (float)fr->rectH };
+		sceneInvalidate(s, o);
+		p->mhScreenEdgeHeight = 3.4028235e38f;
+	}
 }
 
 static void projPostTick(SceneObject* o, Scene* s, float dt)
 {
 	charRunState((Character*)o, s, STEP_POSTTICK, dt);
+	charSyncBodyPosition((Character*)o);
 	// GameObject2d.UpdateLink: its trail moves as much as it did.
 	Projectile* p = P(o);
 	if (p->hasTrail && o->active) {
@@ -814,9 +1169,13 @@ static void projVisibility(SceneObject* o, Scene* s)
 {
 	Projectile* p = P(o);
 	charUpdateVisibility(&p->c, s);
-	// OnMovedOutsideScene: entirely off the stage after its first second, it's gone.
+	// OnMovedOutsideScene (only for one that moved since the last frame: GameObject2d.Dirty): entirely off the stage
+	// after its first second, it's gone.
+	bool dirty = !p->hasDirtyRef || o->pos.x != p->dirtyRef.x || o->pos.y != p->dirtyRef.y || o->pos.z != p->dirtyRef.z;
+	p->dirtyRef = o->pos;
+	p->hasDirtyRef = true;
 	const TanmFrame* f = &p->c.anim.set->frames[animatorFrame(&p->c.anim)];
-	if (f->rectW <= 0 || !p->data->dieOnOutsideScene || p->timeAlive < 1)
+	if (!dirty || f->rectW <= 0 || !p->data->dieOnOutsideScene || p->timeAlive < 1)
 		return;
 	int x = f->rectX, w = f->rectW;
 	if (o->flipped)
@@ -856,7 +1215,17 @@ static void projMessage(SceneObject* o, Scene* s, SceneObject* sender, int messa
 		throwableOnTriggered(p, s, sender);
 }
 
+// Projectile.LoseFocus: a pooled one is put away, a placed one (a throwable) starts over
+static void projLoseFocus(SceneObject* o, Scene* s)
+{
+	if (o->pooled)
+		sceneSetActive(s, o, false);
+	else
+		projReset(o, s);
+}
+
 static const ObjectVT projObjVT = {
+	.loseFocus = projLoseFocus,
 	.reset = projReset,
 	.tick = projTick,
 	.postTick = projPostTick,
@@ -875,6 +1244,7 @@ void projectileInit(Projectile* p, const LvlProjectile* data, const LvlObject* o
 {
 	memset(p, 0, sizeof(*p));
 	p->data = data;
+	p->mhScreenEdgeHeight = 3.4028235e38f;
 	p->cls.collisionBox = (BodyBox){ data->collisionBox.x, data->collisionBox.y, data->collisionBox.w, data->collisionBox.h };
 	p->cls.vulnerabilityBoxDepth = data->vulnerabilityBoxDepth;
 	p->cls.maxHP = 1;

@@ -36,6 +36,7 @@ typedef struct {
 // Parses an .anm file already in memory; takes ownership of `blob` (freed by animDataFree).
 bool        animDataParse(AnimSet* set, void* blob, size_t size);
 void        animDataFree(AnimSet* set);
+const AnimSet* animEmptySet(void); // (an animator with no animation data)
 const char* animString(const AnimSet* set, uint32_t offset);
 // Index of the animation with this name, ignoring case like the game; -1 if none.
 int         animFind(const AnimSet* set, const char* name);
@@ -59,6 +60,7 @@ typedef struct Animator {
 	bool           cycleOnLastFrame;
 	bool           justChangedFrame;
 	bool           visible;          // Visible (Stop hides; playing shows)
+	bool           reversed;         // _playReversed: playing from the last frame back (another animation clears it)
 	AnimEventFn    onEvent;          // optional
 	void*          eventCtx;
 	const bool*    audible;          // its object's IsAudibleOnScreen (NULL: always, as an animator's own default)
@@ -92,10 +94,15 @@ void        animatorSetAnim(Animator* a, int anim);
 // carries the frame and remaining delay over.
 void        animatorPlay(Animator* a, const char* name, bool keepFrame, float speed);
 void        animatorReplay(Animator* a);
+// AnimatedObject2d.SetAnimationData: another set, at the same animation index (clamped), from its first frame (its
+// messages sent)
+void        animatorSetData(Animator* a, const AnimSet* set);
 void        animatorStop(Animator* a);   // hidden and paused
 void        animatorResume(Animator* a);
 void        animatorReset(Animator* a);  // AnimatedObject2d.Reset: its animation restarts (no messages), normal speed
 void        animatorSetFrame(Animator* a, int frame);
+// AnimatedObject2d.PlayReversed: from here back to the first frame (the frame mirrored)
+void        animatorPlayReversed(Animator* a);
 void        animatorTick(Animator* a, float dt);
 const char* animatorName(const Animator* a);
 uint32_t    animatorFrame(const Animator* a); // absolute index into set->frames

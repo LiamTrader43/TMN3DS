@@ -28,6 +28,14 @@
 #include "../../source/particles.h"
 #include "../../source/cutscene.h"
 #include "../../source/pickup.h"
+#include "../../source/spawncoord.h"
+#include "../../source/hazard.h"
+#include "../../source/autoscroll.h"
+#include "../../source/statichazard.h"
+#include "../../source/roomexit.h"
+#include "../../source/stageroom.h"
+#include "../../source/minigame.h"
+#include "../../source/exotic.h"
 
 static void* readAll(const char* path, size_t* size)
 {
@@ -36,12 +44,20 @@ static void* readAll(const char* path, size_t* size)
 		fprintf(stderr, "can't open %s\n", path);
 		exit(2);
 	}
-	fseek(f, 0, SEEK_END);
-	*size = (size_t)ftell(f);
-	fseek(f, 0, SEEK_SET);
-	void* d = malloc(*size + 1);
-	if (fread(d, 1, *size, f) != *size)
+	_fseeki64(f, 0, SEEK_END); // (64-bit offsets: a long stage's trace runs past 2 GB)
+	*size = (size_t)_ftelli64(f);
+	_fseeki64(f, 0, SEEK_SET);
+	uint8_t* d = malloc(*size + 1);
+	if (!d) {
+		fprintf(stderr, "out of memory reading %s\n", path);
 		exit(2);
+	}
+	for (size_t done = 0; done < *size;) { // (in chunks)
+		size_t n = *size - done > (1u << 30) ? (1u << 30) : *size - done;
+		if (fread(d + done, 1, n, f) != n)
+			exit(2);
+		done += n;
+	}
 	fclose(f);
 	return d;
 }
@@ -63,6 +79,7 @@ static SiteQueue gQueues[MAX_KEYS];
 static int gQueueCount;
 static bool gRandomError;
 static int gFrame;
+static bool gInSetup = true; // (until the first frame: the setup's resets)
 
 // SCNSOUNDS=1: every sound the port plays, by frame (printing only: no random draws).
 static void printSound(const char* name) { printf("  frame %d: sound %s\n", gFrame, name); }
@@ -88,6 +105,8 @@ static const struct {
 } kInlined[] = {
 	// Attack states' destructors (their only draws are StopAttack's), inlined into the state or into the FSM.
 	{ "EnemySpawn.StateJumpKick < FSM.ChangeState", "Enemy.StopAttack" },
+	{ "Mouser.StateCharge < FSM.ChangeState", "Enemy.StopAttack" },
+	{ "RatKing.StateGrabAntic < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "EnemySpawn.StateAttackDefault < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "EnemySpawn.StateAttack2 < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "EnemySpawn.StateAttackFinisher < FSM.ChangeState", "Enemy.StopAttack" },
@@ -95,6 +114,8 @@ static const struct {
 	{ "EnemySpawn.StateCounterAttack < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "EnemySpawn.StateGroundPound < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "Enemy.BaseStateAttack < FSM.ChangeState", "Enemy.StopAttack" },
+	// FootJetpack.StartIdleMovement, inlined into the FSM (run in, then pending: its only draw there).
+	{ "FSM.ChangeState < EnemySpawn.StateRunIn", "FootJetpack.StartIdleMovement" },
 	{ "FSM.ChangeState", "Enemy.StopAttack" },
 	// The camera's shake, inlined into its PostTick.
 	{ "GameCamera2d.PostTick", "GameCamera2d.UpdateCameraShake" },
@@ -102,6 +123,20 @@ static const struct {
 	{ "GameObjectPoolManager.SpawnObject", "FX.Reset" },
 	// Helpers.Shuffle, inlined into GameInfo.SelectRandomizedFX.
 	{ "GameInfo.SelectRandomizedFX", "Helpers.Shuffle" },
+	// Enemy.StopAttack, inlined into RoadkillRodney's attack loop late in the run.
+	{ "RoadkillRodney.StateAttackLoop", "Enemy.StopAttack" },
+	{ "RoadkillRodney.StateLassoAttack", "Enemy.StopAttack" },
+	{ "RoadkillRodney.StateLassoGrab", "Enemy.StopAttack" },
+	{ "FootAxe.StateAttackDefault", "Enemy.StopAttack" },
+	{ "Rocksteady.StateBlast", "Enemy.StopAttack" },
+	{ "BossHenchman.StateStandardAttack < FSM.ChangeState", "Enemy.StopAttack" },
+	{ "BossHenchman.StateStandardAttack < Tenderizer.StateStandardAttack", "Enemy.StopAttack" },
+	{ "Rocksteady.StateGrenadeRain", "Enemy.StopAttack" },
+	{ "Rahzar.StateBurp < FSM.ChangeState", "Enemy.StopAttack" },
+	// (Wingnut's dive ending: its BaseStateAttack's StopAttack, inlined into the state it leaves)
+	{ "Wingnut.StateDiveAttack < FSM.ChangeState < Wingnut.StateDiveAttack", "Enemy.StopAttack" },
+	// GroupHorizontalWanderManager.GetToken, inlined into Buzzer.StateIdle late in the run.
+	{ "Buzzer.StateIdle", "GroupHorizontalWanderManager.GetToken" },
 };
 
 // The particle systems' draws all happen within a ParticleFX's tick, in one fixed order; the game's JIT
@@ -118,11 +153,20 @@ static const char* siteKey(char* stack)
 	for (unsigned i = 0; i < sizeof(kInlined) / sizeof(kInlined[0]); i++)
 		if (!strncmp(stack, kInlined[i].stack, strlen(kInlined[i].stack)))
 			return kInlined[i].site;
+	// Any enemy's attack state left (its destructor's only draws are StopAttack's), inlined into the FSM.
 	char* lt = strstr(stack, " < ");
+	const char* dot = strchr(stack, '.');
+	if (lt && dot && dot < lt && !strncmp(dot, ".StateAttack", 12) && !strncmp(lt, " < FSM.ChangeState", 18))
+		return "Enemy.StopAttack";
 	if (lt)
 		*lt = 0;
 	return particleKey(stack);
 }
+
+static uint32_t* gHidden;
+static int* gHiddenFrames, *gHiddenFirstFrames; // (between the recorded draws either side: their frames)
+static int gHiddenCount, gHiddenNext;
+static bool gHiddenValid;
 
 static void loadRandomLog(const char* path)
 {
@@ -141,6 +185,9 @@ static void loadRandomLog(const char* path)
 	int nsites = *(int32_t*)(d + p);
 	p += 4;
 	SiteQueue** siteQueue = calloc((size_t)nsites, sizeof(*siteQueue));
+	// (The game labels its setup's draws and its first tick's both frame 0: a stack called from a Tick and no Reset is
+	// the tick's, the rest setup's, as frame -1.)
+	bool* firstTick = calloc((size_t)nsites, sizeof(*firstTick));
 	for (int i = 0; i < nsites; i++) {
 		int n = 0, shift = 0;
 		for (;;) {
@@ -154,6 +201,8 @@ static void loadRandomLog(const char* path)
 		memcpy(name, d + p, (size_t)n < sizeof(name) - 1 ? (size_t)n : sizeof(name) - 1);
 		name[n < (int)sizeof(name) - 1 ? n : (int)sizeof(name) - 1] = 0;
 		p += (size_t)n;
+		const char* callers = strstr(name, " < ");
+		firstTick[i] = callers && strstr(callers, ".Tick") && !strstr(callers, "Reset") && !strstr(callers, "RegainFocus");
 		siteQueue[i] = queueFor(siteKey(name), true);
 	}
 	// Second pass: count, then fill.
@@ -166,11 +215,64 @@ static void loadRandomLog(const char* path)
 	}
 	for (size_t q = 8; q < recordsEnd; q += 12) {
 		SiteQueue* sq = siteQueue[*(int32_t*)(d + q + 4)];
-		sq->frames[sq->count] = *(int32_t*)(d + q);
+		int frame = *(int32_t*)(d + q);
+		sq->frames[sq->count] = frame == 0 && !firstTick[*(int32_t*)(d + q + 4)] ? -1 : frame;
 		sq->values[sq->count++] = *(uint32_t*)(d + q + 8);
 	}
+	// The draws the recording doesn't see (MersenneTwister.Next() isn't traced): the generator, run from the
+	// recording's seed (SCNSEED, 3 by default) alongside its draws, has them between the recorded ones.
+	{
+		const char* seedEnv = getenv("SCNSEED");
+		Random mt;
+		randomSeed(&mt, seedEnv ? atoi(seedEnv) : 3);
+		size_t n = (recordsEnd - 8) / 12, cap = 64;
+		gHidden = malloc(sizeof(uint32_t) * cap);
+		gHiddenFrames = malloc(sizeof(int) * cap);
+		gHiddenFirstFrames = malloc(sizeof(int) * cap);
+		gHiddenValid = true;
+		int lastFrame = 0;
+		for (size_t q = 8; q < recordsEnd && gHiddenValid; q += 12) {
+			uint32_t want = *(uint32_t*)(d + q + 8);
+			int tries = 0;
+			for (uint32_t v = randomU32(&mt); v != want; v = randomU32(&mt)) {
+				if (++tries > 64) { // (another seed, or draws it can't account for)
+					gHiddenValid = false;
+					break;
+				}
+				if ((size_t)gHiddenCount == cap) {
+					cap *= 2;
+					gHidden = realloc(gHidden, sizeof(uint32_t) * cap);
+					gHiddenFrames = realloc(gHiddenFrames, sizeof(int) * cap);
+					gHiddenFirstFrames = realloc(gHiddenFirstFrames, sizeof(int) * cap);
+				}
+				gHidden[gHiddenCount] = v;
+				gHiddenFirstFrames[gHiddenCount] = lastFrame;
+				gHiddenFrames[gHiddenCount++] = *(int32_t*)(d + q);
+			}
+			lastFrame = *(int32_t*)(d + q);
+		}
+		(void)n;
+	}
 	free(siteQueue);
+	free(firstTick);
 	free(d);
+}
+
+// Scene.randomUnrecorded: the next of the game's unrecorded draws (in its order), which must be this frame's
+static uint32_t replayUnrecorded(void* ctx, const char* site)
+{
+	(void)ctx;
+	if (getenv("SCNSITEFRAME") && gFrame == atoi(getenv("SCNSITEFRAME")))
+		fprintf(stderr, "    draw %s (unrecorded)\n", site);
+	if (!gHiddenValid || gHiddenNext >= gHiddenCount || gFrame < gHiddenFirstFrames[gHiddenNext] ||
+	    gFrame > gHiddenFrames[gHiddenNext]) {
+		if (!gRandomError)
+			printf("  frame %d: the port draws unrecorded at %s, the game has %s\n", gFrame, site,
+			       !gHiddenValid ? "no reconstructed draws (seed?)" : gHiddenNext >= gHiddenCount ? "no more" : "none this frame");
+		gRandomError = true;
+		return 0;
+	}
+	return gHidden[gHiddenNext++];
 }
 
 static uint32_t replayRandom(void* ctx, const char* site)
@@ -182,6 +284,95 @@ static uint32_t replayRandom(void* ctx, const char* site)
 	site = particleKey(site);
 	SiteQueue* q = queueFor(site, false);
 	q = q ? q : queueFor(site, true);
+	// (During the setup only the recording's setup draws are taken; past them the values don't matter.)
+	if (gInSetup) {
+		if (q->next < q->count && q->frames[q->next] < 0)
+			return q->values[q->next++];
+		static uint32_t lcg = 12345;
+		lcg = lcg * 1664525u + 1013904223u;
+		return lcg;
+	}
+	// Methods the game's JIT inlined into their callers late in the run: when the game has no draw at the
+	// port's site this frame but has one at the caller's, it's that.
+	static const struct { const char* site, *caller; } kInlinedCallers[] = {
+		{ "Enemy.Reset", "Boss.Reset" },
+		{ "Enemy.Reset", "EnemySpawn.Reset" },
+		{ "Enemy.StopAttack", "EnemySpawn.StopAttack" },
+		{ "Enemy.StopAttack", "Buzzer.StateAttackDefault" },
+		{ "Enemy.StopAttack", "Tenderizer.StateDynamite" },
+		{ "Enemy.StopAttack", "Tenderizer.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Tenderizer.StateMachineGun" },
+		{ "Enemy.StopAttack", "Tenderizer.StateOutOfControl" },
+		{ "Enemy.StopAttack", "Tenderizer.StateRollOver" },
+		{ "Enemy.StopAttack", "FootWhip.StateWhipAttack" },
+		{ "Enemy.StopAttack", "Groundchuck.StateRocketHorn" },
+		{ "Enemy.StopAttack", "Groundchuck.StateCharge" },
+		{ "Enemy.StopAttack", "Leatherhead.StateTailSlap" },
+		{ "Enemy.StopAttack", "Leatherhead.StateBigBiteAttack" },
+		{ "Enemy.StopAttack", "MouserModel3.StateGrabAntic" },
+		{ "Enemy.StopAttack", "Metalhead.StateExtendedPunch" },
+		{ "Enemy.StopAttack", "Metalhead.StateMissileRain" },
+		{ "Enemy.StopAttack", "Metalhead.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Triceraton.StateCharge" },
+		{ "Enemy.StopAttack", "Triceraton.StateRunInCharge" },
+		{ "Enemy.StopAttack", "Triceraton.StateShoot" },
+		{ "Enemy.StopAttack", "Triceraton.StatePokeAttack" },
+		{ "Enemy.StopAttack", "FootKatana.StateJumpStabLanding" },
+		{ "Enemy.StopAttack", "FootKatana.StateMoveToJump" },
+		{ "Enemy.StopAttack", "FootKatana.StateJumpStab" },
+		{ "Enemy.StopAttack", "Zorax.StateLaserBlastShoot" },
+		{ "Enemy.StopAttack", "Zorax.StatePokeAttack" },
+		{ "Enemy.StopAttack", "Baxter.StateShoot" },
+		{ "Enemy.StopAttack", "Baxter.StateStandardAttack" },
+		{ "Enemy.StopAttack", "StoneWarrior.StateCharge" },
+		{ "Enemy.StopAttack", "GeneralTraag.StateShoot" },
+		{ "Enemy.StopAttack", "FootDynamite.StateBombThrowAttack" },
+		{ "StoneWarrior.Reset", "CameraBlockTrigger.StateActive" },
+		{ "Enemy.StopAttack", "ChromeDome.StateRoaming" },
+		{ "Enemy.StopAttack", "ChromeDome.StateFirstPersonAttack" },
+		{ "Enemy.StopAttack", "PizzaMonster.StateStretchedMeleeAttack" },
+		{ "Enemy.StopAttack", "StoneWarriorGrenadier.StateGrenadeThrowAttack" },
+		{ "Enemy.StopAttack", "Slash.StateGrabAntic" },
+		{ "Enemy.StopAttack", "Slash.StateShellDefense" },
+		{ "Enemy.StopAttack", "Slash.StateThrowRock" },
+		{ "Enemy.StopAttack", "Slash.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Krang.StateRocketPunch" },
+		{ "Enemy.StopAttack", "KrangTorso.StateTornado" },
+		{ "Enemy.StopAttack", "Krang.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Shredder.BaseStateSlashAttack" },
+		{ "Enemy.StopAttack", "Shredder.BaseStateSavateAttack" },
+		{ "Enemy.StopAttack", "Shredder.StateThunderAttack" },
+		{ "Enemy.StopAttack", "Shredder.StateSlashAttack2" },
+		{ "Enemy.StopAttack", "Shredder.StateSlashAttack3" },
+		{ "Enemy.StopAttack", "Shredder.StateStandardAttack" },
+		{ "Enemy.StopAttack", "SuperShredder.StateGrabAntic" },
+		{ "Enemy.StopAttack", "Bebop.StateBlast" },
+		{ "Enemy.StopAttack", "BossHenchman.StateCharge" },
+		{ "Enemy.StopAttack", "Dirtbag.StateDigAttack" },
+		{ "Enemy.StopAttack", "Dirtbag.StateBlindingFlash" },
+		{ "Enemy.StopAttack", "BossHenchman.StateStandardAttack" },
+		{ "Enemy.StopAttack", "FootWhip.StateWhipGrab" },
+		{ "Enemy.StopAttack", "RoadkillRodneyTurbo.StateGrenadeDrop" },
+		{ "Enemy.StopAttack", "FootKunai.StopAttack" },
+		{ "FootJetpack.StartIdleMovement", "Enemy.StateIdle" },
+		{ "FootJetpack.StartIdleMovement", "EnemySpawn.StateRoaming" },
+		{ "FootJetpack.StartIdleMovement", "EnemySpawn.StatePending" },
+		// (FootJetpack.StateSeeking's constructor inlined into FSM.ChangeState, from its idle: the game's stack there
+		// reads as the generic "FSM.ChangeState" one, Enemy.StopAttack's)
+		{ "FootJetpack.StateSeeking", "Enemy.StopAttack" },
+		{ "FX.Reset", "CameraBlockTrigger.InternalStartWave" },
+		{ "FX.Reset", "GameObjectPoolManager.SpawnObject" },
+		{ "Helpers.Shuffle", "Boss.UpdateSummons" }, // (its summons' shuffle, once inlined)
+	};
+	if (q->next >= q->count || q->frames[q->next] != gFrame)
+		for (unsigned i = 0; i < sizeof(kInlinedCallers) / sizeof(kInlinedCallers[0]); i++) {
+			SiteQueue* c = strcmp(site, kInlinedCallers[i].site) ? NULL : queueFor(kInlinedCallers[i].caller, false);
+			if (c && c->next < c->count && c->frames[c->next] == gFrame) {
+				q->used = true;
+				q = c;
+				break;
+			}
+		}
 	q->used = true;
 	if (q->next >= q->count) {
 		if (!gRandomError)
@@ -315,7 +506,7 @@ static void loadStage(const char* path, CollisionMap* map, const float** camPath
 	size_t size;
 	uint8_t* stg = readAll(path, &size);
 	const TstgHeader* h = (const TstgHeader*)stg;
-	if (h->magic != TSTG_MAGIC || h->version != TSTG_VERSION) {
+	if (h->magic != TSTG_MAGIC || (h->version != TSTG_VERSION && h->version != 3)) {
 		fprintf(stderr, "%s: not a v%d stage\n", path, TSTG_VERSION);
 		exit(2);
 	}
@@ -332,6 +523,10 @@ static void loadStage(const char* path, CollisionMap* map, const float** camPath
 	map->pitHeights = (const int16_t*)p;       p += cells * 2;
 	map->tileMasks = (const uint16_t*)p;       p += cells * 2;
 	map->tileMasksFlipped = (const uint16_t*)p; p += cells * 2;
+	if (h->version >= 4) {
+		map->tileIds = p;
+		p += (cells + 3) & ~(size_t)3;
+	}
 	*camPath = (const float*)p;
 	*pathCount = h->pathCount;
 	const char* strings = (const char*)(p + h->pathCount * 8);
@@ -376,6 +571,15 @@ static const AnimSet* loadSet(const char* romfs, const char* rel)
 
 // ---- Main ----
 
+// Stage.Init's rooms: each scene with its own camera and playfield (one for most stages). The current room's are
+// sc, cm, co and mp in main.
+#define MAX_ROOMS 4
+static Scene        gScenes[MAX_ROOMS];
+static StageCamera  gCams[MAX_ROOMS];
+static CameraObject gCamObjs[MAX_ROOMS];
+static CollisionMap gMaps[MAX_ROOMS];
+static int          gRoomCount, gRoomFirst[MAX_ROOMS], gRoomObjects[MAX_ROOMS];
+
 // The player, brought in by the intro cutscene (Scene2d.SpawnPlayer).
 static Player gPlayer;
 static bool gPlayerAdded;
@@ -385,8 +589,53 @@ static const AnimSet* gPlayerSet;
 static const AttackList* gAttacks;
 static const uint8_t* gLvl;
 static const char* gRomfs;
+static const AttackList* gGrowAttacks;
+static ParticleLibrary* gGrowParticles;
 
-static bool spawnPlayer(Scene* s, int id, Vec3 pos, void* ctx)
+// GameObjectPoolManager.AddPoolInternal for a pool that's run out: new copies of its first object, named on from
+// the pool's last (POOLED_<name>_<index>). (Projectiles only: the only pools seen running out.)
+static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
+{
+	(void)ctx;
+	const LvlHeader* lh = (const LvlHeader*)gLvl;
+	const LvlPool* pd = (const LvlPool*)(gLvl + lh->poolsOffset) + pool;
+	const LvlObject* t = (const LvlObject*)(gLvl + lh->objectsOffset) + pd->firstObject;
+	if (t->kind != LVL_OBJ_PROJECTILE)
+		return 0;
+	const LvlProjectile* data = (const LvlProjectile*)(gLvl + lh->projectilesOffset) + t->data;
+	size_t base = strlen(t->name);
+	const char* us = strrchr(t->name, '_');
+	if (us)
+		base = (size_t)(us - t->name);
+	int made = 0;
+	for (; made < count; made++) {
+		Projectile* p = calloc(1, sizeof(Projectile));
+		char* name = malloc(base + 8);
+		if (!p || !name) {
+			free(p);
+			free(name);
+			break;
+		}
+		projectileInit(p, data, t, loadSet(gRomfs, data->animSet), gGrowAttacks, gGrowParticles, s);
+		snprintf(name, base + 8, "%.*s_%03d", (int)base, t->name, s->pools[pool].count + made);
+		p->c.obj.name = name;
+		out[made] = &p->c.obj;
+	}
+	return made;
+}
+
+// The stage's rooms going from one to the next, and the player's info carried over (each room spawns its own player).
+static StageRooms  gStage;
+static bool        gCarrying;
+static PlayerCarry gCarry;
+
+static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
+{
+	(void)ctx;
+	stageRoomsOnRoomExit(&gStage, s, exit);
+}
+
+static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
 	if (id != 0 || gPlayerAdded)
@@ -397,8 +646,10 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, void* ctx)
 	for (uint32_t k = 0; k < lh->playerClassCount; k++)
 		if (!strcmp(classes[k].name, gChr->name))
 			playerSetClass(&gPlayer, &classes[k]);
+	if (gCarrying)
+		playerApplyCarry(&gPlayer, &gCarry);
 	playerLinkMessages(&gPlayer);
-	playerSpawn(&gPlayer, pos.x, pos.y, pos.z);
+	playerSpawn(&gPlayer, pos.x, pos.y, pos.z, forced);
 	gPlayerAdded = true;
 	return true;
 }
@@ -431,12 +682,6 @@ int main(int argc, char** argv)
 	if (getenv("SCNSOUNDS"))
 		gPlaySoundHook = printSound;
 
-	CollisionMap map;
-	const float* camPath;
-	int pathCount;
-	float camX, camY;
-	loadStage(argv[2], &map, &camPath, &pathCount, &camX, &camY);
-
 	size_t size;
 	uint8_t* lvl = readAll(argv[3], &size);
 	const LvlHeader* lh = (const LvlHeader*)lvl;
@@ -448,6 +693,7 @@ int main(int argc, char** argv)
 	const LvlEnemy* enemies = (const LvlEnemy*)(lvl + lh->enemiesOffset);
 	const LvlCamBlock* blocks = (const LvlCamBlock*)(lvl + lh->camBlocksOffset);
 	const LvlWave* waves = (const LvlWave*)(lvl + lh->wavesOffset);
+	const LvlWave* endBlocks = (const LvlWave*)(lvl + lh->endBlocksOffset);
 	static LevelGroups groups;
 	enemySetBossGroups(&groups);
 	groups = (LevelGroups){ (const LvlGroup*)(lvl + lh->groupsOffset), (const int32_t*)(lvl + lh->groupMembersOffset),
@@ -476,14 +722,39 @@ int main(int argc, char** argv)
 	loadTrace(argv[5], &trace);
 	loadRandomLog(argv[6]);
 
-	// The scene, object for object in the game's order.
-	static StageCamera cam;
-	cameraInit(&cam, camPath, pathCount, (float)(map.width * map.tileSize), (float)(map.height * map.tileSize), camX, camY);
-	static Scene scene;
-	sceneInit(&scene, &cam, &map, &attacks);
-	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the scene's own
+	// The rooms (one scene each, object for object in the game's order), their stages and cameras.
+	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the rooms' own
 	while (nobj < nall && !(objs[nobj].flags & LVL_OBJ_POOLED))
 		nobj++;
+	const LvlRoom* rooms = (const LvlRoom*)(lvl + lh->roomsOffset);
+	gRoomCount = lh->roomCount ? (int)lh->roomCount : 1;
+	for (int rm = 0; rm < gRoomCount; rm++) {
+		gRoomFirst[rm] = lh->roomCount ? rooms[rm].firstObject : 0;
+		gRoomObjects[rm] = lh->roomCount ? rooms[rm].objectCount : nobj;
+		char stagePath[512];
+		if (lh->roomCount)
+			snprintf(stagePath, sizeof(stagePath), "%s/%s", romfs, rooms[rm].stagePath);
+		else
+			snprintf(stagePath, sizeof(stagePath), "%s", argv[2]);
+		const float* camPath;
+		int pathCount;
+		float camX, camY;
+		loadStage(stagePath, &gMaps[rm], &camPath, &pathCount, &camX, &camY);
+		cameraInit(&gCams[rm], camPath, pathCount, (float)(gMaps[rm].width * gMaps[rm].tileSize),
+		           (float)(gMaps[rm].height * gMaps[rm].tileSize), camX, camY);
+		sceneInit(&gScenes[rm], &gCams[rm], &gMaps[rm], &attacks);
+		if (getenv("SCNDIFF")) // (0 easy, 1 normal, 2 hard)
+			gScenes[rm].difficulty = atoi(getenv("SCNDIFF"));
+	}
+	int room = 0;
+	Scene* sc = &gScenes[0];
+	StageCamera* cm = &gCams[0];
+	CameraObject* co = &gCamObjs[0];
+	CollisionMap* mp = &gMaps[0];
+	(void)mp;
+	enemyResetWanderSpots();
+	enemySetWarningSet(loadSet(romfs, "anim/HUD/Warning/Warning.anm"));
+	gGrabEscapeMash = true; // (the oracle runs without settings: SettingsSaveGame.staticGrabEscapeType starts true)
 	const LvlSpawner* spawnerData = (const LvlSpawner*)(lvl + lh->spawnersOffset);
 	const LvlPool* poolData = (const LvlPool*)(lvl + lh->poolsOffset);
 	AnimatedSpawner* spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
@@ -501,6 +772,21 @@ int main(int argc, char** argv)
 	BasicAnim* basicObjs = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
 	const LvlPickup* pickupData = (const LvlPickup*)(lvl + lh->pickupsOffset);
 	Pickup* pickupObjs = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
+	int balloonCoordCount = 0;
+	for (int i = 0; i < nall; i++)
+		balloonCoordCount += objs[i].kind == LVL_OBJ_BALLOON_COORDINATOR;
+	BalloonCoordinator* balloonCoords = calloc(balloonCoordCount ? balloonCoordCount : 1, sizeof(BalloonCoordinator));
+	balloonCoordCount = 0;
+	const LvlExotic* exoticData = (const LvlExotic*)(lvl + lh->exoticsOffset);
+	LeatherheadTrap* traps = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(LeatherheadTrap));
+	FrogCoaster* coasters = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FrogCoaster));
+	VacuumPortal* portals = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(VacuumPortal));
+	MouserFactory* factories = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(MouserFactory));
+	FireLinkParticle* fireLinks = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FireLinkParticle));
+	const LvlSpawnCoordinator* coordData = (const LvlSpawnCoordinator*)(lvl + lh->spawnCoordinatorsOffset);
+	SpawnCoordinator* coordObjs = calloc(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, sizeof(SpawnCoordinator));
+	const LvlHazard* hazardData = (const LvlHazard*)(lvl + lh->hazardsOffset);
+	Hazard* hazardObjs = calloc(lh->hazardCount ? lh->hazardCount : 1, sizeof(Hazard));
 	gRomfs = romfs;
 	CutsceneLibrary cutsceneLib = {
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
@@ -524,66 +810,146 @@ int main(int argc, char** argv)
 	plib.patternSets = patternSets;
 	WaveProxy* proxies = calloc((size_t)nobj, sizeof(WaveProxy));
 	Bumper* bumpers = calloc((size_t)nobj, sizeof(Bumper));
-	static CameraObject camObj;
+	// The boards (VehicleSpawner.Init and the riding enemies' classes load them)
+	vehicleSetAnimSet(VEHICLE_CHEAPSKATE_FOOT, loadSet(romfs, "anim/Objects/FootBoard/FootBoard.anm"));
+	vehicleSetAnimSet(VEHICLE_CHEAPSKATE_PLAYER, loadSet(romfs, "anim/Objects/Cheapskate/Cheapskate.anm"));
+	vehicleSetAnimSet(VEHICLE_HOVER_CHEAPSKATE_FOOT, loadSet(romfs, "anim/Objects/FootBoard_Flying/FootBoard_Flying.anm"));
+	vehicleSetAnimSet(VEHICLE_HOVER_CHEAPSKATE_PLAYER, loadSet(romfs, "anim/Objects/CheapskateFlying/CheapskateFlying.anm"));
+	AutoScroll* autoScrolls = calloc(lh->autoScrollCount + 1, sizeof(AutoScroll));
+	Sequencer* sequencers = calloc(lh->sequencerCount + 1, sizeof(Sequencer));
+	Arrangement* arrangements = calloc(lh->arrangementCount + 1, sizeof(Arrangement));
+	VehicleSpawner* vehicleSpawners = calloc(lh->vehicleSpawnerCount + 1, sizeof(VehicleSpawner));
+	StaticHazard* staticHazards = calloc(lh->staticHazardCount + 1, sizeof(StaticHazard));
+	RoomExit* roomExits = calloc(lh->roomExitCount + 1, sizeof(RoomExit));
+	// Each room's objects into its scene, then the pools' (made in the first room's: spawned, they join the current one)
 	for (int i = 0; i < nall; i++) {
 		const LvlObject* o = &objs[i];
+		room = 0;
+		for (int rm = 0; rm < gRoomCount; rm++)
+			if (i >= gRoomFirst[rm] && i < gRoomFirst[rm] + gRoomObjects[rm])
+				room = rm;
+		sc = &gScenes[room], cm = &gCams[room], co = &gCamObjs[room], mp = &gMaps[room];
+		if (o->kind == LVL_OBJ_PLAYER_SPAWN)
+			sceneAddSpawnPoint(sc, o->data, (Vec3){ o->pos[0], o->pos[1], o->pos[2] });
 		if (o->kind == LVL_OBJ_ENEMY) {
 			const LvlEnemy* e = &enemies[o->data];
 			enemyInit(&enemyObjs[o->data], e, o, loadSet(romfs, e->e.animSet),
 			          e->e.equipmentAnimSet[0] ? loadSet(romfs, e->e.equipmentAnimSet) : NULL,
-			          (const LvlEquipPair*)(lvl + lh->equipPairsOffset), &attacks, &scene);
+			          (const LvlEquipPair*)(lvl + lh->equipPairsOffset), &attacks, sc);
+			if (e->e.shieldAnimSet[0])
+				enemyInitShield(&enemyObjs[o->data], loadSet(romfs, e->e.shieldAnimSet));
 			if (e->e.boss >= 0 && (uint32_t)e->e.boss < lh->bossCount) {
 				const LvlBoss* bd = (const LvlBoss*)(lvl + lh->bossesOffset) + e->e.boss;
-				enemyInitBoss(&enemyObjs[o->data], bd, bd->blastFXAnimSet[0] ? loadSet(romfs, bd->blastFXAnimSet) : NULL,
-				              &attacks);
+				// (Baxter's: his shield; ChromeDome's: his POV view)
+				const char* overlay = bd->blastFXAnimSet[0] ? bd->blastFXAnimSet : bd->bxShieldAnimSet[0] ? bd->bxShieldAnimSet : bd->stSpecialFXAnimSet[0] ? bd->stSpecialFXAnimSet : bd->cdPOVAnimSet;
+				enemyInitBoss(&enemyObjs[o->data], bd, overlay[0] ? loadSet(romfs, overlay) : NULL, &attacks);
 			}
 		} else if (o->kind == LVL_OBJ_CAMBLOCK) {
 			const LvlCamBlock* b = &blocks[o->data];
-			camBlockInit(&blockObjs[o->data], b, waves + b->firstWave, &groups, o, &scene);
+			camBlockInit(&blockObjs[o->data], b, waves + b->firstWave, endBlocks + b->firstEndBlock, &groups, o, sc);
 		} else if (o->kind == LVL_OBJ_BUMPER) {
-			bumperInit(&bumpers[i], &scene, o->name, (Vec3){ o->pos[0], o->pos[1], o->pos[2] }, o->startActive,
+			bumperInit(&bumpers[i], sc, o->name, (Vec3){ o->pos[0], o->pos[1], o->pos[2] }, o->startActive,
 			           (BodyBox){ o->box.x, o->box.y, o->box.w, o->box.h }, o->flags);
 		} else if (o->kind == LVL_OBJ_CAMERA) {
-			cameraObjectInit(&camObj, o, &scene);
+			cameraObjectInit(co, o, sc);
 		} else if (o->kind == LVL_OBJ_PROJECTILE) {
 			const LvlProjectile* pd = &projData[o->data];
-			projectileInit(&projObjs[o->data], pd, o, loadSet(romfs, pd->animSet), &attacks, &plib, &scene);
+			projectileInit(&projObjs[o->data], pd, o, loadSet(romfs, pd->animSet), &attacks, &plib, sc);
 		} else if (o->kind == LVL_OBJ_BREAKABLE) {
 			const LvlBreakable* bd = &brkData[o->data];
-			breakableInit(&brkObjs[o->data], bd, o, loadSet(romfs, bd->b.animSet), &attacks, &scene);
+			breakableInit(&brkObjs[o->data], bd, o, loadSet(romfs, bd->b.animSet), &attacks, sc);
 		} else if (o->kind == LVL_OBJ_BASICANIM) {
-			basicAnimInit(&basicObjs[o->data], &basicData[o->data], o, loadSet(romfs, basicData[o->data].animSet), &scene);
+			basicAnimInit(&basicObjs[o->data], &basicData[o->data], o,
+			              basicData[o->data].animSet[0] ? loadSet(romfs, basicData[o->data].animSet) : NULL, sc);
 		} else if (o->kind == LVL_OBJ_PICKUP) {
-			pickupInit(&pickupObjs[o->data], &pickupData[o->data], o, loadSet(romfs, pickupData[o->data].animSet), &scene);
+			pickupInit(&pickupObjs[o->data], &pickupData[o->data], o, loadSet(romfs, pickupData[o->data].animSet), sc);
+		} else if (o->kind == LVL_OBJ_HAZARD) {
+			hazardInit(&hazardObjs[o->data], &hazardData[o->data], o,
+			           hazardData[o->data].animSet[0] ? loadSet(romfs, hazardData[o->data].animSet) : animEmptySet(), &attacks, sc);
+			if (hazardData[o->data].isLavaPit) // (its cover and embers)
+				hazardInitLavaPit(&hazardObjs[o->data], loadSet(romfs, hazardData[o->data].overlayAnimSet),
+				                  loadSet(romfs, hazardData[o->data].embersAnimSet));
+		} else if (o->kind == LVL_OBJ_AUTOSCROLL) {
+			autoScrollInit(&autoScrolls[o->data], (const LvlAutoScroll*)(lvl + lh->autoScrollsOffset) + o->data, o, sc);
+		} else if (o->kind == LVL_OBJ_SEQUENCER) {
+			sequencerInit(&sequencers[o->data], (const LvlSequencer*)(lvl + lh->sequencersOffset) + o->data, o, sc);
+		} else if (o->kind == LVL_OBJ_ARRANGEMENT) {
+			arrangementInit(&arrangements[o->data], (const LvlArrangement*)(lvl + lh->arrangementsOffset) + o->data, o,
+			                sc);
+		} else if (o->kind == LVL_OBJ_STATIC_HAZARD) {
+			const LvlStaticHazard* hd = (const LvlStaticHazard*)(lvl + lh->staticHazardsOffset) + o->data;
+			if (hd->isBaxterLaser)
+				baxterLaserInit(calloc(1, sizeof(BaxterLaser)), hd, o, loadSet(romfs, hd->animSet), sc);
+			else
+				staticHazardInit(&staticHazards[o->data], hd, o, loadSet(romfs, hd->animSet), &attacks, sc);
+		} else if (o->kind == LVL_OBJ_VEHICLE_SPAWNER) {
+			vehicleSpawnerInit(&vehicleSpawners[o->data], (const LvlVehicleSpawner*)(lvl + lh->vehicleSpawnersOffset) + o->data,
+			                   o, sc);
+		} else if (o->kind == LVL_OBJ_SPAWN_COORDINATOR) {
+			spawnCoordinatorInit(&coordObjs[o->data], &coordData[o->data], o, loadSet(romfs, coordData[o->data].animSet), sc);
 		} else if (o->kind == LVL_OBJ_FX) {
-			fxInit(&fxObjs[o->data], &fxData[o->data], o, loadSet(romfs, fxData[o->data].animSet), &scene);
+			fxInit(&fxObjs[o->data], &fxData[o->data], o, loadSet(romfs, fxData[o->data].animSet), sc);
 		} else if (o->kind == LVL_OBJ_PARTICLEFX) {
-			particleFXInit(&pfxObjs[o->data], &pfxData[o->data], o, &plib, &scene);
+			particleFXInit(&pfxObjs[o->data], &pfxData[o->data], o, &plib, sc);
 		} else if (o->kind == LVL_OBJ_TRIGGER3D) {
-			trigger3DInit(&triggers[o->data], &trigData[o->data], o, &scene);
+			trigger3DInit(&triggers[o->data], &trigData[o->data], o, sc);
 		} else if (o->kind == LVL_OBJ_SPAWNER) {
 			const LvlSpawner* sd = &spawnerData[o->data];
-			spawnerInit(&spawners[o->data], sd, o, loadSet(romfs, sd->animSet), &scene);
+			spawnerInit(&spawners[o->data], sd, o, loadSet(romfs, sd->animSet), sc);
+		} else if (o->kind == LVL_OBJ_ROOM_EXIT) {
+			roomExitInit(&roomExits[o->data], (const LvlRoomExit*)(lvl + lh->roomExitsOffset) + o->data, o, sc);
+		} else if (o->kind == LVL_OBJ_BALLOON_COORDINATOR) {
+			balloonCoordinatorInit(&balloonCoords[balloonCoordCount++], o, sc);
+		} else if (o->kind == LVL_OBJ_LEATHERHEAD_TRAP) {
+			leatherheadTrapInit(&traps[o->data], &exoticData[o->data], o, loadSet(romfs, exoticData[o->data].animSet), sc);
+		} else if (o->kind == LVL_OBJ_MOUSER_FACTORY) {
+			mouserFactoryInit(&factories[o->data], &exoticData[o->data], o, loadSet(romfs, exoticData[o->data].animSet), sc);
+		} else if (o->kind == LVL_OBJ_FIRE_LINK_PARTICLE) {
+			fireLinkParticleInit(&fireLinks[o->data], &exoticData[o->data], o, loadSet(romfs, exoticData[o->data].animSet), sc);
+		} else if (o->kind == LVL_OBJ_VACUUM_PORTAL) {
+			vacuumPortalInit(&portals[o->data], &exoticData[o->data], o, loadSet(romfs, exoticData[o->data].animSet), sc);
+		} else if (o->kind == LVL_OBJ_FROG_COASTER) {
+			frogCoasterInit(&coasters[o->data], &exoticData[o->data], o, loadSet(romfs, exoticData[o->data].animSet), sc);
 		} else if (o->kind == LVL_OBJ_CUTSCENE_PLAYER) {
 			cutscenePlayerInit(&cutscenePlayers[o->data], &cutscenePlayerData[o->data], &cutsceneLib, o, loadSetForCutscene,
-			                   &scene);
+			                   sc);
 		} else {
-			waveProxyInit(&proxies[i], o, isWaveObjectType(o->type), &scene);
+			waveProxyInit(&proxies[i], o, isWaveObjectType(o->type), sc);
 		}
 	}
-	// The enemy pools.
+	// The pools, in every room's scene (one's copies of a room's object only in that room's: elsewhere it's empty,
+	// keeping the pools' indices)
+	for (int rm = 0; rm < gRoomCount; rm++)
 	for (uint32_t i = 0; i < lh->poolCount && i < SCENE_MAX_POOLS; i++) {
-		ScenePool* sp = &scene.pools[scene.poolCount++];
+		sc = &gScenes[rm];
+		ScenePool* sp = &sc->pools[sc->poolCount++];
 		sp->key = poolData[i].key;
 		sp->sceneObject = poolData[i].sceneObject;
-		for (int k = 0; k < poolData[i].count && k < SCENE_MAX_POOL_SIZE; k++) {
+		sp->objects = &sc->poolObjects[sc->poolObjectCount];
+		if (poolData[i].sceneObject >= 0 && poolData[i].sceneRoom != rm) {
+			sp->sceneObject = -1; // (its object's index is another room's)
+			continue;
+		}
+		for (int k = 0; k < poolData[i].count && sc->poolObjectCount < SCENE_MAX_POOLED_OBJECTS; k++, sc->poolObjectCount++) {
 			const LvlObject* o = &objs[poolData[i].firstObject + k];
 			sp->objects[sp->count++] = o->kind == LVL_OBJ_PROJECTILE ? &projObjs[o->data].c.obj
 			                         : o->kind == LVL_OBJ_FX         ? &fxObjs[o->data].obj
 			                         : o->kind == LVL_OBJ_PARTICLEFX ? &pfxObjs[o->data].obj
+			                         : o->kind == LVL_OBJ_HAZARD     ? &hazardObjs[o->data].c.obj
+			                         : o->kind == LVL_OBJ_SPAWNER    ? &spawners[o->data].obj
+			                         : o->kind == LVL_OBJ_PICKUP     ? &pickupObjs[o->data].obj
+			                         : o->kind == LVL_OBJ_BREAKABLE  ? &brkObjs[o->data].c.obj
+			                         : o->kind == LVL_OBJ_FIRE_LINK_PARTICLE ? &fireLinks[o->data].obj
 			                                                         : &enemyObjs[o->data].c.obj;
 		}
 	}
+	gGrowAttacks = &attacks;
+	gGrowParticles = &plib;
+	// CameraBlockSequencer.Init: its blocks (all of them in its scene by now)
+	for (int rm = 0; rm < gRoomCount; rm++)
+		for (int i = gRoomFirst[rm]; i < gRoomFirst[rm] + gRoomObjects[rm]; i++)
+			if (objs[i].kind == LVL_OBJ_SEQUENCER)
+				sequencerSetup(&sequencers[objs[i].data], &gScenes[rm]);
 	// Cutscene.Init: the casts find their objects.
 	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++)
 		cutscenePlayerResolve(&cutscenePlayers[i]);
@@ -593,19 +959,50 @@ int main(int argc, char** argv)
 	gPlayerSet = loadSet(romfs, chr->animSet);
 	gAttacks = &attacks;
 	gLvl = lvl;
-	scene.spawnPlayer = spawnPlayer;
-	// The setup resets draw the game's values too (decorations start on random frames), then the rest of the
-	// game's setup draws are skipped.
-	scene.randomOverride = replayRandom;
-	// (The game resets the stage's scene twice while it loads.)
-	sceneReset(&scene);
-	sceneReset(&scene);
-	cameraObjectCollectBlocks(&camObj, &scene);
+	for (int rm = 0; rm < gRoomCount; rm++) {
+		gScenes[rm].spawnPlayer = spawnPlayer;
+		gScenes[rm].growPool = growPool;
+		gScenes[rm].roomExit = onRoomExit;
+		// The setup resets draw the game's values too (decorations start on random frames), then the rest of the
+		// game's setup draws are skipped.
+		gScenes[rm].randomOverride = replayRandom;
+		gScenes[rm].randomUnrecorded = replayUnrecorded;
+	}
+	if (gRoomCount == 1) {
+		// (The game resets the stage's scene twice while it loads: its load's reset and out of play, then Stage.Reset's
+		// reset and out of play, and SwitchToScene's out of play and back.)
+		sceneReset(&gScenes[0]);
+		sceneLoseFocus(&gScenes[0]);
+		sceneReset(&gScenes[0]);
+		sceneLoseFocus(&gScenes[0]);
+		sceneLoseFocus(&gScenes[0]);
+		sceneRegainFocus(&gScenes[0]);
+	} else {
+		// Stage.Init: each room loaded (its load's reset) and out of play; then Stage.Reset: each room reset and out of
+		// play again, then the first one's turn (the last one leaving again)
+		for (int rm = 0; rm < gRoomCount; rm++) {
+			sceneReset(&gScenes[rm]);
+			sceneLoseFocus(&gScenes[rm]);
+		}
+		for (int rm = 0; rm < gRoomCount; rm++) {
+			sceneReset(&gScenes[rm]);
+			sceneLoseFocus(&gScenes[rm]);
+		}
+		sceneLoseFocus(&gScenes[gRoomCount - 1]);
+		sceneRegainFocus(&gScenes[0]);
+	}
+	for (int rm = 0; rm < gRoomCount; rm++)
+		cameraObjectCollectBlocks(&gCamObjs[rm], &gScenes[rm]);
+	room = 0;
+	sc = &gScenes[0], cm = &gCams[0], co = &gCamObjs[0], mp = &gMaps[0];
+	stageRoomsReset(&gStage);
+	contextFadeReset();
 
 #define pl gPlayer
-	bool playerAdded = false, playerLive = false, cameraTargeted = false;
+	bool playerAdded = false, playerLive = false, cameraTargeted = false, livesSet = false;
 
-	skipDrawsBefore(1);
+	skipDrawsBefore(0);
+	gInSetup = false;
 	const float dt = 1.0f / 60.0f;
 	int frames = maxFrames > 0 && maxFrames < trace.frames ? maxFrames : trace.frames;
 	int playerIndex = -1;
@@ -619,16 +1016,16 @@ int main(int argc, char** argv)
 		// The game's player in the trace (from when its cutscene spawns it).
 		for (int k = 0; k < r->nchars; k++) {
 			const float* c = r->chars + k * C_COUNT;
-			if ((int)c[C_INDEX] >= nobj && strstr(trace.types[(int)c[C_ID]], playerTag))
+			if ((int)c[C_INDEX] >= gRoomObjects[room] && strstr(trace.types[(int)c[C_ID]], playerTag))
 				playerIndex = (int)c[C_INDEX];
 		}
 		// Wave objects not ported: their state from the game (as of the previous frame).
 		for (int k = 0; k < prev->nwave; k++) {
 			const float* w = prev->wave + k * 3;
-			int idx = (int)w[0];
-			if (idx >= 0 && idx < nobj && objs[idx].kind == LVL_OBJ_OTHER) {
-				proxies[idx].obj.active = w[1] != 0;
-				proxies[idx].blocking = w[2] != 0;
+			int idx = (int)w[0], gi = gRoomFirst[room] + idx; // (the room's own index; gi among all the objects)
+			if (idx >= 0 && idx < gRoomObjects[room] && objs[gi].kind == LVL_OBJ_OTHER) {
+				proxies[gi].obj.active = w[1] != 0;
+				proxies[gi].blocking = w[2] != 0;
 			}
 		}
 		PlayerInput in = {
@@ -643,34 +1040,125 @@ int main(int argc, char** argv)
 		// SCNNP=1: always a ninja power stack, as the oracle run gave the game's player.
 		if (playerLive && getenv("SCNNP") && !strcmp(getenv("SCNNP"), "1") && pl.ninjaPowerStacks == 0)
 			pl.ninjaPowerStacks = 1;
+		// SCNLIVES=<n>: the player's lives set to n once it's there, as the oracle run did.
+		if (playerLive && !livesSet && getenv("SCNLIVES")) {
+			pl.lifeCount = atoi(getenv("SCNLIVES"));
+			livesSet = true;
+		}
 		beginFrameDraws();
-		sceneTick(&scene, dt);
+		contextFadeTick(dt); // (ContextManager.Tick's fade, before the game's frame)
+		stageRoomsTickBefore(&gStage, sc, dt);
+		sceneTick(sc, dt);
 		playerAdded = playerLive = gPlayerAdded;
 		// The camera follows the player from when it's spawned (before that, it's where the game's is).
 		if (playerAdded) {
 			if (!cameraTargeted) {
-				cameraAddTarget(&cam, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight);
+				cameraAddTarget(cm, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight);
 				cameraTargeted = true;
 			}
 			// (A freeze frame holds the cameras.)
-			if (!scene.frozeThisFrame) {
+			if (!sc->frozeThisFrame) {
 				if (playerShouldCameraTarget(&pl))
-					cameraUpdate(&cam, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight, dt);
+					cameraUpdate(cm, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight, dt);
 				else
-					cameraUpdateNoTarget(&cam, dt);
-				sceneUpdateCameraShake(&scene, dt);
+					cameraUpdateNoTarget(cm, dt);
 			}
 		} else {
-			cam.x = r->head[H_CAMX];
-			cam.y = r->head[H_CAMY];
-			if (!scene.frozeThisFrame)
-				sceneUpdateCameraShake(&scene, dt); // (the camera shakes before anyone's in)
+			cm->x = r->head[H_CAMX];
+			cm->y = r->head[H_CAMY];
+			if (!sc->frozeThisFrame)
+				cameraUpdateNoPlayer(cm);
+			// (the camera shakes before anyone's in: its object's PostTick)
+		}
+		if (!sc->frozeThisFrame) {
+			sceneTickSpawner(sc, dt); // (the player in, once the spawner's on)
+			playerAdded = playerLive = gPlayerAdded;
+		}
+		// Stage.Tick, after the scene's: faded out, on to the next room
+		{
+			const char* entrance = NULL;
+			int to = stageRoomsTickAfter(&gStage, sc, dt, &entrance);
+			if (to >= 0 && to < gRoomCount) {
+				Scene* from = sc;
+				// (Player.LoseFocus: out of the old room; its player info's state goes on to the next room's player)
+				if (gPlayerAdded) {
+					gCarry = playerSaveCarry(&pl);
+					gCarrying = true;
+					sceneRemovePlayer(from, &pl);
+				}
+				gPlayerAdded = false;
+				playerAdded = playerLive = cameraTargeted = false;
+				room = to;
+				sc = &gScenes[room], cm = &gCams[room], co = &gCamObjs[room], mp = &gMaps[room];
+				// StageRoom.Entrances by name, else its default (the last entrance or spawn point in its list)
+				Vec3 entrancePos = { 0, 0, 0 };
+				bool named = false;
+				for (int i = gRoomFirst[room]; i < gRoomFirst[room] + gRoomObjects[room]; i++)
+					if (objs[i].kind == LVL_OBJ_ROOM_ENTRANCE || objs[i].kind == LVL_OBJ_PLAYER_SPAWN) {
+						if (!named)
+							entrancePos = (Vec3){ objs[i].pos[0], objs[i].pos[1], objs[i].pos[2] };
+						if (entrance && !strcmp(objs[i].name, entrance)) {
+							entrancePos = (Vec3){ objs[i].pos[0], objs[i].pos[1], objs[i].pos[2] };
+							named = true;
+						}
+					}
+				stageRoomsSwitch(from, sc, entrancePos);
+				playerAdded = playerLive = gPlayerAdded;
+			}
 		}
 
+		// The frame's Render: what the game reads back from it (ChromeDome's fist on the camera)
+		enemyChromeDomeRender(sc);
+
+		// SCNPROJ=<frame>: the active projectiles for 30 frames from there (as the oracle's SCNFX prints them).
+		if (getenv("SCNPROJ") && f >= atoi(getenv("SCNPROJ")) && f < atoi(getenv("SCNPROJ")) + 30)
+			for (int k = 0; k < sc->objectCount; k++) {
+				SceneObject* o = sc->objects[k];
+				if (o->kind == OBJ_PROJECTILE && o->active)
+					printf("  f%d PROJ %s st %d pos (%.3f %.3f %.3f) start %.3f back %d\n", f, o->name ? o->name : "?",
+					       ((Character*)o)->state, o->pos.x, o->pos.y, o->pos.z, ((Projectile*)o)->throwStart.x,
+					       ((Projectile*)o)->isComingBack);
+				if ((o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE) && o->active) {
+					const Character* pc = (const Character*)o;
+					for (int b = 0; b < charAttackBoxCount(pc); b++) {
+						Rect r = charAttackBox(pc, b);
+						printf("  f%d   %s attack box (%d %d %d %d)\n", f, o->name ? o->name : "?", r.x, r.y, r.w, r.h);
+					}
+					if (o->kind == OBJ_BREAKABLE && o->visibleOnScreen)
+						for (int b = 0; b < charVulnBoxCount(pc); b++) {
+							Rect r = charVulnBox(pc, b, true);
+							printf("  f%d   %s vuln box (%d %d %d %d)\n", f, o->name ? o->name : "?", r.x, r.y, r.w, r.h);
+						}
+				}
+			}
+		// SCNBLOCK=<name>: that camera block's state and wave whenever they change, with its wave content.
+		if (getenv("SCNBLOCK"))
+			for (int k = 0; k < sc->objectCount; k++) {
+				SceneObject* o = sc->objects[k];
+				if (o->kind != OBJ_CAMBLOCK || !o->name || strcmp(o->name, getenv("SCNBLOCK")) != 0)
+					continue;
+				const CamBlock* b = (const CamBlock*)o;
+				static int lastSt = -9, lastWave = -9, lastCount = -9;
+				if (getenv("SCNBLOCKF") && f == atoi(getenv("SCNBLOCKF")))
+					for (int j = 0; j < b->contentCount; j++)
+						printf("  f%d content %s active %d visible %d seen %d pos (%.2f %.2f %.2f) state %d\n", f,
+						       b->content[j]->name ? b->content[j]->name : "?", b->content[j]->active,
+						       b->content[j]->visibleOnScreen, b->content[j]->scrollEncountered, b->content[j]->pos.x,
+						       b->content[j]->pos.y, b->content[j]->pos.z,
+						       sceneHasBody(b->content[j]) ? ((Character*)b->content[j])->state : -1);
+				if (b->state != lastSt || b->currentWaveIndex != lastWave || b->contentCount != lastCount) {
+					printf("  f%d block %s active %d st %d wave %d content %d:", f, o->name, o->active, b->state,
+					       b->currentWaveIndex, b->contentCount);
+					for (int j = 0; j < b->contentCount; j++)
+						printf(" %s(%d)", b->content[j]->name ? b->content[j]->name : "?", b->content[j]->active);
+					printf("\n");
+					lastSt = b->state, lastWave = b->currentWaveIndex, lastCount = b->contentCount;
+				}
+			}
 		// SCNSTATES=1: the player's state changes (and freeze frames).
 		static int lastState = -1;
-		if (playerLive && getenv("SCNSTATES") && (pl.c.state != lastState || scene.frozeThisFrame)) {
-			printf("  f%d state %s%s\n", f, playerStateName(pl.c.state), scene.frozeThisFrame ? " (freeze frame)" : "");
+		if (playerLive && getenv("SCNSTATES") && (pl.c.state != lastState || sc->frozeThisFrame)) {
+			printf("  f%d state %s%s\n", f, playerStateName(pl.c.state), sc->frozeThisFrame ? " (freeze frame)" : "");
 			lastState = pl.c.state;
 		}
 		if (verbose && playerLive)
@@ -680,13 +1168,26 @@ int main(int argc, char** argv)
 			       pl.c.displacementEnabled);
 		if (verbose && playerLive)
 			printf("  f%d camera (%.4f %.4f) dest (%.4f %.4f) path %.7f (game %.7f) pathSpeed %.4f drag %.7f target (%.4f %.4f) speed (%.4f %.4f)\n", f,
-			       cam.x, cam.y, cam.destX, cam.destY, cam.pathRatio, r->head[H_PATH], cam.pathSpeed, cam.dragRatio, cam.targetX,
-			       cam.targetY, cam.speedX, cam.speedY);
+			       cm->x, cm->y, cm->destX, cm->destY, cm->pathRatio, r->head[H_PATH], cm->pathSpeed, cm->dragRatio, cm->targetX,
+			       cm->targetY, cm->speedX, cm->speedY);
 		// Compare.
 		gInCutscene = false;
 		bool bad = !checkDrawCounts(f) || gRandomError;
-		if (fabsf(cam.x - r->head[H_CAMX]) > 0 || fabsf(cam.y - r->head[H_CAMY]) > 0) {
-			printf("  frame %d: camera game (%.4f, %.4f) ours (%.4f, %.4f)\n", f, r->head[H_CAMX], r->head[H_CAMY], cam.x, cam.y);
+		// The ported wave objects (hazards, spawners and the like): active when the game's are
+		for (int k = 0; k < r->nwave; k++) {
+			const float* w = r->wave + k * 3;
+			int idx = (int)w[0];
+			if (idx < 0 || idx >= gRoomObjects[room] || objs[gRoomFirst[room] + idx].kind == LVL_OBJ_OTHER)
+				continue;
+			SceneObject* o = sceneLevelObject(sc, idx);
+			if (o && o->active != (w[1] != 0)) {
+				printf("  frame %d: wave object #%d %s active game %d ours %d\n", f, idx, o->name ? o->name : "?", (int)w[1],
+				       o->active);
+				bad = true;
+			}
+		}
+		if (fabsf(cm->x - r->head[H_CAMX]) > 0 || fabsf(cm->y - r->head[H_CAMY]) > 0) {
+			printf("  frame %d: camera game (%.4f, %.4f) ours (%.4f, %.4f)\n", f, r->head[H_CAMX], r->head[H_CAMY], cm->x, cm->y);
 			bad = true;
 		}
 		for (int k = 0; k < r->nchars; k++) {
@@ -703,14 +1204,17 @@ int main(int argc, char** argv)
 				lastGameState = (int)c[C_STATE];
 				lastGameAnim = (int)c[C_ANIM];
 			}
-			if (idx >= 0 && idx < nobj && (objs[idx].kind == LVL_OBJ_ENEMY || objs[idx].kind == LVL_OBJ_BREAKABLE))
-				o = sceneLevelObject(&scene, idx);
+			if (idx >= 0 && idx < gRoomObjects[room] && (objs[gRoomFirst[room] + idx].kind == LVL_OBJ_ENEMY ||
+			                                            objs[gRoomFirst[room] + idx].kind == LVL_OBJ_BREAKABLE))
+				o = sceneLevelObject(sc, idx);
 			else if (idx == playerIndex && playerLive)
 				o = &pl.c.obj;
 			else if (bar && !strncmp(bar + 1, "POOLED_", 7)) {
 				for (int k = nobj; k < nall && !o; k++)
 					if (objs[k].kind == LVL_OBJ_ENEMY && !strcmp(objs[k].name, bar + 1))
 						o = &enemyObjs[objs[k].data].c.obj;
+					else if (objs[k].kind == LVL_OBJ_BREAKABLE && !strcmp(objs[k].name, bar + 1))
+						o = &brkObjs[objs[k].data].c.obj;
 				if (!o && !strstr(bar, playerTag)) {
 					printf("  frame %d: %s isn't in the port's pools\n", f, trace.types[(int)c[C_ID]]);
 					printf("FAIL at frame %d of %d\n", f, frames);
@@ -725,7 +1229,7 @@ int main(int argc, char** argv)
 			ours[C_X] = o->pos.x, ours[C_Y] = o->pos.y, ours[C_Z] = o->pos.z;
 			ours[C_SX] = pc->speed.x, ours[C_SY] = pc->speed.y, ours[C_SZ] = pc->speed.z;
 			ours[C_STATE] = pc->state;
-			ours[C_SPAWN] = o->kind == OBJ_ENEMY && !enemyIsBoss((const Enemy*)o) ? ((const Enemy*)o)->spawnState : -1;
+			ours[C_SPAWN] = o->kind == OBJ_ENEMY && enemyHasSpawnFSM((const Enemy*)o) ? ((const Enemy*)o)->spawnState : -1;
 			ours[C_ANIM] = (float)pc->anim.anim;
 			ours[C_FRAME] = (float)pc->anim.frame;
 			ours[C_FLIP] = o->flipped;
@@ -747,8 +1251,31 @@ int main(int argc, char** argv)
 				       pc->canBeHurt, pc->freezeTimer, pc->freezeIgnoreTimer, pc->anim.paused, c[C_DELAY], pc->anim.delay,
 				       (int)c[C_PAUSED], (int)c[C_FROZEN]);
 			if (getenv("SCNWATCH") && atoi(getenv("SCNWATCH")) == idx)
-				printf("      attack %s invulnerable %d onGround %d grabbable %d\n", pc->currentAttack ? pc->currentAttack->name : "-",
-				       pc->isInvulnerable, charIsOnGround(pc), charCanCurrentlyBeGrabbed(pc));
+				printf("      attack %s invulnerable %d onGround %d grabbable %d body %d passive (%.1f %.1f) affected %d\n",
+				       pc->currentAttack ? pc->currentAttack->name : "-", pc->isInvulnerable, charIsOnGround(pc),
+				       charCanCurrentlyBeGrabbed(pc), pc->bodyEnabled, pc->passiveSpeed.x, pc->passiveSpeed.y,
+				       pc->affectedByPassiveSpeed);
+			if (getenv("SCNWATCH") && atoi(getenv("SCNWATCH")) == idx && o->kind == OBJ_ENEMY) {
+				const Enemy* we = (const Enemy*)o;
+				const CombatRingSlot* sl = we->slot;
+				printf("      seek %d (%.3f %.3f) slot %s type %d dir %.0f target %s\n", we->hasSeekDestination,
+				       we->seekDestination[0], we->seekDestination[1], sl ? "yes" : "no", sl ? sl->type : -1, sl ? sl->dirX : 0.0f,
+				       we->target ? we->target->c.obj.name : "-");
+				if (we->target) {
+					const CombatRing* rg = &we->target->ring;
+					printf("      ring bounds (%d %d %d %d):", rg->combatBounds.x, rg->combatBounds.y, rg->combatBounds.w, rg->combatBounds.h);
+					for (int k = 0; k < 7; k++)
+						printf(" [%d %s%s]", k, rg->slots[k].occupant ? rg->slots[k].occupant->c.obj.name : "-",
+						       sl == &rg->slots[k] ? "*" : "");
+					printf("\n      slots:");
+					for (int k = 0; k < 7; k++) {
+						Vec3 sp = slotPosition(&rg->slots[k], sc, we);
+						printf(" [%d (%.1f %.1f %.1f) %s]", k, sp.x, sp.y, sp.z,
+						       slotIsBlockedFor(&rg->slots[k], sc, we) ? "blocked" : "ok");
+					}
+					printf("\n");
+				}
+			}
 			if (getenv("SCNWATCH") && atoi(getenv("SCNWATCH")) == idx && o->kind == OBJ_PLAYER)
 				printf("      underlay %s:%d visible %d paused %d delay %.4f\n", animatorName(&((Player*)o)->underlay),
 				       ((Player*)o)->underlay.frame, ((Player*)o)->underlayVisible, ((Player*)o)->underlay.paused,
@@ -756,10 +1283,12 @@ int main(int argc, char** argv)
 			for (unsigned j = 0; j < sizeof(checked) / sizeof(checked[0]); j++) {
 				int col = checked[j];
 				if (ours[col] != c[col]) {
-					printf("  frame %d: %s #%d %s game %.6g ours %.6g (state game %s/%d ours %s/%d, anim game %d:%d ours %s:%d)\n", f,
+					printf("  frame %d: %s #%d %s game %.9g ours %.9g (state game %s/%d ours %s/%d, anim game %d:%d ours %s:%d)\n", f,
 					       trace.types[(int)c[C_ID]], idx, kCharColumns[col], c[col], ours[col], stateName(o, (int)c[C_STATE]),
 					       (int)c[C_SPAWN], stateName(o, pc->state), (int)ours[C_SPAWN], (int)c[C_ANIM], (int)c[C_FRAME],
 					       animatorName(&pc->anim), pc->anim.frame);
+					if (col == C_ANIM && pc->anim.set && c[C_ANIM] >= 0 && c[C_ANIM] < pc->anim.set->hdr->animCount)
+						printf("    (game anim %d is %s in our set)\n", (int)c[C_ANIM], animString(pc->anim.set, pc->anim.set->anims[(int)c[C_ANIM]].name));
 					bad = true;
 					if (!verbose)
 						break;
@@ -771,9 +1300,9 @@ int main(int argc, char** argv)
 			return 1;
 		}
 	}
-	if (scene.levelCompleted)
-		printf("stats: hits %d streak %d kos %d score %d lives %d\n", scene.levelCompleteHits, scene.levelCompleteStreak,
-		       scene.levelCompleteKOs, pl.score, pl.lifeCount);
+	if (sc->levelCompleted)
+		printf("stats: hits %d streak %d kos %d score %d lives %d\n", sc->levelCompleteHits, sc->levelCompleteStreak,
+		       sc->levelCompleteKOs, pl.score, pl.lifeCount);
 	printf("ok: %d frames exact\n", frames);
 	return 0;
 }

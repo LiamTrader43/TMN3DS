@@ -105,6 +105,7 @@ static void spawnerMessage(SceneObject* o, Scene* s, SceneObject* sender, int me
 }
 
 static const ObjectVT spawnerVT = {
+	.loseFocus = spawnerReset, // (AnimatedSpawner.LoseFocus: Reset)
 	.reset = spawnerReset,
 	.tick = spawnerTick,
 	.message = spawnerMessage,
@@ -119,9 +120,14 @@ void spawnerInit(AnimatedSpawner* sp, const LvlSpawner* data, const LvlObject* o
 	sp->obj.startActive = obj->startActive;
 	sp->obj.initialPos = sp->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	sp->obj.initialized = true;
+	sp->obj.pooled = (obj->flags & LVL_OBJ_POOLED) != 0; // (a wave's copy: it joins the scene when it's spawned)
+	sp->obj.disposed = sp->obj.pooled;
+	if (sp->obj.pooled)
+		sp->obj.active = sp->obj.startActive = false;
 	sp->data = data;
 	sp->scene = s;
 	animatorInit(&sp->anim, set);
 	sp->anim.audible = &sp->obj.visibleOnScreen;
-	sceneAdd(s, &sp->obj);
+	if (!sp->obj.pooled)
+		sceneAdd(s, &sp->obj);
 }

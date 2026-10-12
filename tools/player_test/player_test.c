@@ -152,7 +152,7 @@ int main(int argc, char** argv)
 	sceneInit(&scene, &cam, &map, &attacks);
 	playerInit(&pl, chr, &ch->settings, &set, &attacks, &scene, traceRandom, NULL);
 	gRandomUsed = false;
-	playerSpawn(&pl, spawn[0], spawn[1], spawn[2]);
+	playerSpawn(&pl, spawn[0], spawn[1], spawn[2], false);
 	cameraStart(&cam, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight);
 
 	const float dt = 1.0f / 60.0f;

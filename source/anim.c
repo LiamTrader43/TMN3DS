@@ -208,11 +208,39 @@ static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
 // Sheets loaded since animResetLateLoads (what the level's preload missed): how many, and the last one's name.
 static int gLateLoads;
 static char gLastLateLoad[96];
+// Each late load is also appended to a log on the SD card (with what was playing), while logging is on.
+#define LATE_LOG_PATH "sdmc:/3ds/TMN3DS/late_sheets.log"
+static bool gLateLogging;
+static char gLateContext[96];
+
+void animSetLateLogging(bool on, const char* context)
+{
+	gLateLogging = on;
+	if (context)
+		snprintf(gLateContext, sizeof(gLateContext), "%s", context);
+}
+
+static void logLateLoad(void)
+{
+	if (!gLateLogging)
+		return;
+	FILE* f = fopen(LATE_LOG_PATH, "a");
+	if (!f)
+		return;
+	fprintf(f, "%s\tframe %lu\t%s\n", gLateContext, (unsigned long)gFrameStamp, gLastLateLoad);
+	fclose(f);
+}
 
 void animResetLateLoads(void)
 {
 	gLateLoads = 0;
 	gLastLateLoad[0] = 0;
+}
+
+void animSetLateLoads(int count, const char* last)
+{
+	gLateLoads = count;
+	snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s", last ? last : "");
 }
 
 int animLateLoads(const char** last)
@@ -239,6 +267,7 @@ static C3D_Tex* sheetTex(const AnimSet* set, int i)
 		if (ok) {
 			gLateLoads++;
 			snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s row %d", animString(set, set->sheetNames[i]), set->paletteRow);
+			logLateLoad();
 		}
 	}
 	set->sheetUsed[i] = gFrameStamp;
@@ -416,6 +445,8 @@ typedef struct {
 	const TanmFrame* frame;    // PLACE_SILHOUETTE
 	bool      clip;            // PLACE_PIXEL: nothing right of clipRight (unflipped frames)
 	float     clipRight;
+	bool      clipRect;        // PLACE_PIXEL: only what's within [clipL, clipR) x [clipT, clipB) (unflipped frames)
+	float     clipL, clipT, clipR, clipB;
 } Placement;
 
 // The screen the frames are drawn to (the top screen): pieces wholly outside it are skipped.
@@ -450,6 +481,21 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		// Mirror by swapping texture coordinates rather than with a negative scale, so the piece always
 		// covers exactly [left, left + w) x [top, top + h).
 		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, p->flipY);
+		if (p->clipRect) { // (the piece's part within the rectangle)
+			float l = fmaxf(left, p->clipL), t = fmaxf(top, p->clipT);
+			float r = fminf(left + pc->w, p->clipR), b = fminf(top + pc->h, p->clipB);
+			if (r <= l || b <= t)
+				return false;
+			TanmPiece part = *pc;
+			part.x = (uint16_t)(pc->x + (int)(l - left));
+			part.y = (uint16_t)(pc->y + (int)(t - top));
+			part.w = (uint16_t)(r - l);
+			part.h = (uint16_t)(b - t);
+			sub = pieceSub(tex, &part, false, false);
+			C2D_Image img = { tex, &sub };
+			C2D_DrawImageAt(img, l, t, p->depth, tint, 1.0f, 1.0f);
+			return true;
+		}
 		if (p->clip && left + pc->w > p->clipRight) { // (clipped: the piece's left part)
 			int w = (int)(p->clipRight - left);
 			if (w <= 0)
@@ -587,6 +633,14 @@ void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float
 	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .clip = true,
 	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
 	drawFrame(set, frameImage(set, variant, frame), tint, &p);
+}
+
+void animDrawFrameRect(const AnimSet* set, uint32_t frame, float x, float y, float depth, float clipL, float clipT,
+                       float clipR, float clipB)
+{
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .clipRect = true, .clipL = floorf(clipL),
+	                .clipT = floorf(clipT), .clipR = floorf(clipR), .clipB = floorf(clipB) };
+	drawFrame(set, frameImage(set, 0, frame), NULL, &p);
 }
 
 void animDrawFrameScaled(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,

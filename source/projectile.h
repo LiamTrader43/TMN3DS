@@ -26,23 +26,44 @@ typedef struct Projectile {
 	Vec3                 throwDirection;
 	bool                 verticalFlipped;
 	float                timeAlive, offscreenTimer, deathTimer, armingDelayTimer, preActiveTimer;
+	float                overrideTimeLimit; // OverrideTimeLimit (< 0: none, its own TimeLimit)
+	Vec3                 dirtyRef;    // where it was at the last visibility pass (GameObject2d.Dirty: it moved since)
+	bool                 hasDirtyRef;
 	bool                 deathComplete, isDeathByGroundHit, wasDeflected, playedPreActive, hasPlayedPostDeathSound;
 	int                  bounceCounter, bounceTotal;
 	// Throwable
 	SceneObject*         trigger;
 	SceneObject*         deathFX, *postDeathFX; // the death particle effects it waits for
 	bool                 warningMarkerVisible;
-	// SplinterSuperFlyingKick: where it was thrown from (InitialPosition)
+	// SplinterSuperFlyingKick, Boomerang: where it was thrown from (InitialPosition)
 	Vec3                 throwStart;
+	// Boomerang: how far it flies before turning back (its thrower's range), and its way back
+	float                range;
+	bool                 isComingBack, wasDestroyed;
 	// Its trail (TrailParticleSystemPath): particles it ticks and draws, following it
 	ParticleFX           trail;
 	bool                 hasTrail, trailStarted;
 	Vec3                 trailLinkPrevious;
+	// MetalheadMissile: where it comes down (and its target marker), from how high
+	bool                 mhHasTarget, mhHasStartedFalling, mhWasKilled;
+	float                mhScreenEdgeHeight, mhTarget[2];
+	struct FX*           mhTargetFX;
+	// ChromeDomeMissile (the same target fields): at a player, or somewhere in an area clear of everyone
+	bool                 cdShouldTargetPlayer;
+	bool                 neverOffscreenDestroyed; // (MinimumOffScreenTimeBeforeDestroying set to float.MaxValue: Slash's stalactites)
+	Rect                 cdTargetArea;
 } Projectile;
 
 // Projectile classes (LvlProjectile.projClass)
 enum { PROJ_CLASS_BASE, PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK, PROJ_CLASS_KARAI_SUPER_FLYING_KICK,
-        PROJ_CLASS_KARAI_SPECIAL_ATTACK };
+        PROJ_CLASS_KARAI_SPECIAL_ATTACK, PROJ_CLASS_BOOMERANG, PROJ_CLASS_RAHZAR_BURP, PROJ_CLASS_METALHEAD_MISSILE,
+        PROJ_CLASS_CHROME_DOME_MISSILE };
+// The classes that are IFreezable (the specials' projectiles; not the Boomerang)
+static inline bool projectileClassIsFreezable(int projClass)
+{
+	return projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK || projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK ||
+	       projClass == PROJ_CLASS_KARAI_SPECIAL_ATTACK;
+}
 
 void projectileInit(Projectile* p, const LvlProjectile* data, const LvlObject* obj, const AnimSet* set,
                     const AttackList* attacks, const ParticleLibrary* particles, Scene* s);
@@ -57,6 +78,21 @@ void throwableDrop(Projectile* p, Scene* s);
 // Projectile.Spawn: a projectile from the attack's pool, thrown from pos along dir (scaled by the attack's
 // speeds; NULL if the attack has none or its pool is used up).
 Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 pos, Vec3 dir);
+// The duration of one of its animations by name (0: none)
+float projectileAnimDuration(const Projectile* p, const char* name);
+// Animator.CurrentAnimationName's setter on it (a set animation: SuperShredder's shadow counter's clones)
+void projectileSetAnim(Projectile* p, const char* name);
+// Projectile.Spawn with its acceleration and speeds given (not from the attack)
+Projectile* projectileSpawnEx(Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 pos, Vec3 accel, Vec3 speed,
+                              Vec3 maxSpeed);
+// Projectile.GetAttackBoxDefaultType: who it can hit (COL_* flags)
+uint16_t projectileAttackBoxType(const Character* c);
+// Projectile.CanBeDeflected: a deflectable one still flying its first way
+bool projectileCanBeDeflected(const Projectile* p);
+// Projectile.Deflect: sent back the way it came (or broken, if it dies on a deflect)
+void projectileDeflect(Projectile* p, Scene* s, SceneObject* instigator);
+// Projectile.GetVulnerabilityBox: its animation's vulnerability (or attack) box, else its body
+Rect projectileVulnBox(const Projectile* p, int index);
 // PlayAnimation (Karai's special projectiles each play one of their animations)
 void projectilePlay(Projectile* p, const char* name);
 // ICameraBlockWaveObject.IsBlockingWaveCompletion

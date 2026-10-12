@@ -1,14 +1,19 @@
-// Bosses: Boss, BossHenchman and Bebop, with the LargeRoamer that moves a henchman around while it waits to attack.
+// Bosses: Boss, BossHenchman, Bebop and Rocksteady, with the LargeRoamer that moves a henchman around while it waits to attack.
 // Included at the end of enemy.c (bosses are Enemies, not EnemySpawns: they use Enemy's states and helpers).
 
 #define BOSS_MAX_SUMMONS 16
+#define TEMPESTRA_MAX_ZAP_VICTIMS 8
 
 enum { BOSS_INTRO = 18, BOSS_OUTRO, HENCH_ROAMING, HENCH_TAUNT, HENCH_HOP, HENCH_STANDARD_ATTACK, HENCH_CHARGE,
        HENCH_CHARGE_BOUNCE, HENCH_CHARGE_BACKFIRE, HENCH_FRIENDLY_FIRE, BEBOP_BLAST, BEBOP_LASER_FRENZY };
+// Rocksteady's own states (the same numbers as Bebop's)
+enum { ROCKSTEADY_BLAST = 28, ROCKSTEADY_GRENADE_RAIN };
 enum { BOSS_DEATH_NOT_DEAD, BOSS_DEATH_STAGGERING, BOSS_DEATH_FALLING, BOSS_DEATH_POST_WAIT };
 enum { PATTERN_ROAM, PATTERN_SPECIAL_ATTACK, PATTERN_SUPER_SPECIAL_ATTACK };
 enum { ACTION_NONE, ACTION_TAUNT, ACTION_CHARGE, ACTION_STANDARD_ATTACK, ACTION_BLAST, ACTION_LASER_FRENZY,
        ACTION_BEBOP_ROCKSTEADY_CHARGE };
+#define ACTION_GRENADE_RAIN 5 // (Rocksteady's action 5)
+#define BLAST_STEP_COUNT    3 // Rocksteady.BLAST_STEP_COUNT
 
 #define FAR_HOP_DISTANCE_SQUARED       57600.0f
 #define FAR_HOP_DURATION_SCALE_FACTOR  1.25f
@@ -20,8 +25,8 @@ enum { ACTION_NONE, ACTION_TAUNT, ACTION_CHARGE, ACTION_STANDARD_ATTACK, ACTION_
 #define PLAYFIELD_FLAG_QUICKSAND       0x0040
 #define PLAYFIELD_FLAG_FLOOR           0x0100
 
-// LargeRoamer: where a henchman paces while it waits, and the combat ring slots it heads for.
-typedef struct {
+// LargeRoamer: where a henchman (or a Knucklehead) paces while it waits, and the combat ring slots it heads for.
+typedef struct LargeRoamer {
 	float           retargetPlayerTimer, retargetSlotTimer, retargetPositionTimer;
 	float           retargetPlayerDelay, retargetSlotDelay, retargetPositionDelay;
 	Rect            pacingArea;
@@ -74,11 +79,65 @@ struct BossState {
 	float       tauntCooldownTimer, tauntReadyTimer, friendlyDamageInvulnerabilityTimer;
 	bool        chargePreventUpdateTarget;
 	bool        teamUpPreparing;
+	uint8_t     teamUpLeaderState, teamUpAssistAction, teamUpLeaderFallbackState;
+	Enemy*      teamUpAssistant;
+	float       teamUpWaitTimer;
+	Enemy*      partner;            // Dirtbag's Groundchuck, Groundchuck's Dirtbag
+	struct WingnutState* wing;      // Wingnut's own (wingnut.inl)
+	struct LeatherheadState* lh;    // Leatherhead's own (leatherhead.inl)
+	struct MetalheadState* mh;      // Metalhead's own (metalhead.inl)
+	struct ZoraxState* zx;          // Zorax's own (zorax.inl)
+	struct BaxterState* bx;         // Baxter's own (baxter.inl)
+	struct TraagState* traag;       // General Traag's own (traag.inl)
+	struct ChromeDomeState* cd;     // Chrome Dome's own (chromedome.inl)
+	struct SlashState* slash;       // Slash's own (slash.inl)
+	struct KrangState* krang;       // Krang's own (krang.inl)
+	struct ShredderState* shredder; // Shredder's own (shredder.inl)
+	struct StatueState* statue;     // the Statue of Tyranny's own (statue.inl)
+	struct SuperShredderState* ss;  // Super Shredder's own (supershredder.inl)
+	// Dirtbag
+	float       digNPokeRetargetDelay, digNPokeTimer;
+	int         digNPokeAttackCount;
+	float       digNPokeTargetDirection[2];
+	// Groundchuck
+	float       rocketHornTeamDelayTimer, chargeTimer;
+	bool        chargeFaceUp;
+	// RatKing (ratking.inl)
+	float       ratSpawningTimer, ratRecoveryTimer, grabRecoveryTimer;
+	bool        ratSpawned, checkGrab, hasGrabbedPlayer, ratKingSkipOutcome;
+	int         swingCount;
+	Player*     ratGrabTarget, *playerToThrowTo;
+	int         piedPiperPattern;
+	Vec3        piedPiperSpawnPosition, piedPiperSpawnPosition2, piedPiperSavedPosition;
+	float       piedPiperSpawnDepthTop, piedPiperSpawnDepthHeight;
+	bool        piedPiperRatSpawnLeft, piedPiperBlocksDoubleSpawn;
+	int         piedPiperExtraRatCountToSpawn;
+	float       piedPiperExtraRatToSpawnTimer, piedPiperSpawnTimer, piedPiperTimer, piedPiperCooldownTimer;
+	float       piedPiperCurveTimer, piedPiperBlocksTimer;
+	struct FX*  piedPiperFluteFX;
+	Enemy*      piedPiperRats[128];
+	int         piedPiperRatCount;
+	uint32_t    ratSnapshotSerial;
+	bool        ratSnapshotValid;
+	Enemy*      ratSnapshot[160];
+	int         ratSnapshotCount;
 	int         standardAttackCount, specialAttacksCompleted, specialAttackRepeatCounter;
+	int         superSpecialRequirements[16], superSpecialRequirementCount; // (_superSpecialAttackRequirementRandomValues)
 	uint8_t     specialCurrent, specialRandomPrevious;
 	int         specialRandomDuplicateCounter;
 	float       stateTimeElapsed;
 	LargeRoamer roamer;
+	// Tokka, Rahzar, Tempestra (tempestra.inl): their specials' timers; Tempestra's virtual mode, her zap (its
+	// ring, its damage, who it hit lately)
+	bool        hasComputedMaxHP;
+	float       smellyStunTimer, chargeDelayTimer, burpDelayTimer;
+	bool        isInVirtualMode;
+	float       zapTimer;
+	struct FX*  zapRingFX;
+	DamageInfo  zapDamage;
+	SceneObject* zapVictims[TEMPESTRA_MAX_ZAP_VICTIMS];
+	float       zapVictimTimers[TEMPESTRA_MAX_ZAP_VICTIMS];
+	int         zapVictimCount;
 
 	// Bebop
 	Animator blastFX;
@@ -86,9 +145,226 @@ struct BossState {
 	int      blastFXCharging;
 	float    laserFrenzyShotDirection;
 	float    blastStartPosition[2];
+
+	// Rocksteady (its blast's first attack is blastAttack, its grenade rain laserFrenzyAttack)
+	bool               isRocksteady;
+	const AttackStats* blastMidAttack, *blastLastAttack;
+	float              blastStartCorner[2], blastEndCorner[2];
+	int                blastIndex;
+	bool               gunDrawn;
+
+	// Tenderizer
+	bool               isTenderizer;
+	const AttackStats* bodyAttack, *machineGunAttack, *dynamiteAttack, *rollOverAttack;
+	Animator           passenger;           // its gunner (on its own set)
+	Vec3               tempPositionStart, tempPositionEnd;
+	int                tempLoopCount;
+	bool               introStarted;
+	float              deathTimer;
+	ParticleFX*        deathFX;
+	int                roamIndex;
+	bool               roamReverse;
+	float              moveStart[2], moveEnd[2], moveDir[2];
+	uint8_t            moveNextAction;
+	int                dynamiteCounter, dynamitePositionCount;
+	float              dynamitePositions[3][2];
+	int                outControlPositionIndex, outOfControlStepCounter;
+	bool               outOfControlDecelerating, outOfControlActive;
+	float              rollOverDirection[2];
+	int                rollOverBounceCount;
+	float              fadeBGTimer, roamCounterZoneX, midcutsceneTimer, midcutsceneShakeTimer;
+	ParticleFX*        dust[3];
+	bool               hasDust;
 };
 
+static bool isTenderizer(const Enemy* e);
+static bool tenderizerRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool tenderizerStartAction(Enemy* e, Scene* s, uint8_t action);
+static void tenderizerSelectSpecial(Enemy* e, Scene* s);
+static bool tenderizerOnAttackEnd(Enemy* e, Scene* s);
+static bool tenderizerDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void tenderizerTick(Enemy* e, Scene* s, float dt);
+static void tenderizerReset(Enemy* e, Scene* s);
+static bool tenderizerReactionsAvailable(const Enemy* e);
+static void tenderizerSetup(Enemy* e, const AttackList* attacks);
+static void tenderizerShoot(Enemy* e, Scene* s, const AttackStats* pa);
+
 static bool isBoss(const Enemy* e) { return e->boss != NULL; }
+static bool isDuo(const Enemy* e);
+static bool isDirtbag(const Enemy* e);
+static bool isGroundchuck(const Enemy* e);
+static void duoSelectSpecial(Enemy* e, Scene* s);
+static void duoStartAction(Enemy* e, Scene* s, uint8_t action);
+static void duoStartGrudgeReaction(Enemy* e, Scene* s);
+static bool updateTeamUp(Enemy* e, Scene* s, float dt);
+static void duoReset(Enemy* e, Scene* s);
+static void resetTeamUp(struct BossState* b);
+static bool dirtbagRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool groundchuckRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void groundchuckOnChargeHitWall(Enemy* e);
+static bool groundchuckShoot(Enemy* e, Scene* s, const AttackStats* pa);
+static bool isTokka(const Enemy* e);
+static bool isRahzar(const Enemy* e);
+static bool isTempestra(const Enemy* e);
+static bool isTempestraBoss(const Enemy* e);
+static bool isBossDeathCounted(const Enemy* e);
+static const char* tempestraIdleAnim(const Enemy* e);
+static void tempestraBossReset(Enemy* e, Scene* s);
+static void tempestraTick(Enemy* e, Scene* s);
+static void tokkaOnChargeHitWall(Enemy* e);
+static bool tempestraBossRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool tempestraDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void bossBaseStartAction(Enemy* e, Scene* s, uint8_t action);
+static bool isRatKing(const Enemy* e);
+static bool ratKingRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void ratKingSelectSpecial(Enemy* e, Scene* s);
+static void ratKingStartGrudgeReaction(Enemy* e, Scene* s);
+static bool ratKingStartAction(Enemy* e, Scene* s, uint8_t action);
+static void ratKingOnHopEnd(Enemy* e, Scene* s);
+static bool ratKingGrudgeReactionAllowed(const Enemy* e);
+static void ratKingTick(Enemy* e, float dt);
+static void ratKingReset(Enemy* e);
+static void ratKingCleanupSpawnedObjects(Enemy* e, Scene* s, bool kill);
+static void ratKingOnSpecialGrabVictimInterrupt(Enemy* e, Scene* s);
+static bool isRocksteady(const Enemy* e) { return e->boss && e->boss->isRocksteady; }
+static bool isWingnut(const Enemy* e);
+static void wingnutInit(Enemy* e);
+static void wingnutReset(Enemy* e, Scene* s);
+static void wingnutTick(Enemy* e, float dt);
+static void wingnutSelectSpecial(Enemy* e, Scene* s);
+static bool wingnutStartAction(Enemy* e, Scene* s, uint8_t action);
+static bool wingnutTargetInAttackRange(Enemy* e, float rx, float ry);
+static bool wingnutRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool wingnutDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool isBebop(const Enemy* e) { return e->boss && e->data->e.kind == ENEMY_BEBOP; }
+// Bebop and Rocksteady, each with the other (when the scene has both) as its partner
+static bool isBebopPair(const Enemy* e) { return isBebop(e) || isRocksteady(e); }
+static float currentActionTimeEstimate(Enemy* e);
+static void startTeamUpRequest(Enemy* e, uint8_t leaderState, Enemy* assistant, uint8_t assistAction, float wait,
+                               uint8_t fallbackState);
+static bool isMetalhead(const Enemy* e);
+static void metalheadInit(Enemy* e);
+static void metalheadReset(Enemy* e);
+static void metalheadTick(Enemy* e);
+static bool metalheadStartAction(Enemy* e, Scene* s, uint8_t action);
+static bool metalheadOnHopEnd(Enemy* e, Scene* s);
+static bool metalheadShoot(Enemy* e, Scene* s, const AttackStats* pa);
+static void metalheadCleanupSpawnedObjects(Enemy* e, Scene* s, bool kill);
+static bool metalheadRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool isZorax(const Enemy* e);
+static void zoraxInit(Enemy* e);
+static void zoraxReset(Enemy* e);
+static void zoraxTick(Enemy* e, Scene* s, float dt);
+static void zoraxSelectSpecial(Enemy* e);
+static void zoraxStartSuperSpecial(Enemy* e, Scene* s);
+static bool zoraxTryStartAttackFirst(const Enemy* e);
+static bool zoraxSelectAttack(Enemy* e, Scene* s);
+static bool zoraxStartAction(Enemy* e, Scene* s, uint8_t action);
+static void zxStartSafetyReaction(Enemy* e, Scene* s);
+static bool zoraxStopAction(Enemy* e);
+static bool zoraxOnAttackEnd(Enemy* e, Scene* s);
+static void zoraxTryTurnToFace(Enemy* e, Scene* s);
+static bool zoraxShotDirection(Enemy* e, Scene* s, const AttackStats* pa, Vec3* dir);
+static bool zoraxRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void zoraxCleanupSpawnedObjects(Enemy* e, Scene* s);
+static bool isBaxter(const Enemy* e);
+static void baxterInit(Enemy* e, const AttackList* attacks);
+static void baxterReset(Enemy* e, Scene* s);
+static void baxterTick(Enemy* e, float dt);
+static void baxterSelectSpecial(Enemy* e);
+static void baxterStartSuperSpecial(Enemy* e, Scene* s);
+static bool baxterStartAction(Enemy* e, Scene* s, uint8_t action);
+static void baxterStopAction(Enemy* e);
+static bool baxterOnHurtEnd(Enemy* e, Scene* s);
+static bool baxterOnAttackEnd(Enemy* e, Scene* s);
+static bool baxterRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void baxterDeathStaggering(Enemy* e);
+static bool isTraag(const Enemy* e);
+static void traagInit(Enemy* e, const AttackList* attacks);
+static void traagReset(Enemy* e, Scene* s);
+static bool traagStartAction(Enemy* e, Scene* s, uint8_t action);
+static void traagAfterStopAction(Enemy* e, bool wasSpecial);
+static bool traagOnHopEnd(Enemy* e, Scene* s);
+static bool traagStopHop(Enemy* e, Scene* s);
+static bool traagRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static int poolFor(const Scene* s, int levelIndex);
+static void shuffleInts(Scene* s, const char* site, int* list, int n);
+static void cdInit(Enemy* e, const AttackList* attacks, const AnimSet* pov);
+static void cdReset(Enemy* e, Scene* s);
+static void cdTick(Enemy* e, float dt);
+static bool cdChangePattern(Enemy* e, int pattern);
+static bool cdStartAction(Enemy* e, Scene* s, uint8_t action);
+static void cdAfterStartSpecial(Enemy* e);
+static void cdCleanupSpawnedObjects(Enemy* e, Scene* s);
+static bool cdRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool cdIsVulnerable(const Enemy* e);
+static void cdMissilesRightAway(Enemy* e);
+static bool isSlash(const Enemy* e);
+static void slashInit(Enemy* e, const AttackList* attacks);
+static void slashReset(Enemy* e);
+static bool slashStartAction(Enemy* e, Scene* s, uint8_t action);
+static bool slashStopAction(Enemy* e, Scene* s);
+static bool slashOnHopEnd(Enemy* e, Scene* s);
+static bool slashRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool slashTargetInAttackRange(Enemy* e);
+static bool isKrang(const Enemy* e);
+static void krangInit(Enemy* e, const AttackList* attacks);
+static void krangReset(Enemy* e, Scene* s);
+static bool krangSplitUp(const Enemy* e);
+static bool krangIgnoresPattern(Enemy* e, int pattern);
+static const char* krangIdleAnim(const Enemy* e);
+static bool krangStartAction(Enemy* e, Scene* s, uint8_t action);
+static void krangOnHopEnd(Enemy* e, Scene* s);
+static bool krangRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void startHop2D(Enemy* e, Scene* s, uint8_t nextAction, float x, float y);
+static bool isShredder(const Enemy* e);
+static bool isStatue(const Enemy* e);
+static void statueInit(Enemy* e, const AttackList* attacks, const AnimSet* fxSet);
+static void statueHookEvents(Enemy* e);
+static void statueReset(Enemy* e, Scene* s);
+static void statueTick(Enemy* e, Scene* s, float dt);
+static bool statueRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static bool statueOnAttackEnd(Enemy* e, Scene* s);
+static bool statueCanUpdateSummons(const Enemy* e);
+static bool statueDeathStaggering(Enemy* e, Scene* s, int step, float dt);
+static Vec3 statueProjectileSpawnPosition(Enemy* e);
+static void statueFree(Enemy* e);
+static void shredderInit(Enemy* e, const AttackList* attacks);
+static void shredderReset(Enemy* e, Scene* s);
+static void shredderTick(Enemy* e, Scene* s, float dt);
+static void shredderCleanupClones(Enemy* e, Scene* s, bool kill);
+static void shredderStartAction(Enemy* e, Scene* s, uint8_t action);
+static void shredderStartGrudgeReaction(Enemy* e, Scene* s);
+static void shredderStartSuperSpecial(Enemy* e, Scene* s);
+static void shredderOnHopEnd(Enemy* e, Scene* s);
+static bool shredderOnAttackEnd(Enemy* e, Scene* s);
+static bool shredderStopAction(Enemy* e, Scene* s);
+static bool shredderRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void bossBaseStartAction(Enemy* e, Scene* s, uint8_t action);
+static void onStartedGrudgeReaction(Enemy* e);
+static bool isSuperShredder(const Enemy* e);
+static void superShredderInit(Enemy* e, const AttackList* attacks);
+static void superShredderReset(Enemy* e, Scene* s);
+static void superShredderTick(Enemy* e, Scene* s, float dt);
+static void superShredderFree(Enemy* e);
+static bool superShredderRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+static void superShredderSelectSpecial(Enemy* e, Scene* s);
+static void superShredderStartAction(Enemy* e, Scene* s, uint8_t action);
+static bool superShredderStopAction(Enemy* e, Scene* s);
+static bool superShredderCanStartAttack(const Enemy* e);
+static bool superShredderShoot(Enemy* e, Scene* s, const AttackStats* pa, Vec3 dir);
+static bool ssInvincible(const Enemy* e);
+static void ssDeactivateShadowLinkClones(Scene* s, bool kill);
+static bool tryHandleGrudgeReaction(Enemy* e, Scene* s);
+// GetAttackReach (SuperShredder's: his standard attack's with his shadow counter's)
+static Rect bossAttackReach(Enemy* e, const AttackStats* a)
+{
+	Rect r = charGetAttackReach(&e->c, a);
+	if (isSuperShredder(e) && a && a == e->boss->standardAttack)
+		r = rectUnion(r, e->boss->d->ssShadowCounterReach);
+	return r;
+}
+static void startHop3D(Enemy* e, Scene* s, uint8_t nextAction, Vec3 v);
 static struct BossState* B(Enemy* e) { return e->boss; }
 static const LvlBoss* BD(const Enemy* e) { return e->boss->d; }
 
@@ -141,42 +417,7 @@ static void attackPositionCenter(const Enemy* e, float* x, float* y)
 
 // ---- Slots (Enemy.IsSlotValid, GetClosestSlot, IsTargetInAttackRange) ----
 
-// ParisMath.GetMinimumIntersectionDepth on one axis: zero unless the spans overlap.
-static bool spansOverlap(float a, float wa, float b, float wb)
-{
-	float ha = wa / 2.0f, hb = wb / 2.0f;
-	float d = (a + ha) - (b + hb);
-	float m = fabsf(ha) + fabsf(hb);
-	if (fabsf(d) >= m)
-		return false;
-	return (d > 0 ? m - d : -m - d) != 0;
-}
-
-// CollisionManager.IsRectCollidingWithPlayfield (the collision tiles; the scene's playfield bodies aren't ported).
-static bool rectCollidesWithPlayfield(const Scene* s, Rect r, uint16_t mask)
-{
-	const CollisionMap* m = s->map;
-	int ts = m->tileSize;
-	float bottom = (float)(r.y + r.h > r.y ? r.y + r.h : r.y);
-	int x0 = (int)((float)r.x / (float)ts);
-	int y0 = (int)((bottom - (float)abs(r.h)) / (float)ts);
-	x0 = x0 < 0 ? 0 : x0;
-	y0 = y0 < 0 ? 0 : y0;
-	int x1 = (int)ceilf((float)(r.x + r.w) / (float)ts) - 1, y1 = (int)ceilf(bottom / (float)ts) - 1;
-	int mx = m->width > 0 ? m->width - 1 : 0, my = m->height > 0 ? m->height - 1 : 0;
-	x1 = x1 < mx ? x1 : mx;
-	y1 = y1 < my ? y1 : my;
-	for (int i = y0; i <= y1; i++)
-		for (int j = x0; j <= x1; j++) {
-			uint16_t t = m->tileMasks[i * m->width + j];
-			if (!(t & mask) || (t & PLAYFIELD_FLAG_QUICKSAND) || (t & PLAYFIELD_FLAG_MODIFY_SPEED))
-				continue;
-			if (spansOverlap((float)r.x, (float)r.w, (float)(j * ts), (float)ts) &&
-			    spansOverlap((float)r.y, (float)r.h, (float)(i * ts), (float)ts))
-				return true;
-		}
-	return false;
-}
+static bool rectCollidesWithPlayfield(const Scene* s, Rect r, uint16_t mask) { return sceneRectCollidesWithPlayfield(s, r, mask); }
 
 static bool isSlotValid(Enemy* e, Scene* s, const CombatRingSlot* slot)
 {
@@ -220,6 +461,10 @@ static CombatRingSlot* getClosestSlot(Enemy* e, Scene* s, int types, const Comba
 
 static bool isTargetInAttackRange(Enemy* e, float rx, float ry)
 {
+	if (isWingnut(e))
+		return wingnutTargetInAttackRange(e, rx, ry);
+	if (isSlash(e) && e->target) // (Slash.IsTargetInAttackRange: close enough to his target)
+		return slashTargetInAttackRange(e);
 	if (!e->target)
 		return false;
 	Vec3 p = pos(e), t = e->target->c.obj.pos;
@@ -233,12 +478,25 @@ static bool isTargetInAttackRange(Enemy* e, float rx, float ry)
 
 // ---- LargeRoamer ----
 
+// The roamer's owner: a henchman's is in its boss state, a Knucklehead's its own.
+static LargeRoamer* roamerOf(Enemy* e) { return e->boss ? &e->boss->roamer : e->roamer; }
+// Owner.UpdateTarget (BossHenchman's, or EnemySpawn's)
+static void roamerOwnerUpdateTarget(Enemy* e, Scene* s)
+{
+	if (e->boss)
+		bossUpdateTarget(e, s);
+	else
+		updateTarget(e, s);
+}
+
 static void roamerSetup(Enemy* e)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	const LvlBoss* d = BD(e);
 	float cx, cy;
 	attackPositionCenter(e, &cx, &cy);
+	if (d->shIsClone) // (a Shredder clone's attack positions are its creator's only once spawned, after its Init)
+		cx = cy = 0;
 	r->retargetPlayerDelay = d->roamRetargetPlayerDelay;
 	r->retargetSlotDelay = d->roamRetargetSlotDelay;
 	r->retargetPositionDelay = d->roamRetargetPositionDelay;
@@ -258,13 +516,13 @@ static bool roamerIsStandstillActive(const LargeRoamer* r) { return r->standstil
 
 static bool roamerUpdateTargetPlayer(Enemy* e, Scene* s, float dt)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	if (r->attackReady || e->c.turningAround)
 		return true;
 	Player* before = e->target;
 	r->retargetPlayerTimer -= dt;
 	if (r->retargetPlayerTimer <= 0) {
-		bossUpdateTarget(e, s);
+		roamerOwnerUpdateTarget(e, s);
 		if (e->target != before && e->target) {
 			r->retargetPlayerTimer = r->retargetPlayerDelay;
 			enemyReleaseCurrentSlot(e, s);
@@ -287,7 +545,7 @@ static bool roamerUpdateTargetPlayer(Enemy* e, Scene* s, float dt)
 
 static void roamerChangeSlot(Enemy* e, Scene* s)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	CombatRingSlot* exclude = roamerIsStandstillActive(r) ? r->standstillSlot : NULL;
 	CombatRingSlot* slot = getClosestSlot(e, s, r->slotsToAcquire, exclude);
 	if (!slot)
@@ -300,7 +558,7 @@ static void roamerChangeSlot(Enemy* e, Scene* s)
 
 static bool roamerShouldChangeSlot(Enemy* e, Scene* s)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	if (!e->slot)
 		return true;
 	if (slotIsBlockedFor(e->slot, s, e))
@@ -316,7 +574,7 @@ static bool roamerShouldChangeSlot(Enemy* e, Scene* s)
 
 static void roamerUpdateTargetSlot(Enemy* e, Scene* s, float dt)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	if (!e->target)
 		return;
 	r->retargetSlotTimer -= dt;
@@ -329,7 +587,7 @@ static void roamerUpdateTargetSlot(Enemy* e, Scene* s, float dt)
 
 static void roamerUpdateTargetPosition(Enemy* e, Scene* s, float dt)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	if (!e->target || !e->slot)
 		return;
 	r->retargetPositionTimer -= dt;
@@ -349,7 +607,7 @@ static void roamerUpdateTargetPosition(Enemy* e, Scene* s, float dt)
 
 static void roamerUpdateStandstill(Enemy* e, float dt)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	if (roamerIsStandstillActive(r)) {
 		r->standstillActiveTimer -= dt;
 	} else if (dist2(r->standstillPos[0], r->standstillPos[1], pos(e).x, pos(e).y) <= 4.0f * 4.0f) {
@@ -376,8 +634,8 @@ static void roamerUpdateStandstill(Enemy* e, float dt)
 
 static void roamerStartRoaming(Enemy* e, Scene* s)
 {
-	LargeRoamer* r = &B(e)->roamer;
-	bossUpdateTarget(e, s);
+	LargeRoamer* r = roamerOf(e);
+	roamerOwnerUpdateTarget(e, s);
 	play(e, getIdleAnim(&e->c));
 	if (e->hasSeekDestination)
 		return;
@@ -398,7 +656,7 @@ static void roamerStartRoaming(Enemy* e, Scene* s)
 
 static void roamerUpdateRoaming(Enemy* e, Scene* s, float dt, float speed, float accel)
 {
-	LargeRoamer* r = &B(e)->roamer;
+	LargeRoamer* r = roamerOf(e);
 	Character* c = C(e);
 	roamerUpdateTargetPlayer(e, s, dt);
 	roamerUpdateTargetSlot(e, s, dt);
@@ -544,7 +802,7 @@ static void updateSummons(Enemy* e, Scene* s, float dt)
 				b->summonOptions[b->summonOptionCount++] = i;
 		b->summonOnceCompleted = false;
 		if (b->summonOptionCount > 0) {
-			shuffleInts(s, "Boss.UpdateSummons", b->summonOptions, b->summonOptionCount);
+			shuffleInts(s, "Helpers.Shuffle", b->summonOptions, b->summonOptionCount);
 			b->summonIndex = 0;
 		}
 	}
@@ -565,7 +823,7 @@ static void updateSummons(Enemy* e, Scene* s, float dt)
 	Range cd = summonCooldown(d, option);
 	b->summonCooldownTimer = sceneRandomFloat(s, "Boss.UpdateSummons", cd.min, cd.max);
 	if (++b->summonIndex >= b->summonOptionCount) {
-		shuffleInts(s, "Boss.UpdateSummons", b->summonOptions, b->summonOptionCount);
+		shuffleInts(s, "Helpers.Shuffle", b->summonOptions, b->summonOptionCount);
 		b->summonIndex = 0;
 	}
 }
@@ -574,6 +832,10 @@ static void updateSummons(Enemy* e, Scene* s, float dt)
 static void cleanupSpawnedObjects(Enemy* e, Scene* s, bool kill)
 {
 	struct BossState* b = B(e);
+	if (isRatKing(e)) // (RatKing.CleanupSpawnedObjects, before Boss's)
+		ratKingCleanupSpawnedObjects(e, s, kill);
+	if (isMetalhead(e)) // (Metalhead.CleanupSpawnedObjects, before Boss's)
+		metalheadCleanupSpawnedObjects(e, s, kill);
 	for (int i = b->activeSummonCount - 1; i >= 0; i--) {
 		SceneObject* o = b->activeSummons[i];
 		if (!o->active)
@@ -581,7 +843,7 @@ static void cleanupSpawnedObjects(Enemy* e, Scene* s, bool kill)
 		if (kill && o->kind == OBJ_ENEMY && o->visibleOnScreen) {
 			Enemy* se = (Enemy*)o;
 			if (!isKO(se) && !isInStateKO(&se->c))
-				changeState(se, s, KO_STATE); // Enemy.Kill
+				changeState(se, s, koStateOf(se)); // Enemy.Kill
 		} else if (o->kind == OBJ_ENEMY) {
 			despawn((Enemy*)o, s);
 		}
@@ -592,15 +854,27 @@ static void cleanupSpawnedObjects(Enemy* e, Scene* s, bool kill)
 			projectileKillOrDespawn((Projectile*)o, s, kill && o->visibleOnScreen); // (Kill / Despawn)
 	}
 	b->activeSummonCount = 0;
+	if (isZorax(e)) // (Zorax.CleanupSpawnedObjects, after Boss's)
+		zoraxCleanupSpawnedObjects(e, s);
+	if (isChromeDome(e)) // (ChromeDome.CleanupSpawnedObjects, after Boss's)
+		cdCleanupSpawnedObjects(e, s);
+	if (isShredder(e)) // (Shredder.CleanupSpawnedObjects, after Boss's)
+		shredderCleanupClones(e, s, kill);
+	if (isSuperShredder(e)) // (SuperShredder.CleanupSpawnedObjects: his turrets too)
+		ssDeactivateShadowLinkClones(s, kill);
 }
 
 static bool canUpdateSummons(const Enemy* e)
 {
+	if (isStatue(e) && !statueCanUpdateSummons(e)) // (StatueOfTyranny.CanUpdateSummons: asleep only)
+		return false;
 	return e->c.state != BOSS_INTRO && e->c.state != BOSS_OUTRO && !charIsDead(&e->c);
 }
 
 static bool isBossDeathCompleted(const Enemy* e)
 {
+	if (isStatue(e)) // (StatueOfTyranny.IsBossDeathCompleted: as soon as it's post-waiting)
+		return e->boss->deathState == BOSS_DEATH_POST_WAIT;
 	return e->boss->deathState == BOSS_DEATH_POST_WAIT && e->boss->deathWaitTimer >= BD(e)->bossPostDeathWaitDuration;
 }
 
@@ -608,7 +882,8 @@ static bool allBossesKO(const Scene* s)
 {
 	for (int i = 0; i < s->objectCount; i++) {
 		const SceneObject* o = s->objects[i];
-		if (o->kind == OBJ_ENEMY && ((const Enemy*)o)->boss && o->active && !charIsDead(&((const Enemy*)o)->c))
+		if (o->kind == OBJ_ENEMY && ((const Enemy*)o)->boss && o->active && isBossDeathCounted((const Enemy*)o) &&
+		    !charIsDead(&((const Enemy*)o)->c))
 			return false;
 	}
 	return true;
@@ -623,7 +898,7 @@ static float averageBossHPRatio(const Scene* s)
 	for (int i = 0; i < s->objectCount; i++) {
 		const SceneObject* o = s->objects[i];
 		const Enemy* e = (const Enemy*)o;
-		if (o->kind == OBJ_ENEMY && e->boss && o->active && !charIsDead(&e->c)) {
+		if (o->kind == OBJ_ENEMY && e->boss && o->active && isBossDeathCounted(e) && !charIsDead(&e->c)) {
 			sum += e->c.maxHP == 0 ? 0 : (float)e->c.hp / (float)e->c.maxHP;
 			n++;
 		}
@@ -635,10 +910,20 @@ static bool allBossesDeathCompleted(const Scene* s)
 {
 	for (int i = 0; i < s->objectCount; i++) {
 		const SceneObject* o = s->objects[i];
-		if (o->kind == OBJ_ENEMY && ((const Enemy*)o)->boss && o->active && !isBossDeathCompleted((const Enemy*)o))
+		if (o->kind == OBJ_ENEMY && ((const Enemy*)o)->boss && o->active && isBossDeathCounted((const Enemy*)o) &&
+		    !isBossDeathCompleted((const Enemy*)o))
 			return false;
 	}
 	return true;
+}
+
+// Boss.ComputeBossMaxHP: MaxHPGainPerAdditionalPlayer more per extra player, and once more on hard (every boss
+// is rank 0, so the rank 2 and 3 gains never apply)
+static void computeBossMaxHP(Enemy* e, Scene* s)
+{
+	int num = s->difficulty == 2 ? 1 : 0;
+	e->c.maxHP += (s->playerCount - 1 + num) * BD(e)->maxHPGainPerAdditionalPlayer;
+	e->c.hp = e->c.maxHP;
 }
 
 // Boss.StopIntro: the cutscene's stand-in goes away and the boss comes alive.
@@ -648,9 +933,7 @@ static void stopIntro(Enemy* e, Scene* s)
 	if (o && o->kind == OBJ_BASICANIM)
 		sceneSetActive(s, o, false);
 	charResumeAnimation(&e->c);
-	// ComputeBossMaxHP: nothing more for one player on normal difficulty (MaxHPGainPerAdditionalPlayer per extra
-	// player, and one more on hard, aren't ported). (The boss bar's message is the HUD's.)
-	e->c.hp = e->c.maxHP;
+	computeBossMaxHP(e, s); // (the boss bar's message is the HUD's)
 	B(e)->hudStarted = true; // (HasBossBar: message 80, Started, for the HUD)
 	sceneBroadcast(s, &e->c.obj, MSG_BOSS_STARTED, &e->c.obj);
 }
@@ -665,6 +948,16 @@ static int grudgeHitCount(const Enemy* e) { return isEnraged(e) ? BD(e)->grudgeH
 static bool isGrudgeReactionAvailable(const Enemy* e)
 {
 	const struct BossState* b = e->boss;
+	if (b->isTenderizer && !tenderizerReactionsAvailable(e))
+		return false;
+	if (isRatKing(e) && !ratKingGrudgeReactionAllowed(e))
+		return false;
+	if (isChromeDome(e)) // (ChromeDome.IsGrudgeReactionAvailable: never)
+		return false;
+	if (isKrang(e) && krangSplitUp(e)) // (Krang.IsGrudgeReactionAvailable: not while split up)
+		return false;
+	if (isSuperShredder(e) && e->c.state >= 37 && e->c.state <= 41) // (SuperShredder's: not in his face grab)
+		return false;
 	if (b->grudgeHitReceivedCount >= grudgeHitCount(e) && b->grudgeTimer > 0)
 		return b->reactionCooldownTimer <= 0;
 	return false;
@@ -673,6 +966,8 @@ static bool isGrudgeReactionAvailable(const Enemy* e)
 static bool isProximityReactionAvailable(const Enemy* e)
 {
 	const struct BossState* b = e->boss;
+	if (b->isTenderizer && !tenderizerReactionsAvailable(e))
+		return false;
 	return b->proximityReactionReady && b->proximityNearbyCount > 0 && b->reactionCooldownTimer <= 0;
 }
 
@@ -697,6 +992,10 @@ static bool isGrudgeAgainstMultiplePlayers(const Enemy* e, const Scene* s)
 static void changePattern(Enemy* e, int pattern)
 {
 	struct BossState* b = B(e);
+	if (isChromeDome(e) && cdChangePattern(e, pattern))
+		return;
+	if (isKrang(e) && krangIgnoresPattern(e, pattern))
+		return;
 	bool changed = b->currentPattern != pattern;
 	b->currentPattern = pattern;
 	switch (pattern) {
@@ -717,11 +1016,41 @@ static void changePattern(Enemy* e, int pattern)
 static void startAction(Enemy* e, Scene* s, uint8_t action);
 static void startSuperSpecial(Enemy* e, Scene* s);
 
-// Bebop.IsChargeReady: no Rocksteady on this stage.
+// Bebop.IsChargeReady and Rocksteady's: not while its partner is busy for a while yet
 static bool isChargeReady(const Enemy* e)
 {
-	(void)e;
-	return true;
+	Enemy* partner = e->boss->partner;
+	return !(isBebopPair(e) && partner && !charIsDead(&partner->c) &&
+	         currentActionTimeEstimate(partner) >= BD(e)->teamUpWaitForPartnerDuration);
+}
+
+// BossHenchman.HopDestination: where it's hopping to (NULL when it isn't)
+static const Vec3* hopDestination(const Enemy* e)
+{
+	return e->c.state == HENCH_HOP && !e->boss->hopFinished ? &e->boss->hop.end : NULL;
+}
+
+// Bebop's and Rocksteady's partner (or the last one's position): where it hops to, or where it is
+static Vec3 partnerPosition(const Enemy* partner)
+{
+	const Vec3* v = hopDestination(partner);
+	return v ? *v : partner->c.obj.pos;
+}
+
+// Rocksteady.SelectSpecial: the blast, or the charge (the grenade rain when the charge is off)
+static void rocksteadySelectSpecial(Enemy* e, Scene* s)
+{
+	struct BossState* b = B(e);
+	const LvlBoss* d = BD(e);
+	double r = sceneRandomDouble(s, "Rocksteady.SelectSpecial");
+	int total = d->specialBlastRandomWeight + d->specialChargeRandomWeight;
+	float k = (float)d->specialBlastRandomWeight / (float)(total > 1 ? total : 1);
+	uint8_t other = d->disableCharge ? ACTION_GRENADE_RAIN : ACTION_CHARGE;
+	b->specialCurrent = r < (double)k ? ACTION_BLAST : other;
+	if (b->specialRandomPrevious == b->specialCurrent && b->specialRandomDuplicateCounter >= d->specialMaxRandomDuplicates)
+		b->specialCurrent = b->specialCurrent == other ? ACTION_BLAST : other;
+	if (b->specialCurrent == ACTION_CHARGE && !isChargeReady(e))
+		b->specialCurrent = ACTION_GRENADE_RAIN;
 }
 
 // Bebop.SelectSpecial
@@ -729,6 +1058,68 @@ static void selectSpecial(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
 	const LvlBoss* d = BD(e);
+	if (b->isRocksteady) {
+		rocksteadySelectSpecial(e, s);
+		return;
+	}
+	if (b->isTenderizer) {
+		tenderizerSelectSpecial(e, s);
+		return;
+	}
+	if (isDuo(e)) {
+		duoSelectSpecial(e, s);
+		return;
+	}
+	if (isRatKing(e)) {
+		ratKingSelectSpecial(e, s);
+		return;
+	}
+	if (isWingnut(e)) {
+		wingnutSelectSpecial(e, s);
+		return;
+	}
+	if (isZorax(e)) {
+		zoraxSelectSpecial(e);
+		return;
+	}
+	if (isBaxter(e)) {
+		baxterSelectSpecial(e);
+		return;
+	}
+	if (isShredder(e)) // (Shredder.SelectSpecial: none)
+		return;
+	if (isSuperShredder(e)) {
+		superShredderSelectSpecial(e, s);
+		return;
+	}
+	if (isKrang(e)) { // (Krang.SelectSpecial: his rocket punch, in the special pattern)
+		if (b->currentPattern == PATTERN_SPECIAL_ATTACK)
+			b->specialCurrent = 5;
+		return;
+	}
+	if (isSlash(e)) { // (Slash.SelectSpecial: his shell defense in a grudge, otherwise his tornado grab)
+		b->specialCurrent = b->grudgeReactionActive ? 4 : 5;
+		return;
+	}
+	if (isChromeDome(e)) { // (ChromeDome.SelectSpecial: the missiles)
+		b->specialCurrent = 5;
+		return;
+	}
+	if (isTraag(e)) { // (GeneralTraag.SelectSpecial: the bazooka)
+		b->specialCurrent = 4;
+		return;
+	}
+	if (isMetalhead(e)) { // (Metalhead.SelectSpecial: its extended punch)
+		b->specialCurrent = 4;
+		return;
+	}
+	if (isTempestraBoss(e)) { // (Tokka's and Rahzar's: back to roaming; Tempestra's: none)
+		if (!isTempestra(e)) {
+			changeState(e, s, HENCH_ROAMING);
+			b->currentPattern = PATTERN_ROAM;
+		}
+		return;
+	}
 	double r = sceneRandomDouble(s, "Bebop.SelectSpecial");
 	int total = d->specialBlastRandomWeight + d->specialChargeRandomWeight;
 	float k = (float)d->specialBlastRandomWeight / (float)(total > 1 ? total : 1);
@@ -742,17 +1133,23 @@ static void selectSpecial(Enemy* e, Scene* s)
 static void startSpecial(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
+	if (isKrang(e) && b->currentPattern != PATTERN_SPECIAL_ATTACK) // (Krang.StartSpecial: only in the special pattern)
+		return;
 	if (b->specialCurrent != 0) {
 		startAction(e, s, b->specialCurrent);
 		b->specialAttackRepeatCounter++;
 	} else {
 		changePattern(e, PATTERN_ROAM);
 	}
+	if (isChromeDome(e))
+		cdAfterStartSpecial(e);
 }
 
 static void startProximityReaction(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
+	if (isTempestra(e)) // (Tempestra's: none)
+		return;
 	b->reactionCooldownTimer = BD(e)->reactionCooldown;
 	int k = sceneRandomInt(s, "BossHenchman.StartProximityReaction", 0, b->proximityNearbyCount - 1);
 	setTarget(e, s, b->proximityNearby[k]);
@@ -770,16 +1167,57 @@ static void onStartedGrudgeReaction(Enemy* e)
 
 static void startGrudgeReaction(Enemy* e, Scene* s)
 {
+	if (isDuo(e)) {
+		duoStartGrudgeReaction(e, s);
+		return;
+	}
+	if (isRatKing(e)) {
+		ratKingStartGrudgeReaction(e, s);
+		return;
+	}
+	if (isTempestra(e)) { // (Tempestra's: her zap)
+		changeState(e, s, 28);
+		return;
+	}
+	if (isShredder(e)) {
+		shredderStartGrudgeReaction(e, s);
+		return;
+	}
 	onStartedGrudgeReaction(e);
+	if (isSlash(e)) { // (Slash.StartGrudgeReaction: his shell defense)
+		startAction(e, s, 4);
+		return;
+	}
+	if (isChromeDome(e)) { // (ChromeDome.StartGrudgeReaction: his hand fire)
+		startAction(e, s, ACTION_STANDARD_ATTACK);
+		return;
+	}
 	if (isGrudgeAgainstMultiplePlayers(e, s) && BD(e)->canDoSuperSpecialAttackAsGrudgeReaction)
 		startSuperSpecial(e, s);
 	else
 		startAction(e, s, ACTION_STANDARD_ATTACK);
 }
 
+static void startHop2D(Enemy* e, Scene* s, uint8_t nextAction, float x, float y);
+static void chargeAttackPosition(Enemy* e, bool preventCornering, float* outX, float* outY);
+
 static void startPostGrudgeReaction(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
+	if (isShredder(e)) // (Shredder.StartPostGrudgeReaction: none)
+		return;
+	if (isWingnut(e)) { // Wingnut.StartPostGrudgeReaction: a special, right away
+		changePattern(e, PATTERN_SPECIAL_ATTACK);
+		selectSpecial(e, s);
+		startSpecial(e, s);
+		return;
+	}
+	if (isRahzar(e)) { // Rahzar.StartPostGrudgeReaction: a hop to the side, into its burp
+		float x, y;
+		chargeAttackPosition(e, true, &x, &y);
+		startHop2D(e, s, 4, x, y);
+		return;
+	}
 	if (isGrudgeAgainstMultiplePlayers(e, s) && BD(e)->canDoSuperSpecialAttackAsPostGrudgeReaction) {
 		startSuperSpecial(e, s);
 	} else if (b->currentPattern != PATTERN_SUPER_SPECIAL_ATTACK || BD(e)->canPostGrudgeSpecialOverrideSuperSpecial) {
@@ -789,16 +1227,58 @@ static void startPostGrudgeReaction(Enemy* e, Scene* s)
 	}
 }
 
-// Bebop.StartSuperSpecial
+// Bebop.StartSuperSpecial (Rocksteady's: the grenade rain)
 static void startSuperSpecial(Enemy* e, Scene* s)
 {
-	startAction(e, s, BD(e)->disableLaserFrenzy ? ACTION_BLAST : ACTION_LASER_FRENZY);
+	if (isTempestraBoss(e)) { // (Tempestra's: her zap; Tokka's and Rahzar's: BossHenchman's, none)
+		if (isTempestra(e))
+			changeState(e, s, 28);
+	} else if (isDuo(e) || isRatKing(e)) { // (Dirtbag's, Groundchuck's and the Rat King's: none, back to roaming)
+		changePattern(e, PATTERN_ROAM);
+		changeState(e, s, ENEMY_IDLE);
+	} else if (isTenderizer(e)) { // (Tenderizer's: the roll-over)
+		startAction(e, s, 7);
+	} else if (isWingnut(e)) { // (Wingnut's: the missiles)
+		startAction(e, s, 5); // (WINGNUT_ACTION_MISSILE)
+	} else if (isMetalhead(e)) { // (Metalhead's: the missile rain)
+		startAction(e, s, 5);
+	} else if (isZorax(e)) {
+		zoraxStartSuperSpecial(e, s);
+	} else if (isBaxter(e)) {
+		baxterStartSuperSpecial(e, s);
+	} else if (isTraag(e)) { // (GeneralTraag.StartSuperSpecial: the shield)
+		startAction(e, s, 5);
+	} else if (isChromeDome(e)) { // (ChromeDome.StartSuperSpecial: the first-person attack)
+		startAction(e, s, 6);
+	} else if (isShredder(e)) {
+		shredderStartSuperSpecial(e, s);
+	} else if (isSuperShredder(e)) { // (SuperShredder.StartSuperSpecial: his mutagen defect)
+		startAction(e, s, 4);
+	} else if (isKrang(e)) { // (Krang.StartSuperSpecial: a hop to the arena's center, to split up)
+		float cx, cy;
+		attackPositionCenter(e, &cx, &cy);
+		startHop2D(e, s, 6, cx, cy);
+	} else if (isSlash(e)) { // (Slash.StartSuperSpecial: up off the arena's center, his stalactites)
+		float cx, cy;
+		attackPositionCenter(e, &cx, &cy);
+		startHop3D(e, s, 6, (Vec3){ cx, cy, 300 });
+	}
+	else if (isRocksteady(e))
+		startAction(e, s, ACTION_GRENADE_RAIN);
+	else
+		startAction(e, s, BD(e)->disableLaserFrenzy ? ACTION_BLAST : ACTION_LASER_FRENZY);
 }
 
 // BossHenchman.TryStartAttack
 static bool bossTryStartAttack(Enemy* e)
 {
 	struct BossState* b = B(e);
+	if (isTempestra(e) && b->isInVirtualMode) // (Tempestra, virtual: never)
+		return false;
+	if (isZorax(e) && zoraxTryStartAttackFirst(e))
+		return true;
+	if (isSuperShredder(e) && !superShredderCanStartAttack(e)) // (SuperShredder.TryStartAttack: not while stunned)
+		return false;
 	if (!isReadyToAttack(e))
 		return false;
 	switch (b->currentPattern) {
@@ -821,6 +1301,8 @@ static bool canDoBehavior(const Enemy* e) { return !charIsDead(&e->c) && !charIs
 static void bossSelectAttack(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
+	if (isZorax(e) && zoraxSelectAttack(e, s))
+		return;
 	if (!canDoBehavior(e))
 		return;
 	switch (b->currentPattern) {
@@ -977,6 +1459,18 @@ static void startHop2D(Enemy* e, Scene* s, uint8_t nextAction, float x, float y)
 	startHopState(e, s, nextAction);
 }
 
+// BossHenchman.StartHop(action, Vector3): straight there, up to the height it's at (its arc above the higher end)
+static void startHop3D(Enemy* e, Scene* s, uint8_t nextAction, Vec3 v)
+{
+	struct BossState* b = B(e);
+	b->isHop3D = true;
+	Vec3 p = pos(e);
+	float dx = p.x - v.x, dy = p.y - v.y, dz = p.z - v.z;
+	bool far = dx * dx + dy * dy + dz * dz >= FAR_HOP_DISTANCE_SQUARED;
+	tweenStart(&b->hop, p, v, (Vec3){ v.x, v.y, fmaxf(p.z, v.z) - hopIntensity(e, far) }, hopDuration(e, far));
+	startHopState(e, s, nextAction);
+}
+
 static void chargeAttackPosition(Enemy* e, bool preventCornering, float* outX, float* outY);
 static void onHopEnd(Enemy* e, Scene* s);
 
@@ -1010,10 +1504,70 @@ static void startHopToBlast(Enemy* e, Scene* s)
 	}
 }
 
+static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+// Rocksteady.StartHopToBlast: to one of the attack area's corners (the side away from Bebop, when he's there),
+// then down (or up) that side.
+static void rocksteadyStartHopToBlast(Enemy* e, Scene* s)
+{
+	struct BossState* b = B(e);
+	const LvlBoss* d = BD(e);
+	b->grudgeHitReceivedCount = 0;
+	b->grudgeTimer = 0;
+	b->blastIndex = 0;
+	int n = sceneRandomInt(s, "Rocksteady.StartHopToBlast", 0, 3);
+	// (the side away from Bebop, when he's there)
+	if (b->partner && !charIsDead(&b->partner->c)) {
+		float vx = partnerPosition(b->partner).x, cx = s->camera->x + CAMERA_FRAME_W / 2.0f;
+		if ((n & 1) == 0) {
+			if (vx < cx)
+				n |= 1;
+		} else if (vx > cx) {
+			n &= -2;
+		}
+	}
+	const float* start, *end;
+	switch (n) {
+	case 0:  start = d->attackPositionTopLeft; end = d->attackPositionBottomLeft; break;
+	case 1:  start = d->attackPositionTopRight; end = d->attackPositionBottomRight; break;
+	case 2:  start = d->attackPositionBottomLeft; end = d->attackPositionTopLeft; break;
+	default: start = d->attackPositionBottomRight; end = d->attackPositionTopRight; break;
+	}
+	b->blastStartCorner[0] = start[0];
+	b->blastStartCorner[1] = start[1];
+	b->blastEndCorner[0] = end[0];
+	b->blastEndCorner[1] = end[1];
+	startHop2D(e, s, ACTION_BLAST, start[0], start[1]);
+}
+
+// Rocksteady.ContinueHopToBlast: the next spot along that side.
+static void continueHopToBlast(Enemy* e, Scene* s)
+{
+	struct BossState* b = B(e);
+	float t = parisClamp((float)b->blastIndex / (float)(BLAST_STEP_COUNT - 1), 0, 1);
+	startHop2D(e, s, ACTION_BLAST, lerpf(b->blastStartCorner[0], b->blastEndCorner[0], t),
+	           lerpf(b->blastStartCorner[1], b->blastEndCorner[1], t));
+}
+
+// Rocksteady.StartHopToGrenadeRain: somewhere around the attack area's center.
+static void startHopToGrenadeRain(Enemy* e, Scene* s)
+{
+	float cx, cy;
+	attackPositionCenter(e, &cx, &cy);
+	Rect r = rectOffset(BD(e)->grenadeRainRandomArea, (int)cx, (int)cy);
+	int x = sceneRandomInt(s, "Rocksteady.StartHopToGrenadeRain", r.x, r.x + r.w); // (Rectangle.GetRandom)
+	int y = sceneRandomInt(s, "Rocksteady.StartHopToGrenadeRain", r.y, r.y + r.h);
+	startHop2D(e, s, ACTION_GRENADE_RAIN, (float)x, (float)y);
+}
+
 static void stopHop(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
 	Character* c = C(e);
+	if (isBaxter(e) && b->hopNextAction == 6) // (Baxter.StopHop: not into his capsule)
+		return;
+	if (isTraag(e) && traagStopHop(e, s))
+		return;
 	if (b->hopFinished)
 		return;
 	scenePlaySound(s, F(e)->landSound);
@@ -1028,28 +1582,56 @@ static void stopHop(Enemy* e, Scene* s)
 	b->hopFinished = true;
 }
 
-// Bebop.OnHopEnd, then BossHenchman's
+// Bebop.OnHopEnd (and Rocksteady's), then BossHenchman's
 static void onHopEnd(Enemy* e, Scene* s)
 {
 	uint8_t next = B(e)->hopNextAction;
-	if (next == ACTION_BLAST)
+	if (isShredder(e)) {
+		shredderOnHopEnd(e, s);
+		return;
+	}
+	if (isMetalhead(e) && metalheadOnHopEnd(e, s))
+		return;
+	if (isTraag(e) && traagOnHopEnd(e, s))
+		return;
+	if (isSlash(e) && slashOnHopEnd(e, s))
+		return;
+	if (isKrang(e)) // (Krang.OnHopEnd, then BossHenchman's)
+		krangOnHopEnd(e, s);
+	if (isBaxter(e) && next == 6) { // (Baxter.OnHopEnd: into his capsule)
+		changeState(e, s, 34);
+		return;
+	}
+	if (isZorax(e) && next == 6) // (Zorax.OnHopEnd: its safety reaction, then BossHenchman's)
+		zxStartSafetyReaction(e, s);
+	// (Dirtbag's, Groundchuck's, the Rat King's and Rahzar's: BossHenchman's alone)
+	if (next == ACTION_BLAST && !isDuo(e) && !isRatKing(e) && !isTempestraBoss(e) && !isMetalhead(e) && !isZorax(e))
 		changeState(e, s, BEBOP_BLAST);
+	else if (next == ACTION_GRENADE_RAIN && isRocksteady(e))
+		changeState(e, s, ROCKSTEADY_GRENADE_RAIN);
 	if (next == ACTION_CHARGE)
 		changeState(e, s, HENCH_CHARGE);
 	else if (!e->c.stateChanged)
 		changeState(e, s, ENEMY_IDLE);
+	if (isRatKing(e))
+		ratKingOnHopEnd(e, s);
 }
 
 static bool chargeAttackSide(Enemy* e, float left, float right, bool preventCornering)
 {
+	Enemy* partner = B(e)->partner;
+	if (isZorax(e)) // (Zorax.GetChargeAttackSide: the farther side)
+		return fabsf(pos(e).x - left) > fabsf(pos(e).x - right);
+	if (isBebopPair(e) && partner && !charIsDead(&partner->c)) { // (Bebop's and Rocksteady's: away from the other)
+		float vx = partnerPosition(partner).x;
+		return fabsf(vx - left) > fabsf(vx - right);
+	}
 	Vec3 p = pos(e);
 	bool flag = fabsf(p.x - left) < fabsf(p.x - right);
 	if (preventCornering && e->target && fabsf((flag ? left : right) - e->target->c.obj.pos.x) < 96)
 		flag = !flag;
 	return flag;
 }
-
-static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 static void chargeAttackPosition(Enemy* e, bool preventCornering, float* outX, float* outY)
 {
@@ -1072,27 +1654,114 @@ static void applyInterruptedAttackCooldown(Enemy* e, const Scene* s)
 	e->attackCooldownTimer = fminf(e->attackCooldownTimer, BD(e)->actionInterruptCooldown[s->difficulty]);
 }
 
-// Bebop.StartAction, then BossHenchman's
+// StartAction: Dirtbag's and Groundchuck's own, or the rest's
 static void startAction(Enemy* e, Scene* s, uint8_t action)
 {
+	if (isTempestraBoss(e)) {
+		if (isTempestra(e)) // (Tempestra's: none)
+			return;
+		enemyReleaseCurrentSlot(e, s);
+		if (isTokka(e) && action == ACTION_CHARGE) // (Tokka: its spinning shell where it stands)
+			changeState(e, s, HENCH_CHARGE);
+		else if (isRahzar(e) && action == 4) // (Rahzar: its burp)
+			changeState(e, s, 29);
+		else
+			bossBaseStartAction(e, s, action);
+		return;
+	}
+	if (isWingnut(e) && wingnutStartAction(e, s, action))
+		return;
+	if (isMetalhead(e) && metalheadStartAction(e, s, action))
+		return;
+	if (isZorax(e) && zoraxStartAction(e, s, action))
+		return;
+	if (isBaxter(e) && baxterStartAction(e, s, action))
+		return;
+	if (isTraag(e) && traagStartAction(e, s, action))
+		return;
+	if (isChromeDome(e) && cdStartAction(e, s, action))
+		return;
+	if (isSlash(e) && slashStartAction(e, s, action))
+		return;
+	if (isKrang(e) && krangStartAction(e, s, action))
+		return;
+	if (isShredder(e)) {
+		shredderStartAction(e, s, action);
+		return;
+	}
+	if (isSuperShredder(e)) {
+		superShredderStartAction(e, s, action);
+		return;
+	}
+	if (isDuo(e))
+		duoStartAction(e, s, action);
+	else if (!ratKingStartAction(e, s, action))
+		bossBaseStartAction(e, s, action);
+}
+
+// Bebop.StartAction (or Rocksteady's), then BossHenchman's
+static void bossBaseStartAction(Enemy* e, Scene* s, uint8_t action)
+{
 	struct BossState* b = B(e);
+	if (b->isTenderizer && tenderizerStartAction(e, s, action))
+		return;
 	enemyReleaseCurrentSlot(e, s);
+	if (b->isRocksteady && action != ACTION_BLAST)
+		b->gunDrawn = false;
+	if (isBebopPair(e)) {
+		const LvlBoss* d = BD(e);
+		if (action == ACTION_BEBOP_ROCKSTEADY_CHARGE) { // (its partner's team-up: the charge, at the partner's target)
+			if (b->partner && b->partner->target)
+				setTarget(e, s, b->partner->target);
+			b->chargePreventUpdateTarget = true;
+			action = ACTION_CHARGE;
+		} else if (action == ACTION_CHARGE && b->partner &&
+		           currentActionTimeEstimate(b->partner) < d->teamUpWaitForPartnerDuration) {
+			// (both charge: its partner joins in, at the player closest to the camera's center)
+			Player* closest = NULL;
+			float best = FLT_MAX, cx = s->camera->x + CAMERA_FRAME_W / 2.0f, cy = s->camera->y + CAMERA_FRAME_H / 2.0f;
+			for (int i = 0; i < s->playerCount; i++) { // Enemy.FindClosestTarget(CenterPos)
+				Player* p = s->players[i];
+				if (!charIsDead(&p->c) && !p->c.cvt->isInStateKO(&p->c) && !ringIsFull(ring(p))) {
+					float d2 = dist2(p->c.obj.pos.x, p->c.obj.pos.y, cx, cy);
+					if (d2 < best) {
+						best = d2;
+						closest = p;
+					}
+				}
+			}
+			setTarget(e, s, closest);
+			if (!e->target)
+				bossUpdateTarget(e, s);
+			startTeamUpRequest(e, HENCH_CHARGE, b->partner, ACTION_BEBOP_ROCKSTEADY_CHARGE, d->teamUpWaitForPartnerDuration,
+			                   HENCH_CHARGE);
+			return;
+		}
+	}
 	switch (action) {
-	case ACTION_LASER_FRENZY:
-		changeState(e, s, BEBOP_LASER_FRENZY);
+	case ACTION_LASER_FRENZY: // (Rocksteady's grenade rain)
+		if (b->isRocksteady)
+			startHopToGrenadeRain(e, s);
+		else
+			changeState(e, s, BEBOP_LASER_FRENZY);
 		return;
 	case ACTION_BLAST:
-		startHopToBlast(e, s);
+		if (b->isRocksteady)
+			rocksteadyStartHopToBlast(e, s);
+		else
+			startHopToBlast(e, s);
 		return;
 	case ACTION_STANDARD_ATTACK:
 		bossUpdateTarget(e, s);
 		if (!b->roamer.attackReady && e->target) {
 			enemyAcquireSlot(e, s, getClosestSlot(e, s, SLOT_ATTACK, NULL));
 			b->roamer.retargetPositionTimer = 0;
-			e->currentAttackReach = charGetAttackReach(&e->c, b->standardAttack);
+			e->currentAttackReach = bossAttackReach(e, b->standardAttack);
 			b->roamer.attackReady = true;
 			Vec3 v = e->slot ? slotPosition(e->slot, s, e) : (Vec3){ 0, 0, 0 };
 			if (e->target && e->slot && isTargetInAttackRange(e, v.x, v.y))
+				changeState(e, s, HENCH_STANDARD_ATTACK);
+			else if (isBaxter(e) && b->grudgeTimer == 0) // (DoGrudgeEvenIfNotInRange)
 				changeState(e, s, HENCH_STANDARD_ATTACK);
 			else if (e->c.state != HENCH_ROAMING)
 				changeState(e, s, HENCH_ROAMING);
@@ -1110,10 +1779,52 @@ static void startAction(Enemy* e, Scene* s, uint8_t action)
 	}
 }
 
+// BossHenchman.RollSuperSpecialAttackRequirementRandom: the requirements to come, each of its range once, shuffled
+// (not starting with the one just used, when it can help it)
+static void rollSuperSpecialRequirement(Enemy* e, Scene* s, int cannotBeFirst)
+{
+	struct BossState* b = B(e);
+	Range r = BD(e)->superSpecialAttackRequirementRandom;
+	if (r.min == 0 && r.max == 0)
+		return;
+	int n = (int)(r.max - r.min) + 1;
+	if (r.min < 1 || n < 2 || n > 16)
+		return;
+	int k = 8;
+	while (--k > 0) {
+		for (int i = 0; i < n; i++)
+			b->superSpecialRequirements[i] = i + (int)r.min;
+		b->superSpecialRequirementCount = n;
+		shuffleInts(s, "Helpers.Shuffle", b->superSpecialRequirements, n);
+		if (cannotBeFirst < 0 || cannotBeFirst != b->superSpecialRequirements[0])
+			break;
+	}
+}
+
+// BossHenchman.SuperSpecialAttackRequirementCurrent
+static int superSpecialRequirementCurrent(const Enemy* e)
+{
+	const struct BossState* b = e->boss;
+	return b->superSpecialRequirementCount > 0 ? b->superSpecialRequirements[0] : BD(e)->superSpecialAttackRequirement;
+}
+
 static void stopAction(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
 	const LvlBoss* d = BD(e);
+	if (isZorax(e) && zoraxStopAction(e))
+		return;
+	if (isSlash(e) && slashStopAction(e, s))
+		return;
+	if (isShredder(e) && shredderStopAction(e, s))
+		return;
+	if (isSuperShredder(e) && superShredderStopAction(e, s))
+		return;
+	if (isBaxter(e))
+		baxterStopAction(e);
+	if (isChromeDome(e) && b->currentPattern == PATTERN_ROAM) // (ChromeDome.StopAction: missiles right away)
+		cdMissilesRightAway(e);
+	bool wasSpecial = b->currentPattern == PATTERN_SPECIAL_ATTACK; // (GeneralTraag.StopAction)
 	if (!isGrudgeReactionAvailable(e))
 		applyNormalAttackCooldown(e, s);
 	switch (b->currentPattern) {
@@ -1138,8 +1849,15 @@ static void stopAction(Enemy* e, Scene* s)
 		b->specialCurrent = 0;
 		b->specialAttackRepeatCounter = 0;
 		b->specialAttacksCompleted++;
-		int req = d->superSpecialAttackRequirement; // (no random requirement on this boss)
+		int req = superSpecialRequirementCurrent(e);
 		if (b->specialAttacksCompleted >= req && req > 0) {
+			if (b->superSpecialRequirementCount > 0) {
+				b->superSpecialRequirementCount--;
+				memmove(&b->superSpecialRequirements[0], &b->superSpecialRequirements[1],
+				        (size_t)b->superSpecialRequirementCount * sizeof(int));
+				if (b->superSpecialRequirementCount == 0)
+					rollSuperSpecialRequirement(e, s, req);
+			}
 			b->specialAttacksCompleted = 0;
 			changePattern(e, PATTERN_SUPER_SPECIAL_ATTACK);
 		} else {
@@ -1151,6 +1869,8 @@ static void stopAction(Enemy* e, Scene* s)
 		changePattern(e, PATTERN_ROAM);
 		break;
 	}
+	if (isTraag(e))
+		traagAfterStopAction(e, wasSpecial);
 }
 
 static bool handleTaunt(Enemy* e, Scene* s)
@@ -1226,7 +1946,7 @@ static void bossStateIdle(Enemy* e, Scene* s, int step, float dt)
 			changeState(e, s, HENCH_ROAMING);
 			return;
 		}
-		if (handleTaunt(e, s))
+		if (handleTaunt(e, s) || updateTeamUp(e, s, dt))
 			return;
 		break;
 	}
@@ -1239,7 +1959,8 @@ static void bossStateIdle(Enemy* e, Scene* s, int step, float dt)
 	if (step == STEP_TICK) {
 		if (!c->turningAround)
 			bossUpdateTarget(e, s);
-		charTurnToFace(c, e->target ? &e->target->c.obj : NULL); // (ShouldFaceTargetOnIdle)
+		if (!isWingnut(e) && !isZorax(e)) // (ShouldFaceTargetOnIdle: not Wingnut, Zorax)
+			charTurnToFace(c, e->target ? &e->target->c.obj : NULL);
 		if (bossTryStartAttack(e))
 			bossSelectAttack(e, s);
 	}
@@ -1261,7 +1982,7 @@ static void henchStateRoaming(Enemy* e, Scene* s, int step, float dt)
 			startGrudgeReaction(e, s);
 			break;
 		}
-		if (handleTaunt(e, s))
+		if (handleTaunt(e, s) || updateTeamUp(e, s, dt))
 			break;
 		if (bossTryStartAttack(e)) {
 			bossSelectAttack(e, s);
@@ -1282,8 +2003,12 @@ static void henchStateRoaming(Enemy* e, Scene* s, int step, float dt)
 				bossSetAnimationSpeed(e, c->anim.playSpeed * BD(e)->enragedMovementSpeedFactor);
 			if (e->target) {
 				float n = dist2(pos(e).x, pos(e).y, e->target->c.obj.pos.x, e->target->c.obj.pos.y);
-				if (F(e)->alwaysFaceTargetDist < 0 || n < e->alwaysFaceTargetDistSqr)
-					charTurnToFace(c, &e->target->c.obj);
+				if (F(e)->alwaysFaceTargetDist < 0 || n < e->alwaysFaceTargetDistSqr) { // (TryTurnToFace)
+					if (isZorax(e))
+						zoraxTryTurnToFace(e, s);
+					else
+						charTurnToFace(c, &e->target->c.obj);
+				}
 			}
 		} else {
 			bossSetAnimationSpeed(e, f);
@@ -1332,11 +2057,22 @@ static void spawnDustJump(Enemy* e, Scene* s)
 	}
 }
 
+// GetJumpUpAnim and GetLandAnim (Rocksteady's: with its gun out, between blasts)
+static bool traagHasShield(const Enemy* e);
+static const char* hopJumpUpAnim(const Enemy* e)
+{
+	if (isTraag(e)) // (GeneralTraag.GetJumpUpAnim)
+		return traagHasShield(e) ? "Grabshieldjumpreturn" : "Grabshieldjumpaway";
+	return e->boss->gunDrawn ? e->boss->d->gunHopAnim : F(e)->jumpUpAnim;
+}
+static const char* hopLandAnim(const Enemy* e) { return e->boss->gunDrawn ? e->boss->d->gunLandAnim : F(e)->landAnim; }
+
 static void henchStateHop(Enemy* e, Scene* s, int step, float dt)
 {
 	struct BossState* b = B(e);
 	Character* c = C(e);
 	const LvlEnemyFields* f = F(e);
+	const char* jumpUpAnim = hopJumpUpAnim(e), *landAnim = hopLandAnim(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->canBeMovedByClientAttack = false;
@@ -1349,18 +2085,19 @@ static void henchStateHop(Enemy* e, Scene* s, int step, float dt)
 		if (has(e, f->jumpAnticAnim)) {
 			play(e, f->jumpAnticAnim);
 		} else {
-			spawnDustJump(e, s);
-			play(e, f->jumpUpAnim);
+			if (!isBaxter(e)) // (IsFlying: no dust)
+				spawnDustJump(e, s);
+			play(e, jumpUpAnim);
 		}
 		c->hasArmor = true;
 		break;
 	case STEP_TICK:
 		if (tweenFinished(&b->hop)) {
-			if (f->landAnim[0] && animIs(e, f->landAnim)) {
+			if (landAnim[0] && animIs(e, landAnim)) {
 				onHopEnd(e, s);
-			} else if (has(e, f->landAnim)) {
+			} else if (has(e, landAnim)) {
 				stopHop(e, s);
-				play(e, f->landAnim);
+				play(e, landAnim);
 			} else {
 				onHopEnd(e, s);
 			}
@@ -1368,15 +2105,16 @@ static void henchStateHop(Enemy* e, Scene* s, int step, float dt)
 		}
 		if (!(f->jumpAnticAnim[0] && animIs(e, f->jumpAnticAnim)))
 			tweenTick(&b->hop, dt);
-		if (b->hop.progress >= 0.5f && animIs(e, f->jumpUpAnim)) {
+		if (b->hop.progress >= 0.5f && animIs(e, jumpUpAnim)) {
 			if (has(e, f->jumpPeakAnim))
 				play(e, f->jumpPeakAnim);
 			else if (has(e, f->jumpFallAnim))
 				play(e, f->jumpFallAnim);
 		} else if (c->anim.finished) {
 			if (f->jumpAnticAnim[0] && animIs(e, f->jumpAnticAnim)) {
-				play(e, f->jumpUpAnim);
-				spawnDustJump(e, s);
+				play(e, jumpUpAnim);
+				if (!isBaxter(e)) // (IsFlying: no dust)
+					spawnDustJump(e, s);
 			} else if (f->jumpPeakAnim[0] && animIs(e, f->jumpPeakAnim)) {
 				play(e, f->jumpFallAnim);
 			}
@@ -1440,7 +2178,12 @@ static void henchStateCharge(Enemy* e, Scene* s, int step, float dt)
 		b->stateTimeElapsed += dt;
 		bossSetAnimationSpeed(e, enragedFactor(e));
 		if ((charHasCollidedWithPlayfieldOnX(c) || c->col.camera.x != 0) && c->attackState == ATTACK_STATE_DELIVERY) {
-			changeState(e, s, HENCH_CHARGE_BOUNCE); // OnChargeHitWall
+			if (isGroundchuck(e)) // OnChargeHitWall
+				groundchuckOnChargeHitWall(e);
+			else if (isTokka(e))
+				tokkaOnChargeHitWall(e);
+			else
+				changeState(e, s, HENCH_CHARGE_BOUNCE);
 			return;
 		}
 		break;
@@ -1550,6 +2293,71 @@ static void bebopStateBlast(Enemy* e, Scene* s, int step, float dt)
 	baseStateAttack(e, s, step, dt);
 }
 
+// Rocksteady.TryHandleGrudgeReaction
+static bool tryHandleGrudgeReaction(Enemy* e, Scene* s)
+{
+	if (!isGrudgeReactionAvailable(e))
+		return false;
+	B(e)->roamer.attackReady = false;
+	startGrudgeReaction(e, s);
+	applyInterruptedAttackCooldown(e, s);
+	B(e)->gunDrawn = false;
+	return true;
+}
+
+// Rocksteady.StateBlast: one of the blast's three steps (shots facing the middle of the screen).
+static void rocksteadyStateBlast(Enemy* e, Scene* s, int step, float dt)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		c->currentAttack = b->blastIndex == 0 ? b->blastAttack : b->blastIndex == BLAST_STEP_COUNT - 1 ? b->blastLastAttack
+		                                                                                                : b->blastMidAttack;
+		c->hasAttackLoopTimer = true;
+		c->attackLoopTimer = animDurationByName(e, c->currentAttack->animLoop);
+		charSetFlipped(c, pos(e).x > s->camera->x + CAMERA_FRAME_W / 2.0f);
+		bossSetAnimationSpeed(e, enragedFactor(e));
+		b->stateTimeElapsed = 0;
+		break;
+	case STEP_TICK:
+		b->stateTimeElapsed += dt;
+		bossSetAnimationSpeed(e, enragedFactor(e));
+		if (tryHandleGrudgeReaction(e, s))
+			return;
+		break;
+	case STEP_DESTRUCTOR:
+		bossSetAnimationSpeed(e, 1);
+		stopAction(e, s);
+		break;
+	}
+	baseStateAttack(e, s, step, dt);
+}
+
+static void rocksteadyStateGrenadeRain(Enemy* e, Scene* s, int step, float dt)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		c->currentAttack = b->laserFrenzyAttack;
+		c->hasAttackLoopTimer = true;
+		c->attackLoopTimer = animDurationByName(e, b->laserFrenzyAttack->animLoop);
+		bossSetAnimationSpeed(e, enragedFactor(e));
+		b->stateTimeElapsed = 0;
+		break;
+	case STEP_TICK:
+		b->stateTimeElapsed += dt;
+		bossSetAnimationSpeed(e, enragedFactor(e));
+		break;
+	case STEP_DESTRUCTOR:
+		bossSetAnimationSpeed(e, 1);
+		stopAction(e, s);
+		break;
+	}
+	baseStateAttack(e, s, step, dt);
+}
+
 static int laserFrenzyWaveCount(const Enemy* e)
 {
 	return isEnraged(e) ? BD(e)->laserFrenzyWaveCountEnraged : BD(e)->laserFrenzyWaveCountNormal;
@@ -1613,6 +2421,8 @@ static void bossDeathStaggering(Enemy* e, Scene* s, int step, float dt)
 		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
 		c->collisionMask |= COL_CAMERA;
 		b->deathLanded = false;
+		if (isBaxter(e)) // (Baxter.BossDeathStateStaggering, after: the game's gravity)
+			baxterDeathStaggering(e);
 		if (!isOnGround(e) && BD(e)->koFallAnim[0] && has(e, BD(e)->koFallAnim))
 			play(e, BD(e)->koFallAnim);
 		else
@@ -1693,6 +2503,14 @@ static void bossDeathFalling(Enemy* e, Scene* s, int step, float dt)
 
 static void bossDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 {
+	if (isStatue(e) && st == BOSS_DEATH_STAGGERING && statueDeathStaggering(e, s, step, dt))
+		return;
+	if (B(e)->isTenderizer && tenderizerDeathRunState(e, s, st, step, dt))
+		return;
+	if (isTempestraBoss(e) && tempestraDeathRunState(e, s, st, step, dt))
+		return;
+	if (isWingnut(e) && wingnutDeathRunState(e, s, st, step, dt))
+		return;
 	switch (st) {
 	case BOSS_DEATH_STAGGERING: bossDeathStaggering(e, s, step, dt); break;
 	case BOSS_DEATH_FALLING:    bossDeathFalling(e, s, step, dt); break;
@@ -1710,6 +2528,7 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 		// Enemy.StateKO
 		e->wantsToReleaseCurrentSlot = true;
 		charDie(c);
+		charStartDeathFX(c, s); // StartDeath (Baxter's explosion)
 		endEnemyDeathFlash(e);
 		c->collisionMask &= (uint16_t)~COL_CAMERA;
 		c->accel = (Vec3){ 0, 0, c->accel.z };
@@ -1743,9 +2562,11 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 			e->isActiveInWave = false;
 		if (allBossesDeathCompleted(s) && !BD(e)->midBoss) {
 			// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the level complete message.
-			sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
-			sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
-			sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
+			if (!isSuperShredder(e)) { // (DelayLevelComplete: Super Shredder's outro cutscene sends it)
+				sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
+				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
+				sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
+			}
 			changeState(e, s, BOSS_OUTRO);
 		}
 		break;
@@ -1768,6 +2589,40 @@ static void bossStateKnockdownFall(Enemy* e, Scene* s, int step, float dt)
 
 static bool bossRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 {
+	if (isStatue(e) && statueRunState(e, s, st, step, dt))
+		return true;
+	if (isLeatherhead(e) && leatherheadRunState(e, s, st, step, dt))
+		return true;
+	if (B(e)->isTenderizer && tenderizerRunState(e, s, st, step, dt))
+		return true;
+	if (isDirtbag(e) && dirtbagRunState(e, s, st, step, dt))
+		return true;
+	if (isGroundchuck(e) && groundchuckRunState(e, s, st, step, dt))
+		return true;
+	if (isRatKing(e) && ratKingRunState(e, s, st, step, dt))
+		return true;
+	if (isTempestraBoss(e) && tempestraBossRunState(e, s, st, step, dt))
+		return true;
+	if (isWingnut(e) && wingnutRunState(e, s, st, step, dt))
+		return true;
+	if (isMetalhead(e) && metalheadRunState(e, s, st, step, dt))
+		return true;
+	if (isZorax(e) && zoraxRunState(e, s, st, step, dt))
+		return true;
+	if (isBaxter(e) && baxterRunState(e, s, st, step, dt))
+		return true;
+	if (isTraag(e) && traagRunState(e, s, st, step, dt))
+		return true;
+	if (isChromeDome(e) && cdRunState(e, s, st, step, dt))
+		return true;
+	if (isSlash(e) && slashRunState(e, s, st, step, dt))
+		return true;
+	if (isKrang(e) && krangRunState(e, s, st, step, dt))
+		return true;
+	if (isShredder(e) && shredderRunState(e, s, st, step, dt))
+		return true;
+	if (isSuperShredder(e) && superShredderRunState(e, s, st, step, dt))
+		return true;
 	switch (st) {
 	case ENEMY_IDLE:              bossStateIdle(e, s, step, dt); return true;
 	case ENEMY_GET_UP:            bossStateGetUp(e, s, step, dt); return true;
@@ -1788,8 +2643,18 @@ static bool bossRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		else if (step == STEP_DESTRUCTOR)
 			stopAction(e, s);
 		return true;
-	case BEBOP_BLAST:             bebopStateBlast(e, s, step, dt); return true;
-	case BEBOP_LASER_FRENZY:      bebopStateLaserFrenzy(e, s, step, dt); return true;
+	case BEBOP_BLAST: // (ROCKSTEADY_BLAST)
+		if (B(e)->isRocksteady)
+			rocksteadyStateBlast(e, s, step, dt);
+		else
+			bebopStateBlast(e, s, step, dt);
+		return true;
+	case BEBOP_LASER_FRENZY: // (ROCKSTEADY_GRENADE_RAIN)
+		if (B(e)->isRocksteady)
+			rocksteadyStateGrenadeRain(e, s, step, dt);
+		else
+			bebopStateLaserFrenzy(e, s, step, dt);
+		return true;
 	default:
 		return false; // Enemy's own
 	}
@@ -1800,7 +2665,29 @@ static bool bossRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 // BossHenchman.OnHurtEnd
 static void bossOnHurtEnd(Enemy* e, Scene* s)
 {
+	if (isLeatherhead(e)) {
+		leatherheadOnHurtEnd(e, s);
+		return;
+	}
+	if (isStatue(e)) { // (Enemy.OnHurtEnd)
+		changeState(e, s, ENEMY_IDLE);
+		return;
+	}
+	if (isBaxter(e) && baxterOnHurtEnd(e, s))
+		return;
+	if (isSuperShredder(e) && !ssInvincible(e) && !charIsDead(&e->c)) { // (SuperShredder.OnHurtEnd: stunned still)
+		changeState(e, s, 29);
+		return;
+	}
+	if (isChromeDome(e) && cdIsVulnerable(e)) { // (ChromeDome.OnHurtEnd: still vulnerable, back down)
+		changeState(e, s, 38);
+		return;
+	}
 	B(e)->specialCurrent = 0;
+	if (isKrang(e) && krangSplitUp(e)) { // (Krang.CanGrudgeOnHurtEnd: not while split up; Enemy's then)
+		changeState(e, s, ENEMY_IDLE);
+		return;
+	}
 	if (isGrudgeReactionAvailable(e)) {
 		B(e)->roamer.attackReady = false;
 		startGrudgeReaction(e, s);
@@ -1810,9 +2697,48 @@ static void bossOnHurtEnd(Enemy* e, Scene* s)
 	applyInterruptedAttackCooldown(e, s);
 }
 
-// BossHenchman.OnAttackEnd (Enemy's: back to idle)
+// Rocksteady.OnAttackEnd (a blast step done: on to the next one), then BossHenchman.OnAttackEnd (Enemy's: back to
+// idle)
 static void bossOnAttackEnd(Enemy* e, Scene* s)
 {
+	struct BossState* b = B(e);
+	if (isLeatherhead(e)) {
+		leatherheadOnAttackEnd(e, s);
+		return;
+	}
+	if (isStatue(e) && statueOnAttackEnd(e, s))
+		return;
+	if (isZorax(e) && zoraxOnAttackEnd(e, s))
+		return;
+	if (isBaxter(e) && baxterOnAttackEnd(e, s))
+		return;
+	if (isShredder(e) && shredderOnAttackEnd(e, s))
+		return;
+	if (isSuperShredder(e) && tryHandleGrudgeReaction(e, s)) // (SuperShredder.OnAttackEnd: a grudge first)
+		return;
+	const AttackStats* cur = e->c.currentAttack;
+	if (isWingnut(e) && !b->grudgeReactionActive && cur == b->standardAttack) { // (Wingnut.OnAttackEnd)
+		startPostGrudgeReaction(e, s);
+		return;
+	}
+	if (b->isTenderizer && tenderizerOnAttackEnd(e, s))
+		return;
+	if (isDirtbag(e) && cur == b->blastAttack) { // Dirtbag.OnAttackEnd: a poke done, back under (or up, the last)
+		b->digNPokeAttackCount++;
+		changeState(e, s, b->digNPokeAttackCount >= BD(e)->digNPokeRepeatCount ? 31 : 29);
+		return;
+	}
+	if (b->isRocksteady && cur && (cur == b->blastAttack || cur == b->blastMidAttack || cur == b->blastLastAttack)) {
+		if (tryHandleGrudgeReaction(e, s))
+			return;
+		b->blastIndex++;
+		if (b->blastIndex < BLAST_STEP_COUNT) {
+			b->gunDrawn = true;
+			continueHopToBlast(e, s);
+			return;
+		}
+		b->gunDrawn = false;
+	}
 	if (e->c.stateChanged)
 		return;
 	changeState(e, s, ENEMY_IDLE);
@@ -1866,12 +2792,41 @@ static void bossOnAttackAnticEnd(Enemy* e, Scene* s)
 		c->maxSpeed = c->speed;
 	}
 	charOnAttackAnticEnd(c, s);
+	// Groundchuck.OnAttackAnticEnd (after BossHenchman's): its charge drifts up or down toward its target
+	if ((isGroundchuck(e) || isTokka(e)) && c->currentAttack == b->chargeAttack) // (and Tokka's)
+		c->maxSpeed.y = (float)(!b->chargeFaceUp ? 1 : -1) * BD(e)->bullChargeSpeedY;
 }
 
 // Boss and BossHenchman's parts of ProcessAttackResult (after Enemy's).
+// A projectile of another boss's (BossHenchman's friendly fire)
+static bool isOtherBossProjectile(const Enemy* e, const SceneObject* o)
+{
+	if (!o || o->kind != OBJ_PROJECTILE)
+		return false;
+	const SceneObject* owner = ((const Projectile*)o)->owner;
+	return owner && owner->kind == OBJ_ENEMY && ((const Enemy*)owner)->boss && owner != &e->c.obj;
+}
+
+// BossHenchman.ApplyAttack: just hurt by its partner's shots, it ignores the rest for a moment
+bool enemyBossIgnoresFriendlyFire(const Enemy* e, const Character* attacker)
+{
+	return e->boss && isOtherBossProjectile(e, &attacker->obj) && e->boss->friendlyDamageInvulnerabilityTimer > 0;
+}
+
 static void bossProcessAttackResult(Enemy* e, const AttackResult* r)
 {
 	struct BossState* b = B(e);
+	if (isLeatherhead(e)) { // (Leatherhead.ProcessAttackResult: a hit toward its grudge)
+		if (attackResultDidDamage(r))
+			b->grudgeHitReceivedCount++;
+		return;
+	}
+	if (isStatue(e)) // (a Boss: none of BossHenchman's)
+		return;
+	if (attackResultDidDamage(r) && isOtherBossProjectile(e, attackResultInstigator(r))) {
+		b->friendlyDamageInvulnerabilityTimer = BD(e)->friendlyDamageInvulnerabilityDuration;
+		b->roamer.timer += BD(e)->friendlyDamageRoamTimeReduction;
+	}
 	if (attackResultDidDamage(r)) {
 		b->grudgeHitReceivedCount++;
 		b->tauntReadyTimer = 0;
@@ -1879,10 +2834,35 @@ static void bossProcessAttackResult(Enemy* e, const AttackResult* r)
 	}
 }
 
+// Bebop.OnAttackOutcome and Rocksteady's (after the base's): a standard attack that hurt calls its partner in for a
+// taunt; two charges running into each other both backfire
+static void bebopPairOnAttackOutcome(Enemy* e, Scene* s, const AttackResult* r)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	if (!attackResultDidDamage(r))
+		return;
+	if (c->currentAttack == b->standardAttack && b->partner &&
+	    currentActionTimeEstimate(b->partner) < BD(e)->teamUpWaitForPartnerDuration) {
+		startTeamUpRequest(e, 0xFF, b->partner, ACTION_TAUNT, BD(e)->teamUpWaitForPartnerDuration, 0xFF); // (no state of its own)
+	} else if (c->state == HENCH_CHARGE && r->victim && r->victim->kind == OBJ_ENEMY && ((Enemy*)r->victim)->boss &&
+	           ((Enemy*)r->victim)->c.state == HENCH_CHARGE) {
+		c->cvt->hurt(c, s, &c->currentAttackDamage);
+		changeState(e, s, HENCH_CHARGE_BACKFIRE); // StartChargeBackfire
+		changeState((Enemy*)r->victim, s, HENCH_CHARGE_BACKFIRE);
+	}
+}
+
 // BossHenchman.IsCurrentlyArmored's addition
 static bool bossIsArmoredExtra(const Character* c)
 {
 	const Enemy* e = (const Enemy*)c;
+	if (e->boss && isLeatherhead(e))
+		return lhIsGrudgeReactionAvailable(e);
+	if (isKrangTorso(e)) // (KrangTorso.IsCurrentlyArmored)
+		return ktIsArmoredExtra(e);
+	if (e->boss && isSuperShredder(e) && ssInvincible(e) && c->state != 29 && c->state != 30) // (his mutagen)
+		return true;
 	return e->boss && isGrudgeReactionAvailable(e);
 }
 
@@ -1935,6 +2915,14 @@ static void bossTick(Enemy* e, Scene* s, float dt)
 	}
 	if (canUpdateSummons(e))
 		updateSummons(e, s, dt);
+	if (isLeatherhead(e)) {
+		leatherheadTick(e, dt);
+		return;
+	}
+	if (isStatue(e)) {
+		statueTick(e, s, dt);
+		return;
+	}
 	// BossHenchman
 	if (b->friendlyDamageInvulnerabilityTimer > 0)
 		b->friendlyDamageInvulnerabilityTimer -= dt;
@@ -1950,9 +2938,29 @@ static void bossTick(Enemy* e, Scene* s, float dt)
 			b->grudgeTimer -= dt;
 		b->lastIsGrudgeReactionAvailable = isGrudgeReactionAvailable(e);
 	}
-	// Bebop
-	if (b->hasBlastFX)
+	// Bebop (Wingnut's effect: its own Tick, while it shows)
+	if (b->hasBlastFX && !isWingnut(e))
 		animatorTick(&b->blastFX, dt);
+	if (isWingnut(e))
+		wingnutTick(e, dt);
+	if (b->isTenderizer)
+		tenderizerTick(e, s, dt);
+	if (isRatKing(e))
+		ratKingTick(e, dt);
+	if (isTempestra(e))
+		tempestraTick(e, s);
+	if (isMetalhead(e))
+		metalheadTick(e);
+	if (isZorax(e))
+		zoraxTick(e, s, dt);
+	if (isBaxter(e))
+		baxterTick(e, dt);
+	if (isChromeDome(e))
+		cdTick(e, dt);
+	if (isShredder(e))
+		shredderTick(e, s, dt);
+	if (isSuperShredder(e))
+		superShredderTick(e, s, dt);
 }
 
 // Boss.Reset, BossHenchman.Reset and Bebop.Reset (after Enemy's).
@@ -1988,9 +2996,17 @@ static void bossReset(Enemy* e, Scene* s)
 	}
 	charSetState(c, s, BOSS_INTRO);
 	b->sentCompletionScreenRequest = false;
+	if (isLeatherhead(e)) {
+		leatherheadReset(e, s);
+		return;
+	}
+	if (isStatue(e)) {
+		statueReset(e, s);
+		return;
+	}
 	// BossHenchman
 	b->currentPattern = PATTERN_ROAM;
-	e->currentAttackReach = charGetAttackReach(c, b->standardAttack);
+	e->currentAttackReach = bossAttackReach(e, b->standardAttack);
 	b->grudgeReactionActive = false;
 	b->lastIsGrudgeReactionAvailable = false;
 	b->grudgeHitReceivedCount = 0;
@@ -2011,17 +3027,81 @@ static void bossReset(Enemy* e, Scene* s)
 	b->standardAttackCount = 0;
 	roamerReset(&b->roamer);
 	b->roamer.slotsToAcquire = SLOT_ATTACK | SLOT_WAIT;
-	b->teamUpPreparing = false;
+	resetTeamUp(b);
+	b->superSpecialRequirementCount = 0;
+	rollSuperSpecialRequirement(e, s, -1);
 	// Bebop
 	if (b->hasBlastFX) {
 		animatorReset(&b->blastFX);
 		animatorStop(&b->blastFX);
 	}
+	// Rocksteady
+	b->gunDrawn = false;
+	if (b->isTenderizer)
+		tenderizerReset(e, s);
+	if (isDuo(e))
+		duoReset(e, s);
+	if (isBebopPair(e)) { // (Bebop.Reset: the scene's first Rocksteady; Rocksteady.Reset: its first Bebop)
+		b->partner = NULL;
+		for (int i = 0; i < s->objectCount && !b->partner; i++) {
+			SceneObject* o = s->objects[i];
+			if (o->kind == OBJ_ENEMY && o != &e->c.obj && (isBebop(e) ? isRocksteady((Enemy*)o) : isBebop((Enemy*)o)))
+				b->partner = (Enemy*)o;
+		}
+	}
+	if (isRatKing(e))
+		ratKingReset(e);
+	if (isTempestraBoss(e))
+		tempestraBossReset(e, s);
+	if (isWingnut(e))
+		wingnutReset(e, s);
+	if (isMetalhead(e))
+		metalheadReset(e);
+	if (isZorax(e))
+		zoraxReset(e);
+	if (isBaxter(e))
+		baxterReset(e, s);
+	if (isTraag(e))
+		traagReset(e, s);
+	if (isChromeDome(e))
+		cdReset(e, s);
+	if (isSlash(e))
+		slashReset(e);
+	if (isKrang(e))
+		krangReset(e, s);
+	if (isShredder(e))
+		shredderReset(e, s);
+	if (isSuperShredder(e))
+		superShredderReset(e, s);
+}
+
+// Rocksteady.GetIdleAnim: with its gun out, between blasts.
+// (Tempestra's: virtual or not)
+static const char* bossIdleAnim(const Enemy* e)
+{
+	if (isTempestra(e))
+		return tempestraIdleAnim(e);
+	if (isKrang(e))
+		return krangIdleAnim(e);
+	return e->boss->gunDrawn ? e->boss->d->gunIdleAnim : e->c.cls->idleAnim;
+}
+
+// Rocksteady.ProcessMessage (25: one of its projectiles hit): a grenade that hurt a player makes it want to taunt.
+void enemyOnProjectileHit(Enemy* e, const Projectile* p, const AttackResult* r)
+{
+	struct BossState* b = e->boss;
+	if (!b || !b->isRocksteady || !b->laserFrenzyAttack)
+		return;
+	if (attackResultDidDamage(r) && p->currentAttack == attackAt(e->c.scene->attacks, b->laserFrenzyAttack->projectileAttack) &&
+	    r->victim && r->victim->kind == OBJ_PLAYER && b->tauntCooldownTimer <= 0)
+		b->tauntReadyTimer = BD(e)->tauntRememberDuration;
 }
 
 // Bebop.AnimationMessageReceived: the laser frenzy's shot directions and the blast's charging effect.
 static bool bossOnAnimationEvent(Enemy* e, const char* event, const char** forward)
 {
+	if (B(e)->isRocksteady || isBaxter(e)) // (Bebop's: Baxter is a plain BossHenchman)
+		return false;
 	static const struct { const char* name; float dir; } shots[] = {
 		{ "ShootR", 0.0f }, { "ShootDR", 3.14159265358979323846f / 4.0f }, { "ShootD", 3.14159265358979323846f / 2.0f },
 		{ "ShootDL", 3.14159265358979323846f * 3.0f / 4.0f }, { "ShootL", 3.14159265358979323846f },
@@ -2044,7 +3124,68 @@ static bool bossOnAnimationEvent(Enemy* e, const char* event, const char** forwa
 	return false;
 }
 
-// Character.ShootProjectileAttack with Bebop.GetProjectileSpawnDirection.
+// ParisMath.Vector2FromAngle
+static void vec2FromAngle(float a, float* x, float* y)
+{
+	*x = (float)cos((double)a);
+	*y = (float)sin((double)a);
+	if (fabsf(*x) < 1e-07f)
+		*x = 0;
+	if (fabsf(*y) < 1e-07f)
+		*y = 0;
+}
+
+// Vector2.Angle (ParisMath)
+static float vec2Angle(float x, float y)
+{
+	const float twoPi = 3.14159265358979323846f * 2.0f;
+	float a = (float)atan2((double)y, (double)x);
+	if (fabsf(a - twoPi) < 1.401298e-45f)
+		a = 0;
+	if (a < 0)
+		a = twoPi + a;
+	return a;
+}
+
+// Rocksteady.ShootProjectileAttack: the blast's spread (more shots fanning out on either side), and the grenade
+// rain (a handful thrown all around). False for its other projectiles.
+static bool rocksteadyShoot(Enemy* e, Scene* s, const AttackStats* pa)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	const LvlBoss* d = BD(e);
+	const float pi = 3.14159265358979323846f;
+	if (b->blastAttack && pa == attackAt(s->attacks, b->blastAttack->projectileAttack)) {
+		Vec3 p = charProjectileSpawnPosition(c);
+		Vec3 dir = { isFacingRight(e) ? 1.0f : -1.0f, 0, 1 };
+		float a = vec2Angle(dir.x, dir.y);
+		projectileSpawn(s, &c->obj, pa, p, dir);
+		for (int i = 0; (float)i < d->blastSpreadCount - 1.0f; i++) {
+			float x, y;
+			vec2FromAngle(a + (float)((i / 2 + 1) * (i % 2 != 0 ? 1 : -1)) * (pi / 180.0f * d->blastSpreadAngle), &x, &y);
+			projectileSpawn(s, &c->obj, pa, p, (Vec3){ x, y, dir.z });
+		}
+		return true;
+	}
+	if (b->laserFrenzyAttack && pa == attackAt(s->attacks, b->laserFrenzyAttack->projectileAttack)) {
+		Vec3 p = charProjectileSpawnPosition(c);
+		int n = sceneRandomInt(s, "Rocksteady.ShootProjectileAttack", (int)d->grenadeRainGrenadeCount.min,
+		                       (int)d->grenadeRainGrenadeCount.max); // (Range.GetRandomInt)
+		float a = sceneRandomFloat(s, "Rocksteady.ShootProjectileAttack", 0, pi * 2.0f);
+		for (int j = 0; j < n; j++) {
+			float r = sceneRandomFloat(s, "Rocksteady.ShootProjectileAttack", 0.8f, 1.2f);
+			float z = sceneRandomFloat(s, "Rocksteady.ShootProjectileAttack", 0.8f, 1.2f);
+			float x, y;
+			vec2FromAngle(a, &x, &y);
+			projectileSpawn(s, &c->obj, pa, p, (Vec3){ x * r, y * r, z });
+			a += sceneRandomFloat(s, "Rocksteady.ShootProjectileAttack", pi / 4.0f, pi / 2.0f);
+		}
+		return true;
+	}
+	return false;
+}
+
+// Character.ShootProjectileAttack with Bebop.GetProjectileSpawnDirection (or Rocksteady's own).
 static void bossShoot(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
@@ -2053,7 +3194,19 @@ static void bossShoot(Enemy* e, Scene* s)
 	if (!cur || cur->projectileAttack < 0)
 		return;
 	const AttackStats* pa = attackAt(s->attacks, cur->projectileAttack);
+	if (b->isRocksteady && rocksteadyShoot(e, s, pa))
+		return;
+	if (groundchuckShoot(e, s, pa))
+		return;
+	if (isMetalhead(e) && metalheadShoot(e, s, pa))
+		return;
 	Vec3 dir = { isFacingRight(e) ? 1.0f : -1.0f, 0, 1 };
+	if (isSuperShredder(e) && superShredderShoot(e, s, pa, dir))
+		return;
+	if (isZorax(e) && zoraxShotDirection(e, s, pa, &dir)) {
+		projectileSpawn(s, &c->obj, pa, charProjectileSpawnPosition(c), dir);
+		return;
+	}
 	if (b->laserFrenzyAttack && pa == attackAt(s->attacks, b->laserFrenzyAttack->projectileAttack)) {
 		float dx = (float)cos((double)b->laserFrenzyShotDirection), dy = (float)sin((double)b->laserFrenzyShotDirection);
 		if (fabsf(dx) < 1e-07f)
@@ -2062,7 +3215,7 @@ static void bossShoot(Enemy* e, Scene* s)
 			dy = 0;
 		dir = (Vec3){ isFacingRight(e) ? dx : -dx, dy, 0 };
 	}
-	projectileSpawn(s, &c->obj, pa, charProjectileSpawnPosition(c), dir);
+	projectileSpawn(s, &c->obj, pa, isStatue(e) ? statueProjectileSpawnPosition(e) : charProjectileSpawnPosition(c), dir);
 }
 
 void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, const AttackList* attacks)
@@ -2076,6 +3229,40 @@ void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, con
 	b->chargeAttack = attackAt(attacks, data->chargeAttack);
 	b->blastAttack = attackAt(attacks, data->blastAttack);
 	b->laserFrenzyAttack = attackAt(attacks, data->laserFrenzyAttack);
+	b->isRocksteady = F(e)->kind == ENEMY_ROCKSTEADY;
+	b->blastMidAttack = attackAt(attacks, data->blastMidAttack);
+	b->blastLastAttack = attackAt(attacks, data->blastLastAttack);
+	if (F(e)->kind == ENEMY_TENDERIZER)
+		tenderizerSetup(e, attacks);
+	if (F(e)->kind == ENEMY_WINGNUT)
+		wingnutInit(e);
+	if (F(e)->kind == ENEMY_LEATHERHEAD)
+		leatherheadInit(e);
+	if (F(e)->kind == ENEMY_METALHEAD)
+		metalheadInit(e);
+	if (F(e)->kind == ENEMY_ZORAX)
+		zoraxInit(e);
+	if (F(e)->kind == ENEMY_BAXTER)
+		baxterInit(e, attacks);
+	if (F(e)->kind == ENEMY_GENERAL_TRAAG)
+		traagInit(e, attacks);
+	if (F(e)->kind == ENEMY_SLASH)
+		slashInit(e, attacks);
+	if (F(e)->kind == ENEMY_KRANG)
+		krangInit(e, attacks);
+	if (F(e)->kind == ENEMY_SHREDDER)
+		shredderInit(e, attacks);
+	if (F(e)->kind == ENEMY_SUPER_SHREDDER)
+		superShredderInit(e, attacks);
+	if (F(e)->kind == ENEMY_STATUE_OF_TYRANNY) { // (its effect's set, not an overlay)
+		statueInit(e, attacks, blastFXSet);
+		statueHookEvents(e);
+		blastFXSet = NULL;
+	}
+	if (F(e)->kind == ENEMY_CHROME_DOME) { // (his POV view's set, not an overlay)
+		cdInit(e, attacks, blastFXSet);
+		blastFXSet = NULL;
+	}
 	roamerSetup(e);
 	if (blastFXSet) {
 		animatorInit(&b->blastFX, blastFXSet);
@@ -2087,8 +3274,30 @@ void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, con
 
 void enemyFreeBoss(Enemy* e)
 {
+	if (e->boss) {
+		free(e->boss->wing);
+		free(e->boss->lh);
+		free(e->boss->mh);
+		free(e->boss->zx);
+		free(e->boss->bx);
+		free(e->boss->traag);
+		free(e->boss->cd);
+		free(e->boss->slash);
+		free(e->boss->krang);
+		free(e->boss->shredder);
+		statueFree(e);
+		superShredderFree(e);
+	}
 	free(e->boss);
 	e->boss = NULL;
+	free(e->roamer);
+	e->roamer = NULL;
+	free(e->blimp);
+	e->blimp = NULL;
+	free(e->mm3);
+	free(e->shield);
+	e->shield = NULL;
+	e->mm3 = NULL;
 }
 
 const Animator* enemyBossOverlay(const Enemy* e)
@@ -2099,3 +3308,18 @@ const Animator* enemyBossOverlay(const Enemy* e)
 }
 
 bool enemyIsBoss(const Enemy* e) { return e->boss != NULL; }
+
+bool enemyBossOverlayBehind(const Enemy* e) { return e->boss && e->boss->bx; } // (Character's overlay: just under it)
+
+
+int enemyBossAttacks(const Enemy* e, const AttackStats** out)
+{
+	const struct BossState* b = e->boss;
+	if (!b)
+		return 0;
+	const AttackStats* a[] = { b->standardAttack, b->chargeAttack, b->blastAttack, b->laserFrenzyAttack, b->blastMidAttack,
+	                           b->blastLastAttack };
+	for (int i = 0; i < 6; i++)
+		out[i] = a[i];
+	return 6;
+}

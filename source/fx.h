@@ -16,7 +16,9 @@ typedef struct FX {
 	float        alpha;          // Animator.AnimColor's alpha (drawing only)
 	// Link: it follows the object it's linked to (by how far that one moves).
 	SceneObject* link;
+	int          linkType;       // LinkType (1: a character's vehicle position, its ground point)
 	Vec3         linkAttachmentOffset, linkPrevious;
+	bool         dieOnAnimationFinish; // FX.DieOnAnimationFinish (from its data at reset; spawners may change it)
 } FX;
 
 void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set, Scene* s);
@@ -35,6 +37,8 @@ void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj,
 
 // GameObjectPoolManager.SpawnObject(path, pos) for an FX pool: NULL if there's no such pool or it's used up.
 FX* fxSpawn(Scene* s, const char* path, Vec3 pos);
+// FX.Stop: done (gone, unless persistent)
+void fxStopFX(FX* fx);
 // AnimatedGameObject.PlayAnimation and Animator.CurrentAnimationName (switching without replaying).
 void fxPlay(FX* fx, const char* anim);
 void fxSetAnimation(FX* fx, const char* anim);
@@ -42,6 +46,9 @@ void fxSetAnimation(FX* fx, const char* anim);
 void fxSetLink(FX* fx, SceneObject* parent);
 // GameObject2d.GetChildPosition: where the linked parent holds it.
 Vec3 fxChildPosition(const FX* fx);
+// GameObject2d.GetChildAttachmentPoint: the parent's position (a character's: its vehicle's, on the ground, for
+// link type 1)
+Vec3 sceneChildAttachmentPoint(const SceneObject* parent, int linkType);
 
 // The scene's pool for a path (GameObjectPoolManager's key), or -1.
 int scenePoolIndex(const Scene* s, const char* path);

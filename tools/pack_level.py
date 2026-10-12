@@ -21,10 +21,115 @@ ENEMY_ATTACKS = {
     "FootKatana": ["FootKatanaAttack", None, None, None, None, None, "FootKatanaAttack"],
     "FootThrower": [None, "FootBasicAttack2", "FootBasicAttackFinisher", None, None, None, "FootBasicAttack"],
     "FootBlocking": ["FootBlockingAttack", None, None, None, None, None, "FootBlockingAttack"],
+    "FootAxe": ["FootAxeAttack", None, None, None, None, None, None],
+    "RoadkillRodney": ["RoadkillRodneyMelee", None, None, None, None, None, None],
+    "FootMotorcycle": ["FootMotoAttack", None, None, None, None, None, None],
+    "FootMotorcycleRider": ["FootBasicAttack", "FootBasicAttack2", "FootBasicAttackFinisher", None, None, "FootCounterAttack",
+                            "FootBasicAttack"],
+    "FootBoomerang": ["FootBoomerangThrow", "FootBasicAttack2", "FootBasicAttackFinisher", None, None, None, "FootBasicAttack"],
     "Bebop": ["BebopPunch", None, None, None, None, None, None],
+    "Rocksteady": ["RocksteadyKick", None, None, None, None, None, None],
+    "BuzzerLaser": ["BuzzerLaserAttack", None, None, None, None, None, None],
+    "BuzzerDynamite": ["BuzzerDynamiteAttack", None, None, None, None, None, None],
+    "FootJetpack": ["FootJetpackAttack", None, None, None, None, None, None],
+    "FootBow": ["FootBowAttack", None, None, None, None, None, None],
+    "FootWhip": ["FootWhipGrabAttack", None, None, None, None, None, "FootBasicAttack"],
+    "RoadkillRodneyTurbo": ["RoadkillRodneyMelee", None, None, None, None, None, None],
+    "Dirtbag": ["DirtbagShovelSlap", None, None, None, None, None, None],
+    "Groundchuck": ["GroundchuckKick", None, None, None, None, None, None],
+    "Tenderizer": ["TenderizerDefense", None, None, None, None, None, None],
+    # (FootKunai.Reset: its default attack the kunai throw; its melee the basic attack)
+    "FootKunai": ["FootKunaiThrow", "FootBasicAttack2", "FootBasicAttackFinisher", None, None, None, "FootBasicAttack"],
+    # (JumperGrabber.Reset: its default attack its melee)
+    "Mouser": ["MouserAttack", None, None, None, None, None, "MouserAttack"],
+    "MotherMouser": ["MotherMouserAttack", None, None, None, None, None, "MotherMouserAttack"],
+    "Rat": ["MouserAttack", None, None, None, None, None, "MouserAttack"],
+    "PizzaMonster": ["PizzaMonsterAttack", None, None, None, None, None, "PizzaMonsterAttack"],
+    "RatKing": ["RatKingSpiningKick", None, None, None, None, None, None],
+    "Slash": ["SlashSpinningStrike", None, None, None, None, None, None],
+    # (FootBallAndChain.Reset: its default attack its melee; Knucklehead.Init: the stomp both)
+    "FootBallAndChain": ["FootBallAndChainAttack", None, None, None, None, None, "FootBallAndChainAttack"],
+    "Knucklehead": ["KnuckleheadStompAttack", None, None, None, None, None, "KnuckleheadStompAttack"],
+    "Tokka": ["TokkaSlash", None, None, None, None, None, None],
+    "Rahzar": ["RahzarKick", None, None, None, None, None, None],
+    "Tempestra": [None, None, None, None, None, None, None],
+    # (FootSpear.Reset: its default attack its melee; FootLieutenant.Init: its own melee and counter over FootKatana's)
+    "FootSpear": ["FootSpearAttack", None, None, None, None, None, "FootSpearAttack"],
+    "FootLieutenant": ["FootLieutenantAttack", None, None, None, None, "FootLieutenantCounterAttack", "FootLieutenantAttack"],
+    "FootBlimp": [None, None, None, None, None, None, None],
+    "Wingnut": ["WingnutTornadoAttack", None, None, None, None, None, None],
+    # (FootGuandao.Reset / FootArbalest.Reset / FootElite.Reset: the default attack; the melee their own)
+    "FootGuandao": ["FootGuandaoAttack", None, None, None, None, None, "FootGuandaoAttack"],
+    "FootArbalest": ["FootArbalestShoot", None, None, None, None, None, "FootArbalestAttack"],
+    "FootElite": ["FootEliteAttack", None, None, None, None, None, "FootEliteAttack"],
+    "Leatherhead": ["LeatherheadTailSlap", None, None, None, None, None, None],
+    # (MouserModel3.Init: its melee the default attack)
+    "MouserModel3": ["MouserModel3Attack", None, None, None, None, None, "MouserModel3Attack"],
+    "Metalhead": ["MetalheadSavateKick", None, None, None, None, None, None],
+    # (Triceraton.Reset: its punch the default attack and its melee)
+    "Triceraton": ["TriceratonPunch", None, None, None, None, None, "TriceratonPunch"],
+    "TriceratonEnforcer": ["TriceratonPunch", None, None, None, None, None, "TriceratonPunch"],
+    "Zorax": ["ZoraxPunch", None, None, None, None, None, None],
+    # (Servibot.Reset: its shot the default attack)
+    "Servibot": ["ServibotShoot", None, None, None, None, None, None],
+    "Baxter": ["BaxterPunchGun", None, None, None, None, None, None],
+    # (FootDynamite.Init: FootBasic's melee, its dynamite the default attack; StoneWarrior.Init: its punch and finisher;
+    # StoneWarriorGrenadier.Reset: its grenade the default attack)
+    "FootDynamite": ["FootDynamiteThrow", "FootBasicAttack2", "FootBasicAttackFinisher", None, None, None, "FootBasicAttack"],
+    "StoneWarrior": ["StoneWarriorPunch", None, "StoneWarriorPunchFinisher", None, None, None, "StoneWarriorPunch"],
+    "StoneWarriorGrenadier": ["StoneWarriorGrenadierThrow", None, "StoneWarriorPunchFinisher", None, None, None,
+                              "StoneWarriorPunch"],
+    "GeneralTraag": ["GeneralTraagSwing", None, None, None, None, None, None],
+    "ChromeDome": ["ChromeDomeHandFire", None, None, None, None, None, None],
+    "Krang": ["KrangStrongKick", None, None, None, None, None, None],
+    "Shredder": ["ShredderSlash1", None, None, None, None, None, None],
+    "StatueOfTyranny": [None, None, None, None, None, None, None],
+    "SuperShredder": ["SuperShredderShadowCounter", None, None, None, None, None, None],
+    # (KrangTorso.Init: its beam the default attack and its melee)
+    "KrangTorso": ["KrangBeamAttack", None, None, None, None, None, "KrangBeamAttack"],
 }
+# Player.StatusEffectTypes
+STATUS_EFFECT_TYPES = ["Whirlwind", "InfiniteNinjaPower", "Mutation", "Vampire", "Brute", "AllIn", "Trickster", "UltraRad",
+                       "Chef", "Rush", "Healthier", "Count"]
 # Bosses' attacks (Bebop.Init): standard, charge, blast, laser frenzy
-BOSS_ATTACKS = {"Bebop": ["BebopPunch", "BebopTackle", "BebopBlast", "BebopLaserFrenzy"]}
+# (Rocksteady.Init: standard, charge, blast first, grenade rain, then blast mid and last)
+BOSS_ATTACKS = {"Bebop": ["BebopPunch", "BebopTackle", "BebopBlast", "BebopLaserFrenzy", None, None],
+                "Rocksteady": ["RocksteadyKick", "RocksteadyCharge", "RocksteadyBlastFirst", "RocksteadyGrenadeRain",
+                               "RocksteadyBlastMid", "RocksteadyBlastLast"],
+                "Tenderizer": ["TenderizerDefense", None, None, None, None, None],
+                "Dirtbag": ["DirtbagShovelSlap", None, "DirtbagPoke", "DirtbagBlindingFlash", None, None],
+                "Groundchuck": ["GroundchuckKick", "GroundchuckCharge", "GroundchuckRocketHorn", None, None, None],
+                "RatKing": ["RatKingSpiningKick", "RatKingSwingingCharge", None, None, None, None],
+                # (Tokka.Init: slash and spinning shell; Rahzar.Init: its kick, its burp as the blast;
+                # Tempestra.Init: only its zap, as the blast)
+                "Tokka": ["TokkaSlash", "TokkaSpinningShell", None, None, None, None],
+                "Rahzar": ["RahzarKick", None, "RahzarBurp", None, None, None],
+                "Tempestra": [None, None, "TempestraZap", None, None, None],
+                # (Wingnut.Init: its tornado, its dive as the blast, its missile as the laser frenzy)
+                "Wingnut": ["WingnutTornadoAttack", None, "WingnutDiveAttack", "WingnutMissileAttackProjectile", None, None],
+                # (Leatherhead.Init: tail slap, big bite, its grab, whack-a-mole)
+                "Leatherhead": ["LeatherheadTailSlap", "LeatherheadBigBite", "LeatherheadBigBiteGrab",
+                                "LeatherheadWhackAMole", None, None],
+                # (Metalhead.Init: its savate kick; the punch and the rain apart)
+                "Metalhead": ["MetalheadSavateKick", None, None, "MetalheadMissileRain", None, None],
+                # (Zorax.Init: its punch; the laser blast apart)
+                "Zorax": ["ZoraxPunch", None, None, None, None, None],
+                # (Baxter.Init: its punch gun; the quick fire apart)
+                "Baxter": ["BaxterPunchGun", None, None, None, None, None],
+                # (GeneralTraag.Init: its swing; the bazooka apart)
+                "GeneralTraag": ["GeneralTraagSwing", None, None, None, None, None],
+                # (ChromeDome.Init: its hand fire; the missiles and the punch apart)
+                "ChromeDome": ["ChromeDomeHandFire", None, None, None, None, None],
+                # (Slash.Init: his spinning strike; the rest apart)
+                "Slash": ["SlashSpinningStrike", None, None, None, None, None],
+                # (Krang.Init: his strong kick; the rocket punch apart)
+                "Krang": ["KrangStrongKick", None, None, None, None, None],
+                # (Shredder.Init: his first slash; the rest apart)
+                "Shredder": ["ShredderSlash1", None, None, None, None, None],
+                # (StatueOfTyranny.Init: its attacks apart)
+                "StatueOfTyranny": [None, None, None, None, None, None],
+                # (SuperShredder.Init: his shadow counter; the rest apart)
+                "SuperShredder": ["SuperShredderShadowCounter", None, None, None, None, None]}
 
 
 def fx_anim_path(set_path):
@@ -36,18 +141,64 @@ def anim_path(set_path):
     return "anim/" + set_path.replace("\\", "/").replace("2d/Animations/", "") + ".anm"
 
 
+def merge_rooms(rooms):
+    """A stage of several scenes (rooms, Stage.Init's): one level with each room's objects in turn (an object's "room",
+    its references to others by name or in groups the room's own), the rest (pools, cutscenes, particles) the
+    stage's. Group names are scoped to their room past the first."""
+    level = rooms[0]
+    level["rooms"] = []
+    objects, groups = [], {}
+    for r, room in enumerate(rooms):
+        level["rooms"].append({"scene": room["scene"], "first": len(objects), "count": len(room["objects"])})
+        scope = (lambda n: n) if r == 0 else (lambda n, r=r: "%d|%s" % (r, n))
+        for name, g in room["groups"].items():
+            groups[scope(name)] = g
+        for o in room["objects"]:
+            o["room"] = r
+            p = o["props"]
+            for w in (p.get("Waves") or []) + (p.get("EndOfBlockActivation") or []):
+                if w.get("Group"):
+                    w["Group"] = scope(w["Group"])
+            for sm in p.get("Summons") or []:
+                if sm.get("SpawnGroup"):
+                    sm["SpawnGroup"] = scope(sm["SpawnGroup"])
+            if o["type"] in ("GeneralTraag", "ChromeDome") and p.get("SpawnGroup"):  # (its summons' group)
+                p["SpawnGroup"] = scope(p["SpawnGroup"])
+            objects.append(o)
+        if r > 0:
+            known = {pl["key"] for pl in level["pools"]}
+            level["pools"] += [pl for pl in room["pools"] if pl["key"] not in known]
+            for key in ("cutscenes", "particles"):
+                for k, v in room.get(key, {}).items():
+                    level.setdefault(key, {}).setdefault(k, v)
+    level["objects"] = objects
+    level["groups"] = groups
+    return level
+
+
 def main():
+    # pack_level.py <level.json> <out.lvl> [<the stage's next rooms' json>...]
     src, dst = sys.argv[1], sys.argv[2]
-    level = json.load(open(src, encoding="utf-8"))
+    def without_spawned(lv):
+        # (Pool objects already spawned when the level was exported, by its setup (a hazard's active particles):
+        # the port spawns its own the same way.)
+        lv["objects"] = [o for o in lv["objects"] if not o.get("pool")]
+        return lv
+    level = merge_rooms([without_spawned(json.load(open(f, encoding="utf-8"))) for f in [src] + sys.argv[3:]])
     attack_index = {name: i for i, name in enumerate(level["attacks"])}
     group_names = list(level["groups"])
     group_index = {name: i for i, name in enumerate(group_names)}
 
     objects, enemies, camblocks, waves, groups, members, pools, spawners = [], [], [], [], [], [], [], []
+    end_blocks = []  # (CameraBlockTrigger.EndOfBlockActivation, as waves: group, startActive)
     equip_pairs, projectiles = [], []
     PROJECTILE_TYPES = ("Throwable", "Projectile", "SplinterSuperFlyingKick", "KaraiSuperFlyingKick",
-                        "KaraiSpecialAttackProjectile")
-    breakables, triggers, bosses, pickups = [], [], [], []
+                        "KaraiSpecialAttackProjectile", "Boomerang", "RahzarBurp", "MetalheadMissile",
+                        "ChromeDomeMissile")
+    breakables, triggers, bosses, pickups, coordinators, hazards = [], [], [], [], [], []
+    autoscrolls, sequencers, arrangements, vehicle_spawners, static_hazards = [], [], [], [], []
+    room_exits = []
+    exotics = []
     # Cutscenes, their casts and their actions (every chapter's, in order).
     cutscenes, cutscene_casts, cutscene_actions, cutscene_players, cutscene_vos = [], [], [], [], []
     cutscene_index = {}
@@ -70,7 +221,7 @@ def main():
             cutscene_casts.append(lf.pack(lf.CUTSCENE_CAST_FIELDS, v, attack_index))
         for a in actions:
             v = dict(a)
-            v["@kind"] = lf.CUTSCENE_ACTION_KINDS.index(a["$type"])
+            v["@kind"] = lf.CUTSCENE_ACTION_KINDS.index(lf.CUTSCENE_ACTION_ALIASES.get(a["$type"], a["$type"]))
             v["@cast"] = cast_index.get(a.get("Cast"), -1)
             tgt = a.get("TargetCastID") or a.get("SpawnTargetCastID")
             v["@targetCast"] = cast_index.get(tgt, -1) if tgt else -1
@@ -80,13 +231,17 @@ def main():
             v["@animByName"] = bool(a.get("AnimationName"))
             v["@anim"] = a.get("AnimationName") or a.get("Animation") or ""
             v["@flag"] = a.get("IsVisible", a.get("IsFlipped", a.get("EnableCollisions", False)))
-            v["@fadeOut"] = a.get("AlphaFadeType") == "Out"
+            v["@fadeOut"] = a.get("AlphaFadeType") == "Out" or a.get("FadeType") == "Out"
             v["@sound"] = a.get("SndID") or a.get("Music") or ""
             v["@firstVO"] = len(cutscene_vos)
             v["@voCount"] = len(a.get("VOs") or [])
+            if a["$type"] == "PlayVoiceOverOnCharacter":
+                assert a.get("Character"), "PlayVoiceOverOnCharacter on a random character isn't ported"
+                a = dict(a, VOs=[{"Character": a["Character"], "Sound": "VO\\" + a["Character"] + "\\" + a["VO"]}])
+                v["@voCount"] = 1
             for o in a.get("VOs") or []:
                 cutscene_vos.append(lf.pack(lf.CUTSCENE_VO_FIELDS, o, attack_index))
-            cutscene_actions.append(lf.pack(lf.CUTSCENE_ACTION_FIELDS, v, attack_index))
+            cutscene_actions.append(v)  # (packed once the pools are known: SpawnGameObject's)
     fxs, particle_fxs, basic_anims = [], [], []
     FX_TYPES = ("FX", "ParticleFX")
     # Particle systems, flattened: projects, then their emitter instances, emitter patterns (with their particle
@@ -116,20 +271,57 @@ def main():
             values = dict(pp)
             values["@animSet"] = anim_or_empty(pp["AnimationPath"])
             particle_patterns.append(lf.pack(lf.PARTICLE_PATTERN_FIELDS, values, attack_index))
-    name_index = {o["props"].get("Name"): i for i, o in enumerate(level["objects"])}
-    # Enemy pools (the rest, projectiles and effects, aren't ported yet), after the scene's objects.
+    # Names and objects within a room (references are local to the object's room: its index there)
+    name_indexes = [{} for _ in level["rooms"]]
+    for i, o in enumerate(level["objects"]):
+        rm = level["rooms"][o["room"]]
+        name_indexes[o["room"]].setdefault(o["props"].get("Name"), i - rm["first"])
+    # Pools (enemies, projectiles, effects...), after the scenes' objects.
     scene_count = len(level["objects"])
     by_id = {o["props"].get("Id"): i for i, o in enumerate(level["objects"])}
     pool_index, pooled = {}, []
+    # GameObjectPoolManager.AddOwnedPool (RatKing.StateIntro: each player's own rats, for the stampede's bites; one
+    # player here): a copy of its rat pool, named for the player
+    for pl in list(level["pools"]):
+        if pl["key"] == "Enemy\\Boss\\Rat" and any(o["type"] == "RatKing" for o in level["objects"]):
+            owned = []
+            for i, o in enumerate(pl["objects"]):
+                c = json.loads(json.dumps(o))
+                c["props"]["Name"] = "POOLED_Player0_Rat_%03d" % i
+                owned.append(c)
+            level["pools"].append({"key": "Player0:" + pl["key"], "objects": owned})
+    # (Pickups and breakables only when something spawns them: a minigame's prize, a frog coaster's drops)
+    spawned_items = {o["props"].get("PickupPath") for o in level["objects"] if o["type"] == "BalloonMiniGameCoordinator"}
+    spawned_items |= {d["Path"] for o in level["objects"] if o["type"] == "LeatherheadFrogCoaster"
+                      for d in o["props"].get("Drops") or []}
+    spawned_items |= {o["props"].get("GroundDudPath") for pl in level["pools"] for o in pl["objects"]
+                      if o["type"] == "MetalheadMissile"}
+    if any(o["type"] == "ChromeDome" for o in level["objects"]):  # (ChromeDome.BarrelPath: the barrel he drops)
+        spawned_items.add("Enemy\\Boss\\ChromeDomeBarrel")
+    if any(o["type"] == "SuperShredder" for o in level["objects"]):  # (SuperShredder.Init: his turrets and their sparks)
+        spawned_items |= {"Enemy\\Boss\\SuperShredderClone", "FX\\SuperShredderFireLinkParticle"}
     for pl in level["pools"]:
-        if not pl["objects"] or (pl["objects"][0]["type"] not in ENEMY_ATTACKS and pl["objects"][0]["type"] not in PROJECTILE_TYPES and
-                                 pl["objects"][0]["type"] not in FX_TYPES):
+        if pl["key"] in spawned_items and pl["objects"]:
+            pass
+        elif not pl["objects"] or (pl["objects"][0]["type"] not in ENEMY_ATTACKS and pl["objects"][0]["type"] not in PROJECTILE_TYPES and
+                                 pl["objects"][0]["type"] not in FX_TYPES and pl["objects"][0]["type"] != "AnimatedSpawner" and
+                                 not (pl["objects"][0]["type"] == "Manhole" and "Boss" in pl["key"])):  # (Dirtbag's hole traps)
             continue
         key = pl["key"]
-        scene_obj = by_id[key[len("SceneInstance:"):]] if key.startswith("SceneInstance:") else -1
+        # (The pools are the whole stage's: a scene instance pool of another scene's object isn't this scene's.)
+        if key.startswith("SceneInstance:") and key[len("SceneInstance:"):] not in by_id:
+            continue
+        scene_obj, scene_room = -1, 0
+        if key.startswith("SceneInstance:"):  # (its object: by its index in its own room)
+            src_i = by_id[key[len("SceneInstance:"):]]
+            scene_room = level["objects"][src_i]["room"]
+            scene_obj = src_i - level["rooms"][scene_room]["first"]
+            for o in pl["objects"]:
+                o["room"] = scene_room
         pool_index[key] = len(pools)
         pools.append(lf.pack(lf.POOL_FIELDS, {"@key": key, "@firstObject": scene_count + len(pooled),
-                                              "@count": len(pl["objects"]), "@sceneObject": scene_obj}, attack_index))
+                                              "@count": len(pl["objects"]), "@sceneObject": scene_obj,
+                                              "@sceneRoom": scene_room}, attack_index))
         pooled.extend(pl["objects"])
 
     # Scene2d.Init in an arcade game: objects in any GameMode group not named for it (story mode's) are removed.
@@ -137,10 +329,12 @@ def main():
     other_modes = set()
     for name, g in level["groups"].items():
         if g["type"] == "GameMode" and "Arcade" not in name:
-            other_modes.update(g["members"])
+            r = int(name.split("|")[0]) if "|" in name else 0
+            other_modes.update(level["rooms"][r]["first"] + m for m in g["members"])
 
     for oi, o in enumerate(level["objects"] + pooled):
         p = o["props"]
+        name_index = name_indexes[o.get("room", 0)]
         kind, data = 0, -1
         if oi in other_modes:
             pass
@@ -149,10 +343,86 @@ def main():
             values = dict(p)
             values["@kind"] = o["type"]
             values["@boss"] = -1
+            values["@specialAttack"] = {"RoadkillRodney": "RoadkillRodneyLassoGrab", "RoadkillRodneyTurbo": "RoadkillRodneyLassoGrab",
+                                        "FootMotorcycle": "FootMotoExplosion", "FootWhip": "FootWhipGrabAttack"}.get(o["type"])
+            values["@specialAttack2"] = {"RoadkillRodneyTurbo": "RoadkillRodneyTurboGrenadeDrop"}.get(o["type"])
+            if o["type"] == "FootKunai":
+                values["@specialAttack"] = "FootKunaiThrow"
+            if o["type"] in ("Mouser", "MotherMouser", "Rat"):  # (Mouser.Init / MotherMouser.Init)
+                values["@specialAttack"] = "MouserCharge"
+                values["@specialAttack2"] = "MotherMouserGrab" if o["type"] == "MotherMouser" else "MouserGrab"
+                values["@specialAttack3"] = "RatKingPiedPiperSpawn" if o["type"] == "Rat" else None
+            if o["type"] == "PizzaMonster":  # (PizzaMonster.Init: its stretched attack and its grab)
+                values["@specialAttack"] = "PizzaMonsterStretchAttack"
+                values["@specialAttack2"] = "PizzaMonsterGrab"
+            if o["type"] == "FootBallAndChain":  # (its idle attack: the ball always hurts)
+                values["@specialAttack"] = "FootBallAndChainIdle"
+            if o["type"] == "FootSpear":  # (FootSpear.Init)
+                values["@specialAttack"] = "FootSpearCharge"
+                values["@specialAttack2"] = "FootSpearPoke"
+                values["@specialAttack3"] = "FootSpearIdle"
+            if o["type"] == "FootGuandao":  # (its idle guandao always hurts)
+                values["@specialAttack3"] = "FootGuandaoIdle"
+            if o["type"] == "MouserModel3":  # (its grab and throw, the mousers it lets out)
+                values["@specialAttack"] = "MouserModel3Grab"
+                values["@specialAttack2"] = "MouserModel3Throw"
+                values["@deathMouserPool"] = pool_index.get(p.get("DeathMouserSpawnPath") or "", -1)
+            if o["type"] in ("StoneWarrior", "StoneWarriorGrenadier"):  # (StoneWarrior.Init: its charge)
+                values["@specialAttack"] = "StoneWarriorCharge"
+            if o["type"] in ("Triceraton", "TriceratonEnforcer"):  # (Triceraton.Init)
+                values["@specialAttack"] = "TriceratonCharge"
+                values["@specialAttack2"] = "TriceratonShoot"
+                values["@specialAttack3"] = "TriceratonPoke"
+                values["@specialAttack4"] = "TriceratonPokeTrigger"
+            if o["type"] == "Zorax":  # (Zorax.Init: its horns)
+                values["@specialAttack3"] = "ZoraxPoke"
+                values["@specialAttack4"] = "ZoraxPokeTrigger"
+            if o["type"] in ("TriceratonEnforcer", "Zorax"):  # (EnforcerShield.AnimationSetPath)
+                values["@shieldAnimSet"] = anim_path("2d\\Animations\\Enemies\\Triceraton\\Shield\\Shield")
+            if o["type"] == "FootElite":  # (FootElite.Init: its kunai throw)
+                values["@specialAttack"] = "FootEliteKunaiThrow"
+            if o["type"] == "FootBlimp":
+                for axis in ("X", "Z"):
+                    curve = p["IncomingCurve" + axis]
+                    keys = curve["KeyCollection"]
+                    assert len(keys) <= lf.CURVE_MAX_KEYS, "blimp curve: too many keys"
+                    values[f"@blimpInCurve{axis}Count"] = len(keys)
+                    values[f"@blimpInCurve{axis}PreLoop"] = curve["PreLoop"]
+                    values[f"@blimpInCurve{axis}PostLoop"] = curve["PostLoop"]
+                    values[f"@blimpInCurve{axis}"] = keys
+                # (FootBlimp.Init: EnemySpawnPath1-5 join the list)
+                spawns = list(p.get("EnemySpawns") or [])
+                for k in range(1, 6):
+                    if p.get(f"EnemySpawnPath{k}"):
+                        spawns.append({"EnemySpawnPath": p[f"EnemySpawnPath{k}"], "DelayRange": [0.1, 0.25]})
+                values["@blimpSpawnCount"] = len(spawns)
+                values["@blimpSpawns"] = [{"@pool": pool_index.get(sp["EnemySpawnPath"], -1),
+                                           "DelayRange": sp["DelayRange"]} for sp in spawns]
+            if o["type"] == "Knucklehead":
+                values["@specialAttack"] = "KnuckleheadDropAttack"
+                values["@pilotPool"] = pool_index.get(p.get("PilotPath") or "", -1)
+            if o["type"] == "KrangTorso":  # (KrangTorso.Init: its tornado; its owner, its beam's hazards)
+                values["@specialAttack"] = "KrangTornadoAttack"
+                values["@ktOwnerInstance"] = name_index.get(p.get("OwnerObjectName"), -1)
+                values["@ktBeamHazardPool"] = pool_index.get(p.get("BeamHazardPath") or "", -1)
+                values["@ktGrudgeHitCountNormal"] = p["GrudgeHitCountNormal"]
+                values["@ktGrudgeHitCountEnraged"] = p["GrudgeHitCountEnraged"]
+            if o["type"] == "MotherMouser":
+                values["@mouserSpawnMaxInstances"] = p["MouserSpawnMaxInstances"]["Values"][0]  # (MultiplayerInt.Get)
+                values["@mousersToSpawn"] = p["MousersToSpawn"]["Values"][0]
+                values["@mouserSpawnPool"] = pool_index.get(p.get("MouserSpawnPath") or "", -1)
+            values["@slideAnim"] = p.get("SlideAnim") or "MotorcycleFall"
+            values["@riderPool"] = pool_index.get(p.get("RiderPath") or "", -1)
+            lanes = p.get("LanesY") or []
+            assert not lanes or p.get("AimAtPlayer"), "FootMotorcycle LanesY isn't ported"
+            values["@laneCount"] = len(lanes)
+            values["@spawnCoordinator"] = name_index.get(o.get("spawnCoordinator"), -1) if o.get("spawnCoordinator") else -1
+            values["@initialAnim"] = o.get("animatorAnim") or ""
             if o["type"] in BOSS_ATTACKS:
                 values["@boss"] = len(bosses)
                 bv = dict(p)
-                for n, a in zip(("@standardAttack", "@chargeAttack", "@blastAttack", "@laserFrenzyAttack"),
+                for n, a in zip(("@standardAttack", "@chargeAttack", "@blastAttack", "@laserFrenzyAttack",
+                                 "@blastMidAttack", "@blastLastAttack"),
                                 BOSS_ATTACKS[o["type"]]):
                     bv[n] = a
                 sm = p.get("Summons") or []
@@ -165,10 +435,120 @@ def main():
                     bv[f"@summonGroup{i}"] = group_index.get(s["SpawnGroup"], -1)
                 for k in ("GrudgeHitCountNormal", "GrudgeHitCountEnraged", "GrudgeRememberDurationNormal",
                           "GrudgeRememberDurationEnraged"):
-                    bv["@" + k[0].lower() + k[1:]] = p[k]["Values"][0]  # (MultiplayerInt/Float.Get: one player)
+                    if k in p:  # (a BossHenchman's: not the statue's)
+                        bv["@" + k[0].lower() + k[1:]] = p[k]["Values"][0]  # (MultiplayerInt/Float.Get: one player)
                 bv["@bossPostDeathWaitDuration"] = level["gameSettings"]["BossPostDeathWaitDuration"]
-                bv["@blastFXAnimSet"] = anim_or_empty(p.get("BlastFXAnimationSet"))
-                bv["@shouldChangeMusic"] = o["type"] not in ("Krang", "Rahzar")  # (their ShouldChangeMusic)
+                bv["@blastFXAnimSet"] = anim_or_empty(p.get("BlastFXAnimationSet") or
+                                                      (p.get("SpecialFXAnimationPath") if o["type"] == "Wingnut" else None))
+                bv["@shouldChangeMusic"] = (o["type"] not in ("Krang", "Rahzar", "Tokka", "SuperShredder") and  # (their ShouldChangeMusic)
+                                            not (o["type"] == "Shredder" and p.get("PoolObject")))
+                if o["type"] == "RatKing":  # (RatKing.Init: its grab, swing and throw; its rat pools)
+                    bv["@grabAnticAttack"] = "RatKingGrab"
+                    bv["@grabSwingAroundAttack"] = "RatKingGrabSwingAroundAttack"
+                    bv["@ratKingThrowAttack"] = "RatKingThrow"
+                    bv["@playerSlidingKickAttack"] = "PlayerSlidingKick"
+                    bv["@ratPool"] = pool_index.get(p.get("RatTemplatePath") or "", -1)
+                    bv["@ratPiedPiperPool"] = pool_index.get(p.get("RatPiedPiperTemplatePath") or "", -1)
+                    bv["@ratOwnedPool"] = pool_index.get("Player0:" + (p.get("RatTemplatePath") or ""), -1)
+                    bv["@fluteNotesFXPath"] = "FX\\FluteNotes"
+                    bv["@maxRatsSpawned"] = p["MaxRatsSpawned"]["Values"][0]  # (MultiplayerInt.Get)
+                if o["type"] == "Tokka":  # (its spinning shell, as Groundchuck's bull charge)
+                    bv["BullChargeTurnSpeedFactor"] = p["SpinningShellTurnSpeedFactor"]
+                    bv["BullChargeSpeedY"] = p["SpinningShellSpeedY"]
+                    bv["BullChargeDuration"] = p["SpinningShellDuration"]
+                if o["type"] == "Tempestra":  # (its zap ring, the henchmen it brings in)
+                    bv["@tokkaInstance"] = name_index.get(p.get("TokkaInstanceHandle"), -1)
+                    bv["@rahzarInstance"] = name_index.get(p.get("RahzarInstanceHandle"), -1)
+                if o["type"] == "GeneralTraag":
+                    bv["@traagShootAttack"] = "GeneralTraagShoot"
+                    bv["@traagSpawnGroup"] = group_index.get(p.get("SpawnGroup") or "", -1)
+                    bv["@traagShieldPool"] = pool_index.get("Enemy\\Boss\\GeneralTraagShield", -1)
+                if o["type"] == "Slash":  # (Slash.Init: his grab, swing and throws (the Rat King's fields); the rest)
+                    bv["@grabAnticAttack"] = "SlashGrab"
+                    bv["@grabSwingAroundAttack"] = "SlashGrabSwingAroundAttack"
+                    bv["@ratKingThrowAttack"] = "SlashPlayerThrow"
+                    bv["@playerSlidingKickAttack"] = "PlayerSlidingKick"
+                    bv["SwingAnim"] = p.get("GrabSwingAnim") or "Tornadograbloop"
+                    bv["SwingEndAnim"] = p.get("GrabSwingEndAnim") or "Tornadograbthrow"
+                    bv["@slashShellDefenseAttack"] = "SlashShellDefenseAttack"
+                    bv["@slashBoulderThrowAttack"] = "SlashBoulderThrowAttack"
+                    bv["@slashSpikeFallAttack"] = "SlashSpikeProjectile"
+                    bv["@slashThrowablePool"] = pool_index.get(p.get("ThrowablePath") or "Throwable\\SlashBoulder", -1)
+                if o["type"] == "Shredder":  # (Shredder.Init: his attacks, the clones' pool and spots)
+                    bv["@shSlash2Attack"] = "ShredderSlash2"
+                    bv["@shSlash3Attack"] = "ShredderSlash3"
+                    bv["@shSavateAttack"] = "ShredderLegendarySavate"
+                    bv["@shSavateReboundAttack"] = "ShredderLegendarySavateRebound"
+                    bv["@shThunderAttack"] = "ShredderThunderAttack"
+                    bv["@shClonePool"] = pool_index.get(p.get("CloneActorPath") or "", -1)
+                    col = p.get("CloneAuraFXColor") or [0, 0, 0, 255]
+                    rgba = col[0] | (col[1] << 8) | (col[2] << 16) | (col[3] << 24)  # (RGBA, as a signed word)
+                    bv["@shCloneAuraFXColor"] = rgba - (1 << 32) if rgba >= 1 << 31 else rgba
+                    bv["@shIsClone"] = bool(p.get("PoolObject"))
+                    # (the stage's CutsceneNodes named Clone..., in order; a clone has its creator's attack positions)
+                    spots = [q["props"]["Position"] for q in level["objects"]
+                             if q["type"] == "CutsceneNode" and (q["props"].get("Name") or "").startswith("Clone")]
+                    assert len(spots) <= 4, "too many Shredder clone spots"
+                    bv["@shCloneSpawnCount"] = len(spots)
+                    for k, v in enumerate(spots):
+                        bv[f"@shCloneSpawn{k}"] = v
+                    if p.get("PoolObject"):
+                        main = [q["props"] for q in level["objects"] if q["type"] == "Shredder"]
+                        assert len(main) == 1, "a Shredder clone needs its one creator"
+                        for k in ("AttackPositionTopLeft", "AttackPositionTopRight", "AttackPositionBottomLeft",
+                                  "AttackPositionBottomRight"):
+                            bv[k] = main[0][k]
+                if o["type"] == "SuperShredder":  # (SuperShredder.Init)
+                    bv["@ssBurstAttack"] = "SuperShredderBurstProjectile"
+                    bv["@ssMutagenAttack"] = "SuperShredderMutagen"
+                    bv["@ssGrabAnticAttack"] = "SuperShredderGrab"
+                    bv["@ssThrowAttack"] = "SuperShredderThrow"
+                    bv["@ssAfterImagePool"] = pool_index.get(p.get("AfterImageFX") or "", -1)
+                    bv["@ssClonePool"] = pool_index.get("Enemy\\Boss\\SuperShredderClone", -1)
+                    bv["@ssParticlePool"] = pool_index.get("FX\\SuperShredderFireLinkParticle", -1)
+                    bv["@ssCollisionBox"] = p.get("CollisionBox") or [0, 0, 0, 0]
+                    spots = [q["props"]["Position"] for q in level["objects"]
+                             if q["type"] == "CutsceneNode" and (q["props"].get("Name") or "").startswith("Clone") and
+                             q.get("room", 0) == o.get("room", 0)]
+                    assert len(spots) <= 4, "too many Super Shredder clone spots"
+                    bv["@ssCloneSpawnCount"] = len(spots)
+                    for k, v in enumerate(spots):
+                        bv[f"@ssCloneSpawn{k}"] = v
+                if o["type"] == "StatueOfTyranny":  # (StatueOfTyranny.Init)
+                    bv["@stPoundWaveAttack"] = "StatuePoundWave"
+                    bv["@stTiaraLaserAttack"] = "StatueTiaraLaser"
+                    bv["@stMaraPalmsAttack"] = "StatueMaraPalms"
+                    bv["@stBallisticScreamAttack"] = "StatueBallisticScream"
+                    bv["@stMuzzleFlashPool"] = pool_index.get(p.get("MaraPalmsMuzzleFlashFXPath") or "", -1)
+                    bv["@stKrangAnimSet"] = anim_or_empty(p.get("KrangAnimationPath"))
+                    bv["@stAntennaAnimSet"] = anim_or_empty(p.get("AntennaAnimationPath"))
+                    bv["@stSpecialFXAnimSet"] = anim_or_empty(p.get("SpecialFXAnimationPath"))
+                if o["type"] == "Krang":
+                    bv["@krangTorsoInstance"] = name_index.get(p.get("TorsoObjectName"), -1)
+                    bv["@krangRocketPunchAttack"] = "KrangRocketPunch"
+                if o["type"] == "ChromeDome":
+                    bv["@cdMissileLaunchAttack"] = "ChromeDomeMissileLaunch"
+                    bv["@cdPunchAttack"] = "ChromeDomeFirstPersonPunch"
+                    bv["@cdSpawnGroup"] = group_index.get(p.get("SpawnGroup") or "", -1)
+                    bv["@cdBarrelPool"] = pool_index.get("Enemy\\Boss\\ChromeDomeBarrel", -1)
+                    bv["@cdPOVAnimSet"] = anim_path("2d\\Animations\\Bosses\\ChromeDome\\POV\\POV")
+                if o["type"] == "Baxter":
+                    bv["@bxShootAttack"] = "BaxterShoot"
+                    bv["@bxMouserPool"] = pool_index.get(p.get("MouserTemplatePath") or "", -1)
+                    bv["@bxShieldAnimSet"] = anim_path("2d\\Animations\\Bosses\\Baxter\\Shield\\Shield")
+                if o["type"] == "Zorax":
+                    bv["@zxLaserBlastAttack"] = "ZoraxLaserBlast"
+                    bv["@stampedePool"] = pool_index.get(p.get("StampedePath") or "", -1)
+                if o["type"] == "Metalhead":
+                    bv["@mhPunchDiagonalAttack"] = "MetalheadExtendedPunchDiagonal"
+                    bv["@mhPunchHorizontalAttack"] = "MetalheadExtendedPunchHorizontal"
+                    bv["@mhMissileDudAttack"] = "MetalheadMissileRainDudProjectile"
+                    bv["@mhShieldAttack"] = "MetalheadShield"
+                if o["type"] == "Tenderizer":  # (Tenderizer.Init: no roll-over attack in the list, so its body's)
+                    bv["@bodyAttack"] = "TenderizerBody"
+                    bv["@machineGunAttack"] = "TenderizerMachineGun"
+                    bv["@dynamiteAttack"] = "TenderizerDynamite"
+                    bv["@rollOverAttack"] = "TenderizerRollAttack" if "TenderizerRollAttack" in attack_index else "TenderizerBody"
                 bv["@hudName"] = level.get("strings", {}).get(p.get("HUDName") or "", "")
                 bosses.append(lf.pack(lf.BOSS_FIELDS, bv, attack_index))
             values["AnimationSet"] = anim_path(p["AnimationSet"])
@@ -184,6 +564,10 @@ def main():
             rec = lf.pack(lf.CHAR_FIELDS, values, attack_index) + lf.pack(lf.ENEMY_FIELDS, values, attack_index)
             names = ENEMY_ATTACKS[o["type"]][:]
             names[3], names[4] = "FootJumpKick", "FootGroundPound"
+            if o["type"] == "FootBow" and p.get("UseParabolicAttack"):  # (FootBow.Init: an instance's choice)
+                names[0] = "FootBowParabolicAttack"
+            if o["type"] == "FootArbalest":  # (its ShootAttackName)
+                names[0] = p.get("ShootAttackName") or names[0]
             rec += struct.pack("<7i", *[attack_index[n] if n else -1 for n in names])
             rec += struct.pack("<3i", attack_index["FootBasicSlammedOnOthers"], attack_index["FootBasicSuplexedOnOthers"],
                                attack_index["EnemyThrownOnOthers"])
@@ -194,9 +578,12 @@ def main():
             values["@firstWave"] = len(waves)
             values["@waveCount"] = len(p["Waves"])
             values["@introWave"] = -1 if p["IntroWave"] is None else 1 / 0  # (no intro waves on these stages)
-            values["@firstEndBlock"] = 0
+            values["@firstEndBlock"] = len(end_blocks)
             values["@endBlockCount"] = len(p["EndOfBlockActivation"])
-            assert not p["EndOfBlockActivation"], "end-of-block activations aren't supported yet"
+            for e in p["EndOfBlockActivation"]:
+                end_blocks.append(lf.pack(lf.WAVE_FIELDS, {"@group": group_index.get(e["Group"], -1), "StartActive": e["StartActive"],
+                                                           "EnemyThresholdToNextWave": 0, "DelayToNextWave": 0,
+                                                           "AvailableDifficulty": "All"}, attack_index))
             for w in p["Waves"]:
                 wv = dict(w)
                 wv["@group"] = group_index.get(w["Group"], -1)
@@ -205,7 +592,7 @@ def main():
         elif o["type"] == "BeatEmUpCamera":
             kind = 3
         elif o["type"] == "PlayerSpawnPoint":
-            kind = 4
+            kind, data = 4, p.get("PlayerIndex", 0)
         elif o["type"] == "Bumper":
             kind = 5
         elif o["type"] in PROJECTILE_TYPES:
@@ -213,15 +600,29 @@ def main():
             values = dict(p)
             values["@isThrowable"] = o["type"] == "Throwable"
             values["@projClass"] = {"SplinterSuperFlyingKick": 1, "KaraiSuperFlyingKick": 2,
-                                    "KaraiSpecialAttackProjectile": 3}.get(o["type"], 0)
+                                    "KaraiSpecialAttackProjectile": 3, "Boomerang": 4, "RahzarBurp": 5,
+                                    "MetalheadMissile": 6, "ChromeDomeMissile": 7}.get(o["type"], 0)
+            values["@mhGroundDudPool"] = pool_index.get(p.get("GroundDudPath") or "", -1)
             values["@animSet"] = anim_path(p["AnimationSet"])
             values["@hasDeathFX"] = bool(p.get("DeathParticleFXPath"))
             values["@trailProject"] = project_index.get(p.get("TrailParticleSystemPath") or "", -1)
             values["@hasPostDeathFX"] = bool(p.get("PostDeathParticleFXPath"))
             projectiles.append(lf.pack(lf.PROJECTILE_FIELDS, values, attack_index))
-        elif o["type"] == "Breakable":
+        elif o["type"] in ("Breakable", "BalloonMiniGame", "MetalheadGroundDud", "Turret", "MovingTurret", "BreakableDeactivator",
+                           "SuperShredderClone"):
             kind, data = 8, len(breakables)
             values = dict(p)
+            values["@isTurret"] = o["type"] in ("Turret", "MovingTurret")
+            values["@isMovingTurret"] = o["type"] == "MovingTurret"
+            values["@turretAttack"] = p.get("Attack") if o["type"] in ("Turret", "MovingTurret") else None
+            targets = [name_index.get(t, -1) for t in (p.get("Targets") or [])] if o["type"] == "BreakableDeactivator" else []
+            assert len(targets) <= 4, "too many deactivator targets"
+            values["@deactivateCount"] = len(targets)
+            values["@deactivateTargets"] = [{"@index": t} for t in targets]
+            values["@isGroundDud"] = o["type"] == "MetalheadGroundDud"
+            values["@isShredderClone"] = o["type"] == "SuperShredderClone"
+            values["@cloneProjectileAttack"] = "SuperShredderTurretBlastProjectile" if o["type"] == "SuperShredderClone" else None
+            values["@isBalloon"] = o["type"] == "BalloonMiniGame"
             values["@animSet"] = anim_path(p["AnimationSet"])
             values["@hasPreDeathFX"] = bool(p.get("PreDeathFXPath"))
             values["@hasDeathFX"] = bool(p.get("DeathFXPath"))
@@ -232,7 +633,7 @@ def main():
         elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim"):
             kind, data = 12, len(basic_anims)
             values = dict(p)
-            values["@animSet"] = anim_path(p["AnimationSet"])
+            values["@animSet"] = anim_or_empty(p.get("AnimationSet"))  # ("": none, an empty animator)
             values["@hasShadow"] = o["type"] == "BasicShadowAnimatedGameObject" and p.get("ShadowEnabled", True)
             values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
@@ -254,7 +655,103 @@ def main():
             values["@openBoxDetectionRadius"] = p.get("OpenBoxDetectionRadius", 0)
             # CharacterInfo.PickupVO: None, Pizza, NinjaPower, SuperPizza, Sushi
             values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
+            values["@statusEffectType"] = STATUS_EFFECT_TYPES.index(p.get("StatusEffectType") or "Count")
             pickups.append(lf.pack(lf.PICKUP_FIELDS, values, attack_index))
+        elif o["type"] in ("Hazard", "Boulder", "Manhole", "Billboard", "SelfTriggerHazard", "LavaPit", "ExpandableHazard"):
+            kind, data = 16, len(hazards)
+            values = dict(p)
+            values["@isSelfTrigger"] = o["type"] == "SelfTriggerHazard"
+            assert not p.get("TeleporTargetOnTrigger"), "SelfTriggerHazard.TeleporTargetOnTrigger isn't ported"
+            values["@animSet"] = anim_or_empty(p.get("AnimationSet"))  # ("": none, ElectricHazard)
+            values["@activeFXPool"] = pool_index.get(p.get("ActiveFXPath") or "", -1)
+            values["@isBoulder"] = o["type"] == "Boulder"
+            values["@isManhole"] = o["type"] in ("Manhole", "LavaPit")
+            values["@isLavaPit"] = o["type"] == "LavaPit"
+            values["@isExpandable"] = o["type"] == "ExpandableHazard"
+            if o["type"] == "LavaPit":
+                values["@overlayAnimSet"] = anim_path(p["OverlayAnimationSet"])
+                values["@embersAnimSet"] = anim_path(p["EmbersOverlayAnimationSet"])
+                values["@openAttack"] = p.get("OpenAttackName") or ""
+            values["@isBillboard"] = o["type"] == "Billboard"
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
+            for k in ("WaitingAnimation", "ActiveAnimation", "DeathAnimation", "OffAnimation", "SpinOnAnimation",
+                      "SpinOffAnimation"):
+                values["@" + k[0].lower() + k[1:]] = p.get(k) or ""
+            hazards.append(lf.pack(lf.HAZARD_FIELDS, values, attack_index))
+        elif o["type"] == "AutoScrollController":
+            kind, data = 17, len(autoscrolls)
+            values = dict(p)
+            layers = []
+            for li in p.get("LayerInfos") or []:
+                lv = dict(li)
+                lv["@animSet"] = anim_path(li["AnimationSetPath"]) if li.get("AnimationSetPath") else ""
+                layers.append(lv)
+            values["@layerCount"] = len(layers)
+            values["@layers"] = layers
+            autoscrolls.append(lf.pack(lf.AUTOSCROLL_FIELDS, values, attack_index))
+        elif o["type"] == "CameraBlockSequencer":
+            kind, data = 18, len(sequencers)
+            values = dict(p)
+            blocks = [name_index[n.lstrip("@")] for n in p["CamBlocks"] if n.lstrip("@") in name_index]
+            assert len(blocks) <= lf.SEQUENCER_MAX_BLOCKS, "too many sequenced camera blocks"
+            values["@camBlockCount"] = len(blocks)
+            for i, b in enumerate(blocks):
+                values[f"@camBlock{i}"] = b
+            sequencers.append(lf.pack(lf.SEQUENCER_FIELDS, values, attack_index))
+        elif o["type"] in ("Thrower", "StaticHazard", "Laser", "BaxterLaser"):
+            kind, data = 21, len(static_hazards)
+            values = dict(p)
+            values["@animSet"] = anim_path(p["AnimationSet"])
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
+            values["@isThrower"] = o["type"] == "Thrower"
+            values["@isLaser"] = o["type"] == "Laser"
+            values["@isBaxterLaser"] = o["type"] == "BaxterLaser"
+            values["@isFrenzy"] = "Frenzy" in (p.get("Name") or "")
+            values["@targetSelection"] = {"Random": 0, "Nearest": 1}.get(p.get("TargetSelection"), 0)
+            static_hazards.append(lf.pack(lf.STATIC_HAZARD_FIELDS, values, attack_index))
+        elif o["type"] == "RoomExit":
+            kind, data = 22, len(room_exits)
+            values = dict(p)
+            target = [r for r, rm in enumerate(level["rooms"]) if rm["scene"] == p["TargetScenePath"]]
+            values["@targetRoom"] = target[0] if target else -1
+            assert len(p["RoomExitSteps"]) <= lf.ROOM_EXIT_MAX_STEPS, "too many room exit steps"
+            values["@stepCount"] = len(p["RoomExitSteps"])
+            room_exits.append(lf.pack(lf.ROOM_EXIT_FIELDS, values, attack_index))
+        elif o["type"] == "RoomEntrance":
+            kind = 23
+        elif o["type"] == "VehicleSpawner":
+            kind, data = 20, len(vehicle_spawners)
+            vehicle_spawners.append(lf.pack(lf.VEHICLE_SPAWNER_FIELDS, dict(p), attack_index))
+        elif o["type"] == "AutoScrollArrangement":
+            kind, data = 19, len(arrangements)
+            values = dict(p)
+            values["@layerChangeCount"] = len(p.get("LayerChanges") or [])
+            values["@layerChanges"] = p.get("LayerChanges") or []
+            arrangements.append(lf.pack(lf.ARRANGEMENT_FIELDS, values, attack_index))
+        elif o["type"] in ("LeatherheadTrap", "LeatherheadFrogCoaster", "VacuumPortal", "MouserFactory",
+                           "SuperShredderFireLinkParticle"):
+            kind, data = {"LeatherheadTrap": 25, "LeatherheadFrogCoaster": 26, "VacuumPortal": 27,
+                          "MouserFactory": 28, "SuperShredderFireLinkParticle": 29}[o["type"]], len(exotics)
+            values = dict(p)
+            values["@animSet"] = anim_path(p["AnimationSet"])
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
+            values["@mouserPool"] = pool_index.get(p.get("MouserSpawnPath") or "", -1)
+            for k in ("OpenAnimation", "OpeningAnimation", "ClosingAnimation", "ClosedAnimation", "IdleAnim", "PreThrowAnim",
+                      "ThrowAnim", "PostThrowAnim"):
+                values["@" + k[0].lower() + k[1:].replace("Animation", "Anim")] = p.get(k) or ""
+            drops = p.get("Drops") or []
+            assert len(drops) <= lf.FROG_MAX_DROPS, "too many frog coaster drops"
+            values["@dropCount"] = len(drops)
+            values["@drops"] = [{"@pool": pool_index.get(dr["Path"], -1), "LoopCountRequirement": dr["LoopCountRequirement"],
+                                 "HealthRatioRequirement": dr["HealthRatioRequirement"]} for dr in drops]
+            exotics.append(lf.pack(lf.EXOTIC_FIELDS, values, attack_index))
+        elif o["type"] == "BalloonMiniGameCoordinator":  # (its prize's pool as its data)
+            kind, data = 24, pool_index.get(p.get("PickupPath") or "", -1)
+        elif o["type"] == "AnimatedSpawnCoordinator":
+            kind, data = 15, len(coordinators)
+            values = dict(p)
+            values["@animSet"] = anim_path(p["AnimationSet"])
+            coordinators.append(lf.pack(lf.SPAWN_COORDINATOR_FIELDS, values, attack_index))
         elif o["type"] == "FX":
             kind, data = 10, len(fxs)
             values = dict(p)
@@ -301,6 +798,11 @@ def main():
         groups.append(struct.pack("<ii", len(members), len(m)))
         members.extend(m)
 
+    # Stage.Init's rooms: each scene's objects, and its stage file
+    rooms = [lf.pack(lf.ROOM_FIELDS, {"@firstObject": rm["first"], "@objectCount": rm["count"],
+                                      "@stagePath": "stage/" + rm["scene"].replace("\\", "/").replace("2d/Level/Scene2d/", "") + ".stg",
+                                      "@scenePath": rm["scene"]}, attack_index) for rm in level["rooms"]]
+
     settings_values = dict(level["gameSettings"])
     for k, v in level["engineSettings"].items():
         settings_values["E:" + k] = v
@@ -309,6 +811,7 @@ def main():
     settings_values["@hudHitText"] = strings.get("hudHit", "Hit")
     settings_values["@hudHitsText"] = strings.get("hudHits", "Hits")
     settings_values["@scorePopupFormat"] = strings.get("mnuScorePopupFormat", "+{0} Pts.")
+    settings_values["@infiniteNinjaPopupText"] = strings.get("mnuInfiniteNinjaPowerPopup", "Infinite Ninja Power!")
     settings = lf.pack(lf.SETTINGS_FIELDS, settings_values, attack_index)
 
     players = b""
@@ -323,35 +826,43 @@ def main():
         values["@infoMenuStarAColor"] = info.get("MenuStarAColor", [255, 255, 255, 255])
         values["@infoSpawnIDBaseColor"] = info.get("PlayerSpawnIDBaseColor", [255, 255, 255, 255])
         values["@infoSpawnIDFlashColor"] = info.get("PlayerSpawnIDFlashColor", [255, 255, 255, 255])
-        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound']:
+        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound', 'FallInManholeSound', 'BittenSound', 'SwangAroundSound']:
             values["@info" + k] = info.get(k) or ""
         values["@superJumpFXAnimation"] = info.get("SuperJumpFXAnimation", "")
         values["@specialFlashColor"] = info.get("SpecialFlashColor", [0, 0, 255, 255])
         values["@specialTrailColor"] = info.get("SpecialTrailColor", [0, 0, 139, 255])
         values["@reviveFlash"] = info.get("ReviveFlash")
         values["@superJumpFlash"] = info.get("SuperJumpFlash")
+        values["@whirlwindFlash"] = info.get("WhirlwindFlash")
+        values["@infiniteNinjaPowerFlash"] = info.get("InfiniteNinjaPowerFlash")
         values["@hasSuperDiveKickGroundImpact"] = name != "Mona"  # (Mona's HasSuperDiveKickGroundImpact override)
         players += struct.pack("<32s", name.encode()) + lf.pack(lf.CHAR_FIELDS, values, attack_index) +             lf.pack(lf.PLAYER_FIELDS, values, attack_index)
 
-    sections = [b"".join(objects), b"".join(enemies), b"".join(camblocks), b"".join(waves), b"",
+    for i, v in enumerate(cutscene_actions):
+        v["@pool"] = pool_index.get(v.get("GameObjectPath") or "", -1)
+        assert v["$type"] != "SpawnGameObjectCutsceneAction" or v["@pool"] >= 0, "SpawnGameObject: no pool"
+        cutscene_actions[i] = lf.pack(lf.CUTSCENE_ACTION_FIELDS, v, attack_index)
+    sections = [b"".join(objects), b"".join(enemies), b"".join(camblocks), b"".join(waves), b"".join(end_blocks),
                 b"".join(groups), struct.pack(f"<{len(members)}i", *members), settings, players, b"".join(pools),
                 b"".join(spawners), b"".join(equip_pairs), b"".join(projectiles), b"".join(breakables),
                 b"".join(triggers), b"".join(fxs), b"".join(particle_fxs), b"".join(projects), b"".join(emitter_instances),
                 b"".join(emitter_patterns), b"".join(particle_instances), b"".join(particle_patterns), b"".join(basic_anims),
                 b"".join(cutscenes), b"".join(cutscene_casts), b"".join(cutscene_actions), b"".join(cutscene_players),
-                b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos)]
-    header_size = 4 * 64
+                b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos), b"".join(coordinators), b"".join(hazards),
+                b"".join(autoscrolls), b"".join(sequencers), b"".join(arrangements), b"".join(vehicle_spawners),
+                b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics)]
+    header_size = 4 * 84
     offsets, pos = [], header_size
     for sec in sections:
         offsets.append(pos)
         pos += len(sec)
-    hdr = struct.pack("<II", lf_magic(), 1)
+    hdr = struct.pack("<II", lf_magic(), 2)
     hdr += struct.pack("<II", 0, 0)  # attacks live in attacks.bin
     hdr += struct.pack("<II", len(objects), offsets[0])
     hdr += struct.pack("<II", len(enemies), offsets[1])
     hdr += struct.pack("<II", len(camblocks), offsets[2])
     hdr += struct.pack("<II", len(waves), offsets[3])
-    hdr += struct.pack("<II", 0, offsets[4])
+    hdr += struct.pack("<II", len(end_blocks), offsets[4])
     hdr += struct.pack("<II", len(groups), offsets[5])
     hdr += struct.pack("<II", len(members), offsets[6])
     hdr += struct.pack("<I", offsets[7])
@@ -367,6 +878,17 @@ def main():
                                cutscene_players, bosses, pickups, cutscene_vos)):
         hdr += struct.pack("<II", len(table), offsets[15 + i])
     hdr += struct.pack("<I", pos)
+    hdr += struct.pack("<II", len(coordinators), offsets[30])
+    hdr += struct.pack("<II", len(hazards), offsets[31])
+    hdr += struct.pack("<II", len(autoscrolls), offsets[32])
+    hdr += struct.pack("<II", len(sequencers), offsets[33])
+    hdr += struct.pack("<II", len(arrangements), offsets[34])
+    hdr += struct.pack("<II", len(vehicle_spawners), offsets[35])
+    hdr += struct.pack("<II", len(static_hazards), offsets[36])
+    hdr += struct.pack("<II", len(level["rooms"]), offsets[37])
+    hdr += struct.pack("<II", len(room_exits), offsets[38])
+    hdr += struct.pack("<II", len(exotics), offsets[39])
+    hdr += bytes(header_size - len(hdr))
     assert len(hdr) == header_size
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "wb") as f:

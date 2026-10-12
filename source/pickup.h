@@ -4,6 +4,7 @@
 #include <stdbool.h>
 
 #include "animdata.h"
+#include "physics.h"
 #include "scene.h"
 #include "../include/level_format.h"
 
@@ -28,6 +29,14 @@ typedef struct Pickup {
 	// BoxPickup
 	bool             isOpening, isOpened, steamActive;
 	float            timeOpened;
+	// Its body's passive push (an autoscroll stage carries it along)
+	Vec3             passiveSpeed;
+	// Its body (RigidBody): moved only while it has a displacement (thrown, or with gravity)
+	bool             bodyEnabled;
+	Vec3             speed, accel, maxSpeed, previousPos;
+	CollisionResult  col;
+	// FlyingPizza
+	bool             wasVisibleOnScreen;
 	// PartyPizza
 	bool             isPartyForm;
 	int              previousPlayerCount;
@@ -35,5 +44,12 @@ typedef struct Pickup {
 } Pickup;
 
 void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const AnimSet* set, Scene* s);
+// RigidBody.Tick for a pickup: its displacement and its passive push (the scroll's, once) move it, against the
+// playfield
+void pickupMove(Pickup* p, float dt);
+// IHeldItem.ThrowItem: off it goes with this displacement, not to be picked up until it lands
+void pickupThrow(Pickup* p, Vec3 accel, Vec3 speed, Vec3 maxSpeed);
+// IHeldItem.HoldItem's part: its body off, held (the link is set by the holder)
+void pickupHold(Pickup* p);
 // Pickup.ShouldRenderFlash: drawn again in its flash palette this frame.
 bool pickupShouldRenderFlash(const Pickup* p);

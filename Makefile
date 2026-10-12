@@ -58,7 +58,7 @@ CFLAGS	:=	-g -Wall -O2 -std=gnu11 -mword-relocations \
 
 CFLAGS	+=	$(INCLUDE) -D__3DS__
 ifneq ($(BOSS_TEST),)
-CFLAGS	+=	-DBOSS_TEST
+CFLAGS	+=	-DBOSS_TEST=$(BOSS_TEST)
 endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11

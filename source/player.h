@@ -42,6 +42,7 @@ enum {
 	PLAYER_STATE_DIVE_KICK                = 27,
 	PLAYER_STATE_SUPER_DIVE_KICK          = 28,
 	PLAYER_STATE_RISING_KICK              = 29,
+	PLAYER_STATE_WHIRLWIND_ATTACK         = 30,
 	PLAYER_STATE_GRAB                     = 31,
 	PLAYER_STATE_GRAB_ABORT               = 32,
 	PLAYER_STATE_THROW                    = 33,
@@ -51,6 +52,23 @@ enum {
 	PLAYER_STATE_HURT                     = 37,
 	PLAYER_STATE_KNOCKDOWN_FALL           = 38,
 	PLAYER_STATE_GRAB_REACTION            = 40,
+	PLAYER_STATE_DIZZY                    = 39,
+	PLAYER_STATE_LASSO_GRAB_REACTION      = 41,
+	PLAYER_STATE_WHIP_GRAB_REACTION       = 42,
+	PLAYER_STATE_SMALL_BITE_GRAB_REACTION = 43,
+	PLAYER_STATE_BIG_BITE_GRAB_REACTION   = 44,
+	PLAYER_STATE_PIZZA_MONSTER_BITE_GRAB_REACTION = 45,
+	PLAYER_STATE_RAT_KING_GRAB_REACTION   = 46,
+	PLAYER_STATE_RAT_KING_GRAB_REACTION_END = 47,
+	PLAYER_STATE_SUPER_SHREDDER_GRAB_REACTION = 48,
+	PLAYER_STATE_MOUSER_MODEL3_GRAB_REACTION = 49,
+	PLAYER_STATE_MOUSER_MODEL3_GRAB_REACTION_END = 50,
+	PLAYER_STATE_THROWN                   = 51,
+	PLAYER_STATE_FROZEN_REACTION          = 75,
+	PLAYER_STATE_BURNT_REACTION           = 76,
+	PLAYER_STATE_ELECTROCUTED_REACTION    = 77,
+	PLAYER_STATE_SQUISHED                 = 81,
+	PLAYER_STATE_FALL_IN_HOLE             = 65,
 	PLAYER_STATE_GET_UP                   = 52,
 	PLAYER_STATE_BACKFLIP                 = 53,
 	PLAYER_STATE_FLYING_KICK              = 54,
@@ -96,6 +114,13 @@ typedef float (*PlayerRandomFn)(void* ctx, float min, float max);
 enum { ATTACK_NONE = ATTACK_STATE_NONE, ATTACK_ANTIC = ATTACK_STATE_ANTIC, ATTACK_DELIVERY = ATTACK_STATE_DELIVERY,
        ATTACK_RECOVERY = ATTACK_STATE_RECOVERY };
 
+// Player.StatusEffectTypes
+enum {
+	PLAYER_STATUS_WHIRLWIND, PLAYER_STATUS_INFINITE_NINJA_POWER, PLAYER_STATUS_MUTATION, PLAYER_STATUS_VAMPIRE,
+	PLAYER_STATUS_BRUTE, PLAYER_STATUS_ALL_IN, PLAYER_STATUS_TRICKSTER, PLAYER_STATUS_ULTRA_RAD, PLAYER_STATUS_CHEF,
+	PLAYER_STATUS_RUSH, PLAYER_STATUS_HEALTHIER, PLAYER_STATUS_COUNT
+};
+
 typedef struct Player {
 	Character            c;               // must stay first: a Player is a Character
 	CharClass            cls;
@@ -109,9 +134,23 @@ typedef struct Player {
 	CombatRing           ring;            // the enemies' positions around this player
 
 	bool  spawnDroppingIn;
+	float dizzyDuration;   // _dizzyDuration: how long the dizziness it was just hit with lasts
+	int   fallInHoleDamage;      // _fallInHoleDamage: a pit's, taken on climbing back out
+	// Its way out of the room (RoomExit message 114): the exit, the wait before it sets off, the step it's on and
+	// the spot it heads for
+	const LvlRoomExit* roomExit;
+	float roomExitStartTimer;
+	int   roomExitStep;
+	float roomExitTarget[2];
+	float smallBiteGrabTimer;    // _smallBiteGrabTimer: no mouser bite again until it's out
+	bool  smallBiteImmediateFromSpawn; // _smallBiteGrabType: SmallBiteImmediateFromSpawn (a rat's)
+	Vec3  smallBiteEndGrabPosition;    // SmallBiteEndGrabPosition: where the biter lets go
+	int   ratKingSwingCount;           // _ratKingSwingCount
+	bool  damageOnLand;                // _damageOnLand / _landDamage: thrown, it's hurt landing
+	float landDamage;
 	// The cutscene that has the player (Player._currentCutscene): it stands in its cutscene state while one
 	// plays; and whether the cutscene lets it collide (CutsceneCollisionsEnabled).
-	struct CutscenePlayer* currentCutscene;
+	SceneObject*           currentCutscene; // (an ICutsceneController: a cutscene player, or the Tenderizer's intro)
 	bool                   shouldCelebrate;        // the level is complete: celebrate once on the ground
 	bool                   shouldCelebrateWithVO;  // ...with the character's victory line (the local player)
 	bool                   postBossInvincibility;  // a boss is beaten: nothing hurts anymore
@@ -215,6 +254,26 @@ typedef struct Player {
 	const LvlPlayerFields* pf;
 	FlashAnim              reviveFlash;  // CharacterInfo.ReviveFlash (pf's colors)
 	FlashAnim              superJumpFlash; // CharacterInfo.SuperJumpFlash
+	FlashAnim              whirlwindFlash, infiniteNinjaPowerFlash; // CharacterInfo's
+	// Status effects (Player.StatusEffect: a type, its time left unless it lasts), and the Whirlwind attack's dust
+	struct {
+		uint8_t type;
+		bool    timed;
+		float   timeRemaining;
+	} statusEffects[PLAYER_STATUS_COUNT];
+	int                  statusEffectCount;
+	struct FX*           whirlwindFX;
+	bool                 lastMovementFlip;
+	// A recurring-damage grab (Roadkill Rodney's lasso): the hit it repeats, how often, and how long it lasts
+	// (shortened by struggling)
+	DamageInfo           recurringDamage;
+	struct Enemy*        specialGrabInstigator;
+	float                recurringDamageDelay, recurringDamageTimer;
+	int                  recurringDamageCount;
+	bool                 grabReactionFrozen, frozenBrokeFree; // (GrabType.Frozen: no instigator to lose)
+	float                grabReactionDurationMaxTimeRemoved, grabReactionDurationTimeRemoved, grabReactionAlternateAnimTimer;
+	float                burntHurtDuration; // StateBurntReaction's and StateSquished's _hurtDuration
+	bool                 drawFlat;          // AnimatorOrientation.Flat (squished: drawing only)
 	LvlPlayerFields      defaultPf;
 	const AttackStats*   shoulderThrowAttack, *flingSlamAttack, *flingTossAttack, *suplexAttack;
 	float                grabTriggerTimer;
@@ -231,8 +290,7 @@ typedef struct Player {
 	float hudSpawnIDShowTimer, hudOneUpTimer;
 	struct {
 		int   type;          // 0 score, 1 infinite ninja power
-		char  lines[3][32];  // (wrapped)
-		int   lineCount;
+		char  text[48];      // (the HUD wraps it)
 		float timer;
 	} scorePopups[4];
 	int   scorePopupCount;
@@ -269,7 +327,8 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 
 // Spawns the player at a position, as at the start of a stage: standing if on the ground, otherwise
 // dropping in from above.
-void playerSpawn(Player* p, float x, float y, float z);
+// (forced: Scene2d.SpawnPlayer's forceSpawn, a cutscene's spawn: never dropping in)
+void playerSpawn(Player* p, float x, float y, float z, bool forced);
 
 // The frame's input, read during the scene's frame.
 void playerSetInput(Player* p, const PlayerInput* in);
@@ -279,9 +338,24 @@ void playerSetClass(Player* p, const LvlPlayerClass* cls);
 bool playerShouldCameraTarget(const Player* p);
 // Player.HasControl: in play (alive, not waiting, not in a cutscene or celebrating).
 bool playerHasControl(const Player* p);
+// Player.ProcessMessage 114 (RoomExit): off along the exit's steps after its delay (delay01: this player's share of
+// the exit's random delays)
+void playerStartRoomExit(Player* p, const LvlRoomExit* exit, float delay01);
+// What a player's info (GamePlayerInfo) keeps from one room's player to the next room's (each room spawns its own)
+typedef struct {
+	int   hp, maxHP, np, ninjaPowerStacks, lifeCount, score, comboPoints, totalHitCount, longestStreak, enemiesDefeated;
+	float comboPointsExpirationTimer, timeInAir, timeSprinting;
+} PlayerCarry;
+PlayerCarry playerSaveCarry(const Player* p);
+void playerApplyCarry(Player* p, const PlayerCarry* k);
+bool playerIsDoingRoomExit(const Player* p);
 // For cutscenes: Player.IsReadyForCutsceneLock, and the CutsceneCollisionsEnabled setter.
 bool playerIsReadyForCutsceneLock(const Player* p);
 void playerSetCutsceneCollisions(Player* p, bool enabled);
+// Player.ClimbOutPosition's setter (where they come back after a fall; spots off the camera's sides are ignored)
+void playerSetClimbOutPosition(Player* p, Vec3 v);
+// Character.VehicleType's setter: what the player rides (VehicleSpawner, on the autoscroll stages)
+void playerSetVehicle(Player* p, uint8_t type);
 // Player.ProcessMessage for the messages it links (cutscene lock and unlock).
 void playerLinkMessages(Player* p);
 // Player.CutscenePlayAnimation
@@ -314,5 +388,51 @@ void playerRewardKO(Player* p, int score);
 void playerIncrementScore(Player* p, int value);
 // Player.IncrementScore with its popup (Player.SpawnScorePopup: "+{0} Pts." over the player).
 void playerIncrementScoreWithPopup(Player* p, int value, const char* format);
+// Player.AddStatusEffect (a duration, or none: lasting) and HasStatusEffect
+void playerAddStatusEffect(Player* p, int type, bool timed, float duration);
+// Player.StartLassoGrab / InterruptLassoGrab (Roadkill Rodney's lasso: state 41)
+void playerStartLassoGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions);
+void playerInterruptLassoGrab(Player* p);
+// Player.StartWhipGrab / InterruptWhipGrab: the same hold, by a FootWhip (state 42)
+void playerStartWhipGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions);
+void playerInterruptWhipGrab(Player* p);
+// The mousers' bites (Player.StartSmallBiteGrab / InterruptSmallBiteGrab, the mother mouser's StartBigBiteGrab /
+// InterruptBigBiteGrab), and CanCurrentlyBeSmallBiteGrabbed
+void playerStartSmallBiteGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions,
+                              bool immediateFromSpawn);
+void playerInterruptSmallBiteGrab(Player* p);
+void playerStartBigBiteGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions);
+void playerInterruptBigBiteGrab(Player* p);
+// The pizza monster's bite (Player.StartPizzaMonsterBiteGrab / InterruptPizzaMonsterBiteGrab)
+void playerStartPizzaMonsterBiteGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions);
+void playerInterruptPizzaMonsterBiteGrab(Player* p);
+bool playerCanCurrentlyBeSmallBiteGrabbed(const Player* p);
+// Player.StartGrabRecovery: not grabbed again for a moment
+void playerStartGrabRecovery(Player* p);
+// The Rat King's grab: Player.CanCurrentlyBeGrabbedForBigGrab, StartRatKingGrab (swung round), PreEndRatKingGrab,
+// EndRatKingGrab (thrown: hurt on landing), SetGrabReactionPosition (held where its grabber says)
+bool playerCanCurrentlyBeGrabbedForBigGrab(const Player* p);
+void playerStartRatKingGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, int swingCount);
+void playerPreEndRatKingGrab(Player* p);
+void playerEndRatKingGrab(Player* p, const DamageInfo* dmg);
+// MouserModel3's grab: caught in its arms' claw and pulled in, swung round, thrown (StartMouserModel3Grab, then
+// StartMouserModel3Swing once it holds them, InterruptMouserModel3Grab, PreEndMouserModel3Grab, EndMouserModel3Grab)
+void playerStartMouserModel3Grab(Player* p, struct Enemy* attacker, const AttackStats* attack, int swingCount);
+void playerStartMouserModel3Swing(Player* p);
+void playerInterruptMouserModel3Grab(Player* p);
+void playerPreEndMouserModel3Grab(Player* p);
+void playerEndMouserModel3Grab(Player* p, const DamageInfo* dmg);
+// Super Shredder's face grab: Player.StartSuperShredderGrab (held at his hand), InterruptSuperShredderGrab,
+// EndSuperShredderGrab (thrown: hurt on landing)
+void playerStartSuperShredderGrab(Player* p, struct Enemy* attacker, const AttackStats* attack);
+void playerInterruptSuperShredderGrab(Player* p);
+void playerEndSuperShredderGrab(Player* p, const DamageInfo* dmg);
+void playerSetGrabReactionPosition(Player* p, Vec3 pos);
+// Player.StartThrown: Character's, then its thrown state
+void playerStartThrown(Player* p, Character* instigator, Vec3 startPosition, float dir, Impulse horizontal, Impulse vertical,
+                       const float impulseFactors[2], Impulse depth, const DamageInfo* throwDamage);
+// SettingsSaveGame.StaticGrabEscapeType: struggling out by mashing (true, the game's default setting) or by holding
+extern bool gGrabEscapeMash;
+bool playerHasStatusEffect(const Player* p, int type);
 // Player.StartReviveFlashFX: the flash over a player healed by a pizza (or revived).
 void playerStartReviveFlashFX(Player* p);

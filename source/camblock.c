@@ -1,4 +1,9 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include "camblock.h"
+#include "exotic.h"
+
+#include "autoscroll.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +12,9 @@
 #include "breakable.h"
 #include "projectile.h"
 #include "spawner.h"
+#include "cutscene.h"
+#include "spawncoord.h"
+#include "hazard.h"
 
 // WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty).
 static int currentDifficulty(const Scene* s)
@@ -21,10 +29,14 @@ void sceneSetActive(Scene* s, SceneObject* o, bool active)
 		enemySetActive((Enemy*)o, s, active);
 		return;
 	}
-	if (o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE) // Actor2d: the body follows
+	if (o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE || o->kind == OBJ_HAZARD || o->kind == OBJ_BAXTER_LASER) // Actor2d (BaxterLaser: its own): the body follows
 		charSetBodyEnabled((Character*)o, s, active);
 	sceneInvalidate(s, o);
 	o->active = active;
+	if (o->kind == OBJ_HAZARD) {
+		extern void hazardOnSetActive(struct Hazard * h, bool active);
+		hazardOnSetActive((struct Hazard*)o, active);
+	}
 }
 
 static void objReset(Scene* s, SceneObject* o)
@@ -54,22 +66,58 @@ static bool shouldCountWaveObject(const SceneObject* o)
 {
 	if (!o)
 		return false;
-	if (o->kind == OBJ_ENEMY)
-		return o->active && ((const Enemy*)o)->isActiveInWave; // (CanBlockCameraWhenInactive: spawn coordinators only)
+	if (o->kind == OBJ_ENEMY) {
+		// (CanBlockCameraWhenInactive and IsBlockingWaveCompletion: until its spawn coordinator has brought it out)
+		const Enemy* e = (const Enemy*)o;
+		bool coordinating = e->coordinator && spawnCoordinatorIsBlocking(e->coordinator);
+		return (o->active || coordinating) && (e->isActiveInWave || coordinating);
+	}
 	if (o->kind == OBJ_PROJECTILE)
 		return o->active && projectileIsBlockingWave((const Projectile*)o);
 	if (o->kind == OBJ_BREAKABLE)
 		return o->active && breakableIsBlockingWave((const Breakable*)o);
+	if (o->kind == OBJ_HAZARD) { // CanBlockWaveCompletion
+		const LvlHazard* d = ((const Hazard*)o)->data;
+		return o->active && ((d->blockWaveCompletion && ((const Hazard*)o)->isAutoScrollLevel) || d->blockWaveCompletionNonAutoScroll);
+	}
+	if (o->kind == OBJ_ARRANGEMENT) // (IsBlockingWaveCompletion: while it's active)
+		return o->active;
 	if (o->kind == OBJ_SPAWNER)
 		return o->active && !((const AnimatedSpawner*)o)->hasSpawned;
+	if (o->kind == OBJ_MOUSER_FACTORY)
+		return mouserFactoryIsBlocking((const MouserFactory*)o);
 	if ((o->kind == OBJ_OTHER || o->kind == OBJ_CUTSCENE) && o->vt && ((const WaveProxy*)o)->isWaveObject)
 		return o->active && ((const WaveProxy*)o)->blocking;
 	return false;
 }
 
+bool camBlockShouldCountWaveObject(const SceneObject* o) { return shouldCountWaveObject(o); }
+
 bool camBlockDone(const CamBlock* b) { return b->state == CAMBLOCK_DONE && !b->data->neverUnlockCamera; }
 
+SceneObject* camBlockEntranceCutscene(Scene* s, Vec3 pos)
+{
+	for (int i = 0; i < s->objectCount; i++) {
+		SceneObject* o = s->objects[i];
+		if (o->kind != OBJ_CAMBLOCK)
+			continue;
+		CamBlock* b = (CamBlock*)o;
+		Rect z = { b->data->zone.x + (int)o->pos.x, b->data->zone.y + (int)o->pos.y, b->data->zone.w, b->data->zone.h };
+		if (!o->startActive || !o->active || camBlockDone(b) || b->data->waveCount <= 0 ||
+		    !((float)z.x <= pos.x && pos.x < (float)(z.x + z.w) && (float)z.y <= pos.y && pos.y < (float)(z.y + z.h)))
+			continue;
+		const LvlGroup* g = group(b, b->waves[0].group);
+		for (int k = 0; g && k < g->memberCount; k++) {
+			SceneObject* m = member(b, s, g, k);
+			if (m && m->kind == OBJ_CUTSCENE)
+				return m;
+		}
+	}
+	return NULL;
+}
+
 static void changeState(CamBlock* b, Scene* s, uint8_t st);
+static void toggleEndOfBlock(CamBlock* b, Scene* s, bool active);
 
 static int getNextWaveIndex(const CamBlock* b)
 {
@@ -196,10 +244,19 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 {
 	switch (st) {
 	case CAMBLOCK_IDLE:
-		break; // (with a camera path, blocks are triggered by the camera)
+		// (with a camera path, blocks are triggered by the camera; without one, once its center is well inside)
+		if (step == 1 && s->camera->waypointCount == 0 && (!s->currentCameraBlock || s->currentCameraBlock == &b->obj)) {
+			float cx = s->camera->x + CAMERA_FRAME_W / 2.0f, cy = s->camera->y + CAMERA_FRAME_H / 2.0f;
+			Rect r = { b->data->zone.x + (int)b->obj.pos.x, b->data->zone.y + (int)b->obj.pos.y, b->data->zone.w, b->data->zone.h };
+			if (rectContainsPoint(rectInflate(r, -96, -96), cx, cy))
+				camBlockTrigger(b, s);
+		}
+		break;
 	case CAMBLOCK_ACTIVATING:
 		if (step == 0) {
 			b->difficulty = currentDifficulty(s);
+			enemySetWanderScreenOffsets(b->data->wanderScreenOffsetPositionTop, b->data->wanderScreenOffsetPositionMiddle,
+			                            b->data->wanderScreenOffsetPositionBottom);
 			b->localTimer = b->data->delayStart;
 		} else if (step == 1) {
 			if (b->data->isManagedManually) {
@@ -213,7 +270,7 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 			float cx = s->camera->x + CAMERA_FRAME_W / 2.0f, cy = s->camera->y + CAMERA_FRAME_H / 2.0f;
 			Rect r = { b->data->zone.x + (int)b->obj.pos.x, b->data->zone.y + (int)b->obj.pos.y, b->data->zone.w, b->data->zone.h };
 			r = rectInflate(r, -(CAMERA_FRAME_W / 2 - 24), -(CAMERA_FRAME_H / 2 - 24));
-			if (b->obj.startActive || rectContainsPoint(r, cx, cy)) {
+			if (b->obj.startActive || sceneAutoScroll(s) || rectContainsPoint(r, cx, cy)) {
 				b->currentWaveIndex = -1;
 				changeState(b, s, startWave(b, s) ? CAMBLOCK_ACTIVE : CAMBLOCK_DONE);
 			}
@@ -247,10 +304,34 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 		}
 		break;
 	case CAMBLOCK_DONE:
-		// (End-of-block activations and cameos: none of this stage's blocks use them.)
-		if (step == 0 && !b->data->neverUnlockCamera)
-			scenePlayMusic(s);
+		// (Cameos to free are story mode's. Message 61 goes to the block itself, which ignores it.)
+		if (step == 0) {
+			enemySetWanderScreenOffsets(0, 0, 0);
+			toggleEndOfBlock(b, s, true);
+			if (!b->data->neverUnlockCamera)
+				scenePlayMusic(s);
+		}
 		break;
+	}
+}
+
+// CameraBlockTrigger.ToggleEndOfBlock: the groups to activate once the block is done (each member active then, or
+// if it starts active; the active ones told the wave started, or reset).
+static void toggleEndOfBlock(CamBlock* b, Scene* s, bool active)
+{
+	for (int i = 0; i < b->data->endBlockCount; i++) {
+		const LvlWave* e = &b->endBlocks[i];
+		const LvlGroup* g = group(b, e->group);
+		if (!g)
+			continue;
+		for (int k = 0; k < g->memberCount; k++) {
+			SceneObject* o = member(b, s, g, k);
+			if (!o)
+				continue;
+			sceneSetActive(s, o, active || e->startActive);
+			if (o->active)
+				sceneSendTo(s, &b->obj, o, active ? MSG_WAVE_START : MSG_WAVE_RESET, NULL);
+		}
 	}
 }
 
@@ -316,7 +397,7 @@ static void blockPostReset(SceneObject* o, Scene* s)
 	b->currentWaveIndex = 0;
 	b->difficulty = currentDifficulty(s);
 	resetWaves(b, s);
-	// ToggleEndOfBlock(false): no end-of-block activations on this stage.
+	toggleEndOfBlock(b, s, false);
 }
 
 static void blockTick(SceneObject* o, Scene* s, float dt)
@@ -326,13 +407,14 @@ static void blockTick(SceneObject* o, Scene* s, float dt)
 }
 
 static const ObjectVT blockVT = {
+	.postRegainFocus = blockPostReset, // (CameraBlockTrigger.PostRegainFocus: the same as its PostReset)
 	.reset = blockReset,
 	.postReset = blockPostReset,
 	.tick = blockTick,
 };
 
-void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, const LevelGroups* groups,
-                  const LvlObject* obj, Scene* s)
+void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, const LvlWave* endBlocks,
+                  const LevelGroups* groups, const LvlObject* obj, Scene* s)
 {
 	memset(b, 0, sizeof(*b));
 	b->obj.vt = &blockVT;
@@ -343,6 +425,7 @@ void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, co
 	b->obj.initialized = true;
 	b->data = data;
 	b->waves = waves;
+	b->endBlocks = endBlocks;
 	b->groups = groups;
 	b->difficulty = 1;
 	sceneAdd(s, &b->obj);
@@ -360,10 +443,98 @@ bool cameraObjectTriggerBlock(Scene* s, CamBlock* b)
 	return true;
 }
 
-static int compareRatio(const void* a, const void* b)
+static int compareRatio(const CamBlock* a, const CamBlock* b)
 {
-	float x = (*(CamBlock* const*)a)->data->pathPosRatio, y = (*(CamBlock* const*)b)->data->pathPosRatio;
+	float x = a->data->pathPosRatio, y = b->data->pathPosRatio;
 	return x < y ? -1 : x > y ? 1 : 0;
+}
+
+// .NET's List.Sort (ArraySortHelper's introsort, unstable: blocks at the same ratio keep its order, not qsort's)
+static void swapIfGreater(CamBlock** k, int i, int j)
+{
+	if (i != j && compareRatio(k[i], k[j]) > 0) {
+		CamBlock* t = k[i];
+		k[i] = k[j];
+		k[j] = t;
+	}
+}
+
+static void swapBlocks(CamBlock** k, int i, int j)
+{
+	CamBlock* t = k[i];
+	k[i] = k[j];
+	k[j] = t;
+}
+
+static void downHeap(CamBlock** k, int i, int n, int lo)
+{
+	CamBlock* d = k[lo + i - 1];
+	while (i <= n / 2) {
+		int child = 2 * i;
+		if (child < n && compareRatio(k[lo + child - 1], k[lo + child]) < 0)
+			child++;
+		if (!(compareRatio(d, k[lo + child - 1]) < 0))
+			break;
+		k[lo + i - 1] = k[lo + child - 1];
+		i = child;
+	}
+	k[lo + i - 1] = d;
+}
+
+static void introSort(CamBlock** k, int lo, int hi, int depthLimit)
+{
+	while (hi > lo) {
+		int size = hi - lo + 1;
+		if (size <= 16) {
+			if (size == 2) {
+				swapIfGreater(k, lo, hi);
+			} else if (size == 3) {
+				swapIfGreater(k, lo, hi - 1);
+				swapIfGreater(k, lo, hi);
+				swapIfGreater(k, hi - 1, hi);
+			} else {
+				for (int i = lo; i < hi; i++) {
+					int j = i;
+					CamBlock* t = k[i + 1];
+					while (j >= lo && compareRatio(t, k[j]) < 0) {
+						k[j + 1] = k[j];
+						j--;
+					}
+					k[j + 1] = t;
+				}
+			}
+			return;
+		}
+		if (depthLimit == 0) {
+			int n = size;
+			for (int i = n / 2; i >= 1; i--)
+				downHeap(k, i, n, lo);
+			for (int i = n; i > 1; i--) {
+				swapBlocks(k, lo, lo + i - 1);
+				downHeap(k, 1, i - 1, lo);
+			}
+			return;
+		}
+		depthLimit--;
+		int mid = lo + ((hi - lo) >> 1);
+		swapIfGreater(k, lo, mid);
+		swapIfGreater(k, lo, hi);
+		swapIfGreater(k, mid, hi);
+		CamBlock* pivot = k[mid];
+		swapBlocks(k, mid, hi - 1);
+		int left = lo, right = hi - 1;
+		while (left < right) {
+			while (compareRatio(k[++left], pivot) < 0) {}
+			while (compareRatio(pivot, k[--right]) < 0) {}
+			if (left >= right)
+				break;
+			swapBlocks(k, left, right);
+		}
+		if (left != hi - 1)
+			swapBlocks(k, left, hi - 1);
+		introSort(k, left + 1, hi, depthLimit);
+		hi = left - 1;
+	}
 }
 
 void cameraObjectCollectBlocks(CameraObject* c, Scene* s)
@@ -372,7 +543,12 @@ void cameraObjectCollectBlocks(CameraObject* c, Scene* s)
 	for (int i = 0; i < s->objectCount && c->blockCount < 32; i++)
 		if (s->objects[i]->kind == OBJ_CAMBLOCK)
 			c->blocks[c->blockCount++] = (CamBlock*)s->objects[i];
-	qsort(c->blocks, (size_t)c->blockCount, sizeof(c->blocks[0]), compareRatio);
+	if (c->blockCount > 1) {
+		int log2 = 0;
+		while ((2 << log2) <= c->blockCount)
+			log2++;
+		introSort(c->blocks, 0, c->blockCount - 1, 2 * (log2 + 1));
+	}
 	s->currentCameraBlock = NULL;
 }
 
@@ -398,7 +574,55 @@ static void cameraTick(SceneObject* o, Scene* s, float dt)
 	}
 }
 
-static const ObjectVT cameraVT = { .tick = cameraTick };
+// BeatEmUpCamera.Reset: a cutscene that doesn't start active is forgotten. Without a camera path, the camera starts
+// on the camera block sequencer's first block.
+static void cameraReset(SceneObject* o, Scene* s)
+{
+	CameraObject* c = (CameraObject*)o;
+	if (c->cutscene && !c->cutscene->startActive) {
+		c->cutscene = NULL;
+		s->cameraInCutscene = false;
+		s->camera->takenOver = false;
+	}
+	if (s->camera->waypointCount == 0)
+		for (int i = 0; i < s->objectCount; i++)
+			if (s->objects[i]->kind == OBJ_SEQUENCER) {
+				const Sequencer* q = (const Sequencer*)s->objects[i];
+				if (q->blockCount > 0)
+					cameraSetPosition(s->camera, q->blocks[0]->obj.pos.x, q->blocks[0]->obj.pos.y);
+				break;
+			}
+}
+
+// BeatEmUpCamera.ProcessMessage: a cutscene starting (14) or over (15). One with TakeoverCamera moves the camera
+// itself meanwhile.
+static void cameraMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
+{
+	(void)param;
+	CameraObject* c = (CameraObject*)o;
+	if (message == MSG_CUTSCENE_LOCK) {
+		// (sender as ICutsceneController: a cutscene player, or the Tenderizer, which never takes the camera over)
+		c->cutscene = sender && (sender->kind == OBJ_CUTSCENE ||
+		                         (sender->kind == OBJ_ENEMY && enemyIsCutsceneController((const Enemy*)sender))) ? sender : NULL;
+		s->cameraInCutscene = c->cutscene != NULL;
+		s->camera->takenOver = c->cutscene && c->cutscene->kind == OBJ_CUTSCENE && ((CutscenePlayer*)c->cutscene)->data->takeoverCamera;
+	} else if (message == MSG_CUTSCENE_UNLOCK) {
+		cameraEndTakeover(s->camera);
+		c->cutscene = NULL;
+		s->cameraInCutscene = false;
+	}
+}
+
+// GameCamera2d.PostTick: its shake, in its turn among the scene's objects (one started by an object after it in the list
+// shakes from this frame on; one before it, from the next)
+static void cameraPostTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)o;
+	sceneUpdateCameraShake(s, dt);
+	sceneFaderTick(s, dt);
+}
+
+static const ObjectVT cameraVT = { .reset = cameraReset, .tick = cameraTick, .postTick = cameraPostTick, .message = cameraMessage };
 
 void cameraObjectInit(CameraObject* c, const LvlObject* obj, Scene* s)
 {
@@ -409,6 +633,9 @@ void cameraObjectInit(CameraObject* c, const LvlObject* obj, Scene* s)
 	c->obj.active = c->obj.startActive = true;
 	c->obj.initialized = true;
 	sceneAdd(s, &c->obj);
+	// (AddMessageLinks: 56 and 57 are for online play)
+	sceneLink(s, MSG_CUTSCENE_LOCK, &c->obj);
+	sceneLink(s, MSG_CUTSCENE_UNLOCK, &c->obj);
 }
 
 // ---- Proxies ----

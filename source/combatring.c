@@ -11,6 +11,9 @@
 
 #define VULNERABILITY_REACH_X 8.0f // Player.VulnerabilityReachX
 
+// ParisMath.Clamp (a maximum below the minimum gives the minimum)
+static float clampRange(float v, float min, float max) { return v > max ? (max < min ? min : max) : v < min ? min : v; }
+
 static float dist2(float ax, float ay, float bx, float by)
 {
 	float dx = ax - bx, dy = ay - by;
@@ -135,13 +138,26 @@ Vec3 slotPosition(const CombatRingSlot* slot, const Scene* s, const Enemy* obser
 	Vec3 g = playerGroundPosition(slot->ring->owner, s);
 	switch (slot->type) {
 	case SLOT_ATTACK: {
-		// (Observers with a minimum attack reach use the reach range; none on this stage.)
-		float k = (VULNERABILITY_REACH_X + enemyCurrentAttackReachX(observer)) * slot->dirX;
-		Vec3 v = { g.x + 1.0f * k, g.y + 0.0f * k, g.z + 0.0f * k };
-		if (observer->data->e.useAttackReachFurthestInsideCombatBounds) {
-			// (Not used on this stage.)
+		float min;
+		if (enemyAttackReachXMin(observer, &min)) {
+			// AttackSlot.GetPosition(observer, Range): anywhere within its reach range from the owner (where the
+			// observer stands, or as far inside the combat bounds as it goes)
+			float a = g.x + (VULNERABILITY_REACH_X + min) * slot->dirX;
+			float b = g.x + (VULNERABILITY_REACH_X + enemyCurrentAttackReachX(observer)) * slot->dirX;
+			if (slot->dirX < 0) {
+				float t = a;
+				a = b;
+				b = t;
+			}
+			Vec3 v = { clampRange(observer->c.obj.pos.x, a, b), g.y, g.z };
+			if (enemyUseAttackReachFurthestInsideCombatBounds(observer)) {
+				const Rect cb = slot->ring->combatBounds;
+				v.x = slot->dirX > 0 ? clampRange((float)(cb.x + cb.w) - 0.1f, a, b) : clampRange((float)cb.x + 0.1f, a, b);
+			}
+			return v;
 		}
-		return v;
+		float k = (VULNERABILITY_REACH_X + enemyCurrentAttackReachX(observer)) * slot->dirX;
+		return (Vec3){ g.x + 1.0f * k, g.y + 0.0f * k, g.z + 0.0f * k };
 	}
 	case SLOT_GRAB: {
 		float dir = !(observer->c.obj.pos.x < g.x) ? 1.0f : -1.0f;
@@ -166,7 +182,7 @@ bool slotIsBlockedFor(const CombatRingSlot* slot, Scene* s, const Enemy* observe
 	uint16_t flags;
 	bool empty;
 	int16_t h = physicsFindFloor(s->map, observer->c.box, v.x, v.y, &flags, &empty);
-	if (!(flags & 0x0100)) // FLOOR (pits only count when the scene allows spawning over them)
+	if (!(flags & (s->allowSpawningOverPits ? 0x0300 : 0x0100))) // FLOOR (and PIT when the scene allows spawning over them)
 		return true;
 	const Character* owner = &slot->ring->owner->c;
 	int16_t oh = physicsHeightAt(s->map, owner->obj.pos.x, owner->obj.pos.y, NULL);

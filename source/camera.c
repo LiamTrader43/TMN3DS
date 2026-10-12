@@ -87,6 +87,7 @@ void cameraInit(StageCamera* c, const float* path, int pathCount, float mapW, fl
 		c->segments[i].endRatio = c->segments[i].startRatio + c->segments[i].length / c->pathLength;
 	}
 	c->dragRatio = -1;
+	c->forceReset = true; // (GameCamera2d: a new camera starts with a reset to come)
 	setPosition(c, startX, startY);
 }
 
@@ -142,8 +143,15 @@ static void dragAlongPath(StageCamera* c, float tx, float ty, float* ratioOut, f
 static void updateDestination(StageCamera* c, float dt, bool reset)
 {
 	if (c->waypointCount == 0) {
-		c->destX = c->x;
-		c->destY = c->y;
+		// (no path: the camera block's zone centered, else where it is)
+		if (c->blocked) {
+			const int* z = c->blockZone; // (Rectangle.Center: whole pixels)
+			c->destX = (float)(z[0] + z[2] / 2) - CAMERA_FRAME_W * 0.5f;
+			c->destY = (float)(z[1] + z[3] / 2) - CAMERA_FRAME_H * 0.5f;
+		} else {
+			c->destX = c->x;
+			c->destY = c->y;
+		}
 		return;
 	}
 	if (reset)
@@ -194,6 +202,11 @@ static void moveTowardDestination(StageCamera* c, float dt)
 
 static void update(StageCamera* c, float dt)
 {
+	// BeatEmUpCamera.UpdatePosition: taken over by a cutscene, it stays where the cutscene puts it
+	if (c->takenOver) {
+		c->forceReset = false;
+		return;
+	}
 	updateDestination(c, dt, c->forceReset);
 	if (c->forceReset || dt == 0) {
 		setPosition(c, c->destX, c->destY);
@@ -238,6 +251,11 @@ void cameraUpdate(StageCamera* c, float x, float y, float floorHeight, float dt)
 {
 	setTarget(c, x, y, floorHeight);
 	update(c, dt);
+}
+
+void cameraUpdateNoPlayer(StageCamera* c)
+{
+	c->forceReset = false; // (UpdatePosition with no targets: it stays where it is, its force reset spent)
 }
 
 void cameraUpdateNoTarget(StageCamera* c, float dt)
@@ -286,6 +304,64 @@ float cameraFlatRatio(const StageCamera* c, float x, float y)
 		along += len;
 	}
 	return any ? found / c->pathLength : -3.40282347e38f;
+}
+
+void cameraSetPosition(StageCamera* c, float x, float y) { setPosition(c, x, y); }
+
+void cameraSnapToClosestWaypoint(StageCamera* c, float x, float y)
+{
+	if (c->waypointCount < 2 || c->takenOver) // (a cutscene taking the camera over on its start: left alone)
+		return;
+	float best = 3.402823466e+38f, along = 0, acc = 0;
+	bool found = false;
+	for (int i = 1; i < c->waypointCount; i++) {
+		float px = c->waypoints[i - 1][0], py = c->waypoints[i - 1][1];
+		float vx = c->waypoints[i][0] - px, vy = c->waypoints[i][1] - py;
+		float len = (float)sqrt((double)(vx * vx + vy * vy));
+		float k = fabsf(vx / len) > fabsf(vy / len) ? (x - px) / vx : (y - py) / vy;
+		k = k < 0 ? 0 : k > 1 ? 1 : k;
+		float qx = px + vx * k, qy = py + vy * k;
+		float d = (float)sqrt((double)((x - qx) * (x - qx) + (y - qy) * (y - qy)));
+		if (d < best) {
+			best = d;
+			along = acc + len * k;
+			found = true;
+		}
+		acc += len;
+	}
+	if (!found)
+		return;
+	float ratio = along / c->pathLength;
+	c->forceReset = true;
+	c->dragRatio = ratio; // (_lineDragRatio)
+	c->pathRatio = ratio;
+	// WaypointContainer.GetPosAtRatio
+	float r = ratio < 0 ? 0 : ratio > 1 ? 1 : ratio, ox = 0, oy = 0;
+	for (int i = 0; i < segmentCount(c); i++) {
+		const CameraSegment* s = &c->segments[i];
+		if (r >= s->startRatio && r <= s->endRatio) {
+			float d = (r - s->startRatio) / (s->endRatio - s->startRatio) * s->length;
+			ox = s->dirX * d + c->waypoints[i][0];
+			oy = s->dirY * d + c->waypoints[i][1];
+			break;
+		}
+	}
+	setPosition(c, ox - CAMERA_FRAME_W * 0.5f, oy - CAMERA_FRAME_H * 0.5f);
+	for (int i = segmentCount(c) - 1; i >= 0; i--) // (_lineDragSegment: the segment it's now on)
+		if (c->dragRatio >= c->segments[i].startRatio) {
+			c->dragSegment = i;
+			break;
+		}
+}
+
+void cameraEndTakeover(StageCamera* c)
+{
+	if (c->takenOver) {
+		c->dragRatio = -1;
+		c->pathRatio = cameraFlatRatio(c, c->x + CAMERA_FRAME_W / 2.0f, c->y + CAMERA_FRAME_H / 2.0f);
+		c->pathSpeed = 0;
+	}
+	c->takenOver = false;
 }
 
 void cameraClearBlock(StageCamera* c)

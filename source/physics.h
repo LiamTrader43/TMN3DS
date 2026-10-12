@@ -20,6 +20,7 @@ typedef struct {
 	const int16_t*  pitHeights;       // pit detection height per cell
 	const uint16_t* tileMasks;        // collision tile flags per cell
 	const uint16_t* tileMasksFlipped; // ...with the tile's horizontal flip applied
+	const uint8_t*  tileIds;          // the collision tiles' ids (Tile.TileID; NULL: none known)
 } CollisionMap;
 
 // What a body ran into this frame, as the game's RigidBody records it.
@@ -28,6 +29,8 @@ typedef struct {
 	Vec3 camera;       // RigidBody.CameraCollision: how far camera collision moved it
 	bool landed;       // the Z pass put the body on the ground
 	bool insidePit;
+	bool hasPassiveSpeed; // RigidBody.PlayfieldPassiveSpeed set: landed on a speed modifying tile (a conveyor)
+	Vec3 passiveSpeed;
 } CollisionResult;
 
 // Ground height (and flags) under a ground-plane point, splitting diagonal cells along their diagonal.
@@ -69,6 +72,11 @@ Vec3 physicsStepBody(const CollisionMap* map, BodyBox box, Vec3 before, Vec3 dis
 Vec3 physicsStepBodyEx(const CollisionMap* map, BodyBox box, Vec3 before, Vec3 displaced, float ownerZ,
                        const CameraBounds* camera, bool boundaryX, bool boundaryY, float* floorHeight,
                        CollisionResult* result);
+// RigidBody.IgnoreWalls for the collisions that follow (CanCollideWithTileOnAxis: no walls, only floors)
+void physicsSetIgnoreWalls(bool ignore);
+// The colliding body's displacement speed for the next collisions (a conveyor pushes it its way; only once it's
+// landed while falling); zero again after (none).
+void physicsSetBodySpeed(Vec3 speed);
 Vec3 physicsCollideEx(const CollisionMap* map, BodyBox box, Vec3 start, Vec3 target, bool boundaryX, bool boundaryY,
                       CollisionResult* result);
 

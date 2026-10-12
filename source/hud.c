@@ -830,6 +830,17 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->ok = true;
 }
 
+// CharacterSelectionPanel.ApplyNinjaPowerHUDVisibility: with Infinite Ninja Power, its sign instead of the bars and
+// the count (no old school supers: no custom games)
+static void applyNinjaPowerHUDVisibility(Hud* h, const Player* pl)
+{
+	bool infinite = playerHasStatusEffect(pl, PLAYER_STATUS_INFINITE_NINJA_POWER);
+	setVisible(h, h->specialInfinite, infinite);
+	for (int k = 0; k < 3; k++)
+		setVisible(h, h->special[k], !infinite);
+	setVisible(h, h->specialCount, !infinite);
+}
+
 // CharacterSelectionPanel.UpdateCharacterSelection and StateReady's constructor: the panel for the character.
 static void panelReady(Hud* h, Player* pl)
 {
@@ -869,11 +880,7 @@ static void panelReady(Hud* h, Player* pl)
 		bar->width -= (bar->width - 8) % 3;
 		low->width = bar->width;
 	}
-	// ApplyNinjaPowerHUDVisibility (no infinite ninja power, no old school supers)
-	setVisible(h, h->specialInfinite, false);
-	for (int k = 0; k < 3; k++)
-		setVisible(h, h->special[k], true);
-	setVisible(h, h->specialCount, true);
+	applyNinjaPowerHUDVisibility(h, pl);
 	setVisible(h, h->score, true);
 	setVisible(h, h->lives, true);
 	setVisible(h, h->livesLost, false);
@@ -907,6 +914,7 @@ static void panelTickReady(Hud* h, Player* pl, float dt)
 	}
 	shakeTickMove(&h->comboLossShake, s, h->comboPoints, dt);
 	effectTick(h, &h->ninjaPowerGain, dt);
+	applyNinjaPowerHUDVisibility(h, pl);
 	// The ninja power bars: a stack's worth each
 	int stacks = pl->ninjaPowerStacks;
 	float npRatio = gSettings.maxNP > 0 ? (float)pl->np / (float)gSettings.maxNP : 0;
@@ -1448,6 +1456,27 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 // The score popups' colors (Player.SCORE_POPUP_COLORS)
 static const u32 kScorePopupColors[4] = { 0xFF3FFBFF, 0xFFFE9E27, 0xFFFFFFFF, 0xFFAF0808 };
 
+// Renderer.WrapString: lines broken at the last space before the text gets wider than `width`.
+static int wrapText(const GameFont* f, const char* text, int width, char lines[][48], int maxLines)
+{
+	int n = 0, start = 0, lastSpace = 0, len = (int)strlen(text);
+	char buf[48];
+	for (int i = 0; i < len && n < maxLines - 1; i++) {
+		char c = text[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			lastSpace = i;
+			continue;
+		}
+		snprintf(buf, sizeof(buf), "%.*s", i + 1 - start, text + start);
+		if (fontMeasureWidth(f, buf) > (float)width && lastSpace - start > 0) {
+			snprintf(lines[n++], 48, "%.*s", lastSpace - start, text + start);
+			start = lastSpace + 1;
+		}
+	}
+	snprintf(lines[n++], 48, "%s", text + (start < len ? start : len));
+	return n;
+}
+
 void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 {
 	(void)s;
@@ -1480,10 +1509,12 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 		float k = t / 0.5f;
 		k = k < 0 ? 0 : k > 1 ? 1 : k;
 		u32 color = kScorePopupColors[(int)(t / 0.05f) % 4];
+		char lines[4][48];
+		int lineCount = wrapText(nutshell, pl->scorePopups[i].text, 65, lines, 4);
 		float x = px + spawnIDOffset[0];
-		float y = py + spawnIDOffset[1] - k * 12 - (12 * (float)pl->scorePopups[i].lineCount - 1);
-		for (int l = 0; l < pl->scorePopups[i].lineCount; l++, y += 12)
-			menuDrawTextAligned(nutshell, pl->scorePopups[i].lines[l], x, y, 1, 1, color, kBlack);
+		float y = py + spawnIDOffset[1] - k * 12 - (12 * (float)lineCount - 1);
+		for (int l = 0; l < lineCount; l++, y += 12)
+			menuDrawTextAligned(nutshell, lines[l], x, y, 1, 1, color, kBlack);
 	}
 	// The 1-UP: rising, blinking out
 	if (pl->hudOneUpTimer > 0 && h->oneUpSet) {

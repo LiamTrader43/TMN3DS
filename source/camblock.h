@@ -20,10 +20,11 @@ typedef struct LevelGroups {
 	int             groupCount;
 } LevelGroups;
 
-typedef struct {
+typedef struct CamBlock {
 	SceneObject        obj;
 	const LvlCamBlock* data;
 	const LvlWave*     waves;          // data->waveCount of them
+	const LvlWave*     endBlocks;      // data->endBlockCount: EndOfBlockActivation (group, startActive)
 	const LevelGroups* groups;
 	uint8_t            state;
 	int                currentWaveIndex;
@@ -39,11 +40,15 @@ typedef struct {
 	bool               debugDisabled;
 } CamBlock;
 
-void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, const LevelGroups* groups,
-                  const LvlObject* obj, Scene* s);
+void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, const LvlWave* endBlocks,
+                  const LevelGroups* groups, const LvlObject* obj, Scene* s);
 bool camBlockDone(const CamBlock* b);       // CameraBlockTrigger.Done
+// GameInfo.DetectCutsceneSpawnAtEntrance's camera blocks: the cutscene player in the first wave of a block (one that
+// starts active, isn't done) around the position, or NULL
+SceneObject* camBlockEntranceCutscene(Scene* s, Vec3 pos);
 void camBlockTrigger(CamBlock* b, Scene* s); // CameraBlockTrigger.TriggerBlock
 void camBlockAddToWave(CamBlock* b, SceneObject* o); // CameraBlockTrigger.AddToWave
+bool camBlockShouldCountWaveObject(const SceneObject* o); // CameraBlockTrigger.ShouldCountWaveObject
 
 // The scene's camera as an object in the scene's list (BeatEmUpCamera): it triggers the camera blocks in
 // path order as the camera reaches them, and lets go of a block once it's done.
@@ -52,6 +57,7 @@ typedef struct {
 	CamBlock*   blocks[32];   // not yet triggered, sorted by path position
 	int         blockCount;
 	CamBlock*   active;       // BeatEmUpCamera.CameraBlock
+	SceneObject* cutscene;    // BeatEmUpCamera._currentCutscene: the cutscene player playing (message 14)
 } CameraObject;
 
 void cameraObjectInit(CameraObject* c, const LvlObject* obj, Scene* s);

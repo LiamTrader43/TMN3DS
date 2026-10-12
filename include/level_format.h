@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 1
+#define LVL_VERSION 2
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -42,13 +42,26 @@ typedef struct {
 	uint32_t pickupCount, pickupsOffset;          // LvlPickup[]
 	uint32_t cutsceneVOCount, cutsceneVOsOffset;  // LvlCutsceneVO[]
 	uint32_t stringsOffset;
+	uint32_t spawnCoordinatorCount, spawnCoordinatorsOffset; // LvlSpawnCoordinator[]
+	uint32_t hazardCount, hazardsOffset;          // LvlHazard[]
+	uint32_t autoScrollCount, autoScrollsOffset;  // LvlAutoScroll[]
+	uint32_t sequencerCount, sequencersOffset;    // LvlSequencer[]
+	uint32_t arrangementCount, arrangementsOffset; // LvlArrangement[]
+	uint32_t vehicleSpawnerCount, vehicleSpawnersOffset; // LvlVehicleSpawner[]
+	uint32_t staticHazardCount, staticHazardsOffset; // LvlStaticHazard[]
+	uint32_t roomCount, roomsOffset;              // LvlRoom[] (a stage's scenes; 0: one, all the objects)
+	uint32_t roomExitCount, roomExitsOffset;      // LvlRoomExit[]
+	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 } LvlHeader;
 
 // LvlObject.kind
 enum {
 	LVL_OBJ_OTHER, LVL_OBJ_ENEMY, LVL_OBJ_CAMBLOCK, LVL_OBJ_CAMERA, LVL_OBJ_PLAYER_SPAWN, LVL_OBJ_BUMPER, LVL_OBJ_SPAWNER,
 	LVL_OBJ_PROJECTILE, LVL_OBJ_BREAKABLE, LVL_OBJ_TRIGGER3D, LVL_OBJ_FX, LVL_OBJ_PARTICLEFX, LVL_OBJ_BASICANIM,
-	LVL_OBJ_CUTSCENE_PLAYER, LVL_OBJ_PICKUP,
+	LVL_OBJ_CUTSCENE_PLAYER, LVL_OBJ_PICKUP, LVL_OBJ_SPAWN_COORDINATOR, LVL_OBJ_HAZARD, LVL_OBJ_AUTOSCROLL,
+	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
+	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
+	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE,
 };
 
 // LvlCutsceneCast.kind, LvlCutsceneAction.kind and its easing
@@ -56,7 +69,8 @@ enum { CS_CAST_GAMEOBJECT, CS_CAST_PLAYER, CS_CAST_ANIMATION, CS_CAST_TEXT };
 enum {
 	CS_WAIT, CS_PLAY_ANIMATION, CS_EASING_TRANSLATION, CS_TELEPORT, CS_SET_VISIBILITY, CS_SET_HORIZONTAL_FLIP,
 	CS_SET_COLLISIONS, CS_SPAWN_PLAYER, CS_SHAKE_CAMERA, CS_ALPHA_FADE, CS_HOP, CS_FADE_AMBIENT_COLORS, CS_PAUSE_ANIMATION,
-	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC,
+	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC, CS_CAMERA_FADE, CS_ZOOM_ANIMATION,
+	CS_REFRESH_PLAYER_CASTS, CS_DESPAWN, CS_SET_ACTIVE, CS_SPAWN_GAMEOBJECT, CS_COLOR_FADE, CS_LEVEL_COMPLETE,
 };
 enum { EASE_LINEAR, EASE_SINE, EASE_QUADRATIC, EASE_CUBIC, EASE_QUARTIC, EASE_QUINTIC, EASE_ELASTIC, EASE_BOUNCE, EASE_BACK,
        EASE_STEP };
@@ -73,7 +87,7 @@ typedef struct {
 	float   delay;
 	int32_t mode;
 	int32_t count;
-	uint8_t colors[128][4];
+	uint8_t colors[256][4];
 } LvlFlash;
 
 // LvlObject.flags for every object: pooled objects (after the scene's) aren't in the scene until spawned.
@@ -87,7 +101,7 @@ typedef struct {
 	char     type[32];
 	char     name[64];
 	int32_t  kind;            // LVL_OBJ_*
-	int32_t  data;            // index into the kind's table, or -1
+	int32_t  data;            // index into the kind's table, or -1 (a player spawn point: its player index)
 	float    pos[3];
 	int32_t  startActive;
 	Rect     box;             // bumpers: collision box
@@ -221,22 +235,46 @@ typedef struct {
 	float    preDeathDuration;
 	int32_t  hasPreDeathFX;
 	int32_t  hasDeathFX;
+	char     preDeathFXPath[48];
+	int32_t  preDeathFXInheritFlip;
+	char     deathFXPath[48];
+	int32_t  deathFXInheritFlip;
 	char     hurtSound[48];
 	char     knockdownSound[48];
 	char     bounceSound[48];
 	char     deathSound[48];
 	char     blockSound[48];
 	float    height;
+	int32_t  ignoreAutoScrollWithoutVehicle;
+	int32_t  vehicleStartingType;
+	char     vehicleRunStartAnim[32];
+	char     vehicleRunAnim[32];
+	char     vehicleRunToIdleAnim[32];
 } LvlCharClass;
-_Static_assert(sizeof(LvlCharClass) == 536, "LvlCharClass layout");
+_Static_assert(sizeof(LvlCharClass) == 744, "LvlCharClass layout");
+
+typedef struct {
+	float    position;
+	float    value;
+	float    tangentIn;
+	float    tangentOut;
+	int32_t  continuity;
+} LvlCurveKey;
+_Static_assert(sizeof(LvlCurveKey) == 20, "LvlCurveKey layout");
+
+typedef struct {
+	int32_t  pool;
+	Range    delayRange;
+} LvlBlimpSpawn;
+_Static_assert(sizeof(LvlBlimpSpawn) == 12, "LvlBlimpSpawn layout");
 
 typedef struct {
 	int32_t  kind;
 	int32_t  boss;
-	char     equipmentAnimSet[64];
+	char     equipmentAnimSet[96];
 	int32_t  firstEquipPair;
 	int32_t  equipPairCount;
-	char     animSet[64];
+	char     animSet[96];
 	int32_t  shaderPaletteIndex;
 	int32_t  faceRightOnStart;
 	int32_t  canKnockdownBounce;
@@ -346,8 +384,207 @@ typedef struct {
 	char     idleHoldAnim[32];
 	char     walkHoldAnim[32];
 	char     runHoldAnim[32];
+	float    anticDuration;
+	float    interruptHurtToAttackChance;
+	Range    boomerangRange;
+	int32_t  specialAttack;
+	int32_t  specialAttack2;
+	Range    lassoGrabRange;
+	float    lassoGrabHeight;
+	float    lassoGrabDamageDelay;
+	int32_t  lassoGrabDamageRepetitions;
+	float    lassoGrabMissDuration;
+	int32_t  attackAnimationLoopCount;
+	float    postAttackIdleDuration;
+	float    snapToPositionSpeed;
+	float    pushbackVerticalSpeed;
+	float    explosionRadius;
+	float    dustFXOffset[3];
+	float    slidingDeceleration;
+	float    attackStartOffset;
+	char     slideAnim[32];
+	int32_t  riderPool;
+	float    riderSpawnOffset[3];
+	float    attackDelay;
+	int32_t  aimAtPlayer;
+	int32_t  attackOnceAndDisappear;
+	float    extraAttackSpeedStart;
+	float    extraAttackSpeedIncrease;
+	float    extraAttackSpeedMax;
+	float    cooldownSpeedFactorStart;
+	float    cooldownSpeedFactorIncrease;
+	float    cooldownSpeedFactorMax;
+	Range    boundsY;
+	int32_t  laneCount;
+	int32_t  ignoreToken;
+	char     rollSoundLoop[48];
+	char     explodeSound[48];
+	char     wheelieDustFXPath[48];
+	float    riderSpawnHorizontalSpeed;
+	float    riderSpawnVerticalSpeed;
+	float    flyHeight;
+	float    motionRange;
+	float    motionSpeed;
+	int32_t  uturnMovementType;
+	float    uturnStartOffset;
+	float    uturnExtraStartOffset;
+	float    uturnForwardDuration;
+	float    uturnForwardAcceleration;
+	float    uturnForwardSpeed;
+	float    uturnDiagonalAcceleration;
+	float    uturnDiagonalSpeed;
+	float    uturnDiagonalDuration;
+	float    uturnReverseDuration;
+	float    uturnReverseDisplacementX;
+	float    uturnReverseDisplacementY;
+	float    uturnEscapeAcceleration;
+	float    uturnEscapeSpeed;
+	float    projectileDelay;
+	int32_t  projectileCount;
+	char     shootSound[48];
+	float    attackTriggerRange;
+	float    attackFlyHeight;
+	float    attackSpeedX;
+	float    attackDecelerationX;
+	float    attackStartSpeedZ;
+	float    attackMaxSpeedZ;
+	float    attackAccelerationZ;
+	int32_t  attackShotCount;
+	Range    seekMovementAngleSpread;
+	float    idleOrbitAngularSpeed;
+	float    idleOrbitMaxRadius;
+	float    idleOrbitRadiusGrowthSpeed;
+	int32_t  shotsToFire;
+	float    exitArenaDelay;
+	float    whipGrabDamageDelay;
+	int32_t  whipGrabDamageRepetitions;
+	float    whipGrabMissDuration;
+	Range    grenadeDropDelay;
+	int32_t  grenadeCount;
+	float    kunaiThrowAttackDelayAfterJump;
+	float    kunaiThrowAttackDelayAfterRunInJump;
+	float    kunaiThrowAttackDelayAfterJumpToPosition;
+	int32_t  weightThrow;
+	float    runInJumpThrowDistance;
+	float    runInJumpThrowDistanceInstance;
+	float    jumpThrowDistanceToTimeRatio[2];
+	char     projectileAnimPrefix[32];
+	float    attackDistanceToTimeRatio[2];
+	float    jumpDelay;
+	float    jumpPeakRequiredSpeed;
+	Range    attackDistance;
+	float    attackBiteDistance;
+	float    biteGrabDamageDelay;
+	int32_t  biteGrabDamageRepetitions;
+	char     grabRecoveryAnim[32];
+	float    stunnedDuration;
+	float    chargeMinimumDistance;
+	float    chargeBiteJumpDistance;
+	float    chargeBiteJumpVerticalSpeed;
+	int32_t  mouserSpawnMaxInstances;
+	int32_t  mousersToSpawn;
+	Range    mouserSpawnDelay;
+	int32_t  mouserSpawnPool;
+	float    stampedeSpeed;
+	int32_t  specialAttack3;
+	int32_t  knShouldFacePlayerWhileRoaming;
+	float    knRoamRetargetPlayerDelay;
+	float    knRoamRetargetSlotDelay;
+	float    knRoamRetargetPositionDelay;
+	Rect     knRoamPacingArea;
+	float    roamDuration;
+	int32_t  dropCount;
+	float    dropRepeatDelay;
+	float    dropWarningDuration;
+	float    dropInitialSpeed;
+	float    dropAcceleration;
+	float    dropInitialHeight;
+	float    dropMaxSpeed;
+	float    stompAttackLoopDuration;
+	int32_t  pilotPool;
+	int32_t  ktOwnerInstance;
+	int32_t  ktFlyHeight;
+	float    ktSplitUpInitialOffsetZ;
+	Range    ktTornadoDuration;
+	float    ktTornadoOrbitAngularSpeed;
+	float    ktTornadoOrbitMaxRadius;
+	float    ktTornadoOrbitRadiusGrowthSpeed;
+	float    ktTornadoStartDelay;
+	int32_t  ktTornadoAttackFlyHeight;
+	int32_t  ktBeamAttackFlyHeight;
+	int32_t  ktBeamAttackDuration;
+	Range    ktSeekMovementAngleSpread;
+	int32_t  ktGrudgeHitCountNormal;
+	int32_t  ktGrudgeHitCountEnraged;
+	int32_t  ktArmoredWhenGrudgeAvailable;
+	int32_t  ktBeamHazardPool;
+	float    ktBeamHazardSpawnDelay;
+	float    ktBeamAttackMovementSpeed;
+	char     chargeBounceSound[48];
+	Impulse  chargeBounceDisplacement;
+	float    chargeBounceDizzyDuration;
+	int32_t  blimpInCurveXCount;
+	int32_t  blimpInCurveXPreLoop;
+	int32_t  blimpInCurveXPostLoop;
+	LvlCurveKey blimpInCurveX[4];
+	int32_t  blimpInCurveZCount;
+	int32_t  blimpInCurveZPreLoop;
+	int32_t  blimpInCurveZPostLoop;
+	LvlCurveKey blimpInCurveZ[4];
+	float    blimpInCurveZAxisSize;
+	float    blimpInDuration;
+	float    blimpPostDropDelay;
+	float    blimpDeathHorizontalSpeed;
+	float    blimpDeathHorizontalAcceleration;
+	float    blimpDeathFallMaxSpeed;
+	float    blimpDeathFallGravity;
+	int32_t  blimpSpawnCount;
+	LvlBlimpSpawn blimpSpawns[8];
+	float    stuckDuration;
+	char     stuckLoop[32];
+	char     stuckRecover[32];
+	Range    arbalestRange;
+	float    teleportChance;
+	float    teleportOutDelay;
+	float    teleportInDelay;
+	int32_t  jumpsUntilPounce;
+	float    jumpAttackVerticalSpeed;
+	float    jumpAttackFallSpeed;
+	float    jumpAttackApexDelay;
+	float    jumpAttackApexShakeFrequency;
+	float    jumpAttackApexShakeAmplitude;
+	uint8_t  jumpAttackTrailColor1[4];
+	uint8_t  jumpAttackTrailColor2[4];
+	float    jumpAttackRecovery;
+	Range    armsLength;
+	float    armsGrabHeight;
+	float    armsExtensionSpeed;
+	float    armsRetractionSpeed;
+	int32_t  mm3SwingMaxCount;
+	float    mm3GrabRecoveryTime;
+	float    mm3ThrowRange;
+	float    mm3ThrowAngle;
+	int32_t  deathMouserPool;
+	float    deathMouserSpawnSpeed[3];
+	float    shootMinimumDistance;
+	float    triChargeMaxAngle;
+	int32_t  weightCharge;
+	int32_t  weightThrowGrenade;
+	float    chargeStopDelay;
+	int32_t  shootRepeatCount[3];
+	char     pokeFXPath[48];
+	int32_t  specialAttack4;
+	int32_t  shieldHP;
+	float    waitToTurnDuration;
+	float    shieldShootDistance;
+	char     shieldAnimSet[96];
+	char     suckInPortalAnim[32];
+	char     initialAnim[32];
+	Range    shootRange;
+	float    vulnerableDelay;
+	int32_t  spawnCoordinator;
 } LvlEnemyFields;
-_Static_assert(sizeof(LvlEnemyFields) == 1868, "LvlEnemyFields layout");
+_Static_assert(sizeof(LvlEnemyFields) == 3628, "LvlEnemyFields layout");
 
 typedef struct {
 	char     ninjaPowerBar1FilledSound[32];
@@ -374,6 +611,9 @@ typedef struct {
 	char     infoNinjaPowerPizzaPickupSound[48];
 	char     infoSuperPizzaPickupSound[48];
 	char     infoSushiPickupSound[48];
+	char     infoFallInManholeSound[48];
+	char     infoBittenSound[48];
+	char     infoSwangAroundSound[48];
 	float    slamUpwardMaxSpeed;
 	float    slamUpwardAcceleration;
 	float    slamUpwardDuration;
@@ -391,6 +631,14 @@ typedef struct {
 	uint8_t  specialTrailColor[4];
 	LvlFlash reviveFlash;
 	LvlFlash superJumpFlash;
+	LvlFlash whirlwindFlash;
+	LvlFlash infiniteNinjaPowerFlash;
+	char     startLassoGrabSound[48];
+	char     startBurntReactionSound[48];
+	char     startElectrifiedReactionSound[48];
+	char     startFrozenReactionSound[48];
+	char     startSquishedSound[48];
+	char     deflectSound[48];
 	float    specialFlashOffset[2];
 	float    specialAttackMoveSpeed;
 	float    specialAttackMoveAcceleration;
@@ -448,7 +696,7 @@ typedef struct {
 	float    superFlyingKickSmallHitShakeIntensity[2];
 	float    superFlyingKickStartupVerticalSpeed;
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 2432, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 5960, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -468,6 +716,9 @@ typedef struct {
 	float    pathPosRatio;
 	float    pathMin;
 	float    pathMax;
+	float    wanderScreenOffsetPositionTop;
+	float    wanderScreenOffsetPositionMiddle;
+	float    wanderScreenOffsetPositionBottom;
 	int32_t  triggerPoint;
 	float    delayStart;
 	int32_t  neverUnlockCamera;
@@ -478,11 +729,18 @@ typedef struct {
 	int32_t  firstEndBlock;
 	int32_t  endBlockCount;
 } LvlCamBlock;
-_Static_assert(sizeof(LvlCamBlock) == 64, "LvlCamBlock layout");
+_Static_assert(sizeof(LvlCamBlock) == 76, "LvlCamBlock layout");
 
 typedef struct {
 	float    gravityAcceleration;
 	float    gravityMaxSpeed;
+	float    footWhipGroupAttackDelay;
+	float    playerSmallBiteGrabCooldown;
+	float    grabReactionShakeDuration;
+	float    grabReactionShakeFrequency;
+	float    grabReactionShakeAmplitude;
+	float    frozenDamageDelay;
+	int32_t  frozenDamageRepetitions;
 	float    jumpGravityAcceleration;
 	float    maxHopStepSize;
 	float    enemyReachableHeight;
@@ -506,6 +764,12 @@ typedef struct {
 	float    tossScaleStepDuration;
 	int32_t  tossScaleStepCount;
 	float    grabFacingDistanceThreshold;
+	float    grabReactionMinimumLengthFactor;
+	float    playerBurntInvulnerabilityDuration;
+	float    fallInHoleDuration;
+	float    fallInHoleMessageDelay;
+	int32_t  fallInHoleDamage;
+	float    grabReactionLengthReductionPerInput;
 	float    grabReactionPushAwayShakeDuration;
 	float    grabReactionPushAwayShakeFrequency;
 	float    grabReactionPushAwayShakeAmplitude;
@@ -564,6 +828,10 @@ typedef struct {
 	char     heavyAttackChargeSparkFX[32];
 	char     superJumpFX[32];
 	char     ninjaPowerFlashFXPath[32];
+	char     whirlwindAttackFX[48];
+	char     whirlwindAttackBurstStartFX[48];
+	float    whirlwindAttackFXDelay;
+	char     infiniteNinjaPopupText[48];
 	char     hitVFXPath[32];
 	char     hitstunFrozenVFXPath[32];
 	char     environmentalVFXPath[32];
@@ -599,6 +867,21 @@ typedef struct {
 	float    superDiveKickImpactFadeOutDelay;
 	float    superDiveKickImpactFadeOutDuration;
 	float    damageTakerInvulnerabilityDuration;
+	char     footboardFXPath[32];
+	char     footboardFlyingFXPath[32];
+	char     cheapskateFXPath[32];
+	char     cheapskateFlyingFXPath[32];
+	float    deathBlinkVehicleDuration;
+	float    deathBlinkVehicleInterval;
+	float    autoScrollEdgeSpawnOffset;
+	float    autoScrollPickupScrollSpeedFactor;
+	float    autoScrollParticleSpeedFactor;
+	float    autoScrollActiveCharacterSpeedFactor;
+	float    autoScrollDeadCharacterSpeedFactor;
+	float    autoScrollGroundHazardSpeedFactor;
+	float    autoScrollAirHazardSpeedFactor;
+	float    autoScrollDespawnBorder;
+	float    autoScrollHazardWarningTimeThreshold;
 	float    damageTakerInvulnerabilityBlinkFrequency;
 	float    buttonDisplayButtonOffset[2];
 	float    buttonDisplayTextOffset[2];
@@ -612,6 +895,7 @@ typedef struct {
 	int32_t  arcadeLevelCompleteScoreReward[3];
 	int32_t  arcadeScoreForLife;
 	int32_t  arcadeStartingLifeCount[3];
+	int32_t  arcadeStartingContinueCount[3];
 	float    playerHealthBlinkHPRatio;
 	float    playerHealthBlinkFadeInDuration;
 	float    playerHealthBlinkFadeInHoldDuration;
@@ -673,8 +957,10 @@ typedef struct {
 	char     hudHitText[32];
 	char     hudHitsText[32];
 	char     scorePopupFormat[32];
+	uint8_t  enforcerShieldDamageTintShaderColor[4];
+	uint8_t  enforcerShieldDamageTextureModulateColor[4];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 2608, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 3000, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -768,8 +1054,12 @@ typedef struct {
 	int32_t  firstVO;
 	int32_t  voCount;
 	int32_t  needsToBeAlive;
+	uint8_t  fadeColor[4];
+	float    zoom;
+	int32_t  pool;
+	uint8_t  targetColor[4];
 } LvlCutsceneAction;
-_Static_assert(sizeof(LvlCutsceneAction) == 408, "LvlCutsceneAction layout");
+_Static_assert(sizeof(LvlCutsceneAction) == 424, "LvlCutsceneAction layout");
 
 typedef struct {
 	char     character[32];
@@ -855,6 +1145,7 @@ typedef struct {
 	char     koFallAnim[32];
 	int32_t  midBoss;
 	float    bossPostDeathWaitDuration;
+	int32_t  maxHPGainPerAdditionalPlayer;
 	float    specialActionRepeatCooldown[3];
 	float    actionInterruptCooldown[3];
 	float    hopIntensity;
@@ -907,8 +1198,460 @@ typedef struct {
 	int32_t  disableLaserFrenzy;
 	char     blastFXAnimSet[96];
 	char     blastFXChargingAnimation[32];
+	int32_t  blastMidAttack;
+	int32_t  blastLastAttack;
+	int32_t  disableCharge;
+	float    blastSpreadCount;
+	float    blastSpreadAngle;
+	Range    grenadeRainGrenadeCount;
+	Rect     grenadeRainRandomArea;
+	char     gunHopAnim[32];
+	char     gunLandAnim[32];
+	char     gunIdleAnim[32];
+	int32_t  bodyAttack;
+	int32_t  machineGunAttack;
+	int32_t  dynamiteAttack;
+	int32_t  rollOverAttack;
+	int32_t  isMidCutscene;
+	int32_t  outOfControlStepCount;
+	float    outOfControlSpeedMax;
+	float    outOfControlFirstAcceleration;
+	float    outOfControlAcceleration;
+	float    outOfControlDeceleration;
+	int32_t  machineGunLoopCount;
+	float    machineGunMoveSpeed;
+	float    machineGunMoveAccel;
+	int32_t  dynamiteProjectileCount;
+	int32_t  rollOverBounceCount;
+	float    rollOverSpeedMax;
+	float    rollOverAcceleration;
+	float    brakeDeceleration;
+	char     rollSound[48];
+	char     rollOverStartSound[48];
+	char     rollOverHitSound[48];
+	char     rollOverAttackSoundLoop[48];
+	char     rollOverAttackHitWallSound[48];
+	char     tenderizerMoveForwardAnim[32];
+	char     tenderizerMoveUpwardAnim[32];
+	char     tenderizerMoveDownwardAnim[32];
+	char     tenderizerOutOfControlAnim[32];
+	char     passengerOutOfControlAnticAnim[32];
+	char     passengerOutOfControlActiveAnim[32];
+	char     passengerRollOverTauntAnticAnim[32];
+	char     passengerRollOverTauntActiveAnim[32];
+	char     passengerRollOverTauntEndAnim[32];
+	int32_t  passengerRollOverTauntActiveLoopCount;
+	char     tenderizerDeathFXPath[48];
+	char     tenderizerDeathFXPath2[48];
+	float    teamUpWaitForPartnerDuration;
+	float    orbitSpeed;
+	float    orbitOffset[2];
+	float    hoverSpeed;
+	float    hoverIntensity;
+	float    diveStartSpeed;
+	float    diveStartAccel;
+	float    diveAttackSpeed;
+	float    diveAttackHeightZ;
+	float    diveReturnSpeed;
+	float    diveReturnAccel;
+	int32_t  diveAttackCountNormal;
+	int32_t  diveAttackCountEnraged;
+	float    diveInitialDelay;
+	float    diveRepeatDelay;
+	float    diveDelayEnragedFactor;
+	Range    diveVerticalAttackDepth;
+	char     diveAttackSoundLoop[48];
+	float    missileAttackBossFlySpeedX;
+	float    missileAttackBossFlyAccelX;
+	float    missileAttackBossDriftSpeedY;
+	float    missileAttackBossDriftAccelY;
+	float    missileAttackBossDriftBorderY;
+	float    missileAttackPositionX;
+	float    missileLaunchDelay;
+	int32_t  missileLaunchLoopCount;
+	float    missileAttackInitialDelay;
+	float    missileAttackRepeatDelay;
+	int32_t  missileAttackWaveCountNormal;
+	int32_t  missileAttackWaveCountEnraged;
+	Range    missileAttackOffsetYRandom;
+	float    missileAttackOffsetYScatter;
+	float    missileDelayEnragedFactor;
+	Range    missileAttackMissileCountPerWave;
+	float    missileAttackWaveHeight;
+	char     digStartAnim[32];
+	char     digBurrowedAnim[32];
+	char     digEndAnim[32];
+	Range    digNPokeBurrowRetargetDelay;
+	float    digNPokeDuration;
+	float    digNPokeBurrowMoveSpeed;
+	float    digNPokeBurrowTurnSpeed;
+	int32_t  digNPokeRepeatCount;
+	float    digNPokeAttackRadius;
+	char     digNPokeHoleTrapPath[48];
+	char     digNPokeHoleTrapSmallPath[48];
+	float    digNPokeHoleTrapSpawnOffset[2];
+	int32_t  blindingFlashDurationNormal;
+	int32_t  blindingFlashDurationEnraged;
+	float    blindingFlashMultiplayerGrudgeChance;
+	char     fallInHoleAnim[32];
+	float    fallInHoleDuration;
+	float    bullChargeTurnSpeedFactor[2];
+	float    bullChargeSpeedY;
+	float    bullChargeDuration;
+	int32_t  rocketHornRepeatCount;
+	float    rocketHornSpreadCount;
+	float    rocketHornSpreadAngle;
+	float    rocketHornTeamDelay;
+	int32_t  grabAnticAttack;
+	int32_t  grabSwingAroundAttack;
+	int32_t  ratKingThrowAttack;
+	int32_t  playerSlidingKickAttack;
+	float    grabRange;
+	float    grabAngle;
+	int32_t  swingMaxCount;
+	float    grabRecoveryTime;
+	float    throwRange;
+	float    throwAngle;
+	char     swingAnim[32];
+	char     swingEndAnim[32];
+	int32_t  ratPool;
+	int32_t  ratPiedPiperPool;
+	int32_t  ratOwnedPool;
+	char     fluteNotesFXPath[48];
+	float    ratSpawnFrequencyNormal;
+	float    ratSpawnFrequencyEnraged;
+	float    ratSpawnRecoveryTime;
+	int32_t  maxRatsSpawned;
+	float    piedPiperDuration;
+	float    piedPiperSpawnFrequency;
+	int32_t  piedPiperRatCountPerWave;
+	float    piedPiperTimeBetweenBands;
+	float    piedPiperMinTimeBetween;
+	float    piedPiperPosition[3];
+	char     ratSwarmSound[48];
+	int32_t  disableVRDeath;
+	float    roamTimeBeforeSpinningShell;
+	float    smellyStunDuration;
+	float    roamTimeBeforeBurp;
+	float    timeBeforeZap;
+	float    zapRingRadius;
+	char     zapRingFXPath[48];
+	int32_t  tokkaInstance;
+	int32_t  rahzarInstance;
+	float    goonsHPRatioThreshold1;
+	float    goonsHPRatioThreshold2;
+	float    counterMeleeDistance;
+	float    retreatDistance;
+	Range    tailSlapCountNormal;
+	Range    tailSlapCountEnraged;
+	float    bigBiteDuration;
+	float    bigBiteGrabDamageDelay;
+	int32_t  bigBiteGrabDamageRepetitions;
+	Impulse  bigBiteImpulse;
+	float    whackAMoleDecisionChance;
+	int32_t  whackAMoleDecisionRepeatMax;
+	float    whackAMoleRunToHoleSpeed;
+	float    whackAMoleRunToHoleAcceleration;
+	Range    whackAMoleAttackCountNormal;
+	Range    whackAMoleAttackCountEnraged;
+	float    whackAMoleBurrowInitialDuration;
+	float    whackAMoleBurrowRepeatDuration;
+	float    whackAMoleBurrowSpeedMultiplierEnraged;
+	float    whackAMoleJumpImpulseZ;
+	float    whackAMoleJumpSpeed;
+	float    whackAMoleJumpAcceleration;
+	float    whackAMoleOpenTrapSpeedOnBurrow;
+	float    whackAMoleOpenTrapSpeedOnAttack;
+	char     whackAMoleJumpOutSound[48];
+	int32_t  mhPunchDiagonalAttack;
+	int32_t  mhPunchHorizontalAttack;
+	int32_t  mhMissileDudAttack;
+	int32_t  mhShieldAttack;
+	Impulse  savateKickAnticHorizontalImpulse;
+	float    savateKickAnticVerticalSpeed;
+	Impulse  savateKickHorizontalImpulse;
+	float    savateKickVerticalSpeed;
+	float    extendedPunchTopLeft[2];
+	float    extendedPunchTopRight[2];
+	float    extendedPunchRadius;
+	float    missileRainPosition[2];
+	int32_t  missileRainCountMin;
+	int32_t  missileRainCountMax;
+	float    missileRainFrequency;
+	float    missileShieldRadius;
+	char     missileShieldFXPath[48];
+	char     missileRainShootDustFXPath[48];
+	int32_t  zxLaserBlastAttack;
+	float    shieldOffset[3];
+	float    shieldRespawnInitial;
+	Range    shieldRespawnDuration;
+	int32_t  safetyDetectionHitCount;
+	float    safetyDetectionDuration;
+	float    safetyCooldownDuration;
+	float    safetyStampedeChance;
+	float    safetyVsGrudgePriorityChance;
+	int32_t  laserBlastShotCountNormal;
+	int32_t  laserBlastShotCountEnraged;
+	Range    stampedeSpawnCount;
+	float    stampedeSpawnDelayNormal;
+	float    stampedeSpawnDelayEnraged;
+	float    stampedeDelay[3];
+	int32_t  stampedePool;
+	Range    stampedeActiveEncounterCount;
+	char     laserBlastGunAnticAnim[32];
+	char     laserBlastGunRecoveryAnim[32];
+	char     laserBlastGunShotDiagonalDownAnim[32];
+	char     laserBlastGunShotForwardAnim[32];
+	char     laserBlastGunShotDiagonalUpAnim[32];
+	int32_t  bxShootAttack;
+	int32_t  flyHeight;
+	int32_t  punchGunFlyHeight;
+	int32_t  laserShootCountNormal;
+	int32_t  laserShootCountEnraged;
+	int32_t  laserShootAllFrequency;
+	Range    mouserSpawnAmountNormal;
+	Range    mouserSpawnAmountEnraged;
+	float    mouserSpawnDelayNormal;
+	float    mouserSpawnDelayEnraged;
+	int32_t  bxMouserPool;
+	float    mouserSpawnPointA[3];
+	float    mouserSpawnPointB[3];
+	float    capsulePosition[3];
+	float    shootMovementSpeedNormal;
+	float    shootMovementSpeedEnraged;
+	float    shootMovementAccelerationNormal;
+	float    shootMovementAccelerationEnraged;
+	int32_t  shootAmount;
+	int32_t  shootWaveRepeatNormal;
+	int32_t  shootWaveRepeatEnraged;
+	float    shootDelayNormal;
+	float    shootDelayEnraged;
+	char     playerKOSound[48];
+	char     bxShieldAnimSet[96];
+	int32_t  traagShootAttack;
+	int32_t  shieldLossHitCountNormal;
+	int32_t  shieldLossHitCountEnraged;
+	int32_t  maxStoneWarriorsNormal;
+	int32_t  maxStoneWarriorsEnraged;
+	float    grabShieldPosition[3];
+	float    shieldDropInitialSpeed[3];
+	int32_t  traagSpawnGroup;
+	int32_t  traagShieldPool;
+	int32_t  cdMissileLaunchAttack;
+	int32_t  cdPunchAttack;
+	int32_t  missileLaunchCount;
+	char     missileLaunchSound[48];
+	char     missileLaunchShootDustFXPath[64];
+	float    firstPersonAttackMaxDuration;
+	float    punchToVisibleDuration;
+	float    punchToPunchDuration;
+	float    fadeOutDuration;
+	float    fadeInDuration;
+	int32_t  cdSpawnGroup;
+	float    firstPersonHurtShakeIntensity[2];
+	float    firstPersonHurtShakeDuration;
+	float    vulnerableDuration;
+	int32_t  summonedWavesForBarrelToSpawn;
+	float    barrelInitialFallSpeed;
+	float    barrelSpawnPosition[3];
+	char     firstPersonHurtSound[48];
+	int32_t  cdBarrelPool;
+	char     cdPOVAnimSet[96];
+	float    cdTossedScalePivotOffset[2];
+	int32_t  slashShellDefenseAttack;
+	int32_t  slashBoulderThrowAttack;
+	int32_t  slashSpikeFallAttack;
+	int32_t  slashThrowablePool;
+	float    slashThrowHorizontalSpeed;
+	float    slashThrowVerticalSpeed;
+	float    grabSwingTurnSpeedFactor[2];
+	float    grabSwingSpeedY;
+	float    grabSwingDuration;
+	float    spinningStrikeDistance;
+	Impulse  shellDefenseHorizontalBounce;
+	Impulse  shellDefenseVerticalBounce;
+	int32_t  shellDefenseBounces;
+	Range    stalactitesToSpawn;
+	float    stalactiteSpawnDelay;
+	float    stalactiteTimeToHitGround;
+	float    spinningStrikeHopMinimumDistance;
+	int32_t  krangTorsoInstance;
+	int32_t  krangRocketPunchAttack;
+	float    splitUpRoamDuration;
+	int32_t  rocketPunchHopNearPlayer;
+	int32_t  shSlash2Attack;
+	int32_t  shSlash3Attack;
+	int32_t  shSavateAttack;
+	int32_t  shSavateReboundAttack;
+	int32_t  shThunderAttack;
+	int32_t  shGrudgeCountBeforeSpecial;
+	int32_t  shGrudgeCounterCountForSavate;
+	float    shCounterDelayTimer;
+	float    shCounterDuration;
+	int32_t  shCounterSlashRandomWeight;
+	int32_t  shCounterLightningRandomWeight;
+	float    shSavateMovementAccel;
+	float    shSavateMovementMaxSpeed;
+	float    shSavateStopDecel;
+	float    shSavateStopDistance;
+	float    shSavateStopMinTravelTime;
+	float    shSavateVerticalLaunchImpulse;
+	float    shSavateVerticalGravityAccel;
+	float    shSavateVerticalGravitySpeed;
+	float    shSavateReboundMovementAccel;
+	float    shSavateReboundMovementMaxSpeed;
+	float    shSavateReboundStopDecel;
+	float    shSavateReboundTargetDistance;
+	float    shCloneAppearDelay;
+	int32_t  shCloneHP;
+	int32_t  shCloneHPGainPerAdditionalPlayer;
+	int32_t  shCloneDisappearDamage;
+	int32_t  shCloneDisappearDamagePerAdditionalPlayer;
+	float    shCloneAuraFXDuration;
+	int32_t  shCloneAuraFXRepeatCount;
+	Range    shCloneAuraFXInitialCooldown;
+	Range    shCloneAuraFXCooldown;
+	int32_t  shCloneAuraFXSplitCount;
+	int32_t  shCloneAuraFXInitialSpacing;
+	int32_t  shCloneAuraFXSpacing;
+	float    shCloneAuraFXAngleStep;
+	float    shCloneAuraFXAlphaStep;
+	int32_t  shCloneAuraFXColor;
+	char     shVanishAnim[32];
+	char     shCloneKOAnim[32];
+	char     shAppearAnim[32];
+	char     shCounterAnim[32];
+	char     shSavateLandingAnim[32];
+	int32_t  shClonePool;
+	int32_t  shIsClone;
+	int32_t  stPoundWaveAttack;
+	int32_t  stTiaraLaserAttack;
+	int32_t  stMaraPalmsAttack;
+	int32_t  stBallisticScreamAttack;
+	float    stAttackOriginPosition[3];
+	Range    stArmsVulnerabilityBoxDepth;
+	int32_t  stPoundWaveRandomWeight;
+	int32_t  stPoundWaveRepeatCountNormal;
+	int32_t  stPoundWaveRepeatCountEnraged;
+	int32_t  stPoundWaveProjectileHeightOffset;
+	int32_t  stPoundWaveOffsetX;
+	int32_t  stTiaraLaserRandomWeight;
+	Rect     stTiaraAttackArea;
+	int32_t  stTiaraLaserRepeatCount;
+	int32_t  stTiaraLaserDistance;
+	Range    stTiaraRandomOffset;
+	float    stTiaraSlideAnticDuration;
+	float    stTiaraSlideBounceDuration;
+	float    stTiaraPreSlideDuration;
+	float    stTiaraPostSlideDuration;
+	int32_t  stMaraPalmsRandomWeight;
+	int32_t  stMaraPalmsRepeatCountNormal;
+	int32_t  stMaraPalmsRepeatCountEnraged;
+	int32_t  stMuzzleFlashPool;
+	int32_t  stMaraPalmsProjectileHeightOffset;
+	Rect     stMaraPalmsAttackArea;
+	float    stMaraPalmsBackArmSpawnOffsetY;
+	Range    stBallisticScreamAttackRequirement;
+	float    stBallisticScreamHoldDuration;
+	float    stBallisticScreamOffset[3];
+	Range    stBallisticScreamRandomOffset;
+	float    stBallisticSlideOutDelay;
+	float    stBallisticSlideOutAnticDuration;
+	float    stBallisticSlideOutDuration;
+	float    stBallisticSlideInDuration;
+	float    stBallisticSlideInBrakeDuration;
+	float    stBallisticDeathSlideOutDuration;
+	float    stBallisticKickbackDuration;
+	float    stBallisticKickbackRecoveryDelay;
+	float    stSleepModeDurationNormal;
+	float    stSleepModeDurationEnraged;
+	float    stSleepModeOffset[3];
+	float    stSleepSummonDelay;
+	char     stTiaraLaserStartAnim[32];
+	char     stTiaraLaserEndAnim[32];
+	char     stBallisticScreamMoveOutAnim[32];
+	char     stBallisticScreamShutDownAnim[32];
+	char     stBallisticScreamSleepAnim[32];
+	char     stBallisticScreamStartOverAnim[32];
+	char     stKrangAnimSet[96];
+	char     stAntennaAnimSet[96];
+	char     stAntennaActiveAnim[32];
+	char     stAntennaShutDownAnim[32];
+	char     stAntennaSleepAnim[32];
+	char     stAntennaStartOverAnim[32];
+	char     stSpecialFXAnimSet[96];
+	char     stFXGroundPoundStartAnim[32];
+	char     stFXTiaraLaserAnticAnim[32];
+	char     stFXTiaraLaserAnim[32];
+	char     stFXBallisticScreamStartAnim[32];
+	char     stFXBallisticScreamEndAnim[32];
+	char     stFXBallisticScreamLoopAnim[32];
+	int32_t  ssBurstAttack;
+	int32_t  ssMutagenAttack;
+	int32_t  ssGrabAnticAttack;
+	int32_t  ssThrowAttack;
+	int32_t  ssAfterImagePool;
+	int32_t  ssClonePool;
+	int32_t  ssParticlePool;
+	Rect     ssShadowCounterReach;
+	float    ssTeleportBackInDelay;
+	Range    ssGrabCooldownAfterUse;
+	Range    ssGrabCooldownAfterRandomTeleport;
+	Impulse  ssGrabDashImpulse;
+	float    ssMutagenStunDuration;
+	float    ssMutagenDefectLoopDuration;
+	float    ssMutagenDamageRadius;
+	Range    ssMutagenDamageDepthRange;
+	Range    ssBurstWavesToSpawn;
+	float    ssBurstDelayBeforeFirstAttack;
+	float    ssBurstDelayBetweenWaves;
+	Range    ssBurstInterruptDamageThreshold;
+	float    ssFireTrailSpeed;
+	Range    ssFireTrailChargeCount;
+	float    ssFireTrailDelayBetweenFlames;
+	float    ssShadowLinkParticleEffectInitialDelay;
+	float    ssShadowLinkParticleEffectInterval;
+	float    ssShadowLinkProjectileInitialDelay;
+	float    ssShadowLinkProjectileInitialDelayBetweenTurrets;
+	Range    ssShadowLinkProjectileRepeatDelay;
+	float    ssShadowLinkActivateCooldown;
+	float    ssShadowLinkRegenSinglePlayer;
+	float    ssShadowLinkRegenTwoPlayer;
+	float    ssShadowLinkRegenFourPlayer;
+	char     ssKOLoopAnim[32];
+	char     ssMutagenDefectStartAnim[32];
+	char     ssMutagenDefectLoopAnim[32];
+	char     ssMutagenDefectEndAnim[32];
+	char     ssStunnedAnim[32];
+	char     ssStunnedEndAnim[32];
+	char     ssFireTrailStartAnim[32];
+	char     ssFireTrailLoopAnim[32];
+	char     ssFireTrailEndAnim[32];
+	char     ssFireTrailTurnAnim[32];
+	char     ssBurstStartAnim[32];
+	char     ssBurstStartFXAnim[32];
+	char     ssBurstLoopAnim[32];
+	char     ssBurstEndAnim[32];
+	char     ssShadowLinkBarrierStartAnim[32];
+	char     ssShadowLinkBarrierLoopAnim[32];
+	char     ssShadowLinkBarrierEndAnim[32];
+	char     ssFaceGrabChargeStartAnim[32];
+	char     ssFaceGrabChargeLoopAnim[32];
+	char     ssFaceGrabChargeMissAnim[32];
+	char     ssFaceGrabAnim[32];
+	int32_t  ssCloneSpawnCount;
+	float    ssCloneSpawn0[3];
+	float    ssCloneSpawn1[3];
+	float    ssCloneSpawn2[3];
+	float    ssCloneSpawn3[3];
+	Rect     ssCollisionBox;
+	int32_t  shCloneSpawnCount;
+	float    shCloneSpawn0[3];
+	float    shCloneSpawn1[3];
+	float    shCloneSpawn2[3];
+	float    shCloneSpawn3[3];
 } LvlBoss;
-_Static_assert(sizeof(LvlBoss) == 1256, "LvlBoss layout");
+_Static_assert(sizeof(LvlBoss) == 6636, "LvlBoss layout");
 
 typedef struct {
 	int32_t  kind;
@@ -936,8 +1679,320 @@ typedef struct {
 	char     openedIdleSteamAnim[32];
 	char     openingAnim[32];
 	char     openingSteamAnim[32];
+	int32_t  statusEffectType;
+	float    statusEffectDuration;
 } LvlPickup;
-_Static_assert(sizeof(LvlPickup) == 420, "LvlPickup layout");
+_Static_assert(sizeof(LvlPickup) == 428, "LvlPickup layout");
+
+typedef struct {
+	char     animSet[96];
+	int32_t  faceRightOnStart;
+	char     idleAnim[32];
+	char     preSpawnAnim[32];
+	float    preSpawnDuration;
+	char     postSpawnAnim[32];
+	char     postSpawnOverlayAnim[32];
+	float    offset[3];
+	float    shakeIntensity[2];
+	float    shakeDuration;
+	float    freezeDuration;
+} LvlSpawnCoordinator;
+_Static_assert(sizeof(LvlSpawnCoordinator) == 260, "LvlSpawnCoordinator layout");
+
+typedef struct {
+	char     animSet[96];
+	int32_t  isBoulder;
+	int32_t  faceRightOnStart;
+	Rect     collisionBox;
+	Range    vulnerabilityBoxDepth;
+	int32_t  attack;
+	float    attackRadius;
+	float    attackRadiusPlayer;
+	float    attackRadiusOffset[3];
+	int32_t  attackTargets;
+	int32_t  isMultihit;
+	char     waitingAnimation[32];
+	char     activeAnimation[32];
+	char     deathAnimation[32];
+	char     offAnimation[32];
+	char     spinOnAnimation[32];
+	char     spinOffAnimation[32];
+	char     deathFXPath[48];
+	char     hitTargetSound[48];
+	int32_t  activeFXPool;
+	float    timeLimit;
+	float    onTimer;
+	float    offTimer;
+	float    offTimerInitial;
+	int32_t  dieOnHitTarget;
+	float    dieOnHitTargetDelay;
+	int32_t  blockWaveCompletionNonAutoScroll;
+	int32_t  despawnAfterDeath;
+	int32_t  blinkOnDeath;
+	int32_t  stopAnimationForBlinkOnDeath;
+	int32_t  waitForAnimationFinishForBlinkOnDeath;
+	int32_t  hasShadow;
+	float    movementDir[2];
+	float    movementSpeed;
+	float    movementAcceleration;
+	char     rollSoundLoop[48];
+	int32_t  rollSoundRequireOnGround;
+	int32_t  useGravity;
+	int32_t  ignorePlayfieldCollisions;
+	int32_t  ignoreAutoScroll;
+	int32_t  blockWaveCompletion;
+	int32_t  isBillboard;
+	int32_t  isManhole;
+	float    reach[2];
+	float    reachOffset[2];
+	int32_t  teleportTargetOnHit;
+	float    teleportOffset[3];
+	int32_t  showBubble;
+	char     speechBubbleLocPrefix[32];
+	char     renderPriority[32];
+	int32_t  isSelfTrigger;
+	Rect     selfTriggerZone;
+	Range    selfTriggerDepth;
+	int32_t  isLavaPit;
+	int32_t  startOpen;
+	char     overlayAnimSet[96];
+	char     overlayIdleAnimation[32];
+	char     overlayOpeningAnimation[32];
+	char     embersAnimSet[96];
+	char     embersIdleAnimation[32];
+	int32_t  openAttack;
+	float    projectileSpawnOffsetZ;
+	int32_t  isExpandable;
+	int32_t  expandSize;
+	int32_t  expandSpacing;
+} LvlHazard;
+_Static_assert(sizeof(LvlHazard) == 1036, "LvlHazard layout");
+
+typedef struct {
+	char     name[32];
+	char     animSet[96];
+	char     animation[48];
+	char     transitionAnimation[48];
+	float    offset[2];
+	float    parallaxFactor[2];
+	int32_t  transitionAxis;
+	int32_t  repeatEnabled;
+	float    repeatSpacing[2];
+	float    repeatDirection[2];
+	char     priority[32];
+	int32_t  visible;
+} LvlScrollLayer;
+_Static_assert(sizeof(LvlScrollLayer) == 300, "LvlScrollLayer layout");
+
+typedef struct {
+	float    initialAcceleration[3];
+	float    initialSpeed[3];
+	float    initialMaxSpeed[3];
+	int32_t  canApplyPassiveSpeed;
+	char     roomExitSound[48];
+	int32_t  layerCount;
+	LvlScrollLayer layers[24];
+} LvlAutoScroll;
+_Static_assert(sizeof(LvlAutoScroll) == 7292, "LvlAutoScroll layout");
+
+typedef struct {
+	char     name[32];
+	int32_t  offsetChange;
+	float    offset[2];
+	int32_t  repeatDirectionChange;
+	float    repeatDirection[2];
+	int32_t  repeatActive;
+	char     animation[48];
+	char     transitionAnimation[48];
+	int32_t  animationForceImmediately;
+	int32_t  visible;
+} LvlLayerChange;
+_Static_assert(sizeof(LvlLayerChange) == 164, "LvlLayerChange layout");
+
+typedef struct {
+	int32_t  camBlockCount;
+	int32_t  camBlock0;
+	int32_t  camBlock1;
+	int32_t  camBlock2;
+	int32_t  camBlock3;
+	int32_t  camBlock4;
+	int32_t  camBlock5;
+	int32_t  camBlock6;
+	int32_t  camBlock7;
+	int32_t  camBlock8;
+	int32_t  camBlock9;
+	int32_t  camBlock10;
+	int32_t  camBlock11;
+	int32_t  camBlock12;
+	int32_t  camBlock13;
+	int32_t  camBlock14;
+	int32_t  camBlock15;
+	int32_t  camBlock16;
+	int32_t  camBlock17;
+	int32_t  camBlock18;
+	int32_t  camBlock19;
+	int32_t  camBlock20;
+	int32_t  camBlock21;
+	int32_t  camBlock22;
+	int32_t  camBlock23;
+	int32_t  camBlock24;
+	int32_t  camBlock25;
+	int32_t  camBlock26;
+	int32_t  camBlock27;
+	int32_t  camBlock28;
+	int32_t  camBlock29;
+	int32_t  camBlock30;
+	int32_t  camBlock31;
+} LvlSequencer;
+_Static_assert(sizeof(LvlSequencer) == 132, "LvlSequencer layout");
+
+typedef struct {
+	float    maxSpeed[2];
+	float    acceleration[2];
+	float    postWaitDuration;
+	int32_t  colorFlashEnabled;
+	uint8_t  colorFlashStartColor[4];
+	uint8_t  colorFlashEndColor[4];
+	float    colorFlashColorBlendDuration;
+	float    colorFlashAlpha;
+	float    colorFlashTotalDuration;
+	int32_t  cameraFadeEnabled;
+	float    cameraFadeOutDuration;
+	float    cameraFadeHoldDuration;
+	float    cameraFadeInDuration;
+	int32_t  layerChangeCount;
+	LvlLayerChange layerChanges[8];
+} LvlArrangement;
+_Static_assert(sizeof(LvlArrangement) == 1376, "LvlArrangement layout");
+
+typedef struct {
+	int32_t  vehicleStartingType;
+} LvlVehicleSpawner;
+_Static_assert(sizeof(LvlVehicleSpawner) == 4, "LvlVehicleSpawner layout");
+
+typedef struct {
+	char     animSet[96];
+	int32_t  faceRightOnStart;
+	char     waitingAnimation[48];
+	char     idleAnimation[48];
+	char     preAttackAnimation[48];
+	char     attackAnimation[48];
+	char     postAttackAnimation[48];
+	char     overlayIdleAnimation[48];
+	char     overlayPreAttackAnimation[48];
+	char     overlayAttackAnimation[48];
+	char     overlayPostAttackAnimation[48];
+	int32_t  attack;
+	int32_t  attackTargets;
+	float    attackDelay;
+	float    attackDuration;
+	char     attackSoundLoop[48];
+	char     renderPriority[32];
+	int32_t  isThrower;
+	int32_t  targetSelection;
+	Rect     targetZone;
+	int32_t  adjustHorizontalSpeedToHitTarget;
+	int32_t  alwaysHurt;
+	int32_t  isLaser;
+	float    beamAngle;
+	float    beamRadius;
+	int32_t  isBaxterLaser;
+	int32_t  isFrenzy;
+	float    hiddenPositionOffsetX;
+	float    moveToShowDuration;
+} LvlStaticHazard;
+_Static_assert(sizeof(LvlStaticHazard) == 688, "LvlStaticHazard layout");
+
+typedef struct {
+	int32_t  firstObject;
+	int32_t  objectCount;
+	char     stagePath[96];
+	char     scenePath[96];
+} LvlRoom;
+_Static_assert(sizeof(LvlRoom) == 200, "LvlRoom layout");
+
+typedef struct {
+	int32_t  action;
+	Rect     zone;
+	int32_t  keepPreviousY;
+} LvlRoomExitStep;
+_Static_assert(sizeof(LvlRoomExitStep) == 24, "LvlRoomExitStep layout");
+
+typedef struct {
+	Rect     zone;
+	float    roomExitDelay;
+	int32_t  targetRoom;
+	char     targetEntrance[32];
+	float    decelerateAutoScroll;
+	int32_t  stopAutoScroll;
+	int32_t  stepCount;
+	LvlRoomExitStep steps[4];
+} LvlRoomExit;
+_Static_assert(sizeof(LvlRoomExit) == 164, "LvlRoomExit layout");
+
+typedef struct {
+	int32_t  pool;
+	int32_t  loopCountRequirement;
+	float    healthRatioRequirement;
+} LvlFrogDrop;
+_Static_assert(sizeof(LvlFrogDrop) == 12, "LvlFrogDrop layout");
+
+typedef struct {
+	int32_t  index;
+} LvlIndex;
+_Static_assert(sizeof(LvlIndex) == 4, "LvlIndex layout");
+
+typedef struct {
+	char     animSet[96];
+	int32_t  faceRightOnStart;
+	char     renderPriority[32];
+	int32_t  startOpen;
+	char     openAnim[32];
+	char     openingAnim[32];
+	char     closingAnim[32];
+	char     closedAnim[32];
+	Range    waitDuration;
+	float    moveStartSpeed;
+	float    moveMaxSpeed;
+	float    moveAcceleration;
+	int32_t  throwHeightOffset;
+	float    throwAcceleration[3];
+	float    throwSpeed[3];
+	float    throwMaxSpeed[3];
+	char     idleAnim[32];
+	char     preThrowAnim[32];
+	char     throwAnim[32];
+	char     postThrowAnim[32];
+	int32_t  dropCount;
+	LvlFrogDrop drops[8];
+	float    reach;
+	float    scalingStartReach;
+	float    dieReach;
+	float    portalSuckOffset[3];
+	float    suckMinScale;
+	float    suckInSpeed;
+	int32_t  size;
+	float    speed;
+	float    spacing;
+	int32_t  moveRight;
+	float    spawnChance;
+	Range    dropDelay;
+	int32_t  activeSpawnAmountMax;
+	int32_t  spawnAmountMax;
+	int32_t  addMousersToCurrentWave;
+	int32_t  blockWaveCompletion;
+	float    mouserSpawnOffset[2];
+	int32_t  mouserPool;
+	char     mouserSpawnRenderPriority[32];
+	char     gearLeftAnimation[32];
+	char     gearRightAnimation[32];
+	char     conveyorAnimation[32];
+	char     hookAnimation[32];
+	float    hookPositionTopY;
+	float    hookPositionBottomY;
+	float    hookDistanceIntoGearSprite;
+} LvlExotic;
+_Static_assert(sizeof(LvlExotic) == 812, "LvlExotic layout");
 
 typedef struct {
 	float    timeLimit;
@@ -1079,8 +2134,9 @@ typedef struct {
 	int32_t  firstObject;
 	int32_t  count;
 	int32_t  sceneObject;
+	int32_t  sceneRoom;
 } LvlPool;
-_Static_assert(sizeof(LvlPool) == 76, "LvlPool layout");
+_Static_assert(sizeof(LvlPool) == 80, "LvlPool layout");
 
 typedef struct {
 	int32_t  pool;
@@ -1091,18 +2147,20 @@ typedef struct {
 	float    jumpToPositionAngleVertical;
 	char     spawnAnim[48];
 	char     currentAnimation[48];
-	char     animSet[64];
+	char     animSet[96];
 	int32_t  startVisible;
 	int32_t  horizontalFlip;
 } LvlSpawner;
-_Static_assert(sizeof(LvlSpawner) == 192, "LvlSpawner layout");
+_Static_assert(sizeof(LvlSpawner) == 224, "LvlSpawner layout");
 
 typedef struct {
 	char     hitWallSound[48];
+	char     hitTargetSound[48];
 	char     deathSound[48];
 	char     postDeathSound[48];
 	int32_t  projClass;
 	float    maxDistance;
+	int32_t  autoScrollType;
 	int32_t  trailProject;
 	int32_t  isThrowable;
 	char     animSet[96];
@@ -1158,6 +2216,11 @@ typedef struct {
 	int32_t  hasPostDeathFX;
 	char     deathParticleFXPath[32];
 	char     postDeathParticleFXPath[32];
+	float    mhTimeBeforeTargeting;
+	float    mhTimeBeforeFalling;
+	float    mhKnockbackSpeed;
+	int32_t  mhGroundDudPool;
+	int32_t  mhIsDud;
 	char     idleAnimation[32];
 	int32_t  visibleWhenWaiting;
 	int32_t  triggeredAttack;
@@ -1171,11 +2234,11 @@ typedef struct {
 	int32_t  attackTargets;
 	int32_t  blockWaveCompletion;
 } LvlProjectile;
-_Static_assert(sizeof(LvlProjectile) == 1008, "LvlProjectile layout");
+_Static_assert(sizeof(LvlProjectile) == 1080, "LvlProjectile layout");
 
 typedef struct {
 	char     preDeathSound[48];
-	char     animSet[64];
+	char     animSet[96];
 	char     idleAnim[32];
 	char     preDeathAnimation[32];
 	char     deathAnimation[32];
@@ -1186,11 +2249,16 @@ typedef struct {
 	int32_t  useGravity;
 	int32_t  canOnlyBreakOnGround;
 	int32_t  isPlayfield;
+	int32_t  disableRepulseOnX;
+	int32_t  disableRepulseOnY;
 	int32_t  faceHitOnDeath;
 	int32_t  attackOnDeath;
 	int32_t  attackOnDeathShoot;
 	int32_t  attackOnDeath2;
 	int32_t  attackTargets;
+	float    attackRadius;
+	float    attackRadiusPlayer;
+	float    attackRadiusOffset[3];
 	int32_t  attackEvent;
 	int32_t  attackEvent2;
 	int32_t  pickupSpawnEvent;
@@ -1201,14 +2269,54 @@ typedef struct {
 	float    deathVerticalSpeed;
 	int32_t  bumpEnabled;
 	int32_t  blockWaveCompletion;
+	char     bumpAnimation[32];
+	Rect     bumpZone;
+	Range    bumpBounceCount;
+	Range    bumpBounceAngleRandomness;
+	float    bumpBounceVerticalReboundMinSpeedX;
+	float    bumpLaunchImpulseXY;
+	float    bumpLaunchImpulseZ;
+	float    bumpBounceDecelXY;
+	float    bumpBounceVerticalReboundMultiplierXY;
+	Range    bumpBounceVerticalReboundZ;
+	float    bumpBounceVerticalReboundExtraFactor;
+	float    bumpDisappearDuration;
+	Range    bumpBlinkAwayDelay;
 	float    manualAnimationOffset[3];
 	int32_t  faceRightOnStart;
 	int32_t  pickupToDrop;
 	int32_t  hasPickupPath;
 	int32_t  snapRewardToLocation;
 	float    snapRewardOffset[3];
+	int32_t  isBalloon;
+	int32_t  balloonIndex;
+	int32_t  isGroundDud;
+	char     dudSpawnAnim[32];
+	float    dudTimeToDetonate;
+	int32_t  isShredderClone;
+	char     cloneShootAnim[32];
+	int32_t  cloneProjectileAttack;
+	char     dudDeflectFXPath[48];
+	int32_t  dudDeflectAttack;
+	int32_t  isTurret;
+	char     turretPreAttackAnim[32];
+	char     turretPostAttackAnim[32];
+	int32_t  turretAttack;
+	float    turretAttackDelay;
+	float    turretAttackInitialDelay;
+	char     turretAttackFXPath[48];
+	float    turretAttackFXDuration;
+	int32_t  isMovingTurret;
+	float    movementSpeed;
+	float    movementAcceleration;
+	int32_t  movementLeft;
+	int32_t  movementInitialUp;
+	Range    movementBoundsY;
+	int32_t  deactivationEvent;
+	int32_t  deactivateCount;
+	LvlIndex deactivateTargets[4];
 } LvlBreakableFields;
-_Static_assert(sizeof(LvlBreakableFields) == 368, "LvlBreakableFields layout");
+_Static_assert(sizeof(LvlBreakableFields) == 860, "LvlBreakableFields layout");
 
 typedef struct {
 	LvlCharClass       cls;
@@ -1227,9 +2335,23 @@ enum { TRIGGERED_AT_THIRD, TRIGGERED_AT_MID, TRIGGERED_AT_IGNORE_WAYPOINTS };
 
 enum { LVL_ATTACK_CLASS_ATTACK_STATS, LVL_ATTACK_CLASS_MELEE_ATTACK_STATS, LVL_ATTACK_CLASS_ENEMY_ATTACK_STATS, LVL_ATTACK_CLASS_PLAYER_ATTACK_STATS, LVL_ATTACK_CLASS_PROJECTILE_ATTACK_STATS };
 
-enum { ENEMY_FOOT_SOLDIER, ENEMY_FOOT_SHORT_MELEE, ENEMY_FOOT_KATANA, ENEMY_FOOT_THROWER, ENEMY_FOOT_BLOCKING, ENEMY_BEBOP };
+enum { VEHICLE_NONE, VEHICLE_CHEAPSKATE_FOOT, VEHICLE_CHEAPSKATE_PLAYER, VEHICLE_HOVER_CHEAPSKATE_FOOT, VEHICLE_HOVER_CHEAPSKATE_PLAYER };
 
-enum { PICKUP_PIZZA, PICKUP_PARTY_PIZZA, PICKUP_SCORE_PICKUP, PICKUP_CAMEO_PICKUP, PICKUP_SIDE_MISSION_COLLECTIBLE, PICKUP_BOX_PICKUP, PICKUP_PICKUP };
+enum { AUTOSCROLL_TYPE_NONE, AUTOSCROLL_TYPE_AIR_HAZARD, AUTOSCROLL_TYPE_GROUND_HAZARD };
+
+enum { ROOM_EXIT_WALK, ROOM_EXIT_RUN, ROOM_EXIT_JUMP };
+
+enum { TRANSITION_AXIS_HORIZONTAL, TRANSITION_AXIS_VERTICAL };
+
+enum { ENEMY_FOOT_SOLDIER, ENEMY_FOOT_SHORT_MELEE, ENEMY_FOOT_KATANA, ENEMY_FOOT_THROWER, ENEMY_FOOT_BLOCKING, ENEMY_BEBOP, ENEMY_FOOT_AXE, ENEMY_FOOT_BOOMERANG, ENEMY_ROADKILL_RODNEY, ENEMY_FOOT_MOTORCYCLE, ENEMY_FOOT_MOTORCYCLE_RIDER, ENEMY_ROCKSTEADY, ENEMY_BUZZER_LASER, ENEMY_BUZZER_DYNAMITE, ENEMY_TENDERIZER, ENEMY_FOOT_JETPACK, ENEMY_FOOT_BOW, ENEMY_FOOT_WHIP, ENEMY_ROADKILL_RODNEY_TURBO, ENEMY_DIRTBAG, ENEMY_GROUNDCHUCK, ENEMY_FOOT_KUNAI, ENEMY_MOUSER, ENEMY_MOTHER_MOUSER, ENEMY_RAT, ENEMY_RAT_KING, ENEMY_FOOT_BALL_AND_CHAIN, ENEMY_KNUCKLEHEAD, ENEMY_TOKKA, ENEMY_RAHZAR, ENEMY_TEMPESTRA, ENEMY_FOOT_SPEAR, ENEMY_FOOT_LIEUTENANT, ENEMY_FOOT_BLIMP, ENEMY_WINGNUT, ENEMY_FOOT_GUANDAO, ENEMY_FOOT_ARBALEST, ENEMY_FOOT_ELITE, ENEMY_LEATHERHEAD, ENEMY_MOUSER_MODEL3, ENEMY_METALHEAD, ENEMY_TRICERATON, ENEMY_TRICERATON_ENFORCER, ENEMY_ZORAX, ENEMY_SERVIBOT, ENEMY_BAXTER, ENEMY_FOOT_DYNAMITE, ENEMY_STONE_WARRIOR, ENEMY_STONE_WARRIOR_GRENADIER, ENEMY_GENERAL_TRAAG, ENEMY_CHROME_DOME, ENEMY_PIZZA_MONSTER, ENEMY_SLASH, ENEMY_KRANG, ENEMY_KRANG_TORSO, ENEMY_SHREDDER, ENEMY_STATUE_OF_TYRANNY, ENEMY_SUPER_SHREDDER };
+
+enum { CURVE_SMOOTH, CURVE_STEP };
+
+enum { CURVE_LOOP_CONSTANT, CURVE_LOOP_CYCLE, CURVE_LOOP_CYCLE_OFFSET, CURVE_LOOP_OSCILLATE, CURVE_LOOP_LINEAR };
+
+enum { UTURN_NONE, UTURN_UPWARD, UTURN_DOWNWARD };
+
+enum { PICKUP_PIZZA, PICKUP_PARTY_PIZZA, PICKUP_SCORE_PICKUP, PICKUP_CAMEO_PICKUP, PICKUP_SIDE_MISSION_COLLECTIBLE, PICKUP_STATUS_EFFECT_PIZZA, PICKUP_BOX_PICKUP, PICKUP_PICKUP, PICKUP_FLYING_PIZZA };
 
 enum { ATTACK_TARGET_PLAYERS_AND_ENEMIES, ATTACK_TARGET_ENEMIES, ATTACK_TARGET_PLAYERS, ATTACK_TARGET_NOT_SET };
 

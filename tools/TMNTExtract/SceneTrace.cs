@@ -14,6 +14,9 @@ using Paris.System.Input;
 static class SceneTrace
 {
     const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    static int _fxBossFrom = -1; // (SCNFX=boss)
+    static object _contextFade; // (ContextManager._fadeFX)
+    static readonly Dictionary<object, string> _chgState = new Dictionary<object, string>(); // (SCNCHG)
 
     public static void Run(string contentDir, int stageIndex, string character, float spawnX, float spawnY, float spawnZ,
         string outPath, int frames, int seed) => RunInner(contentDir, stageIndex, character, new Vector3(spawnX, spawnY, spawnZ),
@@ -74,6 +77,9 @@ static class SceneTrace
         typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", All).SetValue(renderer, GameData.Graphics);
         typeof(Paris.Engine.Graphics.Renderer).GetField("_game", All).SetValue(renderer, GameData.Game);
         renderer.Init();
+        // The game's fonts (its startup loads them): score popups wrap their text with them.
+        try { renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList); }
+        catch (Exception e) { Console.WriteLine($"fonts: {e.GetType().Name}: {e.Message}"); }
         Paris.ParisMath.Randomize(seed);
         // SCNRNG=<path>: the same generator, logging where each draw comes from.
         if (Environment.GetEnvironmentVariable("SCNRNG") is string rngLog && rngLog != "")
@@ -85,6 +91,9 @@ static class SceneTrace
         var gameInfo = Paris.Game.GameInfo.Singleton;
         var stages = Paris.Game.System.StageList.Singleton;
         gameInfo.CurrentStageData = stages.Items.First(s => s.Index == stageIndex);
+        // SCNDIFF=<0 easy, 1 normal, 2 hard>
+        if (int.TryParse(Environment.GetEnvironmentVariable("SCNDIFF"), out int difficulty))
+            gameInfo.DifficultySetting = (Paris.Engine.Game.Data.Difficulty)difficulty;
         Console.WriteLine($"stage {stageIndex}: mode {gameInfo.GameMode}, difficulty {gameInfo.DifficultySetting}, scenes {string.Join(", ", gameInfo.CurrentStageData.ScenePaths)}");
 
         // The game's input manager and actions, set up like its startup does (controllers resolve actions by
@@ -136,6 +145,43 @@ static class SceneTrace
         var recorder = new Recorder();
         int prevHeld = 0;
         Vector2 prevDigital = Vector2.Zero;
+        bool livesSet = false;
+        // (SCNCHG: f -1 is the state the frames start from)
+        void LogChanges(int f)
+        {
+        if (Environment.GetEnvironmentVariable("SCNCHG") is string chg && chg != "")
+            foreach (var go in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
+            {
+                if (go.Name == null || !chg.Split(',').Any(part => go.Name.Contains(part))) continue;
+                string st = $"active {go.Active} vis {go.IsVisibleOnScreen}";
+                if (Environment.GetEnvironmentVariable("SCNCHGANIM") == "1" && go.GetType().GetProperty("Animator")?.GetValue(go) is Paris.Engine.Graphics.Animations.AnimatedObject2d ago)
+                    st += $" anim {ago.CurrentAnimationName}:{ago.CurrentFrameID} vis {ago.Visible} paused {ago.Paused}";
+                if (go is Paris.Engine.Scene.GameCamera2d gc) st += $" force {gc.ForceReset} pos {gc.Position}";
+                for (var t = go.GetType(); t != null; t = t.BaseType)
+                {
+                    var ff = t.GetField("_fsm", All | BindingFlags.DeclaredOnly);
+                    if (ff != null && ff.GetValue(go) is Paris.System.FSM.FSM fsm) { st += $" fsm {fsm.CurrentState}"; break; }
+                }
+                if (go is Paris.Engine.Graphics.ParticleFX cpfx)
+                {
+                    var insts = (IList)typeof(Paris.Engine.Graphics.ParticleFX).GetField("_particleSystemInstances", All).GetValue(cpfx);
+                    foreach (var inst in insts)
+                    {
+                        var ps = (Paris.Engine.Graphics.ParticleSystem)inst.GetType().GetField("ParticleSystem").GetValue(inst);
+                        var em = (IList)typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_emitters", All).GetValue(ps);
+                        var pt = (IList)typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_particles", All).GetValue(ps);
+                        st += $" em {em.Count} pt {pt.Count > 0}";
+                        foreach (var e in em) st += $" stopped {((Paris.Engine.Graphics.ParticleEmitter)e).Stopped}";
+                    }
+                }
+                if (!_chgState.TryGetValue(go, out var prev) || prev != st)
+                {
+                    Console.WriteLine($"  f{f} CHG {go.Name} {st}");
+                    _chgState[go] = st;
+                }
+            }
+        }
+        LogChanges(-1);
         for (int f = 0; f < frames; f++)
         {
             var scene = Scene2d.Active;
@@ -144,6 +190,13 @@ static class SceneTrace
             // scene test does the same), to exercise specials.
             if (Environment.GetEnvironmentVariable("SCNNP") == "1" && player?.GamePInfo != null && player.GamePInfo.NPStacks == 0)
                 player.GamePInfo.NPStacks = 1;
+            // SCNLIVES=<n>: the player's lives set to n once it's there (the port's scene test does the same), so
+            // a weak bot still reaches the end of a hard stage.
+            if (!livesSet && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int lives) && player?.GamePInfo != null)
+            {
+                player.GamePInfo.Lives = lives;
+                livesSet = true;
+            }
             var (dir, held) = bot.Next(scene, player);
             controller.Analog = controller.AnalogPressed = Vector2.Zero;
             controller.Digital = dir;
@@ -159,12 +212,16 @@ static class SceneTrace
             // ContextManager.Tick during play (no loading, popups or fades): the cheat manager, then the
             // current context. (Its UI parts aren't set up here.)
             Paris.CheatManager.Singleton.Tick(dt);
+            // ContextManager's screen fade (RequestFadeOut: ChromeDome's first-person attack waits on it)
+            _contextFade ??= typeof(Paris.Engine.Context.ContextManager).GetField("_fadeFX", All).GetValue(Paris.Engine.Context.ContextManager.Singleton);
+            _contextFade.GetType().GetMethod("Tick", new[] { typeof(float) }).Invoke(_contextFade, new object[] { dt });
             // The harness has no HUD or fonts: what needs them (the boss's level-complete screen, score popups)
             // throws. Keep the frames recorded so far.
             try { stage.Tick(dt); }
             catch (Exception e)
             {
                 Console.WriteLine($"stopped at frame {f}: {e.GetType().Name} in {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name}");
+                if (Environment.GetEnvironmentVariable("SCNSTACK") == "1") Console.WriteLine(e.StackTrace);
                 // The completion screen's tally and the score (the level complete rewards are in by now).
                 var pl = Scene2d.Active?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault();
                 if (pl != null)
@@ -175,10 +232,31 @@ static class SceneTrace
             Paris.Engine.Audio.AudioManager.Singleton.Tick(dt, true);
             // (NetworkManager.Tick: connections and packets; nothing offline.)
             Paris.Game.GameInfo.Singleton.Tick(dt);
+            // The frame's Render (skipped while the context is faded out), for what the game's logic reads back from
+            // it: ChromeDome.Render places its first-person punch (whose attack boxes then hit) on the camera.
+            if (Paris.Engine.Context.ContextManager.Singleton.Fadestate != Paris.Engine.Graphics.FadeState.FadedOut)
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.ChromeDome cd && cd.Active && cd.Initialized)
+                    {
+                        var t = typeof(Paris.Game.Actor.ChromeDome);
+                        var hud = (Paris.Engine.Graphics.Animations.AnimatedObject2d)t.GetField("_firstPersonHUDAnimator", All).GetValue(cd);
+                        if (!hud.Visible) continue;
+                        var punch = (Paris.Engine.Graphics.Animations.AnimatedObject2d)t.GetField("_firstPersonPunchAnimator", All).GetValue(cd);
+                        var off = (Vector2)t.GetField("_firstPersonPunchOffset", All).GetValue(cd);
+                        punch.SetPosition(cd.Scene.CurrentCamera.GetRenderPosition() + new Vector3(-64f, -48f, 0f) + new Vector3(off, 0f));
+                    }
             recorder.Record(Scene2d.Active, controller);
             TracingTwister.Frame = f + 1;
+            // SCNCHG=<name part>: each change of the matching objects' active state (and a particle effect's emitters'
+            // stopped flags and whether it has particles), as it happens.
+            LogChanges(f);
             // SCNFX=<first frame>: the effects and projectiles alive over the next frames (FX debugging).
-            if (int.TryParse(Environment.GetEnvironmentVariable("SCNFX"), out int fxFrom) && f >= fxFrom && f < fxFrom + (int.TryParse(Environment.GetEnvironmentVariable("SCNFXN"), out int fxN) ? fxN : 6))
+            // SCNFX=boss: from the frame before the first boss is KO.
+            if (Environment.GetEnvironmentVariable("SCNFX") == "boss" && _fxBossFrom < 0 &&
+                Scene2d.Active.GameObject2dList.Any(g => g.GameObject is Paris.Game.Actor.Boss b && b.Active && b.IsKO))
+                _fxBossFrom = f - 1;
+            int fxFrom = _fxBossFrom;
+            if ((_fxBossFrom >= 0 || int.TryParse(Environment.GetEnvironmentVariable("SCNFX"), out fxFrom)) && f >= fxFrom && f < fxFrom + (int.TryParse(Environment.GetEnvironmentVariable("SCNFXN"), out int fxN) ? fxN : 6))
             {
                 foreach (var go in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
                 {
@@ -198,19 +276,67 @@ static class SceneTrace
                     }
                     else if (go is Paris.Engine.Effects.FX fxo && go.Active)
                         Console.WriteLine($"  f{f} FX {fxo.Name} anim {fxo.Animator.CurrentAnimationName}:{fxo.Animator.CurrentFrameID} creator {fxo.Creator?.Name} ({fxo.Creator?.GetType().Name}) pos {fxo.Position}");
+                    else if (go is Paris.Game.Actor.Tenderizer td && go.Active)
+                    {
+                        var pa = (Paris.Engine.Graphics.Animations.AnimatedObject2d)typeof(Paris.Game.Actor.Tenderizer).GetField("_passengerAnimator", All).GetValue(td);
+                        Console.WriteLine($"  f{f} TEND {td.Name} pos {td.Position} body {td.BodyComponent?.Position} passenger {pa.Position2D} anim {pa.CurrentAnimationName}:{pa.CurrentFrameID} vis {pa.Visible} anchors {pa.GetAnchorPointCount()} a0 {(pa.GetAnchorPointCount() > 0 ? pa.GetAnchorPoint(0, false).ToString() : "-")} target {(td as Paris.Game.Actor.Enemy).Target?.Position}");
+                    }
                     else if (go is Paris.Game.Actor.Projectile pj)
                     {
                         var pf = (Paris.System.FSM.FSM)typeof(Paris.Engine.Actor2d).GetField("_fsm", All).GetValue(pj);
-                        Console.WriteLine($"  f{f} PROJ {pj.Name} st {pf.CurrentState} pos ({pj.Position.X:F3} {pj.Position.Y:F3} {pj.Position.Z:F3})");
+                        var pd = pj.BodyComponent?.Displacement;
+                        Console.WriteLine($"  f{f} PROJ {pj.Name} st {pf.CurrentState} pos ({pj.Position.X:F3} {pj.Position.Y:F3} {pj.Position.Z:F3}) spd {pd?.Speed} max {pd?.MaxSpeed} acc {pd?.Acceleration} body {pj.BodyComponent?.Position} mask {pj.BodyComponent?.CollisionMask}");
                     }
                 }
             }
-            if (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCH"), out int watch) && f >= watch && f < watch + 8)
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCH"), out int watch) && f >= watch &&
+                f < watch + (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCHN"), out int watchN) ? watchN : 8))
             {
                 var pl = Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Player>().FirstOrDefault() as Paris.Game.Actor.Player;
                 var b = pl?.BodyComponent;
                 if (b != null)
-                    Console.WriteLine($"  f{f} pos {pl.Position} body {b.Position} enabled {b.Enabled}/{b.Displacement.Enabled} spd {b.Displacement.Speed} max {b.Displacement.MaxSpeed} pf {b.PlayfieldCollision} cc {b.CameraCollision} mask {b.CollisionMask} active {pl.Active} paused {Scene2d.Active.Paused} freeze {Scene2d.Active.FreezeFrameDuration}");
+                    Console.WriteLine($"  f{f} pos {pl.Position} body {b.Position} enabled {b.Enabled}/{b.Displacement.Enabled} spd {b.Displacement.Speed} max {b.Displacement.MaxSpeed} pf {b.PlayfieldCollision} cc {b.CameraCollision} mask {b.CollisionMask} tiles {b.CollideWithTiles} pftype {b.PlayfieldType} quad {b.Quadrant} prev {b.PreviousPosition} rect {b.CollisionRect} scene {(pl.Scene == Scene2d.Active)} active {pl.Active} paused {Scene2d.Active.Paused} freeze {Scene2d.Active.FreezeFrameDuration}");
+                foreach (var g in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
+                    if (g is Paris.Game.Bumper bu)
+                        Console.WriteLine($"  f{f} BUMPER {bu.Name} active {bu.Active} body {bu.BodyComponent?.Enabled} type {bu.BodyComponent?.CollisionType} pftype {bu.BodyComponent?.PlayfieldType} pos {bu.BodyComponent?.Position} rect {bu.BodyComponent?.CollisionRect} quad {bu.BodyComponent?.Quadrant} pdisp {bu.BodyComponent?.PreviousDisplacement} scene {(bu.Scene == Scene2d.Active)}");
+            }
+            // SCNWATCHOBJ=name SCNWATCHFROM=frame SCNWATCHN=count: a named enemy's body, seek and turning, each frame
+            if (Environment.GetEnvironmentVariable("SCNWATCHOBJ") is string wo && wo != "" &&
+                int.TryParse(Environment.GetEnvironmentVariable("SCNWATCHFROM"), out int wf) && f >= wf &&
+                f < wf + (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCHN"), out int wn) ? wn : 8))
+            {
+                foreach (var g in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
+                {
+                    if (g.Name == null || !g.Name.Contains(wo) || g is not Paris.Game.Actor.Enemy en) continue;
+                    var d = en.BodyComponent?.Displacement;
+                    var seek = typeof(Paris.Game.Actor.Enemy).GetField("_seekDestination", All)?.GetValue(en);
+                    var turning = en.GetType().GetProperty("IsTurningAround", All)?.GetValue(en);
+                    var canMove = en.GetType().GetProperty("CanMove", All)?.GetValue(en);
+                    Console.WriteLine($"  f{f} WATCH {en.Name} pos ({en.Position.X:R} {en.Position.Y:R} {en.Position.Z:R}) spd {d?.Speed} max {d?.MaxSpeed} acc {d?.Acceleration} seek {seek} turning {turning} canMove {canMove} flip {en.HorizontalFlipped}");
+                }
+            }
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNRATS"), out int ratsFrom) && f >= ratsFrom && f < ratsFrom + 6)
+            {
+                foreach (var g in Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Rat>())
+                {
+                    var rt = (Paris.Game.Actor.Rat)g;
+                    var rf = (Paris.System.FSM.FSM)typeof(Paris.Engine.Actor2d).GetField("_fsm", All).GetValue(rt);
+                    if (!rt.LocallyControlled)
+                        Console.WriteLine($"RATS f{f} {rt.Name} active {rt.Active} st {rf.CurrentState} lc {rt.LocallyControlled}");
+                }
+            }
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNINV"), out int invFrom) && f >= invFrom && f < invFrom + 40)
+            {
+                var pl = Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Player>().FirstOrDefault() as Paris.Game.Actor.Player;
+                if (pl != null)
+                {
+                    var dt_ = typeof(Paris.Game.Actor.Character).GetField("_damageTaker", All)?.GetValue(pl);
+                    var pt = typeof(Paris.Game.Actor.Player).GetField("_invulnerabilityTimer", All)?.GetValue(pl);
+                    var inv = dt_?.GetType().GetProperty("IsInvulnerable")?.GetValue(dt_);
+                    var it = dt_?.GetType().GetField("_invulnerabilityTimer", All)?.GetValue(dt_);
+                    var fsm = typeof(Paris.Engine.Actor2d).GetField("_fsm", All)?.GetValue(pl) as Paris.System.FSM.FSM;
+                    Console.WriteLine($"INV f{f} st {fsm?.CurrentStateName}/{fsm?.CurrentState} inv {inv} ptimer {pt} ctimer {it}");
+                }
             }
             if (f % 600 == 0)
             {
@@ -261,6 +387,7 @@ static class SceneTrace
         bool _grabTap;
         int _attackCooldown, _holdFrames, _holdButtons, _stuckFrames, _detourFrames, _detourDir = 1;
         float _lastX;
+        Vector2 _lastDir;
         public Bot(int seed) { _rng = new Random(seed); }
 
         public (Vector2 dir, int held) Next(Scene2d scene, Paris.Game.Actor.Player player)
@@ -272,8 +399,30 @@ static class SceneTrace
             _lastX = player.Position.X;
             if (_stuckFrames > 40 && _detourFrames <= 0)
             {
-                _detourFrames = _rng.Next(30, 90);
-                _detourDir = _rng.NextDouble() < 0.5 ? 1 : -1;
+                // SCNBREAK=1: now and then, attack what blocks the way (rubble breakables).
+                if (Environment.GetEnvironmentVariable("SCNBREAK") == "1" && _rng.NextDouble() < 0.4)
+                {
+                    var bd = new Vector2(_lastDir.X != 0 ? _lastDir.X : 1, 0);
+                    for (int n = 0; n < 6; n++)
+                    {
+                        for (int i = 0; i < 2; i++) _special.Enqueue((bd, PlayerTrace.ButtonAttack));
+                        for (int i = 0; i < 10; i++) _special.Enqueue((bd, 0));
+                    }
+                    _stuckFrames = 0;
+                }
+                // SCNJUMPUP=1: now and then, jump the way it was heading instead (onto higher ground).
+                else if (Environment.GetEnvironmentVariable("SCNJUMPUP") == "1" && _rng.NextDouble() < 0.5)
+                {
+                    var jd = new Vector2(_lastDir.X != 0 ? _lastDir.X : 1, _lastDir.Y);
+                    for (int i = 0; i < 2; i++) _special.Enqueue((jd, PlayerTrace.ButtonJump));
+                    for (int i = 0; i < 40; i++) _special.Enqueue((jd, 0));
+                    _stuckFrames = 0;
+                }
+                else
+                {
+                    _detourFrames = _rng.Next(30, 90);
+                    _detourDir = _rng.NextDouble() < 0.5 ? 1 : -1;
+                }
             }
             if (_detourFrames > 0)
             {
@@ -299,15 +448,73 @@ static class SceneTrace
                 _holdFrames--;
                 return (Vector2.Zero, _holdButtons);
             }
-            Paris.Game.Actor.Enemy target = null;
+            Paris.Game.Actor.NonPlayerCharacter target = null;
             float best = float.MaxValue;
             foreach (Paris.Game.Actor.Enemy e in scene.GetGameObjectsOfType<Paris.Game.Actor.Enemy>())
             {
                 if (!e.Active || e.IsDead || !e.IsVisibleOnScreen)
                     continue;
+                // SCNSKIPWAITING=1: not one still waiting to spawn (Inactive: a leftover parked off the playfield)
+                if (Environment.GetEnvironmentVariable("SCNSKIPWAITING") == "1" &&
+                    ((Paris.System.FSM.FSM)typeof(Paris.Engine.Actor2d).GetField("_fsm", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public).GetValue(e)).CurrentState == 18)
+                    continue;
                 float d = Vector2.DistanceSquared(e.Position2D, player.Position2D);
                 if (d < best) { best = d; target = e; }
             }
+            // SCNSTATUE=1: the Statue of Tyranny's hittable boxes (its arms, mostly) first, when one reaches down to
+            // the floor: the bot aims at the box's nearest point, at the box's depth.
+            Vector3 aim = target?.Position ?? Vector3.Zero;
+            if (Environment.GetEnvironmentVariable("SCNSTATUE") == "1")
+                foreach (Paris.Game.Actor.StatueOfTyranny st in scene.GetGameObjectsOfType<Paris.Game.Actor.StatueOfTyranny>())
+                {
+                    if (!st.Active || st.IsDead)
+                        continue;
+                    float bestBox = float.MaxValue;
+                    for (int i = 0; i < st.GetVulnerabilityBoxCount(); i++)
+                    {
+                        var r = st.GetVulnerabilityBox(i, true);
+                        if (r.Width <= 0 || r.Height <= 0)
+                            continue;
+                        var depth = st.Get3DVulnerabilityBoxDepth(i);
+                        float y = (depth.Min + depth.Max) / 2f;
+                        if (r.Bottom < y - 56 || r.Top > y)
+                            continue; // (out of a standing player's reach)
+                        float x = Math.Clamp(player.Position.X, r.Left, r.Right);
+                        float d = (x - player.Position.X) * (x - player.Position.X) + (y - player.Position.Y) * (y - player.Position.Y);
+                        if (d < bestBox)
+                        {
+                            bestBox = d;
+                            target = st;
+                            aim = new Vector3(x, y, 0);
+                        }
+                    }
+                }
+            // (and Super Shredder's shadow-link clones, Breakables that shield him until they're all down: the
+            // nearest first)
+            if (Environment.GetEnvironmentVariable("SCNSTATUE") == "1")
+            {
+                float bestClone = float.MaxValue;
+                foreach (Paris.Game.Actor.SuperShredderClone cl in scene.GetGameObjectsOfType<Paris.Game.Actor.SuperShredderClone>())
+                {
+                    if (!cl.Active || cl.IsDead)
+                        continue;
+                    float d = Vector2.DistanceSquared(cl.Position2D, player.Position2D);
+                    if (d < bestClone) { bestClone = d; target = cl; aim = cl.Position; }
+                }
+            }
+            // No enemy around: a balloon pump once its minigame has started (BalloonMiniGameCoordinator blocks the wave
+            // until one's balloon pops; none after that).
+            bool balloonPopped = false;
+            foreach (var co in scene.GetGameObjectsOfType<Paris.Game.Actor.ExoticGameplay.BalloonMiniGameCoordinator>())
+                balloonPopped |= ((Paris.System.FSM.FSM)co.GetType().GetField("_fsm", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(co)).IsInState(2);
+            if (target == null && !balloonPopped)
+                foreach (Paris.Game.Actor.BalloonMiniGame bm in scene.GetGameObjectsOfType<Paris.Game.Actor.BalloonMiniGame>())
+                {
+                    if (!bm.Active || bm.IsDead || !bm.MiniGameStarted)
+                        continue;
+                    float d = Vector2.DistanceSquared(bm.Position2D, player.Position2D);
+                    if (d < best) { best = d; target = bm; }
+                }
             // SCNTAUNT=1: with no enemy around and no ninja power stack, taunt now and then (it fills the bar).
             if (target == null && Environment.GetEnvironmentVariable("SCNTAUNT") == "1" && player.NinjaPowerStackCount == 0 &&
                 _rng.NextDouble() < 0.03)
@@ -318,7 +525,9 @@ static class SceneTrace
             }
             if (target == null)
                 return (new Vector2(1, 0), 0);
-            float dx = target.Position.X - player.Position.X, dy = target.Position.Y - player.Position.Y;
+            if (!(target is Paris.Game.Actor.StatueOfTyranny) && !(target is Paris.Game.Actor.SuperShredderClone))
+                aim = target.Position;
+            float dx = aim.X - player.Position.X, dy = aim.Y - player.Position.Y;
             // Controller y is up; the ground's y grows down the screen.
             var dir = new Vector2(Math.Abs(dx) > 36 ? Math.Sign(dx) : 0, Math.Abs(dy) > 4 ? -Math.Sign(dy) : 0);
             bool facing = Math.Sign(dx) == (player.HorizontalFlipped ? -1 : 1);
@@ -360,6 +569,16 @@ static class SceneTrace
                 Add(_rng.Next(40, 70), Vector2.Zero, 0);
                 return _special.Dequeue();
             }
+            // SCNJUMPATTACK=1: a target up in the air (a flying boss) gets a jump attack when it's close enough above.
+            if (Environment.GetEnvironmentVariable("SCNJUMPATTACK") == "1" && aim.Z > 24 &&
+                Math.Abs(dx) <= 60 && Math.Abs(dy) <= 10 && facing && player.IsOnGround && _rng.NextDouble() < 0.3)
+            {
+                for (int i = 0; i < 2; i++) _special.Enqueue((Vector2.Zero, PlayerTrace.ButtonJump));
+                for (int i = 0; i < _rng.Next(8, 18); i++) _special.Enqueue((Vector2.Zero, 0));
+                for (int i = 0; i < 2; i++) _special.Enqueue((Vector2.Zero, PlayerTrace.ButtonAttack));
+                for (int i = 0; i < 30; i++) _special.Enqueue((Vector2.Zero, 0));
+                return _special.Dequeue();
+            }
             if (Math.Abs(dx) <= 60 && Math.Abs(dy) <= 10)
             {
                 double r = _rng.NextDouble();
@@ -370,6 +589,7 @@ static class SceneTrace
                 else if (_attackCooldown <= 0) { held = PlayerTrace.ButtonAttack; _attackCooldown = _rng.Next(3, 10); }
             }
             _attackCooldown--;
+            _lastDir = dir;
             return (dir, held);
         }
     }

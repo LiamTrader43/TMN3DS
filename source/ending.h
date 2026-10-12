@@ -1,7 +1,9 @@
-// A cutscene the game plays on its own, in its CutsceneContext (the stages' endings: still images that slide into
-// place under a letterbox, with music, a voice line and screen fades), from cutscene/<Name>.txt
-// (tools/pack_cutscene.py). Drawn on the top screen, the game's screen centered on it.
+// A cutscene the game plays on its own, in its CutsceneContext (the story intro, the stages' endings, the pizza
+// party: still images and animations that slide into place under a letterbox, with music, sounds, subtitles in a
+// dialog box and screen fades), from cutscene/<Name>.txt (tools/pack_cutscene.py). Drawn on the top screen, the
+// game's screen centered on it.
 #pragma once
+#include <3ds/types.h>
 #include <stdbool.h>
 
 typedef struct Ending Ending;
@@ -14,3 +16,14 @@ void endingTick(Ending* e, float dt);
 // Cutscene.IsDone: every action has run.
 bool endingIsDone(const Ending* e);
 void endingDraw(const Ending* e);
+// The CutsceneContext's skip prompt (English, with its button's code)
+const char* endingSkipPrompt(const Ending* e);
+
+// HoldToSkipControl: holding START a second skips; any button held shows its prompt for 2 s.
+typedef struct {
+	float heldTimer, renderTimer;
+} HoldToSkip;
+void holdToSkipReset(HoldToSkip* h);
+void holdToSkipTick(HoldToSkip* h, u32 held, float dt);
+bool holdToSkipTriggered(const HoldToSkip* h);
+void holdToSkipDraw(const HoldToSkip* h, const char* prompt);

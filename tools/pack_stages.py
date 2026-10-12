@@ -21,6 +21,7 @@ from pack_anims import pack_set
 from sheets import Atlas, Strings
 
 FLIP_H, FLIP_V, TRANSLUCENT, START_OFF, RANDOM_FRAME = 1, 2, 4, 8, 16
+SPEED_MODIFIER_TILES = (11, 12, 19, 20)  # CollisionMaskData.TILE_SPEED_MODIFIERS (physics.c speedModifier)
 
 
 def decor_set_path(stage_rel, game_path):
@@ -118,7 +119,10 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
     hm = doc.get("heightmap") or {"width": 0, "height": 0, "tileSize": 8, "heights": [], "flags": []}
     path = doc.get("cameraPath") or []
     w, h = (int(v) for v in doc["playfieldSize"])
-    out = bytearray(struct.pack("<IHHHHIIIIIIHH4BIIHHHH", 0x47545354, 3, len(sheet_files), len(prio_recs),
+    # Tile ids only matter for the speed-modifier (conveyor) tiles: without any, version 3 (no ids, no memory)
+    ids = bytes(hm.get("tileIds", [0] * len(hm["heights"])))
+    has_ids = any(i in SPEED_MODIFIER_TILES for i in ids)
+    out = bytearray(struct.pack("<IHHHHIIIIIIHH4BIIHHHH", 0x47545354, 4 if has_ids else 3, len(sheet_files), len(prio_recs),
                                 len(anim_sets), len(images), len(pieces), len(sprites), len(anims), len(objects),
                                 len(strings.blob), w, h, *doc["backgroundColor"], music, music_intro,
                                 hm["width"], hm["height"], hm["tileSize"], len(path)))
@@ -143,6 +147,8 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
     out += struct.pack(f"<{len(hm['heights'])}h", *hm.get("pitHeights", [0] * len(hm["heights"])))
     out += struct.pack(f"<{len(hm['heights'])}H", *hm.get("tileMasks", [0] * len(hm["heights"])))
     out += struct.pack(f"<{len(hm['heights'])}H", *hm.get("tileMasksFlipped", [0] * len(hm["heights"])))
+    if has_ids:
+        out += ids + bytes(-len(ids) % 4)
     for x, y in path:
         out += struct.pack("<ff", x, y)
     out += strings.blob

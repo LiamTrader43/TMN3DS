@@ -5,6 +5,7 @@
 #include <stdio.h>
 
 #include "data.h"
+#include "frontend.h"
 #include "viewers.h"
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
@@ -16,7 +17,7 @@ static void printMenu(void)
 {
 	consoleClear();
 	printf("TMN3DS\n\n");
-	printf("  A      Play (Stage 1)\n");
+	printf("  A      Play (title screen)\n");
 	printf("  X      Stage viewer\n");
 	printf("  B      Animation viewer\n");
 	printf("  START  Exit\n\n");
@@ -43,8 +44,11 @@ int main(void)
 		if (down & KEY_START)
 			break;
 		if (down & (KEY_A | KEY_B | KEY_X)) {
-			if (down & KEY_A)
-				gameRun(top);
+			FrontendChoice choice;
+			if (down & KEY_A) {
+				while (frontendRun(top, &choice) && gameRun(top, choice.animProject, choice.palette, choice.difficulty))
+					; // (the game over or the credits: the title screen again)
+			}
 			else if (down & KEY_X)
 				stageViewerRun(top);
 			else

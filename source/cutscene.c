@@ -1,11 +1,14 @@
 #include "cutscene.h"
 
+#include "exotic.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "character.h"
 #include "fx.h"
+#include "enemy.h"
 #include "player.h"
 
 enum { CP_IDLE, CP_PLAYING, CP_FINISHED };
@@ -137,11 +140,13 @@ static Animator* castAnimator(CutsceneCast* c)
 	case CS_CAST_GAMEOBJECT:
 	case CS_CAST_PLAYER:
 		if (basicOf(c->obj))
-			return &basicOf(c->obj)->anim;
+			return basicOf(c->obj)->anim.set ? &basicOf(c->obj)->anim : NULL;
 		if (isCharacterObject(c->obj))
 			return &((Character*)c->obj)->anim;
 		if (c->obj && c->obj->kind == OBJ_FX)
 			return &((FX*)c->obj)->anim;
+		if (c->obj && c->obj->kind == OBJ_LEATHERHEAD_TRAP) // (the boss's intro closes the one it comes out of)
+			return &((LeatherheadTrap*)c->obj)->anim;
 		return NULL;
 	default:
 		return NULL;
@@ -156,23 +161,27 @@ static bool canDoActions(const CutsceneCast* c)
 	return true;
 }
 
-static Vec3 castPosition(const CutsceneCast* c)
+static Vec3 castPosition(const CutscenePlayer* cp, const CutsceneCast* c)
 {
 	switch (c->data->kind) {
 	case CS_CAST_GAMEOBJECT:
 	case CS_CAST_PLAYER:
+		if (c->obj && c->obj->kind == OBJ_CAMERA) // (the camera's position is its frame's)
+			return (Vec3){ cp->scene->camera->x, cp->scene->camera->y, 0 };
 		return c->obj ? c->obj->pos : (Vec3){ 0, 0, 0 };
 	default:
 		return c->pos;
 	}
 }
 
-static void setCastPosition(CutsceneCast* c, Vec3 p)
+static void setCastPosition(const CutscenePlayer* cp, CutsceneCast* c, Vec3 p)
 {
 	switch (c->data->kind) {
 	case CS_CAST_GAMEOBJECT:
 	case CS_CAST_PLAYER:
-		if (c->obj)
+		if (c->obj && c->obj->kind == OBJ_CAMERA)
+			cameraSetPosition(cp->scene->camera, p.x, p.y);
+		else if (c->obj)
 			c->obj->pos = p;
 		break;
 	default:
@@ -298,12 +307,19 @@ static void castPlay(CutsceneCast* c, const char* anim)
 
 static CutsceneCast* castAt(CutscenePlayer* cp, int i) { return i >= 0 && i < cp->cs->castCount ? &cp->casts[i] : NULL; }
 
+// An action's kind as it behaves: ColorFade times out as a wait does (its color is drawing only); the level complete
+// action is a PlayAnimation (that also sends the level complete message as it starts)
+static int actionKind(const LvlCutsceneAction* a)
+{
+	return a->kind == CS_COLOR_FADE ? CS_WAIT : a->kind == CS_LEVEL_COMPLETE ? CS_PLAY_ANIMATION : a->kind;
+}
+
 static bool actionIsDone(CutscenePlayer* cp, int i)
 {
 	const LvlCutsceneAction* a = &cp->actionData[i];
 	CutsceneActionState* st = &cp->actions[i];
 	CutsceneCast* cast = castAt(cp, a->cast);
-	switch (a->kind) {
+	switch (actionKind(a)) {
 	case CS_WAIT:
 	case CS_EASING_TRANSLATION:
 	case CS_ALPHA_FADE:
@@ -332,6 +348,8 @@ static bool actionIsDone(CutscenePlayer* cp, int i)
 	case CS_STOP_MUSIC:
 	case CS_PLAY_MUSIC:
 		return false; // (kept as the recordings', whose sounds' and music's playing isn't the game's own)
+	case CS_CAMERA_FADE:
+		return cp->scene->faderState == FADER_FADED_IN || cp->scene->faderState == FADER_FADED_OUT; // !IsFading
 	default:
 		return true;
 	}
@@ -343,10 +361,10 @@ static void actionEnd(CutscenePlayer* cp, int i)
 	CutsceneActionState* st = &cp->actions[i];
 	CutsceneCast* cast = castAt(cp, a->cast);
 	st->started = false;
-	switch (a->kind) {
+	switch (actionKind(a)) {
 	case CS_EASING_TRANSLATION:
 		if (cast && canDoActions(cast))
-			setCastPosition(cast, st->end);
+			setCastPosition(cp, cast, st->end);
 		break;
 	case CS_ALPHA_FADE:
 		if (cast)
@@ -354,7 +372,13 @@ static void actionEnd(CutscenePlayer* cp, int i)
 		break;
 	case CS_HOP:
 		if (cast && canDoActions(cast))
-			setCastPosition(cast, st->end);
+			setCastPosition(cp, cast, st->end);
+		break;
+	case CS_CAMERA_FADE:
+		if (a->fadeOut)
+			sceneFaderStart(cp->scene, 0, a->fadeColor);
+		else
+			sceneFaderStop(cp->scene, 0, a->fadeColor);
 		break;
 	default:
 		break;
@@ -397,7 +421,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 	CutsceneCast* cast = castAt(cp, a->cast);
 	Scene* s = cp->scene;
 	st->started = true;
-	switch (a->kind) {
+	switch (actionKind(a)) {
 	case CS_WAIT:
 		st->timer = 0;
 		break;
@@ -417,9 +441,9 @@ static void actionStart(CutscenePlayer* cp, int i)
 	}
 	case CS_EASING_TRANSLATION:
 		if (cast && canDoActions(cast)) {
-			st->start = castPosition(cast);
+			st->start = castPosition(cp, cast);
 			if (a->targetCast >= 0)
-				st->end = castPosition(&cp->casts[a->targetCast]);
+				st->end = castPosition(cp, &cp->casts[a->targetCast]);
 			else
 				st->end = (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
 		}
@@ -429,9 +453,9 @@ static void actionStart(CutscenePlayer* cp, int i)
 		if (!cast || !canDoActions(cast))
 			break;
 		if (a->targetCast >= 0)
-			setCastPosition(cast, castPosition(&cp->casts[a->targetCast]));
+			setCastPosition(cp, cast, castPosition(cp, &cp->casts[a->targetCast]));
 		else
-			setCastPosition(cast, (Vec3){ a->pos[0], a->pos[1], a->pos[2] });
+			setCastPosition(cp, cast, (Vec3){ a->pos[0], a->pos[1], a->pos[2] });
 		break;
 	case CS_SET_VISIBILITY:
 		if (cast)
@@ -440,6 +464,23 @@ static void actionStart(CutscenePlayer* cp, int i)
 	case CS_SET_HORIZONTAL_FLIP:
 		if (cast && canDoActions(cast))
 			setCastFlipped(cast, a->flag);
+		break;
+	case CS_SPAWN_GAMEOBJECT: { // (SpawnGameObjectCutsceneAction: one of its pool, at its cast or its spot, cast as it)
+		Vec3 pos = { a->pos[0], a->pos[1], a->pos[2] };
+		if (a->targetCast >= 0)
+			pos = castPosition(cp, &cp->casts[a->targetCast]);
+		SceneObject* o = sceneSpawnPooled(s, a->pool, pos);
+		if (cast && cast->data->kind == CS_CAST_GAMEOBJECT)
+			cast->obj = o;
+		break;
+	}
+	case CS_DESPAWN: // (DespawnCutsceneAction: its object gone)
+		if (cast && cast->data->kind == CS_CAST_GAMEOBJECT && cast->obj)
+			sceneSetActive(s, cast->obj, false);
+		break;
+	case CS_SET_ACTIVE: // (SetActiveCutsceneAction: its object in play)
+		if (cast && cast->data->kind == CS_CAST_GAMEOBJECT && cast->obj && !cast->obj->active)
+			sceneSetActive(s, cast->obj, true);
 		break;
 	case CS_SET_COLLISIONS:
 		if (!cast || canDoActions(cast)) {
@@ -452,12 +493,14 @@ static void actionStart(CutscenePlayer* cp, int i)
 	case CS_SPAWN_PLAYER: {
 		Vec3 pos = { a->pos[0], a->pos[1], a->pos[2] };
 		if (a->targetCast >= 0)
-			pos = castPosition(&cp->casts[a->targetCast]);
+			pos = castPosition(cp, &cp->casts[a->targetCast]);
 		// SpawnPlayerCutsceneAction: a player not in the scene yet comes in there (this port's one player)
 		if (cast && cast->data->kind == CS_CAST_PLAYER && cast->data->playerId == 0) {
 			resolvePlayer(cp, cast);
-			if (!cast->obj && s->spawnPlayer && s->spawnPlayer(s, 0, pos, s->spawnPlayerCtx))
+			if (!cast->obj && s->spawnPlayer && s->spawnPlayer(s, 0, pos, true, s->spawnPlayerCtx)) {
 				resolvePlayer(cp, cast);
+				sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[0]); // (Scene2d.SpawnPlayer)
+			}
 		}
 		break;
 	}
@@ -491,7 +534,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 	case CS_HOP: {
 		st->hopPhase = HOP_JUMP;
 		if (cast) {
-			st->start = castPosition(cast);
+			st->start = castPosition(cp, cast);
 			Animator* an = castAnimator(cast);
 			if (canDoActions(cast) && an) {
 				const char* names[5] = { a->anticAnim, a->jumpAnim, a->peakAnim, a->fallAnim, a->landAnim };
@@ -506,7 +549,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 						castPlay(cast, a->jumpAnim);
 				}
 			}
-			st->end = a->targetCast >= 0 ? castPosition(&cp->casts[a->targetCast]) : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
+			st->end = a->targetCast >= 0 ? castPosition(cp, &cp->casts[a->targetCast]) : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
 		}
 		st->hopControl = (Vec3){ st->end.x, st->end.y, st->end.z - a->intensity };
 		st->hopTimer = 0;
@@ -542,8 +585,25 @@ static void actionStart(CutscenePlayer* cp, int i)
 				gAudioHooks->playMusic(a->sound, a->introMusic, a->loop != 0, false, 1);
 		}
 		break;
+	case CS_CAMERA_FADE:
+		if (a->fadeOut)
+			sceneFaderStart(s, a->duration, a->fadeColor);
+		else
+			sceneFaderStop(s, a->duration, a->fadeColor);
+		break;
+	case CS_REFRESH_PLAYER_CASTS: // (RefreshAllPlayerCastsCutsceneAction: every player cast resolved again)
+		for (int k = 0; k < cp->cs->castCount; k++)
+			if (cp->casts[k].data->kind == CS_CAST_PLAYER)
+				resolvePlayer(cp, &cp->casts[k]);
+		break;
 	default:
 		break;
+	}
+	if (a->kind == CS_LEVEL_COMPLETE) { // (DoLevelCompleteActionCutsceneAction: its animation, then message 74)
+		// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the message.
+		sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
+		sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
+		sceneBroadcast(s, NULL, MSG_LEVEL_COMPLETE, NULL);
 	}
 }
 
@@ -563,7 +623,7 @@ static void actionTick(CutscenePlayer* cp, int i, float dt)
 	const LvlCutsceneAction* a = &cp->actionData[i];
 	CutsceneActionState* st = &cp->actions[i];
 	CutsceneCast* cast = castAt(cp, a->cast);
-	switch (a->kind) {
+	switch (actionKind(a)) {
 	case CS_WAIT:
 		st->timer += dt;
 		break;
@@ -582,7 +642,7 @@ static void actionTick(CutscenePlayer* cp, int i, float dt)
 			Vec3 p = { easeAxis(st->start.x, st->end.x, step, a->easeType, a->easeDirection),
 			           easeAxis(st->start.y, st->end.y, step, a->easeType, a->easeDirection),
 			           easeAxis(st->start.z, st->end.z, step, a->easeType, a->easeDirection) };
-			setCastPosition(cast, p);
+			setCastPosition(cp, cast, p);
 		}
 		break;
 	case CS_ALPHA_FADE: {
@@ -653,7 +713,7 @@ static void actionTick(CutscenePlayer* cp, int i, float dt)
 				st->hopPhase = HOP_DONE;
 			break;
 		}
-		setCastPosition(cast, st->hopPos);
+		setCastPosition(cp, cast, st->hopPos);
 		break;
 	}
 	default:
@@ -673,7 +733,9 @@ static void cutsceneStop(CutscenePlayer* cp, bool sendMessage)
 	cp->waitUntilReady = false;
 	cp->loopingCount = 0;
 	if (sendMessage && cp->canSendCutsceneLock) {
-		cp->lockOwner = false; // (StopRequestSpawnerDisabled)
+		if (cp->lockOwner)
+			sceneStopRequestSpawnerDisabled(cp->scene, &cp->proxy.obj);
+		cp->lockOwner = false;
 		if (cp->cs->canSendCutsceneUnlockIfLocked)
 			sceneBroadcast(cp->scene, NULL, MSG_CUTSCENE_UNLOCK, NULL);
 	}
@@ -702,7 +764,8 @@ static void cutsceneStart(CutscenePlayer* cp)
 		if (cp->casts[i].data->kind == CS_CAST_PLAYER)
 			resolvePlayer(cp, &cp->casts[i]);
 	if (cp->canSendCutsceneLock) {
-		cp->lockOwner = true; // (RequestSpawnerDisabled)
+		cp->lockOwner = true;
+		sceneRequestSpawnerDisabled(cp->scene, &cp->proxy.obj);
 		sceneBroadcast(cp->scene, &cp->proxy.obj, MSG_CUTSCENE_LOCK, NULL);
 	}
 	startNextActions(cp);
@@ -769,6 +832,9 @@ static void cpReset(SceneObject* o, Scene* s)
 	o->active = o->startActive;
 	sceneInvalidate(s, o);
 	o->pos = o->initialPos;
+	// ApplyLockIfLevelStartCutscene: a level start cutscene keeps the players from spawning (it brings them in)
+	if (o->startActive && cp->data->canSendCutsceneLock)
+		sceneRequestSpawnerDisabled(s, o);
 	cp->canSendCutsceneLock = cp->data->canSendCutsceneLock;
 	cutsceneReset(cp);
 	cp->time = 0;
@@ -861,15 +927,27 @@ void cutscenePlayerResolve(CutscenePlayer* cp)
 bool cutscenePlayerIsPlaying(const CutscenePlayer* cp) { return cp->state == CP_PLAYING && !cutsceneIsDone(cp); }
 bool cutscenePlayerIsDone(const CutscenePlayer* cp) { return cp->state == CP_FINISHED; }
 
-CutscenePlayer* cutsceneDetectLock(Scene* s)
+void cutscenePlayerStart(CutscenePlayer* cp)
+{
+	if (cp->cs)
+		changeState(cp, CP_PLAYING);
+}
+
+SceneObject* cutsceneDetectLock(Scene* s)
 {
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
+		if (o->kind == OBJ_ENEMY) { // (the Tenderizer's intro is one too)
+			if (o->active && enemyIsCutsceneController((const Enemy*)o) && enemyIsPlayingCutscene((const Enemy*)o) &&
+			    enemyCanSendCutsceneLock((const Enemy*)o))
+				return o;
+			continue;
+		}
 		if (o->kind != OBJ_CUTSCENE)
 			continue;
 		CutscenePlayer* cp = (CutscenePlayer*)o;
 		if (o->active && cutscenePlayerIsPlaying(cp) && cp->data->canSendCutsceneLock)
-			return cp;
+			return o;
 	}
 	return NULL;
 }

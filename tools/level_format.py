@@ -27,8 +27,25 @@ ENUMS = {
     "SpecificBehaviorType": ["None", "Retreat", "Jumper"],
     "TriggeredAt": ["Third", "Mid", "IgnoreWaypoints"],
     "AttackClass": ["AttackStats", "MeleeAttackStats", "EnemyAttackStats", "PlayerAttackStats", "ProjectileAttackStats"],
-    "EnemyKind": ["FootSoldier", "FootShortMelee", "FootKatana", "FootThrower", "FootBlocking", "Bebop"],
-    "PickupKind": ["Pizza", "PartyPizza", "ScorePickup", "CameoPickup", "SideMissionCollectible", "BoxPickup", "Pickup"],
+    "VehicleType": ["None", "CheapskateFoot", "CheapskatePlayer", "HoverCheapskateFoot", "HoverCheapskatePlayer"],
+    "AutoScrollTypes": ["None", "AirHazard", "GroundHazard"],
+    "RoomExitAction": ["Walk", "Run", "Jump"],
+    "AutoScrollTransitionAxis": ["Horizontal", "Vertical"],
+    "EnemyKind": ["FootSoldier", "FootShortMelee", "FootKatana", "FootThrower", "FootBlocking", "Bebop", "FootAxe",
+                  "FootBoomerang", "RoadkillRodney", "FootMotorcycle", "FootMotorcycleRider", "Rocksteady", "BuzzerLaser",
+                  "BuzzerDynamite", "Tenderizer", "FootJetpack", "FootBow", "FootWhip", "RoadkillRodneyTurbo",
+                  "Dirtbag", "Groundchuck", "FootKunai", "Mouser", "MotherMouser", "Rat", "RatKing",
+                  "FootBallAndChain", "Knucklehead", "Tokka", "Rahzar", "Tempestra", "FootSpear", "FootLieutenant", "FootBlimp", "Wingnut",
+                  "FootGuandao", "FootArbalest", "FootElite", "Leatherhead",
+                  "MouserModel3", "Metalhead", "Triceraton", "TriceratonEnforcer", "Zorax",
+                  "Servibot", "Baxter", "FootDynamite", "StoneWarrior", "StoneWarriorGrenadier", "GeneralTraag",
+                  "ChromeDome", "PizzaMonster", "Slash", "Krang", "KrangTorso", "Shredder", "StatueOfTyranny", "SuperShredder"],
+    # (XNA's CurveContinuity and CurveLoopType: a ParisCurve's)
+    "CurveContinuity": ["Smooth", "Step"],
+    "CurveLoopType": ["Constant", "Cycle", "CycleOffset", "Oscillate", "Linear"],
+    "UTurnMovementTypes": ["None", "Upward", "Downward"],
+    "PickupKind": ["Pizza", "PartyPizza", "ScorePickup", "CameoPickup", "SideMissionCollectible", "StatusEffectPizza",
+                   "BoxPickup", "Pickup", "FlyingPizza"],
     "AttackTargetType": ["PlayersAndEnemies", "Enemies", "Players", "NotSet"],
     "BreakableDeathState": ["None", "PreDeath", "Death", "PostDeath"],
 }
@@ -83,6 +100,49 @@ ATTACK_FIELDS = [
     ("canFriendlyFire", "CanFriendlyFire", "b"), ("canHurtOwner", "CanHurtOwner", "b"),
 ]
 
+# A ParisCurve's key (XNA's CurveKey)
+CURVE_KEY_FIELDS = [
+    ("position", "Position", "f"), ("value", "Value", "f"), ("tangentIn", "TangentIn", "f"),
+    ("tangentOut", "TangentOut", "f"), ("continuity", "Continuity", "enum:CurveContinuity"),
+]
+CURVE_MAX_KEYS = 4
+# FootBlimp.BlimpSpawnerAction: a rider (its pool) and its drop delay
+BLIMP_SPAWN_FIELDS = [("pool", "@pool", "i"), ("delayRange", "DelayRange", "rng")]
+BLIMP_MAX_SPAWNS = 8
+# LeatherheadFrogCoasterDrop: what a frog coaster throws (its pool), after so many loops, at most at this boss health
+FROG_DROP_FIELDS = [("pool", "@pool", "i"), ("loopCountRequirement", "LoopCountRequirement", "i"),
+                    ("healthRatioRequirement", "HealthRatioRequirement", "f")]
+FROG_MAX_DROPS = 8
+# The stage's exotic objects (LvlObject.data indexes these): LeatherheadTrap, LeatherheadFrogCoaster
+EXOTIC_FIELDS = [
+    ("animSet", "@animSet", "s96"), ("faceRightOnStart", "FaceRightOnStart", "b"),
+    ("renderPriority", "@renderPriority", "s32"),  # (drawing) its render priority's layer
+    # LeatherheadTrap: a hole Leatherhead burrows into, opening and closing
+    ("startOpen", "StartOpen", "b"), ("openAnim", "@openAnim", "s32"), ("openingAnim", "@openingAnim", "s32"),
+    ("closingAnim", "@closingAnim", "s32"), ("closedAnim", "@closedAnim", "s32"),
+    # LeatherheadFrogCoaster: a roller coaster car passing behind the fight now and then, throwing in its drops
+    ("waitDuration", "WaitDuration", "rng"), ("moveStartSpeed", "MoveStartSpeed", "f"), ("moveMaxSpeed", "MoveMaxSpeed", "f"),
+    ("moveAcceleration", "MoveAcceleration", "f"), ("throwHeightOffset", "ThrowHeightOffset", "i"),
+    ("throwAcceleration", "ThrowAcceleration", "f3"), ("throwSpeed", "ThrowSpeed", "f3"),
+    ("throwMaxSpeed", "ThrowMaxSpeed", "f3"), ("idleAnim", "@idleAnim", "s32"), ("preThrowAnim", "@preThrowAnim", "s32"),
+    ("throwAnim", "@throwAnim", "s32"), ("postThrowAnim", "@postThrowAnim", "s32"),
+    ("dropCount", "@dropCount", "i"), ("drops", "@drops", f"arr:LvlFrogDrop:{FROG_MAX_DROPS}"),
+    # VacuumPortal: the wave's enemies (that can be) knocked within its reach get sucked in
+    ("reach", "Reach", "f"), ("scalingStartReach", "ScalingStartReach", "f"), ("dieReach", "DieReach", "f"),
+    ("portalSuckOffset", "PortalSuckOffset", "f3"), ("suckMinScale", "SuckMinScale", "f"), ("suckInSpeed", "SuckInSpeed", "f"),
+    # MouserFactory: a conveyor of hooks; now and then a mouser hangs from one, dropped every so often
+    ("size", "Size", "i"), ("speed", "Speed", "f"), ("spacing", "Spacing", "f"), ("moveRight", "MoveRight", "b"),
+    ("spawnChance", "SpawnChance", "f"), ("dropDelay", "DropDelay", "rng"),
+    ("activeSpawnAmountMax", "ActiveSpawnAmountMax", "i"), ("spawnAmountMax", "SpawnAmountMax", "i"),
+    ("addMousersToCurrentWave", "AddMousersToCurrentWave", "b"), ("blockWaveCompletion", "BlockWaveCompletion", "b"),
+    ("mouserSpawnOffset", "MouserSpawnOffset", "f2"), ("mouserPool", "@mouserPool", "i"),
+    ("mouserSpawnRenderPriority", "MouserSpawnRenderPriority", "s32"),
+    ("gearLeftAnimation", "GearLeftAnimation", "s32"), ("gearRightAnimation", "GearRightAnimation", "s32"),
+    ("conveyorAnimation", "ConveyorAnimation", "s32"), ("hookAnimation", "HookAnimation", "s32"),
+    ("hookPositionTopY", "HookPositionTopY", "f"), ("hookPositionBottomY", "HookPositionBottomY", "f"),
+    ("hookDistanceIntoGearSprite", "HookDistanceIntoGearSprite", "f"),
+]
+
 # Character class settings shared by players and enemies (CharClass in source/character.h).
 CHAR_FIELDS = [
     ("gravityAcceleration", "GravityAcceleration", "f"), ("gravityMaxSpeed", "GravityMaxSpeed", "f"),
@@ -110,9 +170,16 @@ CHAR_FIELDS = [
     ("grabReach", "GrabReach", "f2"), ("grabZone", "GrabZone", "f2"), ("grabVictimOffset", "GrabVictimOffset", "f2"),
     ("preDeathDuration", "PreDeathDuration", "f"),
     ("hasPreDeathFX", "@hasPreDeathFX", "b"), ("hasDeathFX", "@hasDeathFX", "b"),
+    ("preDeathFXPath", "PreDeathFXPath", "s48"), ("preDeathFXInheritFlip", "PreDeathFXInheritFlip", "b"),
+    ("deathFXPath", "DeathFXPath", "s48"), ("deathFXInheritFlip", "DeathFXInheritFlip", "b"),
     ("hurtSound", "HurtSound", "s48"), ("knockdownSound", "KnockdownSound", "s48"), ("bounceSound", "BounceSound", "s48"),
     ("deathSound", "DeathSound", "s48"), ("blockSound", "BlockSound", "s48"),
     ("height", "Height", "f"),
+    # The autoscroll stages': riding (VehicleStartingType) and scrolling along without a ride
+    ("ignoreAutoScrollWithoutVehicle", "IgnoreAutoScrollWithoutVehicle", "b"),
+    ("vehicleStartingType", "VehicleStartingType", "enum:VehicleType"),
+    ("vehicleRunStartAnim", "VehicleRunStartAnim", "s32"), ("vehicleRunAnim", "VehicleRunAnim", "s32"),
+    ("vehicleRunToIdleAnim", "VehicleRunToIdleAnim", "s32"),
 ]
 
 # An enemy instance (Enemy, EnemySpawn and its Foot subclass), with its class settings.
@@ -120,9 +187,9 @@ ENEMY_FIELDS = [
     ("kind", "@kind", "enum:EnemyKind"),
     ("boss", "@boss", "i"),  # index into the level's LvlBoss table (-1: not a boss)
     # The weapon animator (Character's equipment animator): its set ("" for none) and animation pairs.
-    ("equipmentAnimSet", "@equipmentAnimSet", "s64"),
+    ("equipmentAnimSet", "@equipmentAnimSet", "s96"),
     ("firstEquipPair", "@firstEquipPair", "i"), ("equipPairCount", "@equipPairCount", "i"),
-    ("animSet", "AnimationSet", "s64"),
+    ("animSet", "AnimationSet", "s96"),
     ("shaderPaletteIndex", "ShaderPaletteIndex", "i"),
     ("faceRightOnStart", "FaceRightOnStart", "b"),
     # Enemy
@@ -191,6 +258,161 @@ ENEMY_FIELDS = [
     ("throwableSpawnOffset", "ThrowableSpawnOffset", "f3"), ("throwableUseGravity", "ThrowableUseGravity", "b"),
     ("throwAttack", "ThrowAttackName", "attack"),
     ("idleHoldAnim", "IdleHoldAnim", "s32"), ("walkHoldAnim", "WalkHoldAnim", "s32"), ("runHoldAnim", "RunHoldAnim", "s32"),
+    # FootAxe
+    ("anticDuration", "AnticDuration", "f"), ("interruptHurtToAttackChance", "InterruptHurtToAttackChance", "f"),
+    # FootBoomerang: how far it throws (it keeps at least the minimum away to throw)
+    ("boomerangRange", "BoomerangRange", "rng"),
+    # RoadkillRodney: its lasso grab (and how it reels the player in) and its melee loop
+    ("specialAttack", "@specialAttack", "attack"),  # (RoadkillRodneyLassoGrab, FootWhipGrabAttack)
+    ("specialAttack2", "@specialAttack2", "attack"),  # (RoadkillRodneyTurboGrenadeDrop)
+    ("lassoGrabRange", "LassoGrabRange", "rng"), ("lassoGrabHeight", "LassoGrabHeight", "f"),
+    ("lassoGrabDamageDelay", "LassoGrabDamageDelay", "f"), ("lassoGrabDamageRepetitions", "LassoGrabDamageRepetitions", "i"),
+    ("lassoGrabMissDuration", "LassoGrabMissDuration", "f"), ("attackAnimationLoopCount", "AttackAnimationLoopCount", "i"),
+    ("postAttackIdleDuration", "PostAttackIdleDuration", "f"), ("snapToPositionSpeed", "SnapToPositionSpeed", "f"),
+    ("pushbackVerticalSpeed", "PushbackVerticalSpeed", "f"),
+    # FootMotorcycle (its specialAttack: the explosion) and FootMotorcycleRider
+    ("explosionRadius", "ExplosionRadius", "f"), ("dustFXOffset", "DustFXOffset", "f3"),
+    ("slidingDeceleration", "SlidingDeceleration", "f"), ("attackStartOffset", "AttackStartOffset", "f"),
+    ("slideAnim", "@slideAnim", "s32"), ("riderPool", "@riderPool", "i"), ("riderSpawnOffset", "RiderSpawnOffset", "f3"),
+    ("attackDelay", "AttackDelay", "f"), ("aimAtPlayer", "AimAtPlayer", "b"),
+    ("attackOnceAndDisappear", "AttackOnceAndDisappear", "b"),
+    ("extraAttackSpeedStart", "ExtraAttackSpeedStart", "f"), ("extraAttackSpeedIncrease", "ExtraAttackSpeedIncrease", "f"),
+    ("extraAttackSpeedMax", "ExtraAttackSpeedMax", "f"),
+    ("cooldownSpeedFactorStart", "CooldownSpeedFactorStart", "f"),
+    ("cooldownSpeedFactorIncrease", "CooldownSpeedFactorIncrease", "f"),
+    ("cooldownSpeedFactorMax", "CooldownSpeedFactorMax", "f"), ("boundsY", "BoundsY", "rng"),
+    ("laneCount", "@laneCount", "i"),  # (LanesY: none on the stages ported; only how many, for the assert)
+    ("ignoreToken", "IgnoreToken", "b"),
+    ("rollSoundLoop", "RollSoundLoop", "s48"), ("explodeSound", "ExplodeSound", "s48"),
+    ("wheelieDustFXPath", "WheelieDustFXPath", "s48"),
+    ("riderSpawnHorizontalSpeed", "RiderSpawnHorizontalSpeed", "f"), ("riderSpawnVerticalSpeed", "RiderSpawnVerticalSpeed", "f"),
+    # Buzzer (BuzzerLaser: its burst of shots; BuzzerDynamite: how close it drops its dynamite)
+    ("flyHeight", "FlyHeight", "f"), ("motionRange", "MotionRange", "f"), ("motionSpeed", "MotionSpeed", "f"),
+    ("uturnMovementType", "UTurnMovementType", "enum:UTurnMovementTypes"),
+    ("uturnStartOffset", "UTurnStartOffset", "f"), ("uturnExtraStartOffset", "UTurnExtraStartOffset", "f"),
+    ("uturnForwardDuration", "UTurnForwardDuration", "f"), ("uturnForwardAcceleration", "UTurnForwardAcceleration", "f"),
+    ("uturnForwardSpeed", "UTurnForwardSpeed", "f"),
+    ("uturnDiagonalAcceleration", "UTurnDiagonalAcceleration", "f"), ("uturnDiagonalSpeed", "UTurnDiagonalSpeed", "f"),
+    ("uturnDiagonalDuration", "UTurnDiagonalDuration", "f"), ("uturnReverseDuration", "UTurnReverseDuration", "f"),
+    ("uturnReverseDisplacementX", "UTurnReverseDisplacementX", "f"),
+    ("uturnReverseDisplacementY", "UTurnReverseDisplacementY", "f"),
+    ("uturnEscapeAcceleration", "UTurnEscapeAcceleration", "f"), ("uturnEscapeSpeed", "UTurnEscapeSpeed", "f"),
+    ("projectileDelay", "ProjectileDelay", "f"), ("projectileCount", "ProjectileCount", "i"),
+    ("shootSound", "ShootSound", "s48"), ("attackTriggerRange", "AttackTriggerRange", "f"),
+    # FootJetpack (FlyHeight and AttackTriggerRange: above)
+    ("attackFlyHeight", "AttackFlyHeight", "f"), ("attackSpeedX", "AttackSpeedX", "f"),
+    ("attackDecelerationX", "AttackDecelerationX", "f"), ("attackStartSpeedZ", "AttackStartSpeedZ", "f"),
+    ("attackMaxSpeedZ", "AttackMaxSpeedZ", "f"), ("attackAccelerationZ", "AttackAccelerationZ", "f"),
+    ("attackShotCount", "AttackShotCount", "i"), ("seekMovementAngleSpread", "SeekMovementAngleSpread", "rng"),
+    ("idleOrbitAngularSpeed", "IdleOrbitAngularSpeed", "f"), ("idleOrbitMaxRadius", "IdleOrbitMaxRadius", "f"),
+    ("idleOrbitRadiusGrowthSpeed", "IdleOrbitRadiusGrowthSpeed", "f"),
+    # FootBow: shots before it leaves, and how long it waits first
+    ("shotsToFire", "ShotsToFire", "i"), ("exitArenaDelay", "ExitArenaDelay", "f"),
+    # FootWhip: its grab (the hold's damage, the miss)
+    ("whipGrabDamageDelay", "WhipGrabDamageDelay", "f"), ("whipGrabDamageRepetitions", "WhipGrabDamageRepetitions", "i"),
+    ("whipGrabMissDuration", "WhipGrabMissDuration", "f"),
+    # RoadkillRodneyTurbo: its grenades
+    ("grenadeDropDelay", "GrenadeDropDelay", "rng"), ("grenadeCount", "GrenadeCount", "i"),
+    # FootKunai: its kunai throw (specialAttack): when it throws in each jump, how often it picks it, the run-in jump
+    ("kunaiThrowAttackDelayAfterJump", "KunaiThrowAttackDelayAfterJump", "f"),
+    ("kunaiThrowAttackDelayAfterRunInJump", "KunaiThrowAttackDelayAfterRunInJump", "f"),
+    ("kunaiThrowAttackDelayAfterJumpToPosition", "KunaiThrowAttackDelayAfterJumpToPosition", "f"),
+    ("weightThrow", "WeightThrow", "i"), ("runInJumpThrowDistance", "RunInJumpThrowDistance", "f"),
+    ("runInJumpThrowDistanceInstance", "RunInJumpThrowDistanceInstance", "f"),
+    ("jumpThrowDistanceToTimeRatio", "JumpThrowDistanceToTimeRatio", "f2"), ("projectileAnimPrefix", "ProjectileAnimPrefix", "s32"),
+    # JumperGrabber (Mouser, MotherMouser, Rat): its jump attack and bite grab (specialAttack: the charge,
+    # specialAttack2: the grab)
+    ("attackDistanceToTimeRatio", "AttackDistanceToTimeRatio", "f2"), ("jumpDelay", "JumpDelay", "f"),
+    ("jumpPeakRequiredSpeed", "JumpPeakRequiredSpeed", "f"), ("attackDistance", "AttackDistance", "rng"),
+    ("attackBiteDistance", "AttackBiteDistance", "f"), ("biteGrabDamageDelay", "BiteGrabDamageDelay", "f"),
+    ("biteGrabDamageRepetitions", "BiteGrabDamageRepetitions", "i"), ("grabRecoveryAnim", "GrabRecoveryAnim", "s32"),
+    ("stunnedDuration", "StunnedDuration", "f"),  # (PizzaMonster: dazed so long, hit in the air)
+    # Mouser: its charge
+    ("chargeMinimumDistance", "ChargeMinimumDistance", "f"), ("chargeBiteJumpDistance", "ChargeBiteJumpDistance", "f"),
+    ("chargeBiteJumpVerticalSpeed", "ChargeBiteJumpVerticalSpeed", "f"),
+    # MotherMouser: the mousers it spawns (one player's numbers; the pool of MouserSpawnPath)
+    ("mouserSpawnMaxInstances", "@mouserSpawnMaxInstances", "i"), ("mousersToSpawn", "@mousersToSpawn", "i"),
+    ("mouserSpawnDelay", "MouserSpawnDelay", "rng"), ("mouserSpawnPool", "@mouserSpawnPool", "i"),
+    # Rat: its stampede (its attack then: specialAttack3)
+    ("stampedeSpeed", "StampedeSpeed", "f"), ("specialAttack3", "@specialAttack3", "attack"),
+    # Knucklehead: its LargeRoamer (as a henchman's), its drops (specialAttack: the drop attack), its pilot's pool
+    ("knShouldFacePlayerWhileRoaming", "ShouldFacePlayerWhileRoaming", "b"),
+    ("knRoamRetargetPlayerDelay", "RoamRetargetPlayerDelay", "f"), ("knRoamRetargetSlotDelay", "RoamRetargetSlotDelay", "f"),
+    ("knRoamRetargetPositionDelay", "RoamRetargetPositionDelay", "f"), ("knRoamPacingArea", "RoamPacingArea", "rect"),
+    ("roamDuration", "RoamDuration", "f"), ("dropCount", "DropCount", "i"), ("dropRepeatDelay", "DropRepeatDelay", "f"),
+    ("dropWarningDuration", "DropWarningDuration", "f"), ("dropInitialSpeed", "DropInitialSpeed", "f"),
+    ("dropAcceleration", "DropAcceleration", "f"), ("dropInitialHeight", "DropInitialHeight", "f"),
+    ("dropMaxSpeed", "DropMaxSpeed", "f"), ("stompAttackLoopDuration", "StompAttackLoopDuration", "f"),
+    ("pilotPool", "@pilotPool", "i"),
+    # KrangTorso (its roamer's the Knucklehead's fields): its owner (a level index), its heights, its beam (its hazards'
+    # pool), its tornado, its grudge
+    ("ktOwnerInstance", "@ktOwnerInstance", "i"), ("ktFlyHeight", "FlyHeight", "i"),
+    ("ktSplitUpInitialOffsetZ", "SplitUpInitialOffsetZ", "f"), ("ktTornadoDuration", "TornadoDuration", "rng"),
+    ("ktTornadoOrbitAngularSpeed", "TornadoOrbitAngularSpeed", "f"), ("ktTornadoOrbitMaxRadius", "TornadoOrbitMaxRadius", "f"),
+    ("ktTornadoOrbitRadiusGrowthSpeed", "TornadoOrbitRadiusGrowthSpeed", "f"), ("ktTornadoStartDelay", "TornadoStartDelay", "f"),
+    ("ktTornadoAttackFlyHeight", "TornadoAttackFlyHeight", "i"), ("ktBeamAttackFlyHeight", "BeamAttackFlyHeight", "i"),
+    ("ktBeamAttackDuration", "BeamAttackDuration", "i"), ("ktSeekMovementAngleSpread", "SeekMovementAngleSpread", "rng"),
+    ("ktGrudgeHitCountNormal", "@ktGrudgeHitCountNormal", "i"), ("ktGrudgeHitCountEnraged", "@ktGrudgeHitCountEnraged", "i"),
+    ("ktArmoredWhenGrudgeAvailable", "ArmoredWhenGrudgeAvailable", "b"), ("ktBeamHazardPool", "@ktBeamHazardPool", "i"),
+    ("ktBeamHazardSpawnDelay", "BeamHazardSpawnDelay", "f"), ("ktBeamAttackMovementSpeed", "BeamAttackMovementSpeed", "f"),
+    # FootSpear: its charge (specialAttack), poke (specialAttack2), idle spear (specialAttack3) and the charge's bounce
+    ("chargeBounceSound", "ChargeBounceSound", "s48"),  # (ChargeMinimumDistance: Mouser's field)
+    ("chargeBounceDisplacement", "ChargeBounceDisplacement", "imp"),
+    ("chargeBounceDizzyDuration", "ChargeBounceDizzyDuration", "f"),
+    # FootBlimp: its way in (its curves on X and Z over the duration, from off screen and above), the riders it
+    # carries (their pools, each one's drop delay), the wait before it leaves (back up the way in), and its fall
+    ("blimpInCurveXCount", "@blimpInCurveXCount", "i"), ("blimpInCurveXPreLoop", "@blimpInCurveXPreLoop", "enum:CurveLoopType"),
+    ("blimpInCurveXPostLoop", "@blimpInCurveXPostLoop", "enum:CurveLoopType"),
+    ("blimpInCurveX", "@blimpInCurveX", f"arr:LvlCurveKey:{CURVE_MAX_KEYS}"),
+    ("blimpInCurveZCount", "@blimpInCurveZCount", "i"), ("blimpInCurveZPreLoop", "@blimpInCurveZPreLoop", "enum:CurveLoopType"),
+    ("blimpInCurveZPostLoop", "@blimpInCurveZPostLoop", "enum:CurveLoopType"),
+    ("blimpInCurveZ", "@blimpInCurveZ", f"arr:LvlCurveKey:{CURVE_MAX_KEYS}"),
+    ("blimpInCurveZAxisSize", "IncomingCurveZAxisSize", "f"), ("blimpInDuration", "IncomingDuration", "f"),
+    ("blimpPostDropDelay", "PostDropDelay", "f"),
+    ("blimpDeathHorizontalSpeed", "DeathHorizontalSpeed", "f"),
+    ("blimpDeathHorizontalAcceleration", "DeathHorizontalAcceleration", "f"),
+    ("blimpDeathFallMaxSpeed", "DeathFallMaxSpeed", "f"), ("blimpDeathFallGravity", "DeathFallGravity", "f"),
+    ("blimpSpawnCount", "@blimpSpawnCount", "i"), ("blimpSpawns", "@blimpSpawns", f"arr:LvlBlimpSpawn:{BLIMP_MAX_SPAWNS}"),
+    # FootGuandao: its idle guandao (specialAttack3) and the stuck after a miss
+    ("stuckDuration", "StuckDuration", "f"), ("stuckLoop", "StuckLoop", "s32"), ("stuckRecover", "StuckRecover", "s32"),
+    # FootArbalest: its bolt's range (its shot the default attack)
+    ("arbalestRange", "ArbalestRange", "rng"),
+    # FootElite: its teleport after the jump attack (its kunai throw: specialAttack; its throw's delay and projectile
+    # animations: FootKunai's fields)
+    ("teleportChance", "TeleportChance", "f"), ("teleportOutDelay", "TeleportOutDelay", "f"),
+    ("teleportInDelay", "TeleportInDelay", "f"),
+    # MouserModel3: its pounces (JumpDelay: JumperGrabber's field), jump attack, extending arms grab (specialAttack;
+    # its throw specialAttack2) and the mousers its wreck lets out (their pool)
+    ("jumpsUntilPounce", "JumpsUntilPounce", "i"), ("jumpAttackVerticalSpeed", "JumpAttackVerticalSpeed", "f"),
+    ("jumpAttackFallSpeed", "JumpAttackFallSpeed", "f"), ("jumpAttackApexDelay", "JumpAttackApexDelay", "f"),
+    ("jumpAttackApexShakeFrequency", "JumpAttackApexShakeFrequency", "f"),
+    ("jumpAttackApexShakeAmplitude", "JumpAttackApexShakeAmplitude", "f"),
+    ("jumpAttackTrailColor1", "JumpAttackTrailColor1", "rgba"), ("jumpAttackTrailColor2", "JumpAttackTrailColor2", "rgba"),
+    ("jumpAttackRecovery", "JumpAttackRecovery", "f"), ("armsLength", "ArmsLength", "rng"),
+    ("armsGrabHeight", "ArmsGrabHeight", "f"), ("armsExtensionSpeed", "ArmsExtensionSpeed", "f"),
+    ("armsRetractionSpeed", "ArmsRetractionSpeed", "f"), ("mm3SwingMaxCount", "SwingMaxCount", "i"),
+    ("mm3GrabRecoveryTime", "GrabRecoveryTime", "f"), ("mm3ThrowRange", "ThrowRange", "f"),
+    ("mm3ThrowAngle", "ThrowAngle", "f"), ("deathMouserPool", "@deathMouserPool", "i"),
+    ("deathMouserSpawnSpeed", "DeathMouserSpawnSpeed", "f3"),
+    # Triceraton: its shot (specialAttack2) from far enough, its charge (specialAttack) from farther, its horns always
+    # hurting (poke trigger: specialAttack4; the poke itself: specialAttack3) and the poke's effect
+    ("shootMinimumDistance", "ShootMinimumDistance", "f"), ("triChargeMaxAngle", "ChargeMaxAngle", "f"),
+    # StoneWarriorGrenadier: its charge against its grenade
+    ("weightCharge", "WeightCharge", "i"), ("weightThrowGrenade", "WeightThrowGrenade", "i"),
+    ("chargeStopDelay", "ChargeStopDelay", "f"), ("shootRepeatCount", "ShootRepeatCount", "difi"),
+    ("pokeFXPath", "PokeFXPath", "s48"), ("specialAttack4", "@specialAttack4", "attack"),
+    # TriceratonEnforcer (and Zorax): its shield (EnforcerShield: its own animation set), the turn, its shot's reach
+    ("shieldHP", "ShieldHP", "i"), ("waitToTurnDuration", "WaitToTurnDuration", "f"),
+    ("shieldShootDistance", "ShieldShootDistance", "f"), ("shieldAnimSet", "@shieldAnimSet", "s96"),
+    # Enemy: its animation sucked into a VacuumPortal ("": it can't be)
+    ("suckInPortalAnim", "SuckInPortalAnim", "s32"),
+    # The animation its animator is on from the level's saved state ("": unknown, the set's first)
+    ("initialAnim", "@initialAnim", "s32"),
+    # Servibot: shoots from within its range, blocks everything until knocked over (then vulnerable a while), teleports
+    # once hit while blocking (TeleportInDelay: FootElite's field)
+    ("shootRange", "ShootRange", "rng"), ("vulnerableDelay", "VulnerableDelay", "f"),
+    # Its AnimatedSpawnCoordinator (the level object index: the scene's object made for it, -1 for none)
+    ("spawnCoordinator", "@spawnCoordinator", "i"),
 ]
 
 # Boss, BossHenchman and Bebop: a boss's own settings (one-player values of the multiplayer ones).
@@ -221,6 +443,8 @@ BOSS_FIELDS = [
     ("bossDeathCameraBoundsOffsetHorizontal", "BossDeathCameraBoundsOffsetHorizontal", "i"),
     ("koFallAnim", "KOFallAnim", "s32"), ("midBoss", "MidBoss", "b"),
     ("bossPostDeathWaitDuration", "@bossPostDeathWaitDuration", "f"),
+    # ComputeBossMaxHP: its max HP gain per additional player (and one more on hard; every boss is rank 0)
+    ("maxHPGainPerAdditionalPlayer", "MaxHPGainPerAdditionalPlayer", "i"),
     # BossHenchman
     ("specialActionRepeatCooldown", "SpecialActionRepeatCooldown", "dif"),
     ("actionInterruptCooldown", "ActionInterruptCooldown", "dif"),
@@ -263,43 +487,402 @@ BOSS_FIELDS = [
     ("laserFrenzyWaveCountEnraged", "LaserFrenzyWaveCountEnraged", "i"),
     ("disableLaserFrenzy", "DisableLaserFrenzy", "b"),
     ("blastFXAnimSet", "@blastFXAnimSet", "s96"), ("blastFXChargingAnimation", "BlastFXChargingAnimation", "s32"),
+    # Rocksteady (its blast's first attack is blastAttack and its grenade rain laserFrenzyAttack)
+    ("blastMidAttack", "@blastMidAttack", "attack"), ("blastLastAttack", "@blastLastAttack", "attack"),
+    ("disableCharge", "DisableCharge", "b"), ("blastSpreadCount", "BlastSpreadCount", "f"),
+    ("blastSpreadAngle", "BlastSpreadAngle", "f"), ("grenadeRainGrenadeCount", "GrenadeRainGrenadeCount", "rng"),
+    ("grenadeRainRandomArea", "GrenadeRainRandomArea", "rect"),
+    ("gunHopAnim", "GunHopAnim", "s32"), ("gunLandAnim", "GunLandAnim", "s32"), ("gunIdleAnim", "GunIdleAnim", "s32"),
+    # Tenderizer: its body, machine gun, dynamite and roll-over attacks, the mid-stage drive-by version, and its moves
+    ("bodyAttack", "@bodyAttack", "attack"), ("machineGunAttack", "@machineGunAttack", "attack"),
+    ("dynamiteAttack", "@dynamiteAttack", "attack"), ("rollOverAttack", "@rollOverAttack", "attack"),
+    ("isMidCutscene", "IsMidCutscene", "b"),
+    ("outOfControlStepCount", "OutOfControlStepCount", "i"), ("outOfControlSpeedMax", "OutOfControlSpeedMax", "f"),
+    ("outOfControlFirstAcceleration", "OutOfControlFirstAcceleration", "f"),
+    ("outOfControlAcceleration", "OutOfControlAcceleration", "f"),
+    ("outOfControlDeceleration", "OutOfControlDeceleration", "f"),
+    ("machineGunLoopCount", "MachineGunLoopCount", "i"), ("machineGunMoveSpeed", "MachineGunMoveSpeed", "f"),
+    ("machineGunMoveAccel", "MachineGunMoveAccel", "f"), ("dynamiteProjectileCount", "DynamiteProjectileCount", "i"),
+    ("rollOverBounceCount", "RollOverBounceCount", "i"), ("rollOverSpeedMax", "RollOverSpeedMax", "f"),
+    ("rollOverAcceleration", "RollOverAcceleration", "f"), ("brakeDeceleration", "BrakeDeceleration", "f"),
+    ("rollSound", "RollSound", "s48"), ("rollOverStartSound", "RollOverStartSound", "s48"),
+    ("rollOverHitSound", "RollOverHitSound", "s48"), ("rollOverAttackSoundLoop", "RollOverAttackSoundLoop", "s48"),
+    ("rollOverAttackHitWallSound", "RollOverAttackHitWallSound", "s48"),
+    ("tenderizerMoveForwardAnim", "TenderizerMoveForwardAnim", "s32"),
+    ("tenderizerMoveUpwardAnim", "TenderizerMoveUpwardAnim", "s32"),
+    ("tenderizerMoveDownwardAnim", "TenderizerMoveDownwardAnim", "s32"),
+    ("tenderizerOutOfControlAnim", "TenderizerOutOfControlAnim", "s32"),
+    ("passengerOutOfControlAnticAnim", "PassengerOutOfControlAnticAnim", "s32"),
+    ("passengerOutOfControlActiveAnim", "PassengerOutOfControlActiveAnim", "s32"),
+    ("passengerRollOverTauntAnticAnim", "PassengerRollOverTauntAnticAnim", "s32"),
+    ("passengerRollOverTauntActiveAnim", "PassengerRollOverTauntActiveAnim", "s32"),
+    ("passengerRollOverTauntEndAnim", "PassengerRollOverTauntEndAnim", "s32"),
+    ("passengerRollOverTauntActiveLoopCount", "PassengerRollOverTauntActiveLoopCount", "i"),
+    ("tenderizerDeathFXPath", "TenderizerDeathFXPath", "s48"), ("tenderizerDeathFXPath2", "TenderizerDeathFXPath2", "s48"),
+    # BossHenchman's team-ups (the fourth stage's pair)
+    ("teamUpWaitForPartnerDuration", "TeamUpWaitForPartnerDuration", "f"),
+    # Wingnut: its orbit and hover (roaming), its dives (blastAttack) and its missile volleys (laserFrenzyAttack: the
+    # missile's projectile attack); its special effects' set is blastFXAnimSet
+    ("orbitSpeed", "OrbitSpeed", "f"), ("orbitOffset", "OrbitOffset", "f2"), ("hoverSpeed", "HoverSpeed", "f"),
+    ("hoverIntensity", "HoverIntensity", "f"), ("diveStartSpeed", "DiveStartSpeed", "f"),
+    ("diveStartAccel", "DiveStartAccel", "f"), ("diveAttackSpeed", "DiveAttackSpeed", "f"),
+    ("diveAttackHeightZ", "DiveAttackHeightZ", "f"), ("diveReturnSpeed", "DiveReturnSpeed", "f"),
+    ("diveReturnAccel", "DiveReturnAccel", "f"), ("diveAttackCountNormal", "DiveAttackCountNormal", "i"),
+    ("diveAttackCountEnraged", "DiveAttackCountEnraged", "i"), ("diveInitialDelay", "DiveInitialDelay", "f"),
+    ("diveRepeatDelay", "DiveRepeatDelay", "f"), ("diveDelayEnragedFactor", "DiveDelayEnragedFactor", "f"),
+    ("diveVerticalAttackDepth", "DiveVerticalAttackDepth", "rng"), ("diveAttackSoundLoop", "DiveAttackSoundLoop", "s48"),
+    ("missileAttackBossFlySpeedX", "MissileAttackBossFlySpeedX", "f"),
+    ("missileAttackBossFlyAccelX", "MissileAttackBossFlyAccelX", "f"),
+    ("missileAttackBossDriftSpeedY", "MissileAttackBossDriftSpeedY", "f"),
+    ("missileAttackBossDriftAccelY", "MissileAttackBossDriftAccelY", "f"),
+    ("missileAttackBossDriftBorderY", "MissileAttackBossDriftBorderY", "f"),
+    ("missileAttackPositionX", "MissileAttackPositionX", "f"), ("missileLaunchDelay", "MissileLaunchDelay", "f"),
+    ("missileLaunchLoopCount", "MissileLaunchLoopCount", "i"),
+    ("missileAttackInitialDelay", "MissileAttackInitialDelay", "f"),
+    ("missileAttackRepeatDelay", "MissileAttackRepeatDelay", "f"),
+    ("missileAttackWaveCountNormal", "MissileAttackWaveCountNormal", "i"),
+    ("missileAttackWaveCountEnraged", "MissileAttackWaveCountEnraged", "i"),
+    ("missileAttackOffsetYRandom", "MissileAttackOffsetYRandom", "rng"),
+    ("missileAttackOffsetYScatter", "MissileAttackOffsetYScatter", "f"),
+    ("missileDelayEnragedFactor", "MissileDelayEnragedFactor", "f"),
+    ("missileAttackMissileCountPerWave", "MissileAttackMissileCountPerWave", "rng"),
+    ("missileAttackWaveHeight", "MissileAttackWaveHeight", "f"),
+    # Dirtbag (its poke is blastAttack, its blinding flash laserFrenzyAttack)
+    ("digStartAnim", "DigStartAnim", "s32"), ("digBurrowedAnim", "DigBurrowedAnim", "s32"), ("digEndAnim", "DigEndAnim", "s32"),
+    ("digNPokeBurrowRetargetDelay", "DigNPokeBurrowRetargetDelay", "rng"), ("digNPokeDuration", "DigNPokeDuration", "f"),
+    ("digNPokeBurrowMoveSpeed", "DigNPokeBurrowMoveSpeed", "f"), ("digNPokeBurrowTurnSpeed", "DigNPokeBurrowTurnSpeed", "f"),
+    ("digNPokeRepeatCount", "DigNPokeRepeatCount", "i"), ("digNPokeAttackRadius", "DigNPokeAttackRadius", "f"),
+    ("digNPokeHoleTrapPath", "DigNPokeHoleTrapPath", "s48"), ("digNPokeHoleTrapSmallPath", "DigNPokeHoleTrapSmallPath", "s48"),
+    ("digNPokeHoleTrapSpawnOffset", "DigNPokeHoleTrapSpawnOffset", "f2"),
+    ("blindingFlashDurationNormal", "BlindingFlashDurationNormal", "i"),
+    ("blindingFlashDurationEnraged", "BlindingFlashDurationEnraged", "i"),
+    ("blindingFlashMultiplayerGrudgeChance", "BlindingFlashMultiplayerGrudgeChance", "f"),
+    # Groundchuck (its rocket horn is blastAttack)
+    ("fallInHoleAnim", "FallInHoleAnim", "s32"), ("fallInHoleDuration", "FallInHoleDuration", "f"),
+    ("bullChargeTurnSpeedFactor", "BullChargeTurnSpeedFactor", "f2"), ("bullChargeSpeedY", "BullChargeSpeedY", "f"),
+    ("bullChargeDuration", "BullChargeDuration", "f"), ("rocketHornRepeatCount", "RocketHornRepeatCount", "i"),
+    ("rocketHornSpreadCount", "RocketHornSpreadCount", "f"), ("rocketHornSpreadAngle", "RocketHornSpreadAngle", "f"),
+    ("rocketHornTeamDelay", "RocketHornTeamDelay", "f"),
+    # RatKing: its grab (the charge catches the player, swings them round and throws them), its rats (one at a time,
+    # and the pied piper's stampede), and their pools (its own, the stampede's, the player's grabbing rats')
+    ("grabAnticAttack", "@grabAnticAttack", "attack"), ("grabSwingAroundAttack", "@grabSwingAroundAttack", "attack"),
+    ("ratKingThrowAttack", "@ratKingThrowAttack", "attack"), ("playerSlidingKickAttack", "@playerSlidingKickAttack", "attack"),
+    ("grabRange", "GrabRange", "f"), ("grabAngle", "GrabAngle", "f"), ("swingMaxCount", "SwingMaxCount", "i"),
+    ("grabRecoveryTime", "GrabRecoveryTime", "f"), ("throwRange", "ThrowRange", "f"), ("throwAngle", "ThrowAngle", "f"),
+    ("swingAnim", "SwingAnim", "s32"), ("swingEndAnim", "SwingEndAnim", "s32"),
+    ("ratPool", "@ratPool", "i"), ("ratPiedPiperPool", "@ratPiedPiperPool", "i"), ("ratOwnedPool", "@ratOwnedPool", "i"),
+    ("fluteNotesFXPath", "@fluteNotesFXPath", "s48"),
+    ("ratSpawnFrequencyNormal", "RatSpawnFrequencyNormal", "f"), ("ratSpawnFrequencyEnraged", "RatSpawnFrequencyEnraged", "f"),
+    ("ratSpawnRecoveryTime", "RatSpawnRecoveryTime", "f"), ("maxRatsSpawned", "@maxRatsSpawned", "i"),
+    ("piedPiperDuration", "PiedPiperDuration", "f"), ("piedPiperSpawnFrequency", "PiedPiperSpawnFrequency", "f"),
+    ("piedPiperRatCountPerWave", "PiedPiperRatCountPerWave", "i"),
+    ("piedPiperTimeBetweenBands", "PiedPiperTimeBetweenBands", "f"),
+    ("piedPiperMinTimeBetween", "PiedPiperMinTimeBetween", "f"), ("piedPiperPosition", "PiedPiperPosition", "f3"),
+    ("ratSwarmSound", "RatSwarmSound", "s48"),
+    # Tokka (its spinning shell: the bull charge fields), Rahzar
+    ("disableVRDeath", "DisableVRDeath", "b"), ("roamTimeBeforeSpinningShell", "RoamTimeBeforeSpinningShell", "f"),
+    ("smellyStunDuration", "SmellyStunDuration", "f"), ("roamTimeBeforeBurp", "RoamTimeBeforeBurp", "f"),
+    # Tempestra: its zap (blastAttack) and its ring, the henchmen it brings in (level object indices)
+    ("timeBeforeZap", "TimeBeforeZap", "f"), ("zapRingRadius", "ZapRingRadius", "f"),
+    ("zapRingFXPath", "ZapRingFXPath", "s48"), ("tokkaInstance", "@tokkaInstance", "i"),
+    ("rahzarInstance", "@rahzarInstance", "i"), ("goonsHPRatioThreshold1", "GoonsHPRatioThreshold1", "f"),
+    ("goonsHPRatioThreshold2", "GoonsHPRatioThreshold2", "f"),
+    # Leatherhead: tail slap (standardAttack), big bite (chargeAttack) and its grab (blastAttack), whack-a-mole
+    # (laserFrenzyAttack); the grudge fields and ActionInterruptCooldown are BossHenchman's
+    ("counterMeleeDistance", "CounterMeleeDistance", "f"), ("retreatDistance", "RetreatDistance", "f"),
+    ("tailSlapCountNormal", "TailSlapCountNormal", "rng"), ("tailSlapCountEnraged", "TailSlapCountEnraged", "rng"),
+    ("bigBiteDuration", "BigBiteDuration", "f"), ("bigBiteGrabDamageDelay", "BigBiteGrabDamageDelay", "f"),
+    ("bigBiteGrabDamageRepetitions", "BigBiteGrabDamageRepetitions", "i"), ("bigBiteImpulse", "BigBiteImpulse", "imp"),
+    ("whackAMoleDecisionChance", "WhackAMoleDecisionChance", "f"),
+    ("whackAMoleDecisionRepeatMax", "WhackAMoleDecisionRepeatMax", "i"),
+    ("whackAMoleRunToHoleSpeed", "WhackAMoleRunToHoleSpeed", "f"),
+    ("whackAMoleRunToHoleAcceleration", "WhackAMoleRunToHoleAcceleration", "f"),
+    ("whackAMoleAttackCountNormal", "WhackAMoleAttackCountNormal", "rng"),
+    ("whackAMoleAttackCountEnraged", "WhackAMoleAttackCountEnraged", "rng"),
+    ("whackAMoleBurrowInitialDuration", "WhackAMoleBurrowInitialDuration", "f"),
+    ("whackAMoleBurrowRepeatDuration", "WhackAMoleBurrowRepeatDuration", "f"),
+    ("whackAMoleBurrowSpeedMultiplierEnraged", "WhackAMoleBurrowSpeedMultiplierEnraged", "f"),
+    ("whackAMoleJumpImpulseZ", "WhackAMoleJumpImpulseZ", "f"), ("whackAMoleJumpSpeed", "WhackAMoleJumpSpeed", "f"),
+    ("whackAMoleJumpAcceleration", "WhackAMoleJumpAcceleration", "f"),
+    ("whackAMoleOpenTrapSpeedOnBurrow", "WhackAMoleOpenTrapSpeedOnBurrow", "f"),
+    ("whackAMoleOpenTrapSpeedOnAttack", "WhackAMoleOpenTrapSpeedOnAttack", "f"),
+    ("whackAMoleJumpOutSound", "WhackAMoleJumpOutSound", "s48"),
+    # Metalhead: its savate kick (standardAttack), extended punch (diagonal: blastAttack, horizontal: chargeAttack),
+    # missile rain (laserFrenzyAttack; its dud's projectile and its shield) and their places
+    ("mhPunchDiagonalAttack", "@mhPunchDiagonalAttack", "attack"), ("mhPunchHorizontalAttack", "@mhPunchHorizontalAttack", "attack"),
+    ("mhMissileDudAttack", "@mhMissileDudAttack", "attack"), ("mhShieldAttack", "@mhShieldAttack", "attack"),
+    ("savateKickAnticHorizontalImpulse", "SavateKickAnticHorizontalImpulse", "imp"),
+    ("savateKickAnticVerticalSpeed", "SavateKickAnticVerticalSpeed", "f"),
+    ("savateKickHorizontalImpulse", "SavateKickHorizontalImpulse", "imp"),
+    ("savateKickVerticalSpeed", "SavateKickVerticalSpeed", "f"),
+    ("extendedPunchTopLeft", "ExtendedPunchTopLeft", "f2"), ("extendedPunchTopRight", "ExtendedPunchTopRight", "f2"),
+    ("extendedPunchRadius", "ExtendedPunchRadius", "f"), ("missileRainPosition", "MissileRainPosition", "f2"),
+    ("missileRainCountMin", "MissileRainCountMin", "i"), ("missileRainCountMax", "MissileRainCountMax", "i"),
+    ("missileRainFrequency", "MissileRainFrequency", "f"), ("missileShieldRadius", "MissileShieldRadius", "f"),
+    ("missileShieldFXPath", "MissileShieldFXPath", "s48"), ("missileRainShootDustFXPath", "MissileRainShootDustFXPath", "s48"),
+    # Zorax: its punch (standardAttack), laser blast, shield (the enemy's shield fields; its offset here), the safety
+    # reaction to being spammed, and its stampede of Triceratons (their pool); its horns: the enemy's specialAttack3/4
+    ("zxLaserBlastAttack", "@zxLaserBlastAttack", "attack"), ("shieldOffset", "ShieldOffset", "f3"),
+    ("shieldRespawnInitial", "ShieldRespawnInitial", "f"), ("shieldRespawnDuration", "ShieldRespawnDuration", "rng"),
+    ("safetyDetectionHitCount", "SafetyDetectionHitCount", "i"), ("safetyDetectionDuration", "SafetyDetectionDuration", "f"),
+    ("safetyCooldownDuration", "SafetyCooldownDuration", "f"), ("safetyStampedeChance", "SafetyStampedeChance", "f"),
+    ("safetyVsGrudgePriorityChance", "SafetyVsGrudgePriorityChance", "f"),
+    ("laserBlastShotCountNormal", "LaserBlastShotCountNormal", "i"),
+    ("laserBlastShotCountEnraged", "LaserBlastShotCountEnraged", "i"),
+    ("stampedeSpawnCount", "StampedeSpawnCount", "rng"), ("stampedeSpawnDelayNormal", "StampedeSpawnDelayNormal", "f"),
+    ("stampedeSpawnDelayEnraged", "StampedeSpawnDelayEnraged", "f"), ("stampedeDelay", "StampedeDelay", "dif"),
+    ("stampedePool", "@stampedePool", "i"), ("stampedeActiveEncounterCount", "StampedeActiveEncounterCount", "rng"),
+    ("laserBlastGunAnticAnim", "LaserBlastGunAnticAnim", "s32"),
+    ("laserBlastGunRecoveryAnim", "LaserBlastGunRecoveryAnim", "s32"),
+    ("laserBlastGunShotDiagonalDownAnim", "LaserBlastGunShotDiagonalDownAnim", "s32"),
+    ("laserBlastGunShotForwardAnim", "LaserBlastGunShotForwardAnim", "s32"),
+    ("laserBlastGunShotDiagonalUpAnim", "LaserBlastGunShotDiagonalUpAnim", "s32"),
+    # Baxter: flying (its punch gun low: standardAttack), its quick fire sweeps across the arena (bxShootAttack), the
+    # mousers it summons (their pool and spots), its capsule and the cannons it fires from there (BaxterLaser)
+    ("bxShootAttack", "@bxShootAttack", "attack"), ("flyHeight", "FlyHeight", "i"),
+    ("punchGunFlyHeight", "PunchGunFlyHeight", "i"), ("laserShootCountNormal", "LaserShootCountNormal", "i"),
+    ("laserShootCountEnraged", "LaserShootCountEnraged", "i"), ("laserShootAllFrequency", "LaserShootAllFrequency", "i"),
+    ("mouserSpawnAmountNormal", "MouserSpawnAmountNormal", "rng"),
+    ("mouserSpawnAmountEnraged", "MouserSpawnAmountEnraged", "rng"),
+    ("mouserSpawnDelayNormal", "MouserSpawnDelayNormal", "f"), ("mouserSpawnDelayEnraged", "MouserSpawnDelayEnraged", "f"),
+    ("bxMouserPool", "@bxMouserPool", "i"), ("mouserSpawnPointA", "MouserSpawnPointA", "f3"),
+    ("mouserSpawnPointB", "MouserSpawnPointB", "f3"), ("capsulePosition", "CapsulePosition", "f3"),
+    ("shootMovementSpeedNormal", "ShootMovementSpeedNormal", "f"),
+    ("shootMovementSpeedEnraged", "ShootMovementSpeedEnraged", "f"),
+    ("shootMovementAccelerationNormal", "ShootMovementAccelerationNormal", "f"),
+    ("shootMovementAccelerationEnraged", "ShootMovementAccelerationEnraged", "f"),
+    ("shootAmount", "ShootAmount", "i"), ("shootWaveRepeatNormal", "ShootWaveRepeatNormal", "i"),
+    ("shootWaveRepeatEnraged", "ShootWaveRepeatEnraged", "i"), ("shootDelayNormal", "ShootDelayNormal", "f"),
+    ("shootDelayEnraged", "ShootDelayEnraged", "f"), ("playerKOSound", "PlayerKOSound", "s48"),
+    ("bxShieldAnimSet", "@bxShieldAnimSet", "s96"),
+    # GeneralTraag: its bazooka (traagShootAttack), the shield it tears from the wall (and drops, hit enough), the
+    # Stone Warriors it summons (their group, at most so many)
+    ("traagShootAttack", "@traagShootAttack", "attack"), ("shieldLossHitCountNormal", "ShieldLossHitCountNormal", "i"),
+    ("shieldLossHitCountEnraged", "ShieldLossHitCountEnraged", "i"), ("maxStoneWarriorsNormal", "MaxStoneWarriorsNormal", "i"),
+    ("maxStoneWarriorsEnraged", "MaxStoneWarriorsEnraged", "i"), ("grabShieldPosition", "GrabShieldPosition", "f3"),
+    ("shieldDropInitialSpeed", "ShieldDropInitialSpeed", "f3"), ("traagSpawnGroup", "@traagSpawnGroup", "i"),
+    ("traagShieldPool", "@traagShieldPool", "i"),
+    # ChromeDome: his missile volley (its attack, how many, how far apart, its sound and launch dust), his first-person
+    # attack (its punch; the fades; the summoned waves and the barrel they bring; the hurt shake; how long he's
+    # vulnerable after), its POV HUD's animation set
+    ("cdMissileLaunchAttack", "@cdMissileLaunchAttack", "attack"), ("cdPunchAttack", "@cdPunchAttack", "attack"),
+    ("missileLaunchCount", "MissileLaunchCount", "i"),  # (and Wingnut's missileLaunchDelay)
+    ("missileLaunchSound", "MissileLaunchSound", "s48"), ("missileLaunchShootDustFXPath", "MissileLaunchShootDustFXPath", "s64"),
+    ("firstPersonAttackMaxDuration", "FirstPersonAttackMaxDuration", "f"),
+    ("punchToVisibleDuration", "FirstPersonPunchOffsetTranslationToVisibleDuration", "f"),
+    ("punchToPunchDuration", "FirstPersonPunchOffsetTranslationToPunchDuration", "f"),
+    ("fadeOutDuration", "FadeOutDuration", "f"), ("fadeInDuration", "FadeInDuration", "f"),
+    ("cdSpawnGroup", "@cdSpawnGroup", "i"), ("firstPersonHurtShakeIntensity", "FirstPersonHurtShakeIntensity", "f2"),
+    ("firstPersonHurtShakeDuration", "FirstPersonHurtShakeDuration", "f"), ("vulnerableDuration", "VulnerableDuration", "f"),
+    ("summonedWavesForBarrelToSpawn", "SummonedWavesForBarrelToSpawn", "i"),
+    ("barrelInitialFallSpeed", "BarrelInitialFallSpeed", "f"), ("barrelSpawnPosition", "BarrelSpawnPosition", "f3"),
+    ("firstPersonHurtSound", "FirstPersonHurtSound", "s48"), ("cdBarrelPool", "@cdBarrelPool", "i"),
+    ("cdPOVAnimSet", "@cdPOVAnimSet", "s96"), ("cdTossedScalePivotOffset", "TossedScalePivotOffset", "f2"),
+    # Slash: (his grab the Rat King's fields) his shell defense, his boulder (its pool, its throw), his stalactites,
+    # his grab's swing about the arena, his spinning strike
+    ("slashShellDefenseAttack", "@slashShellDefenseAttack", "attack"),
+    ("slashBoulderThrowAttack", "@slashBoulderThrowAttack", "attack"), ("slashSpikeFallAttack", "@slashSpikeFallAttack", "attack"),
+    ("slashThrowablePool", "@slashThrowablePool", "i"), ("slashThrowHorizontalSpeed", "ThrowHorizontalSpeed", "f"),
+    ("slashThrowVerticalSpeed", "ThrowVerticalSpeed", "f"), ("grabSwingTurnSpeedFactor", "GrabSwingTurnSpeedFactor", "f2"),
+    ("grabSwingSpeedY", "GrabSwingSpeedY", "f"), ("grabSwingDuration", "GrabSwingDuration", "f"),
+    ("spinningStrikeDistance", "SpinningStrikeDistance", "f"),
+    ("shellDefenseHorizontalBounce", "ShellDefenseHorizontalBounce", "imp"),
+    ("shellDefenseVerticalBounce", "ShellDefenseVerticalBounce", "imp"), ("shellDefenseBounces", "ShellDefenseBounces", "i"),
+    ("stalactitesToSpawn", "StalactitesToSpawn", "rng"), ("stalactiteSpawnDelay", "StalactiteSpawnDelay", "f"),
+    ("stalactiteTimeToHitGround", "StalactiteTimeToHitGround", "f"),
+    ("spinningStrikeHopMinimumDistance", "SpinningStrikeHopMinimumDistance", "f"),
+    # Krang: his torso (a level index), his rocket punch, his split-up roam
+    ("krangTorsoInstance", "@krangTorsoInstance", "i"), ("krangRocketPunchAttack", "@krangRocketPunchAttack", "attack"),
+    ("splitUpRoamDuration", "SplitUpRoamDuration", "f"), ("rocketPunchHopNearPlayer", "RocketPunchHopNearPlayer", "b"),
+    # Shredder: his slashes, savate (and its rebound), thunder; his grudges and counter; his shadow clones (their pool,
+    # the spots they appear at; a clone: a pooled one, with its creator's attack positions)
+    ("shSlash2Attack", "@shSlash2Attack", "attack"), ("shSlash3Attack", "@shSlash3Attack", "attack"),
+    ("shSavateAttack", "@shSavateAttack", "attack"), ("shSavateReboundAttack", "@shSavateReboundAttack", "attack"),
+    ("shThunderAttack", "@shThunderAttack", "attack"),
+    ("shGrudgeCountBeforeSpecial", "GrudgeCountBeforeSpecial", "i"),
+    ("shGrudgeCounterCountForSavate", "GrudgeCounterCountForSavate", "i"),
+    ("shCounterDelayTimer", "CounterDelayTimer", "f"), ("shCounterDuration", "CounterDuration", "f"),
+    ("shCounterSlashRandomWeight", "CounterSlashRandomWeight", "i"),
+    ("shCounterLightningRandomWeight", "CounterLightningRandomWeight", "i"),
+    ("shSavateMovementAccel", "SavateMovementAccel", "f"), ("shSavateMovementMaxSpeed", "SavateMovementMaxSpeed", "f"),
+    ("shSavateStopDecel", "SavateStopDecel", "f"), ("shSavateStopDistance", "SavateStopDistance", "f"),
+    ("shSavateStopMinTravelTime", "SavateStopMinTravelTime", "f"),
+    ("shSavateVerticalLaunchImpulse", "SavateVerticalLaunchImpulse", "f"),
+    ("shSavateVerticalGravityAccel", "SavateVerticalGravityAccel", "f"),
+    ("shSavateVerticalGravitySpeed", "SavateVerticalGravitySpeed", "f"),
+    ("shSavateReboundMovementAccel", "SavateReboundMovementAccel", "f"),
+    ("shSavateReboundMovementMaxSpeed", "SavateReboundMovementMaxSpeed", "f"),
+    ("shSavateReboundStopDecel", "SavateReboundStopDecel", "f"),
+    ("shSavateReboundTargetDistance", "SavateReboundTargetDistance", "f"),
+    ("shCloneAppearDelay", "CloneAppearDelay", "f"), ("shCloneHP", "CloneHP", "i"),
+    ("shCloneHPGainPerAdditionalPlayer", "CloneHPGainPerAdditionalPlayer", "i"),
+    ("shCloneDisappearDamage", "CloneDisappearMainBossDamageRequirement", "i"),
+    ("shCloneDisappearDamagePerAdditionalPlayer", "CloneDisappearMainBossDamageRequirementPerAdditionalPlayer", "i"),
+    ("shCloneAuraFXDuration", "CloneAuraFXDuration", "f"), ("shCloneAuraFXRepeatCount", "CloneAuraFXRepeatCount", "i"),
+    ("shCloneAuraFXInitialCooldown", "CloneAuraFXInitialCooldown", "rng"),
+    ("shCloneAuraFXCooldown", "CloneAuraFXCooldown", "rng"),
+    ("shCloneAuraFXSplitCount", "CloneAuraFXSplitCount", "i"), ("shCloneAuraFXInitialSpacing", "CloneAuraFXInitialSpacing", "i"),
+    ("shCloneAuraFXSpacing", "CloneAuraFXSpacing", "i"), ("shCloneAuraFXAngleStep", "CloneAuraFXAngleStep", "f"),
+    ("shCloneAuraFXAlphaStep", "CloneAuraFXAlphaStep", "f"), ("shCloneAuraFXColor", "@shCloneAuraFXColor", "i"),
+    ("shVanishAnim", "VanishAnim", "s32"), ("shCloneKOAnim", "CloneKOAnim", "s32"), ("shAppearAnim", "AppearAnim", "s32"),
+    ("shCounterAnim", "CounterAnim", "s32"), ("shSavateLandingAnim", "SavateLandingAnim", "s32"),
+    ("shClonePool", "@shClonePool", "i"), ("shIsClone", "@shIsClone", "b"),
+    # StatueOfTyranny: its attacks, where they're from, their repeats and slides; its ballistic scream and sleep mode;
+    # its layers' sets (its arms are its own set's) and their animations
+    ("stPoundWaveAttack", "@stPoundWaveAttack", "attack"), ("stTiaraLaserAttack", "@stTiaraLaserAttack", "attack"),
+    ("stMaraPalmsAttack", "@stMaraPalmsAttack", "attack"), ("stBallisticScreamAttack", "@stBallisticScreamAttack", "attack"),
+    ("stAttackOriginPosition", "AttackOriginPosition", "f3"), ("stArmsVulnerabilityBoxDepth", "ArmsVulnerabilityBoxDepth", "rng"),
+    ("stPoundWaveRandomWeight", "PoundWaveRandomWeight", "i"), ("stPoundWaveRepeatCountNormal", "PoundWaveRepeatCountNormal", "i"),
+    ("stPoundWaveRepeatCountEnraged", "PoundWaveRepeatCountEnraged", "i"),
+    ("stPoundWaveProjectileHeightOffset", "PoundWaveProjectileHeightOffset", "i"), ("stPoundWaveOffsetX", "PoundWaveOffsetX", "i"),
+    ("stTiaraLaserRandomWeight", "TiaraLaserRandomWeight", "i"), ("stTiaraAttackArea", "TiaraAttackArea", "rect"),
+    ("stTiaraLaserRepeatCount", "TiaraLaserRepeatCount", "i"),
+    ("stTiaraLaserDistance", "TiaraLaserApproximateDistanceFromBossPosition", "i"),
+    ("stTiaraRandomOffset", "TiaraRandomOffset", "rng"), ("stTiaraSlideAnticDuration", "TiaraSlideAnticDuration", "f"),
+    ("stTiaraSlideBounceDuration", "TiaraSlideBounceDuration", "f"), ("stTiaraPreSlideDuration", "TiaraPreSlideDuration", "f"),
+    ("stTiaraPostSlideDuration", "TiaraPostSlideDuration", "f"), ("stMaraPalmsRandomWeight", "MaraPalmsRandomWeight", "i"),
+    ("stMaraPalmsRepeatCountNormal", "MaraPalmsRepeatCountNormal", "i"),
+    ("stMaraPalmsRepeatCountEnraged", "MaraPalmsRepeatCountEnraged", "i"), ("stMuzzleFlashPool", "@stMuzzleFlashPool", "i"),
+    ("stMaraPalmsProjectileHeightOffset", "MaraPalmsProjectileHeightOffset", "i"),
+    ("stMaraPalmsAttackArea", "MaraPalmsAttackArea", "rect"), ("stMaraPalmsBackArmSpawnOffsetY", "MaraPalmsBackArmSpawnOffsetY", "f"),
+    ("stBallisticScreamAttackRequirement", "BallisticScreamAttackRequirement", "rng"),
+    ("stBallisticScreamHoldDuration", "BallisticScreamHoldDuration", "f"), ("stBallisticScreamOffset", "BallisticScreamOffset", "f3"),
+    ("stBallisticScreamRandomOffset", "BallisticScreamRandomOffset", "rng"),
+    ("stBallisticSlideOutDelay", "BallisticSlideOutDelay", "f"),
+    ("stBallisticSlideOutAnticDuration", "BallisticSlideOutAnticDuration", "f"),
+    ("stBallisticSlideOutDuration", "BallisticSlideOutDuration", "f"), ("stBallisticSlideInDuration", "BallisticSlideInDuration", "f"),
+    ("stBallisticSlideInBrakeDuration", "BallisticSlideInBrakeDuration", "f"),
+    ("stBallisticDeathSlideOutDuration", "BallisticDeathSlideOutDuration", "f"),
+    ("stBallisticKickbackDuration", "BallisticKickbackDuration", "f"),
+    ("stBallisticKickbackRecoveryDelay", "BallisticKickbackRecoveryDelay", "f"),
+    ("stSleepModeDurationNormal", "SleepModeDurationNormal", "f"), ("stSleepModeDurationEnraged", "SleepModeDurationEnraged", "f"),
+    ("stSleepModeOffset", "SleepModeOffset", "f3"), ("stSleepSummonDelay", "SleepSummonDelay", "f"),
+    ("stTiaraLaserStartAnim", "TiaraLaserStartAnim", "s32"), ("stTiaraLaserEndAnim", "TiaraLaserEndAnim", "s32"),
+    ("stBallisticScreamMoveOutAnim", "BallisticScreamMoveOutAnim", "s32"),
+    ("stBallisticScreamShutDownAnim", "BallisticScreamShutDownAnim", "s32"),
+    ("stBallisticScreamSleepAnim", "BallisticScreamSleepAnim", "s32"),
+    ("stBallisticScreamStartOverAnim", "BallisticScreamStartOverAnim", "s32"),
+    ("stKrangAnimSet", "@stKrangAnimSet", "s96"), ("stAntennaAnimSet", "@stAntennaAnimSet", "s96"),
+    ("stAntennaActiveAnim", "AntennaActiveAnim", "s32"), ("stAntennaShutDownAnim", "AntennaShutDownAnim", "s32"),
+    ("stAntennaSleepAnim", "AntennaSleepAnim", "s32"), ("stAntennaStartOverAnim", "AntennaStartOverAnim", "s32"),
+    ("stSpecialFXAnimSet", "@stSpecialFXAnimSet", "s96"),
+    ("stFXGroundPoundStartAnim", "SpecialFXGroundPoundStartAnim", "s32"),
+    ("stFXTiaraLaserAnticAnim", "SpecialFXTiaraLaserAnticAnim", "s32"), ("stFXTiaraLaserAnim", "SpecialFXTiaraLaserAnim", "s32"),
+    ("stFXBallisticScreamStartAnim", "SpecialFXBallisticScreamStartAnim", "s32"),
+    ("stFXBallisticScreamEndAnim", "SpecialFXBallisticScreamEndAnim", "s32"),
+    ("stFXBallisticScreamLoopAnim", "SpecialFXBallisticScreamLoopAnim", "s32"),
+    # SuperShredder: his attacks (the standard one his shadow counter), teleports, grab, mutagen defect, burst, fire
+    # trail and shadow link (its clones' and their particles' pools, its clone spots), his after images' pool
+    ("ssBurstAttack", "@ssBurstAttack", "attack"), ("ssMutagenAttack", "@ssMutagenAttack", "attack"),
+    ("ssGrabAnticAttack", "@ssGrabAnticAttack", "attack"), ("ssThrowAttack", "@ssThrowAttack", "attack"),
+    ("ssAfterImagePool", "@ssAfterImagePool", "i"), ("ssClonePool", "@ssClonePool", "i"),
+    ("ssParticlePool", "@ssParticlePool", "i"), ("ssShadowCounterReach", "ShadowCounterReach", "rect"),
+    ("ssTeleportBackInDelay", "TeleportBackInDelay", "f"), ("ssGrabCooldownAfterUse", "GrabCooldownAfterUse", "rng"),
+    ("ssGrabCooldownAfterRandomTeleport", "GrabCooldownAfterRandomTeleport", "rng"),
+    ("ssGrabDashImpulse", "GrabDashImpulse", "imp"), ("ssMutagenStunDuration", "MutagenStunDuration", "f"),
+    ("ssMutagenDefectLoopDuration", "MutagenDefectLoopDuration", "f"), ("ssMutagenDamageRadius", "MutagenDamageRadius", "f"),
+    ("ssMutagenDamageDepthRange", "MutagenDamageDepthRange", "rng"), ("ssBurstWavesToSpawn", "BurstWavesToSpawn", "rng"),
+    ("ssBurstDelayBeforeFirstAttack", "BurstDelayBeforeFirstAttack", "f"),
+    ("ssBurstDelayBetweenWaves", "BurstDelayBetweenWaves", "f"),
+    ("ssBurstInterruptDamageThreshold", "BurstInterruptDamageThreshold", "rng"), ("ssFireTrailSpeed", "FireTrailSpeed", "f"),
+    ("ssFireTrailChargeCount", "FireTrailChargeCount", "rng"),
+    ("ssFireTrailDelayBetweenFlames", "FireTrailDelayBetweenFlames", "f"),
+    ("ssShadowLinkParticleEffectInitialDelay", "ShadowLinkParticleEffectInitialDelay", "f"),
+    ("ssShadowLinkParticleEffectInterval", "ShadowLinkParticleEffectInterval", "f"),
+    ("ssShadowLinkProjectileInitialDelay", "ShadowLinkProjectileInitialDelay", "f"),
+    ("ssShadowLinkProjectileInitialDelayBetweenTurrets", "ShadowLinkProjectileInitialDelayBetweenTurrets", "f"),
+    ("ssShadowLinkProjectileRepeatDelay", "ShadowLinkProjectileRepeatDelay", "rng"),
+    ("ssShadowLinkActivateCooldown", "ShadowLinkActivateCooldown", "f"),
+    ("ssShadowLinkRegenSinglePlayer", "ShadowLinkRegenSinglePlayer", "f"),
+    ("ssShadowLinkRegenTwoPlayer", "ShadowLinkRegenTwoPlayer", "f"), ("ssShadowLinkRegenFourPlayer", "ShadowLinkRegenFourPlayer", "f"),
+    ("ssKOLoopAnim", "KOLoopAnim", "s32"), ("ssMutagenDefectStartAnim", "MutagenDefectStartAnim", "s32"),
+    ("ssMutagenDefectLoopAnim", "MutagenDefectLoopAnim", "s32"), ("ssMutagenDefectEndAnim", "MutagenDefectEndAnim", "s32"),
+    ("ssStunnedAnim", "StunnedAnim", "s32"), ("ssStunnedEndAnim", "StunnedEndAnim", "s32"),
+    ("ssFireTrailStartAnim", "FireTrailStartAnim", "s32"), ("ssFireTrailLoopAnim", "FireTrailLoopAnim", "s32"),
+    ("ssFireTrailEndAnim", "FireTrailEndAnim", "s32"), ("ssFireTrailTurnAnim", "FireTrailTurnAnim", "s32"),
+    ("ssBurstStartAnim", "BurstStartAnim", "s32"), ("ssBurstStartFXAnim", "BurstStartFXAnim", "s32"),
+    ("ssBurstLoopAnim", "BurstLoopAnim", "s32"), ("ssBurstEndAnim", "BurstEndAnim", "s32"),
+    ("ssShadowLinkBarrierStartAnim", "ShadowLinkBarrierStartAnim", "s32"),
+    ("ssShadowLinkBarrierLoopAnim", "ShadowLinkBarrierLoopAnim", "s32"),
+    ("ssShadowLinkBarrierEndAnim", "ShadowLinkBarrierEndAnim", "s32"),
+    ("ssFaceGrabChargeStartAnim", "FaceGrabChargeStartAnim", "s32"), ("ssFaceGrabChargeLoopAnim", "FaceGrabChargeLoopAnim", "s32"),
+    ("ssFaceGrabChargeMissAnim", "FaceGrabChargeMissAnim", "s32"), ("ssFaceGrabAnim", "FaceGrabAnim", "s32"),
+    ("ssCloneSpawnCount", "@ssCloneSpawnCount", "i"), ("ssCloneSpawn0", "@ssCloneSpawn0", "f3"),
+    ("ssCloneSpawn1", "@ssCloneSpawn1", "f3"), ("ssCloneSpawn2", "@ssCloneSpawn2", "f3"), ("ssCloneSpawn3", "@ssCloneSpawn3", "f3"),
+    ("ssCollisionBox", "@ssCollisionBox", "rect"),
+    ("shCloneSpawnCount", "@shCloneSpawnCount", "i"), ("shCloneSpawn0", "@shCloneSpawn0", "f3"),
+    ("shCloneSpawn1", "@shCloneSpawn1", "f3"), ("shCloneSpawn2", "@shCloneSpawn2", "f3"), ("shCloneSpawn3", "@shCloneSpawn3", "f3"),
 ]
 
 # Breakable (a Character too: its class settings come first, as for enemies)
 BREAKABLE_FIELDS = [
     ("preDeathSound", "PreDeathSound", "s48"),  # (Breakable.GetDeathSound)
-    ("animSet", "@animSet", "s64"),
+    ("animSet", "@animSet", "s96"),
     ("idleAnim", "IdleAnim", "s32"), ("preDeathAnimation", "PreDeathAnimation", "s32"),
     ("deathAnimation", "DeathAnimation", "s32"), ("postDeathAnimation", "PostDeathAnimation", "s32"),
     ("preDeathAnimationDuration", "PreDeathAnimationDuration", "f"), ("deathAnimationDuration", "DeathAnimationDuration", "f"),
     ("postDeathAnimationDuration", "PostDeathAnimationDuration", "f"),
     ("useGravity", "UseGravity", "b"), ("canOnlyBreakOnGround", "CanOnlyBreakOnGround", "b"),
     ("isPlayfield", "IsPlayfield", "b"),
+    ("disableRepulseOnX", "DisableRepulseOnX", "b"), ("disableRepulseOnY", "DisableRepulseOnY", "b"),
     ("faceHitOnDeath", "FaceHitOnDeath", "b"),
     ("attackOnDeath", "AttackOnDeath", "attack"), ("attackOnDeathShoot", "AttackOnDeathShoot", "b"),
     ("attackOnDeath2", "AttackOnDeath2", "attack"),
     ("attackTargets", "AttackTargets", "enum:AttackTargetType"),
+    ("attackRadius", "AttackRadius", "f"), ("attackRadiusPlayer", "AttackRadiusPlayer", "f"),
+    ("attackRadiusOffset", "AttackRadiusOffset", "f3"),
     ("attackEvent", "AttackEvent", "enum:BreakableDeathState"), ("attackEvent2", "AttackEvent2", "enum:BreakableDeathState"),
     ("pickupSpawnEvent", "PickupSpawnEvent", "enum:BreakableDeathState"),
     ("despawnEvent", "DespawnEvent", "enum:BreakableDeathState"),
     ("blinkDuringDeath", "BlinkDuringDeath", "b"), ("postDeathResetToIdle", "PostDeathResetToIdle", "b"),
     ("deathHorizontalImpulse", "DeathHorizontalImpulse", "imp"), ("deathVerticalSpeed", "DeathVerticalSpeed", "f"),
     ("bumpEnabled", "BumpEnabled", "b"), ("blockWaveCompletion", "BlockWaveCompletion", "b"),
+    # Its bump (knocked flying by a player riding into it)
+    ("bumpAnimation", "BumpAnimation", "s32"), ("bumpZone", "BumpZone", "rect"),
+    ("bumpBounceCount", "BumpBounceCount", "rng"), ("bumpBounceAngleRandomness", "BumpBounceAngleRandomness", "rng"),
+    ("bumpBounceVerticalReboundMinSpeedX", "BumpBounceVerticalReboundMinSpeedX", "f"),
+    ("bumpLaunchImpulseXY", "BumpLaunchImpulseXY", "f"), ("bumpLaunchImpulseZ", "BumpLaunchImpulseZ", "f"),
+    ("bumpBounceDecelXY", "BumpBounceDecelXY", "f"),
+    ("bumpBounceVerticalReboundMultiplierXY", "BumpBounceVerticalReboundMultiplierXY", "f"),
+    ("bumpBounceVerticalReboundZ", "BumpBounceVerticalReboundZ", "rng"),
+    ("bumpBounceVerticalReboundExtraFactor", "BumpBounceVerticalReboundExtraFactor", "f"),
+    ("bumpDisappearDuration", "BumpDisappearDuration", "f"), ("bumpBlinkAwayDelay", "BumpBlinkAwayDelay", "rng"),
     ("manualAnimationOffset", "ManualAnimationOffset", "f3"),
     ("faceRightOnStart", "FaceRightOnStart", "b"),
     ("pickupToDrop", "@pickupToDrop", "i"),  # level object index of the pickup it drops (-1 for none)
     ("hasPickupPath", "@hasPickupPath", "b"),
     # Character.SnapRewardToLocation: the dropped pickup appears where this is (plus the offset)
     ("snapRewardToLocation", "SnapRewardToLocation", "b"), ("snapRewardOffset", "SnapRewardOffset", "f3"),
+    # BalloonMiniGame: a pump (hurt only once its minigame has started) and the balloon it blows up
+    ("isBalloon", "@isBalloon", "b"), ("balloonIndex", "BalloonIndex", "i"),
+    # MetalheadGroundDud: a landed dud missile, ticking down to its explosion; hit, it flies back as a projectile
+    ("isGroundDud", "@isGroundDud", "b"), ("dudSpawnAnim", "SpawnAnim", "s32"), ("dudTimeToDetonate", "TimeToDetonate", "f"),
+    # SuperShredderClone: Super Shredder's shadow-link turret (its spawn animation SpawnAnim, its shot)
+    ("isShredderClone", "@isShredderClone", "b"), ("cloneShootAnim", "ShootAnim", "s32"),
+    ("cloneProjectileAttack", "@cloneProjectileAttack", "attack"),
+    ("dudDeflectFXPath", "DeflectFXPath", "s48"), ("dudDeflectAttack", "DeflectProjectileAttack", "attack"),
+    # Turret: every so often it pops out and attacks (its melee attack's boxes, or a projectile), then pops back in
+    ("isTurret", "@isTurret", "b"), ("turretPreAttackAnim", "PreAttackAnimation", "s32"),
+    ("turretPostAttackAnim", "PostAttackAnimation", "s32"), ("turretAttack", "@turretAttack", "attack"),
+    ("turretAttackDelay", "AttackDelay", "f"), ("turretAttackInitialDelay", "AttackInitialDelay", "f"),
+    ("turretAttackFXPath", "AttackFXPath", "s48"), ("turretAttackFXDuration", "AttackFXDuration", "f"),
+    # MovingTurret: up and down a diagonal between its bounds in Y (none: it stays)
+    ("isMovingTurret", "@isMovingTurret", "b"), ("movementSpeed", "MovementSpeed", "f"),
+    ("movementAcceleration", "MovementAcceleration", "f"), ("movementLeft", "MovementLeft", "b"),
+    ("movementInitialUp", "MovementInitialUp", "b"), ("movementBoundsY", "MovementBoundsY", "rng"),
+    # BreakableDeactivator: broken, it switches its targets off (their level object indexes)
+    ("deactivationEvent", "DeactivationEvent", "enum:BreakableDeathState"), ("deactivateCount", "@deactivateCount", "i"),
+    ("deactivateTargets", "@deactivateTargets", "arr:LvlIndex:4"),
 ]
 
 # Projectile (and Throwable, its carried and falling kind)
 PROJECTILE_FIELDS = [
-    ("hitWallSound", "HitWallSound", "s48"), ("deathSound", "DeathSound", "s48"),
+    ("hitWallSound", "HitWallSound", "s48"), ("hitTargetSound", "HitTargetSound", "s48"), ("deathSound", "DeathSound", "s48"),
     ("postDeathSound", "PostDeathSound", "s48"),
     ("projClass", "@projClass", "i"),  # 0 Projectile/Throwable, 1 SplinterSuperFlyingKick, 2 KaraiSuperFlyingKick,
-    # 3 KaraiSpecialAttackProjectile
+    # 3 KaraiSpecialAttackProjectile, 4 Boomerang, 5 RahzarBurp
     ("maxDistance", "MaxDistance", "f"),  # (SplinterSuperFlyingKick)
+    ("autoScrollType", "AutoScrollStartingType", "enum:AutoScrollTypes"),  # (Projectile.Reset: AutoScrollType = AutoScrollStartingType)
     ("trailProject", "@trailProject", "i"),  # TrailParticleSystemPath's particle project (-1 for none)
     ("isThrowable", "@isThrowable", "b"),
     ("animSet", "@animSet", "s96"), ("collisionBox", "CollisionBox", "rect"),
@@ -339,6 +922,10 @@ PROJECTILE_FIELDS = [
     ("minimumOffScreenTimeBeforeDestroying", "MinimumOffScreenTimeBeforeDestroying", "f"),
     ("hasDeathFX", "@hasDeathFX", "b"), ("hasPostDeathFX", "@hasPostDeathFX", "b"),
     ("deathParticleFXPath", "DeathParticleFXPath", "s32"), ("postDeathParticleFXPath", "PostDeathParticleFXPath", "s32"),
+    # MetalheadMissile: up off the screen, then down on a target (a dud: lands as a ground dud, its pool)
+    ("mhTimeBeforeTargeting", "TimeBeforeTargeting", "f"), ("mhTimeBeforeFalling", "TimeBeforeFalling", "f"),
+    ("mhKnockbackSpeed", "KnockbackSpeed", "f"), ("mhGroundDudPool", "@mhGroundDudPool", "i"), ("mhIsDud", "IsDud", "b"),
+    # (ChromeDomeMissile's are TimeBeforeTargeting and TimeBeforeFalling too)
     # Throwable
     ("idleAnimation", "IdleAnimation", "s32"), ("visibleWhenWaiting", "VisibleWhenWaiting", "b"),
     ("triggeredAttack", "TriggeredAttack", "attack"), ("canCameraShakeOnImpact", "CanCameraShakeOnImpact", "b"),
@@ -351,6 +938,10 @@ PROJECTILE_FIELDS = [
 CAMBLOCK_FIELDS = [
     ("zone", "Zone", "rect"),
     ("pathPosRatio", "PathPosRatio", "f"), ("pathMin", "PathMin", "f"), ("pathMax", "PathMax", "f"),
+    # (GroupHorizontalWanderManager's screen offsets while it's on: 0 for the defaults)
+    ("wanderScreenOffsetPositionTop", "WanderScreenOffsetPositionTop", "f"),
+    ("wanderScreenOffsetPositionMiddle", "WanderScreenOffsetPositionMiddle", "f"),
+    ("wanderScreenOffsetPositionBottom", "WanderScreenOffsetPositionBottom", "f"),
     ("triggerPoint", "TriggerPoint", "enum:TriggeredAt"), ("delayStart", "DelayStart", "f"),
     ("neverUnlockCamera", "NeverUnlockCamera", "b"), ("isManagedManually", "IsManagedManually", "b"),
     ("firstWave", "@firstWave", "i"), ("waveCount", "@waveCount", "i"),
@@ -388,6 +979,9 @@ PLAYER_FIELDS = [
     ("infoNinjaPowerPizzaPickupSound", "@infoNinjaPowerPizzaPickupSound", "s48"),
     ("infoSuperPizzaPickupSound", "@infoSuperPizzaPickupSound", "s48"),
     ("infoSushiPickupSound", "@infoSushiPickupSound", "s48"),
+    ("infoFallInManholeSound", "@infoFallInManholeSound", "s48"),
+    ("infoBittenSound", "@infoBittenSound", "s48"),
+    ("infoSwangAroundSound", "@infoSwangAroundSound", "s48"),
     # Karai's slam (Karai's class settings; zero for the others)
     ("slamUpwardMaxSpeed", "SlamUpwardMaxSpeed", "f"), ("slamUpwardAcceleration", "SlamUpwardAcceleration", "f"),
     ("slamUpwardDuration", "SlamUpwardDuration", "f"), ("slamGroundImpactReach", "SlamGroundImpactReach", "f2"),
@@ -399,6 +993,11 @@ PLAYER_FIELDS = [
     ("internalName", "@internalName", "s32"), ("superJumpFXAnimation", "@superJumpFXAnimation", "s32"),
     ("specialFlashColor", "@specialFlashColor", "rgba"), ("specialTrailColor", "@specialTrailColor", "rgba"),
     ("reviveFlash", "@reviveFlash", "flash"), ("superJumpFlash", "@superJumpFlash", "flash"),
+    ("whirlwindFlash", "@whirlwindFlash", "flash"), ("infiniteNinjaPowerFlash", "@infiniteNinjaPowerFlash", "flash"),
+    ("startLassoGrabSound", "StartLassoGrabSound", "s48"), ("startBurntReactionSound", "StartBurntReactionSound", "s48"),
+    ("startElectrifiedReactionSound", "StartElectrifiedReactionSound", "s48"),
+    ("startFrozenReactionSound", "StartFrozenReactionSound", "s48"),
+    ("startSquishedSound", "StartSquishedSound", "s48"), ("deflectSound", "DeflectSound", "s48"),
     # Specials
     ("specialFlashOffset", "SpecialFlashOffset", "f2"),
     ("specialAttackMoveSpeed", "SpecialAttackMoveSpeed", "f"),
@@ -464,6 +1063,14 @@ POOL_FIELDS = [
     ("key", "@key", "s64"),
     ("firstObject", "@firstObject", "i"), ("count", "@count", "i"),
     ("sceneObject", "@sceneObject", "i"),  # SceneInstance pools: the scene object they copy; -1 otherwise
+    ("sceneRoom", "@sceneRoom", "i"),  # (and the room it's in: sceneObject is its index there)
+]
+
+# Stage.Init's rooms (a stage's scenes): their objects (a contiguous range of LvlObject[]; references within a room are
+# indices from its first object) and stage files.
+ROOM_FIELDS = [
+    ("firstObject", "@firstObject", "i"), ("objectCount", "@objectCount", "i"),
+    ("stagePath", "@stagePath", "s96"), ("scenePath", "@scenePath", "s96"),
 ]
 
 # AnimatedSpawner
@@ -474,7 +1081,7 @@ SPAWNER_FIELDS = [
     ("jumpToPositionAngleHorizontal", "JumpToPositionAngleHorizontal", "f"),
     ("jumpToPositionAngleVertical", "JumpToPositionAngleVertical", "f"),
     ("spawnAnim", "SpawnAnim", "s48"), ("currentAnimation", "CurrentAnimation", "s48"),
-    ("animSet", "AnimationSet", "s64"), ("startVisible", "StartVisible", "b"),
+    ("animSet", "AnimationSet", "s96"), ("startVisible", "StartVisible", "b"),
     ("horizontalFlip", "HorizontalFlip", "b"),
 ]
 
@@ -493,6 +1100,158 @@ PICKUP_FIELDS = [
     ("unopenedIdleAnim", "@unopenedIdleAnim", "s32"), ("openedIdleAnim", "@openedIdleAnim", "s32"),
     ("openedIdleSteamAnim", "@openedIdleSteamAnim", "s32"), ("openingAnim", "@openingAnim", "s32"),
     ("openingSteamAnim", "@openingSteamAnim", "s32"),
+    # StatusEffectPizza: the status effect it gives (Player.StatusEffectTypes; Count: none) and for how long
+    ("statusEffectType", "@statusEffectType", "i"), ("statusEffectDuration", "StatusEffectDuration", "f"),
+]
+
+# AnimatedSpawnCoordinator: the scenery an enemy spawns through (a window it breaks, a bush), playing its
+# animations as the enemy comes out.
+SPAWN_COORDINATOR_FIELDS = [
+    ("animSet", "@animSet", "s96"), ("faceRightOnStart", "FaceRightOnStart", "b"),
+    ("idleAnim", "IdleAnim", "s32"), ("preSpawnAnim", "PreSpawnAnim", "s32"), ("preSpawnDuration", "PreSpawnDuration", "f"),
+    ("postSpawnAnim", "PostSpawnAnim", "s32"), ("postSpawnOverlayAnim", "PostSpawnOverlayAnim", "s32"),
+    ("offset", "Offset", "f3"), ("shakeIntensity", "ShakeIntensity", "f2"), ("shakeDuration", "ShakeDuration", "f"),
+    ("freezeDuration", "FreezeDuration", "f"),
+]
+
+# Hazard (and Boulder): a stage danger hurting whoever comes within its radius
+HAZARD_FIELDS = [
+    ("animSet", "@animSet", "s96"), ("isBoulder", "@isBoulder", "b"), ("faceRightOnStart", "FaceRightOnStart", "b"),
+    ("collisionBox", "CollisionBox", "rect"), ("vulnerabilityBoxDepth", "VulnerabilityBoxDepth", "rng"),
+    ("attack", "Attack", "attack"), ("attackRadius", "AttackRadius", "f"), ("attackRadiusPlayer", "AttackRadiusPlayer", "f"),
+    ("attackRadiusOffset", "AttackRadiusOffset", "f3"), ("attackTargets", "AttackTargets", "enum:AttackTargetType"),
+    ("isMultihit", "IsMultihit", "b"),
+    ("waitingAnimation", "@waitingAnimation", "s32"), ("activeAnimation", "@activeAnimation", "s32"),
+    ("deathAnimation", "@deathAnimation", "s32"), ("offAnimation", "@offAnimation", "s32"),
+    ("spinOnAnimation", "@spinOnAnimation", "s32"), ("spinOffAnimation", "@spinOffAnimation", "s32"),
+    ("deathFXPath", "DeathFXPath", "s48"), ("hitTargetSound", "HitTargetSound", "s48"),
+    ("activeFXPool", "@activeFXPool", "i"),  # (ActiveFXPath's pool: its particles while it's active; -1 for none)
+    ("timeLimit", "TimeLimit", "f"), ("onTimer", "OnTimer", "f"), ("offTimer", "OffTimer", "f"),
+    ("offTimerInitial", "OffTimerInitial", "f"), ("dieOnHitTarget", "DieOnHitTarget", "b"),
+    ("dieOnHitTargetDelay", "DieOnHitTargetDelay", "f"), ("blockWaveCompletionNonAutoScroll", "BlockWaveCompletionNonAutoScroll", "b"),
+    ("despawnAfterDeath", "DespawnAfterDeath", "b"), ("blinkOnDeath", "BlinkOnDeath", "b"),
+    ("stopAnimationForBlinkOnDeath", "StopAnimationForBlinkOnDeath", "b"),
+    ("waitForAnimationFinishForBlinkOnDeath", "WaitForAnimationFinishForBlinkOnDeath", "b"),
+    ("hasShadow", "HasShadow", "b"),
+    # Boulder
+    ("movementDir", "MovementDir", "f2"), ("movementSpeed", "MovementSpeed", "f"),
+    ("movementAcceleration", "MovementAcceleration", "f"), ("rollSoundLoop", "RollSoundLoop", "s48"),
+    ("rollSoundRequireOnGround", "RollSoundRequireOnGround", "b"), ("useGravity", "UseGravity", "b"),
+    ("ignorePlayfieldCollisions", "IgnorePlayfieldCollisions", "b"),
+    # Manhole (and Hazard's teleport on a hit)
+    ("ignoreAutoScroll", "IgnoreAutoScroll", "b"), ("blockWaveCompletion", "BlockWaveCompletion", "b"),
+    ("isBillboard", "@isBillboard", "b"), ("isManhole", "@isManhole", "b"), ("reach", "Reach", "f2"), ("reachOffset", "ReachOffset", "f2"),
+    ("teleportTargetOnHit", "TeleportTargetOnHit", "b"), ("teleportOffset", "TeleportOffset", "f3"),
+    ("showBubble", "ShowBubble", "b"), ("speechBubbleLocPrefix", "SpeechBubbleLocPrefix", "s32"),
+    # (drawing) its render priority's layer (a Flat one lies on the floor, drawn on its layer all the same)
+    ("renderPriority", "@renderPriority", "s32"),
+    # SelfTriggerHazard: the trigger it makes for itself (its class zone and depth, at its position)
+    ("isSelfTrigger", "@isSelfTrigger", "b"), ("selfTriggerZone", "TriggerZone", "rect"),
+    ("selfTriggerDepth", "TriggerZoneDepth", "rng"),
+    # LavaPit (a Manhole): closed (StartOpen) under its cover (its overlay) until a Stone Warrior leaps out of it, when
+    # the cover shatters, flinging its shards (OpenAttackName's projectiles, from the cover's anchors); its embers
+    ("isLavaPit", "@isLavaPit", "b"), ("startOpen", "StartOpen", "b"), ("overlayAnimSet", "@overlayAnimSet", "s96"),
+    ("overlayIdleAnimation", "OverlayIdleAnimation", "s32"), ("overlayOpeningAnimation", "OverlayOpeningAnimation", "s32"),
+    ("embersAnimSet", "@embersAnimSet", "s96"), ("embersIdleAnimation", "EmbersOverlayIdleAnimation", "s32"),
+    ("openAttack", "@openAttack", "attack"), ("projectileSpawnOffsetZ", "ProjectileSpawnOffsetZ", "f"),
+    # ExpandableHazard: a row of the same (so many, so far apart), each attacking around it
+    ("isExpandable", "@isExpandable", "b"), ("expandSize", "Size", "i"), ("expandSpacing", "Spacing", "i"),
+]
+
+# StaticHazard (and Thrower: the monkeys): an animated object attacking every so often while on screen
+STATIC_HAZARD_FIELDS = [
+    ("animSet", "@animSet", "s96"), ("faceRightOnStart", "FaceRightOnStart", "b"),
+    ("waitingAnimation", "WaitingAnimation", "s48"), ("idleAnimation", "IdleAnimation", "s48"),
+    ("preAttackAnimation", "PreAttackAnimation", "s48"), ("attackAnimation", "AttackAnimation", "s48"),
+    ("postAttackAnimation", "PostAttackAnimation", "s48"), ("overlayIdleAnimation", "OverlayIdleAnimation", "s48"),
+    ("overlayPreAttackAnimation", "OverlayPreAttackAnimation", "s48"),
+    ("overlayAttackAnimation", "OverlayAttackAnimation", "s48"),
+    ("overlayPostAttackAnimation", "OverlayPostAttackAnimation", "s48"),
+    ("attack", "Attack", "attack"), ("attackTargets", "AttackTargets", "enum:AttackTargetType"),
+    ("attackDelay", "AttackDelay", "f"), ("attackDuration", "AttackDuration", "f"),
+    ("attackSoundLoop", "AttackSoundLoop", "s48"), ("renderPriority", "@renderPriority", "s32"),
+    # Thrower
+    ("isThrower", "@isThrower", "b"), ("targetSelection", "@targetSelection", "i"), ("targetZone", "TargetZone", "rect"),
+    ("adjustHorizontalSpeedToHitTarget", "AdjustHorizontalSpeedToHitTarget", "b"),
+    # StaticHazard.AlwaysHurt: its attack's damage info made on reset
+    ("alwaysHurt", "AlwaysHurt", "b"),
+    # Laser: its beam (a ray at its angle) hurts whoever's in it while it attacks
+    ("isLaser", "@isLaser", "b"), ("beamAngle", "BeamAngle", "f"), ("beamRadius", "BeamRadius", "f"),
+    # BaxterLaser: a cannon Baxter slides in from the side and fires (its beam: its animation's attack boxes)
+    ("isBaxterLaser", "@isBaxterLaser", "b"), ("isFrenzy", "@isFrenzy", "b"),
+    ("hiddenPositionOffsetX", "HiddenPositionOffsetX", "f"), ("moveToShowDuration", "MoveToShowDuration", "f"),
+]
+
+# AutoScrollLayerInfo: one strip of the scrolling backdrop (its sprites repeat along the scroll)
+SCROLL_LAYER_FIELDS = [
+    ("name", "Name", "s32"), ("animSet", "@animSet", "s96"), ("animation", "Animation", "s48"),
+    ("transitionAnimation", "TransitionAnimation", "s48"), ("offset", "Offset", "f2"),
+    ("parallaxFactor", "ParallaxFactor", "f2"), ("transitionAxis", "TransitionAxis", "enum:AutoScrollTransitionAxis"),
+    ("repeatEnabled", "RepeatEnabled", "b"), ("repeatSpacing", "RepeatSpacing", "f2"),
+    ("repeatDirection", "RepeatDirection", "f2"), ("priority", "Priority", "s32"), ("visible", "Visible", "b"),
+]
+AUTOSCROLL_MAX_LAYERS = 24
+
+# AutoScrollController: the world scrolls by (its displacement's speed), carrying what's on the playfield
+AUTOSCROLL_FIELDS = [
+    ("initialAcceleration", "InitialAcceleration", "f3"), ("initialSpeed", "InitialSpeed", "f3"),
+    ("initialMaxSpeed", "InitialMaxSpeed", "f3"), ("canApplyPassiveSpeed", "CanApplyPassiveSpeed", "b"),
+    ("roomExitSound", "RoomExitSound", "s48"),
+    # Its backdrop (drawing only)
+    ("layerCount", "@layerCount", "i"), ("layers", "@layers", f"arr:LvlScrollLayer:{AUTOSCROLL_MAX_LAYERS}"),
+]
+
+# CameraBlockSequencer: the camera blocks, in their order (its runtime list: sorted, the starting one first)
+SEQUENCER_MAX_BLOCKS = 32
+SEQUENCER_FIELDS = [("camBlockCount", "@camBlockCount", "i")] + [
+    (f"camBlock{i}", f"@camBlock{i}", "i") for i in range(SEQUENCER_MAX_BLOCKS)]
+
+# VehicleSpawner: what the players ride from their spawn
+VEHICLE_SPAWNER_FIELDS = [("vehicleStartingType", "VehicleStartingType", "enum:VehicleType")]
+
+# AutoScrollLayerChange: what an arrangement does to one of the backdrop's layers
+LAYER_CHANGE_FIELDS = [
+    ("name", "Name", "s32"), ("offsetChange", "OffsetChange", "b"), ("offset", "Offset", "f2"),
+    ("repeatDirectionChange", "RepeatDirectionChange", "b"), ("repeatDirection", "RepeatDirection", "f2"),
+    ("repeatActive", "RepeatActive", "b"), ("animation", "Animation", "s48"),
+    ("transitionAnimation", "TransitionAnimation", "s48"), ("animationForceImmediately", "AnimationForceImmediately", "b"),
+    ("visible", "Visible", "b"),
+]
+ARRANGEMENT_MAX_LAYER_CHANGES = 8
+
+# RoomExit.RoomExitStep: where the players walk, run or jump to on their way out (a random spot in its zone)
+ROOM_EXIT_STEP_FIELDS = [
+    ("action", "Action", "enum:RoomExitAction"), ("zone", "Zone", "rect"), ("keepPreviousY", "KeepPreviousY", "b"),
+]
+ROOM_EXIT_MAX_STEPS = 4
+# RoomExit (a Trigger): a player walking into its zone sends everyone out to another room's entrance
+ROOM_EXIT_FIELDS = [
+    ("zone", "ZoneAtWorldPos", "rect"), ("roomExitDelay", "RoomExitDelay", "f"),
+    ("targetRoom", "@targetRoom", "i"), ("targetEntrance", "TargetEntrance", "s32"),
+    ("decelerateAutoScroll", "DecelerateAutoScroll", "f"), ("stopAutoScroll", "StopAutoScroll", "b"),
+    ("stepCount", "@stepCount", "i"), ("steps", "RoomExitSteps", f"arr:LvlRoomExitStep:{ROOM_EXIT_MAX_STEPS}"),
+]
+
+# Record types other records hold arrays of ("arr:<name>:<count>")
+# A level object's index (-1: none)
+INDEX_FIELDS = [("index", "@index", "i")]
+SUBSTRUCTS = {"LvlIndex": INDEX_FIELDS, "LvlScrollLayer": SCROLL_LAYER_FIELDS, "LvlLayerChange": LAYER_CHANGE_FIELDS,
+              "LvlRoomExitStep": ROOM_EXIT_STEP_FIELDS, "LvlCurveKey": CURVE_KEY_FIELDS, "LvlBlimpSpawn": BLIMP_SPAWN_FIELDS,
+              "LvlFrogDrop": FROG_DROP_FIELDS}
+
+# AutoScrollArrangement: a wave object changing the scroll's speed (and its layers: drawing)
+ARRANGEMENT_FIELDS = [
+    ("maxSpeed", "MaxSpeed", "f2"), ("acceleration", "Acceleration", "f2"), ("postWaitDuration", "PostWaitDuration", "f"),
+    ("colorFlashEnabled", "ColorFlashEnabled", "b"),
+    # (its flash on the foreground color overlay: ColorOverlayGameObject.StartFlash)
+    ("colorFlashStartColor", "ColorFlashStartColor", "rgba"), ("colorFlashEndColor", "ColorFlashEndColor", "rgba"),
+    ("colorFlashColorBlendDuration", "ColorFlashColorBlendDuration", "f"), ("colorFlashAlpha", "ColorFlashAlpha", "f"),
+    ("colorFlashTotalDuration", "ColorFlashTotalDuration", "f"),
+    ("cameraFadeEnabled", "CameraFadeEnabled", "b"),
+    ("cameraFadeOutDuration", "CameraFadeOutDuration", "f"), ("cameraFadeHoldDuration", "CameraFadeHoldDuration", "f"),
+    ("cameraFadeInDuration", "CameraFadeInDuration", "f"),
+    ("layerChangeCount", "@layerChangeCount", "i"),
+    ("layerChanges", "@layerChanges", f"arr:LvlLayerChange:{ARRANGEMENT_MAX_LAYER_CHANGES}"),
 ]
 
 BASICANIM_FIELDS = [
@@ -537,6 +1296,12 @@ CUTSCENE_ACTION_FIELDS = [
     # entries) and NeedsToBeAlive
     ("sound", "@sound", "s48"), ("introMusic", "IntroMusic", "s48"), ("firstVO", "@firstVO", "i"),
     ("voCount", "@voCount", "i"), ("needsToBeAlive", "NeedsToBeAlive", "b"),
+    # CameraFade's FadeColor (FadeType Out: fadeOut)
+    ("fadeColor", "FadeColor", "rgba"),
+    # ZoomAnimation's Zoom (its animator's scale at the end)
+    ("zoom", "Zoom", "f"),
+    # SpawnGameObject's GameObjectPath (its pool); ColorFade's TargetColor (drawing only)
+    ("pool", "@pool", "i"), ("targetColor", "TargetColor", "rgba"),
 ]
 # CharacterVOInfo: a voice line and the character (internal name) that says it.
 CUTSCENE_VO_FIELDS = [("character", "Character", "s32"), ("sound", "Sound", "s48")]
@@ -552,7 +1317,14 @@ CUTSCENE_ACTION_KINDS = ["WaitCutsceneAction", "PlayAnimationCutsceneAction", "E
                          "SetGameObjectCollisionsAction", "SpawnPlayerCutsceneAction", "ShakeCameraCutsceneAction",
                          "AlphaFadeCutsceneAction", "HopCutsceneAction", "FadePlayfieldAmbientColorsAction",
                          "PauseAnimationCutsceneAction", "PlaySFXCutsceneAction", "PlayVoiceOverOnCharacterFromList",
-                         "StopMusicCutsceneAction", "PlayMusicCutsceneAction"]
+                         "StopMusicCutsceneAction", "PlayMusicCutsceneAction", "CameraFadeCutsceneAction",
+                         "ZoomAnimationCutsceneAction", "RefreshAllPlayerCastsCutsceneAction", "DespawnCutsceneAction",
+                         "SetActiveCutsceneAction", "SpawnGameObjectCutsceneAction", "ColorFadeCutsceneAction",
+                         "DoLevelCompleteActionCutsceneAction"]
+# (Subclasses that add nothing: played as their base.)
+CUTSCENE_ACTION_ALIASES = {"PlayAnimationWithShadowCutsceneAction": "PlayAnimationCutsceneAction",
+                           # (its VO of one character: a list of that one, VO\<character>\<VO>)
+                           "PlayVoiceOverOnCharacter": "PlayVoiceOverOnCharacterFromList"}
 CUTSCENE_CAST_KINDS = ["GameObjectCutsceneCast", "PlayerCast", "AnimationCutsceneCast", "TextCutsceneCast"]
 EASING_TYPES = ["Linear", "Sine", "Quadratic", "Cubic", "Quartic", "Quintic", "Elastic", "Bounce", "Back", "Step"]
 EASING_DIRECTIONS = ["InOut", "In", "Out"]
@@ -632,6 +1404,12 @@ PARTICLE_PATTERN_FIELDS = [
 # Global settings (GameSettings; "E:" keys come from EngineSettings). source/settings.h aliases the struct.
 SETTINGS_FIELDS = [
     ("gravityAcceleration", "GravityAcceleration", "f"), ("gravityMaxSpeed", "GravityMaxSpeed", "f"),
+    ("footWhipGroupAttackDelay", "FootWhipGroupAttackDelay", "f"),
+    ("playerSmallBiteGrabCooldown", "PlayerSmallBiteGrabCooldown", "f"),
+    ("grabReactionShakeDuration", "GrabReactionShakeDuration", "f"),
+    ("grabReactionShakeFrequency", "GrabReactionShakeFrequency", "f"),
+    ("grabReactionShakeAmplitude", "GrabReactionShakeAmplitude", "f"),
+    ("frozenDamageDelay", "FrozenDamageDelay", "f"), ("frozenDamageRepetitions", "FrozenDamageRepetitions", "i"),
     ("jumpGravityAcceleration", "JumpGravityAcceleration", "f"),
     ("maxHopStepSize", "MaxHopStepSize", "f"), ("enemyReachableHeight", "EnemyReachableHeight", "f"),
     ("jumpPeakRequiredSpeed", "JumpPeakRequiredSpeed", "f"), ("jumpImpulse", "JumpImpulse", "f"),
@@ -647,6 +1425,11 @@ SETTINGS_FIELDS = [
     ("suplexFreezeDuration", "SuplexFreezeDuration", "f"),
     ("tossScaleStepDuration", "TossScaleStepDuration", "f"), ("tossScaleStepCount", "TossScaleStepCount", "i"),
     ("grabFacingDistanceThreshold", "GrabFacingDistanceThreshold", "f"),
+    ("grabReactionMinimumLengthFactor", "GrabReactionMinimumLengthFactor", "f"),
+    ("playerBurntInvulnerabilityDuration", "PlayerBurntInvulnerabilityDuration", "f"),
+    ("fallInHoleDuration", "FallInHoleDuration", "f"), ("fallInHoleMessageDelay", "FallInHoleMessageDelay", "f"),
+    ("fallInHoleDamage", "FallInHoleDamage", "i"),
+    ("grabReactionLengthReductionPerInput", "GrabReactionLengthReductionPerInput", "f"),
     ("grabReactionPushAwayShakeDuration", "GrabReactionPushAwayShakeDuration", "f"),
     ("grabReactionPushAwayShakeFrequency", "GrabReactionPushAwayShakeFrequency", "f"),
     ("grabReactionPushAwayShakeAmplitude", "GrabReactionPushAwayShakeAmplitude", "f"),
@@ -696,6 +1479,9 @@ SETTINGS_FIELDS = [
     ("karaiLightningModeDecay", "KaraiLightningModeDecay", "f"),
     ("heavyAttackChargeFX", "HeavyAttackChargeFX", "s32"), ("heavyAttackChargeSparkFX", "HeavyAttackChargeSparkFX", "s32"),
     ("superJumpFX", "SuperJumpFX", "s32"), ("ninjaPowerFlashFXPath", "NinjaPowerFlashFXPath", "s32"),
+    ("whirlwindAttackFX", "WhirlwindAttackFX", "s48"), ("whirlwindAttackBurstStartFX", "WhirlwindAttackBurstStartFX", "s48"),
+    ("whirlwindAttackFXDelay", "WhirlwindAttackFXDelay", "f"),
+    ("infiniteNinjaPopupText", "@infiniteNinjaPopupText", "s48"),  # (mnuInfiniteNinjaPowerPopup)
     ("hitVFXPath", "HitVFXPath", "s32"), ("hitstunFrozenVFXPath", "HitstunFrozenVFXPath", "s32"),
     ("environmentalVFXPath", "EnvironmentalVFXPath", "s32"),
     ("particleHitLightVFXPath", "ParticleHitLightVFXPath", "plist"),
@@ -729,6 +1515,21 @@ SETTINGS_FIELDS = [
     ("superDiveKickImpactFadeOutDelay", "SuperDiveKickImpactFadeOutDelay", "f"),
     ("superDiveKickImpactFadeOutDuration", "SuperDiveKickImpactFadeOutDuration", "f"),
     ("damageTakerInvulnerabilityDuration", "E:DamageTakerInvulnerabilityDuration", "f"),
+    # The boards' effects (Character.VEHICILE_ANIM_INFOS' VFXPath)
+    ("footboardFXPath", "FootboardFXPath", "s32"), ("footboardFlyingFXPath", "FootboardFlyingFXPath", "s32"),
+    ("cheapskateFXPath", "CheapskateFXPath", "s32"), ("cheapskateFlyingFXPath", "CheapskateFlyingFXPath", "s32"),
+    ("deathBlinkVehicleDuration", "DeathBlinkVehicleDuration", "f"),
+    ("deathBlinkVehicleInterval", "DeathBlinkVehicleInterval", "f"),
+    # The autoscroll stages' (EngineSettings)
+    ("autoScrollEdgeSpawnOffset", "E:AutoScrollEdgeSpawnOffset", "f"),
+    ("autoScrollPickupScrollSpeedFactor", "E:AutoScrollPickupScrollSpeedFactor", "f"),
+    ("autoScrollParticleSpeedFactor", "E:AutoScrollParticleSpeedFactor", "f"),
+    ("autoScrollActiveCharacterSpeedFactor", "E:AutoScrollActiveCharacterSpeedFactor", "f"),
+    ("autoScrollDeadCharacterSpeedFactor", "E:AutoScrollDeadCharacterSpeedFactor", "f"),
+    ("autoScrollGroundHazardSpeedFactor", "E:AutoScrollGroundHazardSpeedFactor", "f"),
+    ("autoScrollAirHazardSpeedFactor", "E:AutoScrollAirHazardSpeedFactor", "f"),
+    ("autoScrollDespawnBorder", "E:AutoScrollDespawnBorder", "f"),
+    ("autoScrollHazardWarningTimeThreshold", "E:AutoScrollHazardWarningTimeThreshold", "f"),
     ("damageTakerInvulnerabilityBlinkFrequency", "E:DamageTakerInvulnerabilityBlinkFrequency", "f"),
     # The HUD's button prompts (ButtonDisplay)
     ("buttonDisplayButtonOffset", "E:ButtonDisplayButtonOffset", "f2"),
@@ -741,10 +1542,11 @@ SETTINGS_FIELDS = [
     ("completionPreAnimDelay", "CompletionPreAnimDelay", "f"),
     ("levelCompleteScorePerLifeReward", "LevelCompleteScorePerLifeReward", "i"),
     ("specialRewardScoreBonus", "SpecialRewardScoreBonus", "i"),
-    # Arcade mode (the port's): the level's reward, a life every so many points, the lives to start with
+    # Arcade mode (the port's): the level's reward, a life every so many points, the lives and continues to start with
     ("arcadeLevelCompleteScoreReward", "ArcadeLevelCompleteScoreReward", "difi"),
     ("arcadeScoreForLife", "ArcadeScoreForLife", "i"),
     ("arcadeStartingLifeCount", "ArcadeStartingLifeCount", "difi"),
+    ("arcadeStartingContinueCount", "ArcadeStartingContinueCount", "difi"),
     # The player's low health blink (HealthBlinkPlayer)
     ("playerHealthBlinkHPRatio", "PlayerHealthBlinkHPRatio", "f"),
     ("playerHealthBlinkFadeInDuration", "PlayerHealthBlinkFadeInDuration", "f"),
@@ -808,19 +1610,28 @@ SETTINGS_FIELDS = [
     # The HUD's English text: "Hit", "Hits", the score popups' "+{0} Pts."
     ("hudHitText", "@hudHitText", "s32"), ("hudHitsText", "@hudHitsText", "s32"),
     ("scorePopupFormat", "@scorePopupFormat", "s32"),
+    # EnforcerShield.Render: a damaged shield's tint (drawing)
+    ("enforcerShieldDamageTintShaderColor", "EnforcerShieldDamageTintShaderColor", "rgba"),
+    ("enforcerShieldDamageTextureModulateColor", "EnforcerShieldDamageTextureModulateColor", "rgba"),
 ]
 
-SIZES = {"flash": 12 + 128 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,
+SIZES = {"flash": 12 + 256 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,
          "s64": 64, "s96": 96, "attack": 4}
 
 
 def size_of(t):
     if t.startswith("enum:") or t.startswith("flags:"):
         return 4
+    if t.startswith("arr:"):
+        _, sub, n = t.split(":")
+        return struct_size(SUBSTRUCTS[sub]) * int(n)
     return SIZES[t]
 
 
 def c_decl(name, t):
+    if t.startswith("arr:"):
+        _, sub, n = t.split(":")
+        return f"{sub} {name}[{n}];"
     if t in ("f",):
         return f"float    {name};"
     if t in ("i", "attack") or t.startswith("enum:") or t.startswith("flags:"):
@@ -878,6 +1689,12 @@ def pack(fields, values, attack_index):
             out += struct.pack("<i", 1 if v else 0)
         elif t == "attack":
             out += struct.pack("<i", attack_index.get(v, -1) if v else -1)
+        elif t.startswith("arr:"):
+            _, sub, n = t.split(":")
+            v = v or []
+            assert len(v) <= int(n), f"{name}: too many ({len(v)})"
+            for i in range(int(n)):
+                out += pack(SUBSTRUCTS[sub], v[i] if i < len(v) else {}, attack_index)
         elif t.startswith("enum:"):
             members = ENUMS[t[5:]]
             out += struct.pack("<i", members.index(v) if v in members else (v if isinstance(v, int) else 0))
@@ -894,6 +1711,7 @@ def pack(fields, values, attack_index):
             v = v or [0, 0, 0]
             out += struct.pack("<3f", *v[:3])
         elif t == "difi":
+            v = v or {"Easy": 0, "Normal": 0, "Hard": 0}
             out += struct.pack("<3i", v["Easy"], v["Normal"], v["Hard"])
         elif t == "rgba":
             out += struct.pack("<4B", *(v or [0, 0, 0, 0])[:4])
@@ -911,10 +1729,10 @@ def pack(fields, values, attack_index):
         elif t == "flash":
             v = v or {"Delay": 0, "Mode": "Flash", "Colors": []}
             cols = v["Colors"]
-            assert len(cols) <= 128, f"{name}: too many flash colors"
+            assert len(cols) <= 256, f"{name}: too many flash colors"
             mode = {"Flash": 0, "Trail": 1, "AlphaBlend": 2}[v["Mode"]]
             out += struct.pack("<fii", v["Delay"], mode, len(cols))
-            for i in range(128):
+            for i in range(256):
                 out += struct.pack("<4B", *(cols[i] if i < len(cols) else [0, 0, 0, 0]))
         elif t == "imp":
             v = v or {"Speed": 0, "Deceleration": 0}
@@ -939,7 +1757,7 @@ HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 1
+#define LVL_VERSION 2
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -976,13 +1794,26 @@ typedef struct {
 	uint32_t pickupCount, pickupsOffset;          // LvlPickup[]
 	uint32_t cutsceneVOCount, cutsceneVOsOffset;  // LvlCutsceneVO[]
 	uint32_t stringsOffset;
+	uint32_t spawnCoordinatorCount, spawnCoordinatorsOffset; // LvlSpawnCoordinator[]
+	uint32_t hazardCount, hazardsOffset;          // LvlHazard[]
+	uint32_t autoScrollCount, autoScrollsOffset;  // LvlAutoScroll[]
+	uint32_t sequencerCount, sequencersOffset;    // LvlSequencer[]
+	uint32_t arrangementCount, arrangementsOffset; // LvlArrangement[]
+	uint32_t vehicleSpawnerCount, vehicleSpawnersOffset; // LvlVehicleSpawner[]
+	uint32_t staticHazardCount, staticHazardsOffset; // LvlStaticHazard[]
+	uint32_t roomCount, roomsOffset;              // LvlRoom[] (a stage's scenes; 0: one, all the objects)
+	uint32_t roomExitCount, roomExitsOffset;      // LvlRoomExit[]
+	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 } LvlHeader;
 
 // LvlObject.kind
 enum {
 	LVL_OBJ_OTHER, LVL_OBJ_ENEMY, LVL_OBJ_CAMBLOCK, LVL_OBJ_CAMERA, LVL_OBJ_PLAYER_SPAWN, LVL_OBJ_BUMPER, LVL_OBJ_SPAWNER,
 	LVL_OBJ_PROJECTILE, LVL_OBJ_BREAKABLE, LVL_OBJ_TRIGGER3D, LVL_OBJ_FX, LVL_OBJ_PARTICLEFX, LVL_OBJ_BASICANIM,
-	LVL_OBJ_CUTSCENE_PLAYER, LVL_OBJ_PICKUP,
+	LVL_OBJ_CUTSCENE_PLAYER, LVL_OBJ_PICKUP, LVL_OBJ_SPAWN_COORDINATOR, LVL_OBJ_HAZARD, LVL_OBJ_AUTOSCROLL,
+	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
+	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
+	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE,
 };
 
 // LvlCutsceneCast.kind, LvlCutsceneAction.kind and its easing
@@ -990,7 +1821,8 @@ enum { CS_CAST_GAMEOBJECT, CS_CAST_PLAYER, CS_CAST_ANIMATION, CS_CAST_TEXT };
 enum {
 	CS_WAIT, CS_PLAY_ANIMATION, CS_EASING_TRANSLATION, CS_TELEPORT, CS_SET_VISIBILITY, CS_SET_HORIZONTAL_FLIP,
 	CS_SET_COLLISIONS, CS_SPAWN_PLAYER, CS_SHAKE_CAMERA, CS_ALPHA_FADE, CS_HOP, CS_FADE_AMBIENT_COLORS, CS_PAUSE_ANIMATION,
-	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC,
+	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC, CS_CAMERA_FADE, CS_ZOOM_ANIMATION,
+	CS_REFRESH_PLAYER_CASTS, CS_DESPAWN, CS_SET_ACTIVE, CS_SPAWN_GAMEOBJECT, CS_COLOR_FADE, CS_LEVEL_COMPLETE,
 };
 enum { EASE_LINEAR, EASE_SINE, EASE_QUADRATIC, EASE_CUBIC, EASE_QUARTIC, EASE_QUINTIC, EASE_ELASTIC, EASE_BOUNCE, EASE_BACK,
        EASE_STEP };
@@ -1007,7 +1839,7 @@ typedef struct {
 	float   delay;
 	int32_t mode;
 	int32_t count;
-	uint8_t colors[128][4];
+	uint8_t colors[256][4];
 } LvlFlash;
 
 // LvlObject.flags for every object: pooled objects (after the scene's) aren't in the scene until spawned.
@@ -1021,7 +1853,7 @@ typedef struct {
 	char     type[32];
 	char     name[64];
 	int32_t  kind;            // LVL_OBJ_*
-	int32_t  data;            // index into the kind's table, or -1
+	int32_t  data;            // index into the kind's table, or -1 (a player spawn point: its player index)
 	float    pos[3];
 	int32_t  startActive;
 	Rect     box;             // bumpers: collision box
@@ -1059,6 +1891,8 @@ def gen_header():
     parts = [HEADER]
     parts.append(gen_struct("LvlAttack", ATTACK_FIELDS))
     parts.append(gen_struct("LvlCharClass", CHAR_FIELDS))
+    parts.append(gen_struct("LvlCurveKey", CURVE_KEY_FIELDS))
+    parts.append(gen_struct("LvlBlimpSpawn", BLIMP_SPAWN_FIELDS))
     parts.append(gen_struct("LvlEnemyFields", ENEMY_FIELDS))
     parts.append(gen_struct("LvlPlayerFields", PLAYER_FIELDS))
     parts.append(PLAYER_CLASS_HEADER)
@@ -1076,6 +1910,21 @@ def gen_header():
     parts.append(gen_struct("LvlCutscenePlayer", CUTSCENE_PLAYER_FIELDS))
     parts.append(gen_struct("LvlBoss", BOSS_FIELDS))
     parts.append(gen_struct("LvlPickup", PICKUP_FIELDS))
+    parts.append(gen_struct("LvlSpawnCoordinator", SPAWN_COORDINATOR_FIELDS))
+    parts.append(gen_struct("LvlHazard", HAZARD_FIELDS))
+    parts.append(gen_struct("LvlScrollLayer", SCROLL_LAYER_FIELDS))
+    parts.append(gen_struct("LvlAutoScroll", AUTOSCROLL_FIELDS))
+    parts.append(gen_struct("LvlLayerChange", LAYER_CHANGE_FIELDS))
+    parts.append(gen_struct("LvlSequencer", SEQUENCER_FIELDS))
+    parts.append(gen_struct("LvlArrangement", ARRANGEMENT_FIELDS))
+    parts.append(gen_struct("LvlVehicleSpawner", VEHICLE_SPAWNER_FIELDS))
+    parts.append(gen_struct("LvlStaticHazard", STATIC_HAZARD_FIELDS))
+    parts.append(gen_struct("LvlRoom", ROOM_FIELDS))
+    parts.append(gen_struct("LvlRoomExitStep", ROOM_EXIT_STEP_FIELDS))
+    parts.append(gen_struct("LvlRoomExit", ROOM_EXIT_FIELDS))
+    parts.append(gen_struct("LvlFrogDrop", FROG_DROP_FIELDS))
+    parts.append(gen_struct("LvlIndex", INDEX_FIELDS))
+    parts.append(gen_struct("LvlExotic", EXOTIC_FIELDS))
     parts.append(gen_struct("LvlParticleFX", PARTICLEFX_FIELDS))
     parts.append(gen_struct("LvlParticleProject", PARTICLE_PROJECT_FIELDS))
     parts.append(gen_struct("LvlEmitterInstance", EMITTER_INSTANCE_FIELDS))
@@ -1092,8 +1941,11 @@ def gen_header():
         if e in ("DamageType", "HitDirectionReaction", "AttackerEffectType"):
             continue
         prefix = {"SpawnStrategy": "STRAT_", "SpawnTrigger": "TRIG_", "SpecificBehaviorType": "BEHAVIOR_",
-                  "TriggeredAt": "TRIGGERED_AT_", "AttackClass": "LVL_ATTACK_CLASS_", "EnemyKind": "ENEMY_", "PickupKind": "PICKUP_",
-                  "AttackTargetType": "ATTACK_TARGET_", "SpawnShape": "SPAWN_SHAPE_", "BreakableDeathState": "BREAKABLE_EVENT_"}[e]
+                  "TriggeredAt": "TRIGGERED_AT_", "AttackClass": "LVL_ATTACK_CLASS_", "EnemyKind": "ENEMY_", "UTurnMovementTypes": "UTURN_", "PickupKind": "PICKUP_",
+                  "AttackTargetType": "ATTACK_TARGET_", "SpawnShape": "SPAWN_SHAPE_", "BreakableDeathState": "BREAKABLE_EVENT_",
+              "VehicleType": "VEHICLE_", "AutoScrollTypes": "AUTOSCROLL_TYPE_",
+              "AutoScrollTransitionAxis": "TRANSITION_AXIS_", "RoomExitAction": "ROOM_EXIT_",
+              "CurveContinuity": "CURVE_", "CurveLoopType": "CURVE_LOOP_"}[e]
         import re
         names = [prefix + re.sub(r"(?<!^)(?=[A-Z])", "_", m).upper() for m in members]
         parts.append("enum { " + ", ".join(names) + " };")

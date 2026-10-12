@@ -1,8 +1,12 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include "particles.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "fx.h"
 
 enum { STATE_START, STATE_IDLE, STATE_END };
 
@@ -572,6 +576,12 @@ void particleFXSetFlipped(ParticleFX* p, bool flipped)
 		p->systems[i].flipped = flipped;
 }
 
+void particleFXSetScene(ParticleFX* p, Scene* s)
+{
+	for (int i = 0; i < p->systemCount; i++)
+		p->systems[i].scene = s;
+}
+
 void particleFXStopEmitters(ParticleFX* p)
 {
 	for (int i = 0; i < p->systemCount; i++)
@@ -641,10 +651,40 @@ void particleFXOwnedTick(ParticleFX* p, float dt)
 		p->obj.active = false;
 }
 
+static Vec3 pfxChildPosition(const ParticleFX* p)
+{
+	Vec3 a = sceneChildAttachmentPoint(p->link, p->linkType);
+	return (Vec3){ a.x + p->linkAttachmentOffset.x, a.y + p->linkAttachmentOffset.y, a.z + p->linkAttachmentOffset.z };
+}
+
+void particleFXSetLink(ParticleFX* p, SceneObject* parent)
+{
+	p->link = parent;
+	if (parent)
+		p->linkPrevious = pfxChildPosition(p); // ResetLinkPosition
+}
+
+// GameObject2d.UpdateLink: a linked effect moves as much as its parent did
+static void pfxPostTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	(void)dt;
+	ParticleFX* p = (ParticleFX*)o;
+	if (!p->link || !p->link->active)
+		return;
+	Vec3 c = pfxChildPosition(p);
+	particleFXSetPosition(p, (Vec3){ o->pos.x + c.x - p->linkPrevious.x, o->pos.y + c.y - p->linkPrevious.y,
+	                                 o->pos.z + c.z - p->linkPrevious.z });
+	p->linkPrevious = c;
+}
+
 static void pfxReset(SceneObject* o, Scene* s)
 {
 	ParticleFX* p = (ParticleFX*)o;
 	o->active = o->startActive;
+	p->link = NULL; // (GameObject2d.Reset)
+	p->linkType = 0;
+	p->linkAttachmentOffset = (Vec3){ 0, 0, 0 };
 	sceneInvalidate(s, o);
 	o->pos = o->initialPos;
 	particleFXSetFlipped(p, false); // (GameObject2d.Reset: facing right)
@@ -682,9 +722,21 @@ static void pfxTick(SceneObject* o, Scene* s, float dt)
 		o->active = false;
 }
 
+// ParticleFX.LoseFocus: a pooled one stops and is put away
+static void pfxLoseFocus(SceneObject* o, Scene* s)
+{
+	(void)s;
+	if (o->pooled) {
+		particleFXStopEmitters((ParticleFX*)o);
+		o->active = false;
+	}
+}
+
 static const ObjectVT pfxVT = {
+	.loseFocus = pfxLoseFocus,
 	.reset = pfxReset,
 	.tick = pfxTick,
+	.postTick = pfxPostTick,
 };
 
 void particleFXInit(ParticleFX* p, const LvlParticleFX* data, const LvlObject* obj, const ParticleLibrary* lib, Scene* s)

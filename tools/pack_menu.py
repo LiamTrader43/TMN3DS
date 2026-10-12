@@ -46,6 +46,16 @@ def flatten(o, out, parent=-1):
         flatten(c, out, index)
 
 
+def short_text(o):
+    """The control's text, or "" when it's longer than the record holds (the port reads such text, the title
+    screen's legal lines, from its own strings file)."""
+    t = text_of(o)
+    if len((t or "").encode("utf-8")) >= 64:
+        print(f"  {o.get('Name')}: text too long for the record, left out")
+        return ""
+    return t
+
+
 def text_of(o):
     t = o.get("Text") or o.get("Title")
     return t["text"] if isinstance(t, dict) else ""
@@ -99,7 +109,7 @@ def pack_menu(json_dir, romfs_dir, name):
         pos = o.get("Position") or [0, 0, 0]
         align = o.get("TextAlignement") or o.get("Alignment") or "Left"
         rec = (s(o.get("Name"), 32, "name") + s(TYPE_ALIASES.get(o["type"], o["type"]), 24, "type") + s(o.get("TextFont"), 24, "font") +
-               s(text_of(o), 64, "text") + s(o.get("OverrideString"), 32, "override") +
+               s(short_text(o), 64, "text") + s(o.get("OverrideString"), 32, "override") +
                struct.pack("<3fi", pos[0], pos[1], o.get("Scale") or 1, ALIGN.get(align, 0)) +
                rgba(o.get("TextColor")) + rgba(o.get("OutlineColor")) + rgba(o.get("InnerOutlineColor")) +
                rgba(o.get("OuterOutlineColor")) + rgba(o.get("TextColor2", [255, 255, 255, 255])) + rgba(o.get("Color")) +

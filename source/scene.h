@@ -23,6 +23,7 @@ enum {
 // Message types (the game's message ids) the port uses.
 enum {
 	MSG_CUTSCENE_LOCK = 14,
+	MSG_PLAYER_SPAWNED = 16, // (param: the Player)
 	MSG_CUTSCENE_UNLOCK = 15,
 	MSG_CAMBLOCK_ACTIVE_START = 20,
 	MSG_CAMBLOCK_ACTIVE_END = 21,
@@ -52,6 +53,20 @@ typedef enum {
 	OBJ_BASICANIM,    // BasicAnimatedGameObject (fx.h)
 	OBJ_CUTSCENE,     // CutscenePlayer (cutscene.h; a WaveProxy underneath)
 	OBJ_PICKUP,       // Pickup (pickup.h)
+	OBJ_SPAWN_COORDINATOR, // AnimatedSpawnCoordinator (spawncoord.h)
+	OBJ_HAZARD,       // Hazard and Boulder (hazard.h: a Character underneath)
+	OBJ_AUTOSCROLL,   // AutoScrollController (autoscroll.h)
+	OBJ_SEQUENCER,    // CameraBlockSequencer (autoscroll.h)
+	OBJ_ARRANGEMENT,  // AutoScrollArrangement (autoscroll.h)
+	OBJ_VEHICLE_SPAWNER, // VehicleSpawner (autoscroll.h)
+	OBJ_STATIC_HAZARD, // StaticHazard and Thrower (statichazard.h)
+	OBJ_ROOM_EXIT,    // RoomExit (roomexit.h)
+	OBJ_LEATHERHEAD_TRAP, // LeatherheadTrap (exotic.h)
+	OBJ_FROG_COASTER, // LeatherheadFrogCoaster (exotic.h: a Character underneath)
+	OBJ_VACUUM_PORTAL, // VacuumPortal (exotic.h)
+	OBJ_MOUSER_FACTORY, // MouserFactory (exotic.h)
+	OBJ_FIRE_LINK_PARTICLE, // SuperShredderFireLinkParticle (exotic.h)
+	OBJ_BAXTER_LASER, // BaxterLaser (statichazard.h: a Character underneath)
 } ObjectKind;
 
 typedef struct {
@@ -63,6 +78,10 @@ typedef struct {
 	void (*postTick)(SceneObject* o, Scene* s, float dt);
 	void (*updateVisibility)(SceneObject* o, Scene* s);
 	void (*message)(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param);
+	// Optional: its scene going out of play (another room's turn) and back (LoseFocus, RegainFocus, PostRegainFocus)
+	void (*loseFocus)(SceneObject* o, Scene* s);
+	void (*regainFocus)(SceneObject* o, Scene* s);
+	void (*postRegainFocus)(SceneObject* o, Scene* s);
 } ObjectVT;
 
 // GameObject2d: what every object in the scene has.
@@ -78,12 +97,19 @@ struct SceneObject {
 	bool            visibleOnScreen;
 	// Pooled objects (GameObjectPoolManager) join the scene when spawned and leave it once inactive.
 	bool            pooled, disposed, keepFromPoolRemoval, markForRemove;
+	bool            scrollEncountered; // AutoScrollController._encounteredObjects: seen on screen while active
+	// Added while playing and not saved with the stage (GameObjectData.Saveable false): gone at the next reset
+	bool            transient;
+	// GameObject2d.Link: held by another object, it moves along with it (each move since the last link pass)
+	SceneObject*    link;
+	Vec3            linkPrevious;
 };
 
 // Objects with a body and boxes (a Character underneath).
 static inline bool sceneHasBody(const SceneObject* o)
 {
-	return o->kind == OBJ_PLAYER || o->kind == OBJ_ENEMY || o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE;
+	return o->kind == OBJ_PLAYER || o->kind == OBJ_ENEMY || o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE ||
+	       o->kind == OBJ_HAZARD || o->kind == OBJ_FROG_COASTER || o->kind == OBJ_BAXTER_LASER;
 }
 
 #define SCENE_MAX_OBJECTS 512
@@ -93,13 +119,14 @@ struct Character;
 struct Player;
 
 // GameObjectPoolManager's pool for one template: objects ready to spawn, in pool order.
-#define SCENE_MAX_POOLS     256
-#define SCENE_MAX_POOL_SIZE 64
+#define SCENE_MAX_POOLS          256
+#define SCENE_MAX_POOLED_OBJECTS 2048 // (all the pools' objects, one after another in Scene.poolObjects)
 typedef struct {
-	const char*  key;
-	SceneObject* objects[SCENE_MAX_POOL_SIZE];
-	int          count;
+	const char*   key;
+	SceneObject** objects;      // its slice of Scene.poolObjects
+	int           count;
 	int          sceneObject;  // SceneInstance pools: the level object they copy (-1 for others)
+	bool         ownsObjects;  // grown: `objects` is its own allocation (sceneFree frees it)
 } ScenePool;
 
 // GameInfo's randomized FX sequence for one list (fx.h).
@@ -114,6 +141,18 @@ typedef struct {
 // all come from one generator; tests can hand each call site its own recorded values instead.
 typedef uint32_t (*RandomOverrideFn)(void* ctx, const char* site);
 
+// ColorOverlayGameObject (the playfield's two: behind the actors and over everything): its ambient color (the
+// scene's BackgroundAmbientColor / ForegroundAmbientColor) with a flash blended over it; drawing only.
+typedef struct ColorOverlay {
+	float   flashTimer, flashBlendTimer;
+	uint8_t flashBlendStart[4], flashBlendEnd[4];
+	float   flashBlendDuration, flashOpacity, flashDuration;
+	uint8_t output[4]; // _outputRawColor (drawn alpha-blended: its premultiplied color)
+} ColorOverlay;
+
+#define SCENE_MAX_SPAWN_DISABLERS 8
+#define SCENE_MAX_SPAWN_POINTS    8
+
 struct Scene {
 	SceneObject*        objects[SCENE_MAX_OBJECTS]; // the scene's list, in tick order
 	int                 objectCount;
@@ -124,6 +163,9 @@ struct Scene {
 	bool                started;
 	ScenePool           pools[SCENE_MAX_POOLS];
 	int                 poolCount;
+	uint32_t            tickSerial;    // Scene2d.Tick's count (GetGameObjectsOfType's cache lasts one)
+	SceneObject*        poolObjects[SCENE_MAX_POOLED_OBJECTS];
+	int                 poolObjectCount;
 	struct Player*      players[SCENE_MAX_PLAYERS];
 	int                 playerCount;
 	StageCamera*        camera;
@@ -132,12 +174,36 @@ struct Scene {
 	struct SceneObject* currentCameraBlock;          // BeatEmUpCamera.CameraBlock
 	bool                cameraInCutscene;
 	float               freezeFrameDuration;
+	// GroupAttackDelayManager (GameInfo's), its one group (FootWhip): per player, the time until another whip may
+	// start on them
+	struct Player*      whipDelayPlayers[SCENE_MAX_PLAYERS];
+	float               whipDelayTimers[SCENE_MAX_PLAYERS];
+	int                 whipDelayCount;
 	bool                frozeThisFrame;      // this frame was a freeze frame (the camera and decorations hold too)
-	float               backgroundDim;       // BackgroundAmbientColor's black opacity (drawing only)
-	uint8_t             backgroundAmbient[4], foregroundAmbient[4]; // Scene2d's ambient colors (cutscene fades)
+	uint8_t             backgroundAmbient[4], foregroundAmbient[4]; // Scene2d's ambient colors (specials, cutscene fades)
+	ColorOverlay        backgroundOverlay, foregroundOverlay;        // (drawing only)
 	// Scene2d.SpawnPlayer, for cutscenes that bring the players in (the game sets it up): true if it did.
-	bool              (*spawnPlayer)(Scene* s, int playerId, Vec3 pos, void* ctx);
+	bool              (*spawnPlayer)(Scene* s, int playerId, Vec3 pos, bool forced, void* ctx);
 	void*               spawnPlayerCtx;
+	// The host's part of GameObjectPoolManager.AddPoolInternal: `count` new objects like the pool's (set up, disposed,
+	// inactive) into `out`; how many it made. NULL: pools don't grow.
+	int               (*growPool)(Scene* s, int pool, SceneObject** out, int count, void* ctx);
+	void*               growPoolCtx;
+	// Stage.ProcessMessage 114: a RoomExit sending everyone on (the stage's part), and Stage.IsSwitchingScene
+	void              (*roomExit)(Scene* s, const LvlRoomExit* exit, void* ctx);
+	void*               roomExitCtx;
+	bool                switchingScene;
+	// Scene2d.AllowSpawningOverPits (a hover board stage's): pits count as floor where things are placed
+	bool                allowSpawningOverPits;
+	// Scene2d's player spawner: off while objects ask it (a level start cutscene), and a moment after the last
+	// lets go; the player spawn points (PlayerSpawnPoint: their player index and position)
+	struct SceneObject* spawnDisablers[SCENE_MAX_SPAWN_DISABLERS];
+	int                 spawnDisablerCount;
+	float               delayEnableSpawn;
+	bool                attemptedToSpawnPlayersOnce;
+	int                 spawnPointCount;
+	int                 spawnPointIndex[SCENE_MAX_SPAWN_POINTS];
+	Vec3                spawnPoints[SCENE_MAX_SPAWN_POINTS];
 	int                 difficulty;                  // Difficulty: 0 easy, 1 normal, 2 hard
 	// A boss's outro is over: the HUD's level completion screen is due, then this post-credit cutscene.
 	bool                levelCompletionRequested;
@@ -161,19 +227,33 @@ struct Scene {
 	SceneObject*        invalidated[SCENE_MAX_OBJECTS];
 	int                 invalidatedCount;
 	RandomOverrideFn    randomOverride;
+	// (Replays: the draws a recording can't see, MersenneTwister.Next()'s: the generator's outputs between its
+	// recorded ones)
+	uint32_t          (*randomUnrecorded)(void* ctx, const char* site);
 	void*               randomCtx;
 	RandomizedFX        randomizedFX[SCENE_MAX_RANDOMIZED_FX];
 	int                 randomizedFXCount;
 	// GameCamera2d's shake: it only moves the picture, by shakeOffset.
 	float               shakeX, shakeY, shakeTimer, shakePerTickX, shakePerTickY;
 	float               shakeOffsetX, shakeOffsetY;
+	// GameCamera2d.Fader (a ColorFadeFX): FADER_* state, its timer and color.
+	uint8_t             faderState;
+	float               faderDuration, faderTimer;
+	uint8_t             faderColor[4];
 };
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks);
 void sceneFree(Scene* s);
 void sceneAdd(Scene* s, SceneObject* o);
+// Scene2d.AddGameObject of an object not saved with the stage (a SelfTriggerHazard's trigger): at the list's end.
+void sceneAddTransient(Scene* s, SceneObject* o);
+// Scene2d.RemoveGameObject (uninit: inactive); nothing if it isn't in the list.
+void sceneRemoveObject(Scene* s, SceneObject* o);
 // Scene2d.Reset for the objects (each object's Reset, then PostReset).
 void sceneReset(Scene* s);
+// GroupAttackDelayManager.CanStart / Start for the FootWhip group
+bool sceneWhipAttackCanStart(const Scene* s, const struct Player* p);
+void sceneWhipAttackStart(Scene* s, struct Player* p);
 // One frame (Scene2d.Tick).
 void sceneTick(Scene* s, float dt);
 // GameObjectPoolManager.SpawnObject: the pool's first free object joins the scene (at the end of its list)
@@ -185,6 +265,7 @@ SceneObject* sceneLevelObject(const Scene* s, int index);
 // The game's random generator (ParisMath), tagged with the calling game method.
 uint32_t sceneRandomU32(Scene* s, const char* site);
 double sceneRandomDouble(Scene* s, const char* site);                    // ParisMath.GetRandom()
+int sceneRandomNext(Scene* s, const char* site);                         // ParisMath.GetRandomInt(): Next()
 int sceneRandomInt(Scene* s, const char* site, int start, int end);      // GetRandom(int, int), inclusive
 float sceneRandomFloat(Scene* s, const char* site, float start, float end); // GetRandom(float, float) / Range.GetRandomFloat
 
@@ -221,6 +302,22 @@ typedef struct {
 
 void bumperInit(Bumper* b, Scene* s, const char* name, Vec3 pos, bool startActive, BodyBox box, int flags);
 
+// CollisionManager.IsRectCollidingWithPlayfield (the collision tiles of the mask's kinds; the scene's playfield
+// bodies aren't ported).
+bool sceneRectCollidesWithPlayfield(const Scene* s, Rect r, uint16_t mask);
+// CollisionManager.IsRectCollidingWithPlayfield with ignoreFallThru (fall-through tiles ignored)
+bool sceneRectCollidesWithPlayfieldEx(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru);
+// The same with testWithObjects off: the tiles only
+bool sceneRectCollidesWithTiles(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru);
+
+// Scene2d.LoseFocus / RegainFocus (then PostRegainFocus): its objects', last first (another room's turn, and back)
+void sceneLoseFocus(Scene* s);
+void sceneRegainFocus(Scene* s);
+// Scene2d.RemovePlayer: a player out of this scene's list
+void sceneRemovePlayer(Scene* s, struct Player* p);
+// Scene2d.SpawnPlayers (at their spawn point, or where the camera is)
+void sceneSpawnPlayers(Scene* s, bool atSpawnPoint);
+
 // The camera's screen zone (GameCamera2d.GetScreenZone).
 Rect sceneScreenZone(const Scene* s);
 // Scene2d.ApplyGeneralCameraShake (GameCamera2d.ApplyCameraShake): only moves the picture.
@@ -228,3 +325,38 @@ void sceneCameraShake(Scene* s, float x, float y, float duration);
 // GameCamera2d.UpdateCameraShake, from the camera's PostTick (after the scene's frame): a new random offset
 // within the shrinking shake.
 void sceneUpdateCameraShake(Scene* s, float dt);
+// FadeState
+enum { FADER_FADED_IN, FADER_FADING_OUT, FADER_FADED_OUT, FADER_FADING_IN };
+// FadeFX.StartFade / StopFade (fade to the color / back from it), Tick (the camera's PostTick) and
+// CurrentFadeIntensity.
+void sceneFaderStart(Scene* s, float duration, const uint8_t color[4]);
+void sceneFaderStop(Scene* s, float duration, const uint8_t color[4]);
+void sceneFaderTick(Scene* s, float dt);
+float sceneFaderIntensity(const Scene* s);
+// ContextManager's fade (_fadeFX): the whole screen's, the game's rather than a room's, ticked at the start of the
+// game's frame (before the stage's); while it's faded out, nothing of the game is drawn (ChromeDome's first-person
+// attack fades through it)
+typedef struct ContextFade {
+	uint8_t state;
+	float   timer, duration;
+	uint8_t color[4];
+} ContextFade;
+extern ContextFade gContextFade;
+void  contextFadeReset(void);                                 // (FadeFX.Reset)
+void  contextFadeOut(float duration, const uint8_t color[4]); // RequestFadeOut (StartFade)
+void  contextFadeIn(float duration);                          // RequestFadeIn (StopFade)
+void  contextFadeTick(float dt);
+float contextFadeIntensity(void);
+// ColorOverlayGameObject.StartFlash
+void colorOverlayStartFlash(ColorOverlay* o, const uint8_t blendStart[4], const uint8_t blendEnd[4], float blendDuration,
+                            float opacity, float totalDuration);
+// The two overlays' Tick (and TickFreezeFrame: every frame): their colors to draw
+void sceneTickColorOverlays(Scene* s, float dt);
+// Scene2d.RequestSpawnerDisabled / StopRequestSpawnerDisabled
+void sceneRequestSpawnerDisabled(Scene* s, struct SceneObject* o);
+void sceneStopRequestSpawnerDisabled(Scene* s, struct SceneObject* o);
+// The end of Scene2d.Tick (not on freeze frames): SpawnPlayers (the player in once the spawner's on), then
+// CleanUpCutsceneLockRequests
+void sceneTickSpawner(Scene* s, float dt);
+// A player spawn point (from the level's objects)
+void sceneAddSpawnPoint(Scene* s, int playerIndex, Vec3 pos);

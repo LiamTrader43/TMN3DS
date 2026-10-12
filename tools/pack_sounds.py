@@ -111,12 +111,13 @@ def find_sound_names(level, anim_dir, sound_names):
     return banks
 
 
-def expand(names, sounds_by, groups_by):
+def expand(names, sounds_by, groups_by, seen=frozenset()):
     out = set()
     for n in names:
         k = n.lower()
         if k in groups_by:
-            out |= expand(groups_by[k]["sounds"], sounds_by, groups_by)
+            if k not in seen:  # (a group listing itself, as VO\Rahzar\KO does: its own sounds only)
+                out |= expand(groups_by[k]["sounds"], sounds_by, groups_by, seen | {k})
         elif k in sounds_by:
             out.add(sounds_by[k]["index"])
     return out
@@ -285,9 +286,16 @@ def main():
     stage_prefix = level_name.replace("_", "")
     level["standaloneCutscenes"] = [json.load(open(p, encoding="utf-8")) for p in
                                     sorted(glob.glob(os.path.join(root, "extracted", "cutscenes", stage_prefix + "_*.json")))]
+    # (EXTRA_CUTSCENES=A,B: other standalone cutscenes the level ends with, its bank preloading their sounds: the
+    # last stage's story ending and pizza party)
+    for n in filter(None, os.environ.get("EXTRA_CUTSCENES", "").split(",")):
+        level["standaloneCutscenes"].append(json.load(open(os.path.join(root, "extracted", "cutscenes", n + ".json"),
+                                                           encoding="utf-8")))
     names = set(sounds_by) | set(groups_by)
     banks = find_sound_names(level, os.path.join(root, "extracted", "anims"), names)
-    level_set = expand(banks["level"], sounds_by, groups_by)
+    # (a character's bank leaves out only what every level's bank has, the code's sounds: the same banks whichever
+    # level was packed last)
+    level_set = expand([n for n in CODE_SOUNDS if n.lower() in names], sounds_by, groups_by)
     pack = open(os.path.join(game_dir, "Content", "Audio", "SFXPack.pbn"), "rb")
     with tempfile.TemporaryDirectory() as tmp:
         cache = {}

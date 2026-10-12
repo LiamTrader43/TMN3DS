@@ -87,6 +87,10 @@ typedef struct ParticleFX {
 	float                timeAlive[PARTICLEFX_MAX_SYSTEMS];
 	int                  systemCount;
 	bool                 canAutoScroll;
+	// Link: it follows the object it's linked to (by how far that one moves)
+	SceneObject*         link;
+	int                  linkType;
+	Vec3                 linkAttachmentOffset, linkPrevious;
 } ParticleFX;
 
 void particleFXInit(ParticleFX* p, const LvlParticleFX* data, const LvlObject* obj, const ParticleLibrary* lib, Scene* s);
@@ -94,6 +98,7 @@ void particleFXFree(ParticleFX* p);
 // The HorizontalFlipped setter (its systems follow).
 void particleFXSetFlipped(ParticleFX* p, bool flipped);
 void particleFXStopEmitters(ParticleFX* p);
+void particleFXSetScene(ParticleFX* p, Scene* s); // (a pooled one spawned into another room's scene)
 void particleFXStartEmitters(ParticleFX* p);
 // A ParticleFX of one system that another object owns, ticks and draws (a projectile's trail): not in the scene,
 // no time limit, finishing when stopped.
@@ -102,6 +107,8 @@ void particleFXOwnedReset(ParticleFX* p, Vec3 pos); // ParticleFX.Reset at a pos
 void particleFXOwnedTick(ParticleFX* p, float dt);   // ParticleFX.Tick
 void particleFXSetPosition(ParticleFX* p, Vec3 pos); // the Position setter (its systems follow)
 void particleFXSetAngleOffset(ParticleFX* p, AnglePair a);
+// GameObject2d.Link's setter (NULL unlinks), with its link type and offset set before.
+void particleFXSetLink(ParticleFX* p, SceneObject* parent);
 
 // A particle as drawn: its animation frame at a screen position (x, y - z), sorted by its Y.
 bool particleVisible(const Particle* pt);

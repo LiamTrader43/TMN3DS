@@ -157,6 +157,9 @@ static class StageExport
                     .SelectMany(r => r.Cast<object>().Select(t => t == null ? 0 : Convert.ToInt32(Get(t, "Mask")))).ToArray(),
                 tileMasksFlipped = ((IEnumerable)Get(collision, "_tilemap")).Cast<IEnumerable>()
                     .SelectMany(r => r.Cast<object>().Select(t => t == null ? 0 : Convert.ToInt32(Get(t, "MaskWithFlip")))).ToArray(),
+                // Their ids (Tile.Modifier: a conveyor's speed comes with the tile)
+                tileIds = ((IEnumerable)Get(collision, "_tilemap")).Cast<IEnumerable>()
+                    .SelectMany(r => r.Cast<object>().Select(t => t == null ? 0 : Math.Clamp(Get<int>(t, "TileID"), 0, 255))).ToArray(),
             };
         }
 

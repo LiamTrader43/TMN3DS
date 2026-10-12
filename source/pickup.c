@@ -24,6 +24,7 @@ static const LvlPickup* D(const Pickup* p) { return p->data; }
 static bool isBox(const Pickup* p) { return D(p)->kind <= PICKUP_BOX_PICKUP && D(p)->kind != PICKUP_CAMEO_PICKUP &&
                                             D(p)->kind != PICKUP_SIDE_MISSION_COLLECTIBLE; }
 static bool isParty(const Pickup* p) { return D(p)->kind == PICKUP_PARTY_PIZZA; }
+static bool isFlying(const Pickup* p) { return D(p)->kind == PICKUP_FLYING_PIZZA; }
 
 static void setAnim(Animator* a, const char* name) { animatorSetAnim(a, animFind(a->set, name)); }
 static bool animValid(const Pickup* p, const char* name) { return name[0] && animFind(p->anim.set, name) >= 0; } // (AnimationID.IsValid)
@@ -62,8 +63,10 @@ static bool canPickup(const Pickup* p, const Player* pl)
 		}
 		return pl && playerCanBeHealed(pl);
 	case PICKUP_PIZZA:
+	case PICKUP_FLYING_PIZZA:
 		return pl && playerCanBeHealed(pl);
 	case PICKUP_SCORE_PICKUP:
+	case PICKUP_STATUS_EFFECT_PIZZA:
 		return pl && !charIsDead(&pl->c);
 	default:
 		return true;
@@ -103,12 +106,17 @@ static void applyPickupEffect(Pickup* p)
 		}
 		// fallthrough
 	case PICKUP_PIZZA:
+	case PICKUP_FLYING_PIZZA:
 		if (canPickup(p, pl))
 			healEffect(p, pl, D(p)->healAmount);
 		break;
 	case PICKUP_SCORE_PICKUP:
 		if (canPickup(p, pl))
 			playerIncrementScoreWithPopup(pl, D(p)->scoreReward, gSettings.scorePopupFormat); // (ScorePickup)
+		break;
+	case PICKUP_STATUS_EFFECT_PIZZA:
+		if (canPickup(p, pl))
+			playerAddStatusEffect(pl, D(p)->statusEffectType, true, D(p)->statusEffectDuration);
 		break;
 	default:
 		break; // (cameos and collectibles: their screens aren't ported)
@@ -176,12 +184,23 @@ static void finishOpening(Pickup* p)
 
 // ---- States ----
 
+// RigidBody.HasCollidedWithPlayfieldOnZ
+static bool collidedOnZ(const Pickup* p)
+{
+	Vec3 corr = p->col.correction;
+	return corr.z != 0 && (((corr.z > 0) != (p->maxSpeed.z < 0)) ? p->speed.z != p->obj.pos.z - p->previousPos.z : true);
+}
+
 static void pickupStateIdle(Pickup* p, int step, float dt)
 {
 	Scene* s = p->scene;
 	switch (step) {
 	case STEP_TICK: {
 		p->flashIdleTimer += dt;
+		if (collidedOnZ(p) && p->disablePickupUntilLanding) { // (thrown: landed, it can be picked up)
+			p->pickupDisabled = false;
+			p->disablePickupUntilLanding = false;
+		}
 		if (p->pickupDisabled)
 			break;
 		if (p->shakeTimer > 0) {
@@ -301,6 +320,22 @@ static void boxStateIdle(Pickup* p, int step, float dt)
 	}
 }
 
+// FlyingPizza.StateIdle (after Pickup's): once it has been on screen and isn't anymore, it's gone
+static void flyingStateIdle(Pickup* p, int step)
+{
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		setAnim(&p->anim, D(p)->unopenedIdleAnim);
+		break;
+	case STEP_TICK:
+		if (p->wasVisibleOnScreen && !p->obj.visibleOnScreen)
+			despawn(p);
+		else
+			p->wasVisibleOnScreen = p->obj.visibleOnScreen;
+		break;
+	}
+}
+
 // PartyPizza.StateIdle (after BoxPickup's)
 static void partyStateIdle(Pickup* p, int step, float dt)
 {
@@ -353,6 +388,8 @@ static void runState(Pickup* p, uint8_t st, int step, float dt)
 			boxStateIdle(p, step, dt);
 		if (isParty(p))
 			partyStateIdle(p, step, dt);
+		if (isFlying(p))
+			flyingStateIdle(p, step);
 		break;
 	case PICKUP_COLLECTED:
 		stateCollected(p, step, dt);
@@ -407,6 +444,14 @@ static void pickupReset(SceneObject* o, Scene* s)
 	p->targetPlayer = NULL;
 	p->hasApplied = false;
 	p->state = PICKUP_IDLE;
+	// (Actor2d.Reset: its body enabled and still; Pickup.Reset: gravity if it uses it)
+	p->bodyEnabled = true;
+	p->speed = (Vec3){ 0, 0, 0 };
+	p->accel = (Vec3){ 0, 0, D(p)->useGravity ? gSettings.gravityAcceleration : 0.0f };
+	p->maxSpeed = (Vec3){ 0, 0, D(p)->useGravity ? gSettings.gravityMaxSpeed : 0.0f };
+	p->col = (CollisionResult){ 0 };
+	p->previousPos = o->pos;
+	p->disablePickupUntilLanding = false;
 	setState(p, PICKUP_IDLE);
 	if (isBox(p)) {
 		// BoxPickup.Reset
@@ -419,6 +464,11 @@ static void pickupReset(SceneObject* o, Scene* s)
 	}
 	if (isParty(p))
 		setState(p, PARTY_WAIT_FOR_GAME_LOAD);
+	p->passiveSpeed = (Vec3){ 0, 0, 0 };
+	if (isFlying(p)) { // FlyingPizza.Reset
+		setAnim(&p->anim, D(p)->unopenedIdleAnim);
+		p->wasVisibleOnScreen = false;
+	}
 	// CameoPickup.Reset and SideMissionCollectible.Reset in an arcade game: gone (story mode's collectables).
 	if (D(p)->kind == PICKUP_CAMEO_PICKUP || D(p)->kind == PICKUP_SIDE_MISSION_COLLECTIBLE) {
 		o->active = false;
@@ -455,12 +505,81 @@ static void pickupVisibility(SceneObject* o, Scene* s)
 	o->visibleOnScreen = rectIntersects(r, z);
 }
 
+// Pickup.LoseFocus: one on its way to a player is theirs now
+static void pickupLoseFocus(SceneObject* o, Scene* s)
+{
+	(void)s;
+	Pickup* p = (Pickup*)o;
+	if (o->active && p->targetPlayer)
+		completePickup(p, true);
+}
+
 static const ObjectVT pickupVT = {
+	.loseFocus = pickupLoseFocus,
 	.reset = pickupReset,
 	.preTick = pickupPreTick,
 	.tick = pickupTick,
 	.updateVisibility = pickupVisibility,
 };
+
+void pickupMove(Pickup* p, float dt)
+{
+	bool displaced = p->bodyEnabled && (p->speed.x != 0 || p->speed.y != 0 || p->speed.z != 0 || p->accel.x != 0 ||
+	                                    p->accel.y != 0 || p->accel.z != 0 || p->maxSpeed.x != 0 || p->maxSpeed.y != 0 ||
+	                                    p->maxSpeed.z != 0);
+	if (displaced) {
+		// RigidBody.Tick and the playfield passes (CollideWithTiles PLAYER | WALL; no camera, no other bodies)
+		p->previousPos = p->obj.pos;
+		Vec3 moved = p->obj.pos;
+		p->speed.x = charUpdateSpeed(dt, p->speed.x, p->accel.x, p->accel.x, p->maxSpeed.x);
+		p->speed.y = charUpdateSpeed(dt, p->speed.y, p->accel.y, p->accel.y, p->maxSpeed.y);
+		p->speed.z = charUpdateSpeed(dt, p->speed.z, p->accel.z, p->accel.z, p->maxSpeed.z);
+		moved.x += p->speed.x * dt;
+		moved.y += p->speed.y * dt;
+		moved.z += p->speed.z * dt;
+		moved.x += p->passiveSpeed.x * dt;
+		moved.y += p->passiveSpeed.y * dt;
+		moved.z += p->passiveSpeed.z * dt;
+		p->passiveSpeed = (Vec3){ 0, 0, 0 };
+		BodyBox box = { D(p)->collisionBox.x, D(p)->collisionBox.y, D(p)->collisionBox.w, D(p)->collisionBox.h };
+		p->col = (CollisionResult){ 0 };
+		physicsSetBodySpeed(p->speed);
+		Vec3 pos = physicsCollideEx(p->scene->map, box, p->obj.pos, moved, true, true, &p->col);
+		p->obj.pos = physicsCollideEx(p->scene->map, box, pos, pos, true, true, &p->col);
+		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
+		if (p->col.hasPassiveSpeed)
+			p->passiveSpeed = p->col.passiveSpeed;
+		sceneInvalidate(p->scene, &p->obj);
+		// Pickup.PostTick: landed, it stops falling
+		if (p->col.correction.z < 0 && p->speed.z < 0)
+			p->speed.z = 0;
+		return;
+	}
+	if (p->passiveSpeed.x != 0 || p->passiveSpeed.y != 0 || p->passiveSpeed.z != 0) {
+		p->obj.pos.x += p->passiveSpeed.x * dt;
+		p->obj.pos.y += p->passiveSpeed.y * dt;
+		p->obj.pos.z += p->passiveSpeed.z * dt;
+		p->passiveSpeed = (Vec3){ 0, 0, 0 };
+		sceneInvalidate(p->scene, &p->obj);
+	}
+}
+
+void pickupHold(Pickup* p)
+{
+	p->bodyEnabled = false;
+	changeState(p, PICKUP_HELD_BY_NPC);
+}
+
+void pickupThrow(Pickup* p, Vec3 accel, Vec3 speed, Vec3 maxSpeed)
+{
+	p->bodyEnabled = true;
+	p->accel = accel;
+	p->speed = speed;
+	p->maxSpeed = maxSpeed;
+	p->pickupDisabled = true;
+	p->disablePickupUntilLanding = true;
+	changeState(p, PICKUP_IDLE);
+}
 
 void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const AnimSet* set, Scene* s)
 {
@@ -476,5 +595,10 @@ void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const An
 	animatorInit(&p->steam, set);
 	p->anim.audible = p->steam.audible = &p->obj.visibleOnScreen;
 	p->steam.visible = false;
-	sceneAdd(s, &p->obj);
+	if (obj->flags & LVL_OBJ_POOLED) { // (a frog coaster's drops, a minigame's prize)
+		p->obj.pooled = p->obj.disposed = true;
+		p->obj.active = false;
+	} else {
+		sceneAdd(s, &p->obj);
+	}
 }

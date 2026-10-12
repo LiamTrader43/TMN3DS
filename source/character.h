@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "animdata.h"
+#include "vehicle.h"
 #include "combat.h"
 #include "physics.h"
 #include "scene.h"
@@ -39,6 +40,13 @@ typedef struct {
 	float    grabReach[2], grabZone[2], grabVictimOffset[2];
 	float    preDeathDuration;
 	bool     hasPreDeathFX, hasDeathFX;
+	char     preDeathFXPath[48];   // (its pool's key)
+	bool     preDeathFXInheritFlip;
+	char     deathFXPath[48];
+	bool     ignoreAutoScrollWithoutVehicle; // (autoscroll stages: no scrolling along without a ride)
+	uint8_t  vehicleStartingType;            // VehicleType it rides from its reset
+	char     vehicleRunStartAnim[32], vehicleRunAnim[32], vehicleRunToIdleAnim[32]; // its runs while riding
+	bool     deathFXInheritFlip;
 	char     hurtSound[40], knockdownSound[40], bounceSound[40], deathSound[40], blockSound[40];
 	float    height;               // Character.Height (how tall: where things aimed at it land)
 } CharClass;
@@ -61,6 +69,16 @@ enum {
 };
 
 // What the concrete character (player or enemy) adds to the shared behaviour.
+// An extra layer of boxes (StatueOfTyranny's arms and effect): an animator's attack and vulnerability boxes (when it
+// shows), at its own 2D position and facing, its depths about its own Y; after the character's own boxes
+typedef struct CharBoxLayer {
+	const Animator* anim;
+	float           x, y;      // its Position2D
+	bool            flipped;
+	float           depthY;    // its depth's origin (its object's Position.Y)
+	Range           vulnDepth; // its vulnerability boxes' depth, about depthY
+} CharBoxLayer;
+
 typedef struct {
 	void (*runState)(Character* c, Scene* s, uint8_t state, int step, float dt);
 	void (*processAttackResult)(Character* c, Scene* s, const AttackResult* r, bool local);
@@ -94,6 +112,37 @@ typedef struct {
 	void (*onAttackOutcome)(Character* c, Scene* s, const AttackResult* r);
 	// Optional: armored on top of Character.IsCurrentlyArmored (BossHenchman: a grudge reaction ready).
 	bool (*isArmoredExtra)(const Character* c);
+	// Optional: after Character.ApplyPushback (its overrides: RoadkillRodney hops)
+	void (*afterApplyPushback)(Character* c, Character* instigator);
+	// Optional: true makes IsOnGround true whatever the body says (Buzzer: flying without the playfield, at the bottom)
+	bool (*isOnGroundExtra)(const Character* c);
+	// Optional: ApplyAttack's override turning some attackers away (unaffected, no result: Tenderizer and Throwables)
+	bool (*ignoresAttacker)(const Character* c, const Character* attacker);
+	// Its ApplyAttack blocking an attack outright (Metalhead's, under its shield)
+	bool (*blocksAttack)(Character* c, const Character* attacker, const DamageInfo* d);
+	// Character.OnAttackBlock's additions (an EnforcerShield taking the blow)
+	void (*onAttackBlock)(Character* c, Scene* s, const AttackResult* r);
+	// Character.CanAlwaysBlock: its shield boxes block even attacks that can't be blocked (a Servibot's)
+	bool (*canAlwaysBlock)(const Character* c);
+	// Optional: the class's OnAttackOutcome replacing Character's (true: it did; Tenderizer's)
+	bool (*replaceAttackOutcome)(Character* c, Scene* s, const AttackResult* r);
+	// Optional: GetAttackAnimator and PlayAttackAnimation (the animator an attack plays on: Tenderizer's passenger)
+	Animator* (*attackAnimator)(Character* c, const AttackStats* attack);
+	// Optional: the class's Position setter adjusting what's set (FootJetpack: its flying height)
+	Vec3 (*adjustPosition)(Character* c, Vec3 pos);
+	// Optional: after HP changes (FootJetpack: gravity only once dead)
+	void (*hpChanged)(Character* c);
+	// Optional: the class's HorizontalFlipped setter, before Character's, when it changes (FootBallAndChain's ball)
+	void (*onSetFlipped)(Character* c, bool flipped);
+	// Optional: its GetVisibilityZone from Character's (Knucklehead's)
+	Rect (*visibilityZone)(const Character* c, Rect r);
+	// Optional: GetAttackAnimations's override (true: it set them; Wingnut's dive, by direction)
+	bool (*attackAnimations)(const Character* c, const AttackStats* a, const char** anim, const char** loop,
+	                         const char** recovery);
+	// Optional: Get3DAttackBoxDepth's override (true: it set it; Wingnut's vertical dives)
+	bool (*attackBoxDepth)(const Character* c, int i, Range* out);
+	// Optional: PlayEquipmentAnimation's override of the name it plays (FootArbalest: a loaded crossbow's)
+	const char* (*equipmentAnimName)(const Character* c, const char* name, char* buf, size_t size);
 } CharacterVT;
 
 struct Character {
@@ -110,7 +159,9 @@ struct Character {
 	// The equipment animator (an enemy's weapon): it plays alongside, by animation pairs, and adds its
 	// attack and vulnerability boxes and its animation events.
 	bool                hasEquip;
+	bool                equipLocked; // (PlayEquipmentAnimation skipped: GeneralTraag without his shield)
 	Animator            equip;
+	Animator*           ammo;     // FootArbalest's ammo animator: "<equipment animation>Ammo" alongside (NULL: none)
 	const LvlEquipPair* equipPairs;
 	int                 equipPairCount;
 	bool                equipmentVulnerable;
@@ -123,12 +174,19 @@ struct Character {
 	Vec3            overrideDecel;
 	bool            displacementEnabled;
 	Vec3            previousPos;
+	// A body without playfield collision moves the object only in Actor2d.PostTick (Position = BodyComponent.Position):
+	// until then (attack collisions, the state's PostTick) the object stays where it was. Its moved position waits here.
+	bool            hasPendingBodyPos;
+	bool            inBodyTest;     // in CollisionManager._cacheNeedTest (its body collisions tested: see sceneTick)
+	Vec3            pendingBodyPos, stalePos;
 	float           floorHeight;
 	CollisionResult col;
 	BodyBox         box;
 	bool            bodyEnabled;
 	uint16_t        collisionType, collisionMask;
 	bool            collideWithBoundaryX, collideWithBoundaryY, collideWithCameraTop, collideWithCameraBottom;
+	bool            ignoreWalls; // RigidBody.IgnoreWalls: the playfield's walls don't stop it (only its floor)
+	bool            collideWithNoTiles; // RigidBody.CollideWithTiles NONE: the map's edges don't hold it (its heightmap still does)
 	bool            affectedByPassiveSpeed;
 	int             cameraMarginOverrideX; // Actor2d.CollisionCameraBoundsOffsetHorizontal when set (-1: the class's)
 	Vec3            passiveSpeed;          // RigidBody.PlayfieldPassiveSpeed: moves the body once, then clears
@@ -137,6 +195,7 @@ struct Character {
 	// Actor2d
 	uint8_t state, previousState, nextState;
 	bool    stateChanged;
+	bool    canChangeBetweenTicks; // FSM.CanChangeBetweenTicks: a change outside its tick stays "changed" a tick more
 	float   localTimer;
 	float   timeOffGround;
 	bool    previouslyOnGround;
@@ -150,6 +209,9 @@ struct Character {
 
 	// DamageTaker
 	int   hp, maxHP, minHP;
+	const CharBoxLayer* boxLayers; // (its owner's: the statue's)
+	int                 boxLayerCount;
+	struct Character* hurtOwner; // KrangTorso: its hurts are its owner's (Krang's HP its CurrentHP)
 	bool  canBeHurt, isInvulnerable, invulnerableOnHurt, blinkWhenInvulnerable;
 	float invulnerabilityTimer, blinkAccumulatedTime;
 
@@ -170,6 +232,23 @@ struct Character {
 	// Attacking
 	const AttackStats* currentAttack;          // CurrentAttack (MeleeAttackStats)
 	DamageInfo         currentAttackDamage;    // _currentAttackDamageInfo
+	// Its body attack (StartBodyAttack: hits by its "BodyAttackBox" boxes; its damage stays after StopBodyAttack)
+	const AttackStats* currentBodyAttack;
+	DamageInfo         currentBodyAttackDamage;
+	DamageInfo         currentPokeTriggerDamage, currentPokeAttackDamage; // (PokeTriggerBox, PokeAttackBox: horns that always hurt)
+	// Another animator whose attack boxes follow its own and its weapon's (Tenderizer's passenger, while shown): its
+	// facing and position are only set by its drawing (unflipped at the origin until then)
+	const Animator*    boxAnimator;
+	bool               boxAnimFlipped;
+	float              boxAnimPos[2];
+	// A second animator whose vulnerability boxes follow the character's (an EnforcerShield's), at its own place
+	// ChromeDome's fist (his boxAnimator): its boxes placed its own way, and his depth moved to theirs as they're read
+	bool               boxAnimFirstPerson;
+	// ShieldSetup WeakSpots (ChromeDome): hit on a weak spot too, the shield box it also touched doesn't block it
+	bool               shieldWeakSpots;
+	const Animator*    vulnAnimator;
+	bool               vulnAnimFlipped;
+	float              vulnAnimPos[2];
 	int                attackState;            // ATTACK_STATE_*
 	bool               hasAttackLoopTimer;
 	float              attackLoopTimer;
@@ -209,11 +288,15 @@ struct Character {
 	float              thrownImpulseFactors[2];
 	const AttackStats* thrownAttack, *slammedAttack, *suplexedAttack;
 	bool               canBeMovedByClientAttack;
+	bool               facingLocked; // (Tenderizer.HorizontalFlipped: always as it starts; setting it does nothing)
 	float              tossScaleTimer, tossScaleStepCount;
-	float              scale;             // drawing only (tossed characters grow toward the screen)
+	float              scale;             // Character.Scale: its animator's (its boxes too); tossed characters grow toward the screen
 	float              animRotation;      // Animator.Rotation, radians (drawing only; Karai's slam victim turns)
 	const char*        renderLayer;       // OverrideRenderPriority's layer name, or NULL for the default
 	bool               shadowVisible;     // _shadow.Visible (ToggleShadow); drawing only
+	uint8_t            vehicleType;       // VehicleType (riding a board on the autoscroll stages)
+	CharVehicle        vehicle;           // the ride's animator and effects (vehicle.h)
+	int8_t             canAutoScrollOverride; // CanAutoScrollOverride (-1: none)
 };
 
 // A character class from the level data (LvlCharClass).
@@ -234,7 +317,15 @@ void charPreTick(Character* c, Scene* s);
 void charTick(Character* c, Scene* s, float dt);
 void charCollide(Character* c, Scene* s, float dt);
 void charPostTick(Character* c, Scene* s, float dt);
+// Character.StartBodyAttack / StopBodyAttack
+void charStartBodyAttack(Character* c, const AttackStats* a);
+void charStopBodyAttack(Character* c);
+// Vector3Displacement.CalculateTimeToReachPosition: frame by frame, how long until pos reaches end
+float charTimeToReachPosition(float pos, float accel, float speed, float maxSpeed, float end);
+// Actor2d.PostTick's last step: the object takes its body's position (see hasPendingBodyPos)
+void charSyncBodyPosition(Character* c);
 void charUpdateVisibility(Character* c, Scene* s);
+Rect charVisibilityZone(const Character* c); // Character.GetVisibilityZone
 void charTickFreezeFrame(Character* c, Scene* s, float dt);
 
 // FSM
@@ -256,6 +347,9 @@ bool charHasAnim(const Character* c, const char* name);
 bool charIsCurrentlyArmored(const Character* c);
 bool charHasCollidedWithPlayfieldOnX(const Character* c);
 bool charHasCollidedWithPlayfieldOnY(const Character* c);
+bool charHasCollidedWithPlayfieldOnZ(const Character* c);
+// Character.UpdateGrabReaction with keepOwnPlayfieldPassiveSpeed (charUpdateGrabReaction: without)
+void charUpdateGrabReactionEx(Character* c, Scene* s, float dt, bool keepOwnPlayfieldPassiveSpeed);
 bool charCanCurrentlyBeGrabbed(const Character* c);
 
 // Animation (Character.PlayAnimation picks "<name>flip" when facing left and there is one)
@@ -265,6 +359,8 @@ void charSetAnimationSpeed(Character* c, float speed);
 void charSetFlipped(Character* c, bool flipped);   // HorizontalFlipped (switches to/from the flip animations)
 void charSetPaused(Character* c, bool paused);
 void charSetPosition(Character* c, Vec3 pos);
+// Position's setter on a value (the class's adjustments)
+Vec3 charAdjustPosition(Character* c, Vec3 pos);
 
 // Facing
 void charFace(Character* c, Vec3 pos);
@@ -296,10 +392,24 @@ const char* charVulnBoxName(const Character* c, int i);
 const DamageInfo* charAttackBoxDamage(const Character* c, int i);
 Range charAttackBoxDepth(const Character* c, int i);
 Range charVulnBoxDepth(const Character* c);
+Range charVulnBoxDepthAt(const Character* c, int i); // the i-th vulnerability box's (a box layer's: its own)
 
 // Taking hits
 // Character.ApplyAttackDirect: a hit without boxes (ground impacts), from `origin`; true if it hurt.
 bool charApplyAttackDirect(Character* c, Scene* s, Vec3 origin, const DamageInfo* d, int vulnIndex);
+// ParisMath.IntersectSphereHitbox (the box local to its owner's position at, its depth along y)
+bool charIntersectSphereHitbox(Vec3 origin, float radius, Vec3 at, Rect box, Range depth);
+// Character.ExplodeOnCharacters: the attack on every player (and/or every enemy of the camera block's wave) whose
+// vulnerability boxes the sphere touches, each with its own damage (targetType: ATTACK_TARGET_*).
+void charExplodeOnCharacters(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
+                             int targetType);
+// ...sparing the excluded, with a given damage (NULL: the attack's, generated per hit); returns how many it hit
+// (the first maxOut of them in out).
+int charExplodeOnCharactersEx(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
+                              int targetType, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg,
+                              SceneObject** out, int maxOut);
+// Character.StartDeath: its death effect (DeathFXPath), if it has one.
+SceneObject* charStartDeathFX(Character* c, Scene* s);
 // Character.IsShieldBox
 bool charIsShieldBox(const Character* c, int vulnIndex);
 AttackResult charApplyAttack(Character* c, Scene* s, Character* attacker, int attackBoxIndex, const DamageInfo* d,
@@ -327,7 +437,7 @@ void charInitializePushback(Character* c, Impulse impulse, Vec3 normal);
 void charApplyPushback(Character* c, Character* instigator);
 void charDie(Character* c);
 void charRevive(Character* c);
-void charStartPreDeath(Character* c);
+void charStartPreDeath(Character* c, Scene* s);
 bool charUpdatePreDeath(Character* c, float dt);
 void charRegisterHit(Character* c);
 void charAddHitToProcessed(Character* c, const DamageInfo* d);
@@ -351,6 +461,10 @@ bool charIsGrabVictimInRange(const Character* c, const Character* victim);
 void charInitEquipment(Character* c, const AnimSet* set, const LvlEquipPair* pairs, int pairCount);
 // Character.PlayEquipmentAnimation (stops the equipment when it has no such animation).
 void charPlayEquipmentAnimation(Character* c, const char* name, bool keepFrame, float speed);
+// Character.StopEquipmentAnimation (FootArbalest's ammo as well).
+void charStopEquipmentAnimation(Character* c);
+// Vector3Displacement's speed toward its max speed on one axis (its acceleration, or deceleration past it).
+float charUpdateSpeed(float dt, float speed, float accel, float decel, float maxSpeed);
 // Animator.TransformBox of a frame's vulnerability box in another animation (global).
 Rect charAnimVulnBox(const Character* c, const char* anim, int frame, int index);
 // Character.AnimationMessageReceived's throw impacts (Slam, Slammed, Suplex, Suplexed): the camera shakes and
@@ -378,6 +492,9 @@ bool charStartGrab(Character* c, Scene* s);
 void charStopGrab(Character* c, Scene* s, int reason);
 void charStartGrabReaction(Character* c, Scene* s, Character* attacker);
 void charStopGrabReaction(Character* c, Scene* s, int reason);
+// Character.HurtDirect (DamageTaker's: the health straight down) and DamageInfoEx.GetDamage
+void charHurtDirect(Character* c, int damage);
+float charGetDamage(const DamageInfo* d, const Character* victim);
 void charStartThrown(Character* c, Scene* s, Character* instigator, Vec3 startPosition, float dir, Impulse horizontal,
                      Impulse vertical, const float impulseFactors[2], Impulse depth, const DamageInfo* throwDamage);
 void charUpdateThrown(Character* c, Scene* s, float dt);

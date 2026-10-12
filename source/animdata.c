@@ -36,6 +36,19 @@ bool animDataParse(AnimSet* set, void* blob, size_t size)
 	return true;
 }
 
+// An animator without animation data (AnimationData null: an object with no animation set): one animation of one
+// frame that never ends, draws nothing and has no boxes; its frame rectangle is the 20 by 20 square at its position
+const AnimSet* animEmptySet(void)
+{
+	static const TanmHeader hdr = { .magic = TANM_MAGIC, .version = TANM_VERSION, .variantCount = 1, .animCount = 1,
+	                                .frameCount = 1, .stringBytes = 1 };
+	static const TanmFrameImage image = { .pieceFirst = TANM_NONE };
+	static const TanmAnim anim = { .name = 0, .firstFrame = 0, .frameCount = 1 };
+	static const TanmFrame frame = { .duration = 3.4028235e38f, .rectW = 20, .rectH = 20 };
+	static AnimSet set = { .hdr = &hdr, .frameImages = &image, .anims = &anim, .frames = &frame, .strings = "" };
+	return &set;
+}
+
 void animDataFree(AnimSet* set)
 {
 	free(set->blob);
@@ -111,6 +124,7 @@ void animatorSetAnim(Animator* a, int anim)
 	if (anim == a->anim)
 		return;
 	a->anim = anim < a->set->hdr->animCount ? anim : 0;
+	a->reversed = false;
 	a->frame = 0;
 	a->finished = false;
 	a->cycleOnLastFrame = a->set->anims[a->anim].flags & TANM_ANIM_CYCLE_ON_LAST_FRAME;
@@ -119,9 +133,22 @@ void animatorSetAnim(Animator* a, int anim)
 	fireEvents(a);
 }
 
+void animatorSetData(Animator* a, const AnimSet* set)
+{
+	int anim = a->anim < 0 ? 0 : a->anim;
+	if (anim > (int)set->hdr->animCount - 1)
+		anim = (int)set->hdr->animCount - 1;
+	a->set = set;
+	a->frame = 0;
+	a->anim = -1; // (_currentAnimationID = -1: the animation set again, its first frame's messages sent)
+	animatorSetAnim(a, anim);
+	a->delay = 0;
+	a->finished = false;
+}
+
 void animatorReplay(Animator* a)
 {
-	a->frame = 0;
+	a->frame = a->reversed ? a->set->anims[a->anim].frameCount - 1 : 0;
 	a->justChangedFrame = true;
 	fireEvents(a);
 	a->paused = false;
@@ -187,24 +214,31 @@ void animatorTick(Animator* a, float dt)
 		return;
 	a->delay = 0;
 	int count = a->set->anims[a->anim].frameCount;
-	if (a->frame + 1 >= count) {
+	if ((!a->reversed && a->frame + 1 >= count) || (a->reversed && a->frame == 0)) {
 		if (a->cycleOnLastFrame) {
 			a->paused = true;
 			a->finished = true;
 		} else if (wasFinished) {
-			a->frame = 0;
+			a->frame = a->reversed ? count - 1 : 0;
 			a->justChangedFrame = true;
 			fireEvents(a);
 		} else {
 			a->finished = true;
 		}
 	} else {
-		a->frame++;
+		a->frame += a->reversed ? -1 : 1;
 		a->justChangedFrame = true;
 		fireEvents(a);
 	}
 	if (a->justChangedFrame)
 		a->delay = currentFrame(a)->duration;
+}
+
+void animatorPlayReversed(Animator* a)
+{
+	a->reversed = true;
+	animatorSetFrame(a, a->set->anims[a->anim].frameCount - a->frame - 1);
+	a->delay = currentFrame(a)->duration;
 }
 
 const char* animatorName(const Animator* a)

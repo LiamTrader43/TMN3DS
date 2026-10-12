@@ -1,4 +1,6 @@
 #include "trigger.h"
+#include "hazard.h"
+#include "camblock.h"
 
 #include <string.h>
 
@@ -21,7 +23,7 @@ static bool canActivate(const Trigger3D* t)
 	return (!t->data->onlyWhenVisibleOnScreen || t->obj.visibleOnScreen) && t->activationCooldownTimer <= 0;
 }
 
-// The targets that listen for triggers (ITrigger3DListener): throwables.
+// The targets that listen for triggers (ITrigger3DListener): throwables (hazards and camera blocks below).
 static Projectile* listener(Scene* s, int index)
 {
 	SceneObject* o = sceneLevelObject(s, index);
@@ -52,6 +54,9 @@ static void triggerPostReset(SceneObject* o, Scene* s)
 		Projectile* p = listener(s, t->data->targets[i]);
 		if (p)
 			throwableOnTriggerSetup(p, s);
+		SceneObject* o = sceneLevelObject(s, t->data->targets[i]);
+		if (o && o->kind == OBJ_HAZARD)
+			hazardOnTriggerSetup((Hazard*)o, s);
 	}
 }
 
@@ -71,10 +76,17 @@ static void triggerTick(SceneObject* o, Scene* s, float dt)
 		Range boxDepth = { c->cls->vulnerabilityBoxDepth.min + c->obj.pos.y, c->cls->vulnerabilityBoxDepth.max + c->obj.pos.y };
 		if (intersectHitboxes(zone, o->pos.y, depth, box, c->obj.pos.y, boxDepth)) {
 			// NotifyTriggerables
-			for (int i = 0; i < t->data->targetCount; i++) {
+			if (t->selfTarget && t->selfTarget->kind == OBJ_HAZARD)
+				hazardOnTriggered((Hazard*)t->selfTarget, s);
+			for (int i = 0; i < t->data->targetCount && !t->selfTarget; i++) {
 				Projectile* p = listener(s, t->data->targets[i]);
 				if (p)
 					throwableOnTriggered(p, s, o);
+				SceneObject* ho = sceneLevelObject(s, t->data->targets[i]);
+				if (ho && ho->kind == OBJ_HAZARD)
+					hazardOnTriggered((Hazard*)ho, s);
+				if (ho && ho->kind == OBJ_CAMBLOCK) // CameraBlockTrigger.OnTriggered
+					camBlockTrigger((CamBlock*)ho, s);
 			}
 			t->activationCooldownTimer = ACTIVATION_COOLDOWN;
 			break;
@@ -90,11 +102,35 @@ static void triggerVisibility(SceneObject* o, Scene* s)
 }
 
 static const ObjectVT triggerVT = {
+	.postRegainFocus = triggerPostReset, // (Trigger3D.PostRegainFocus: SetupTriggerables)
 	.reset = triggerReset,
 	.postReset = triggerPostReset,
 	.tick = triggerTick,
 	.updateVisibility = triggerVisibility,
 };
+
+static const ObjectVT selfTriggerVT = {
+	.tick = triggerTick,
+	.updateVisibility = triggerVisibility,
+};
+
+void trigger3DInitSelf(Trigger3D* t, SceneObject* target, Rect zone, Range depth, Scene* s)
+{
+	sceneRemoveObject(s, &t->obj);
+	memset(t, 0, sizeof(*t));
+	t->obj.vt = &selfTriggerVT; // (never reset: not saved with the stage)
+	t->obj.kind = OBJ_TRIGGER3D;
+	t->obj.name = "Trigger3D";
+	t->obj.startActive = t->obj.active = true;
+	t->obj.initialized = true;
+	t->obj.index = -1;
+	t->obj.initialPos = t->obj.pos = target->pos;
+	t->own.zone = zone;
+	t->own.depth = depth;
+	t->data = &t->own;
+	t->selfTarget = target;
+	sceneAddTransient(s, &t->obj);
+}
 
 void trigger3DInit(Trigger3D* t, const LvlTrigger3D* data, const LvlObject* obj, Scene* s)
 {

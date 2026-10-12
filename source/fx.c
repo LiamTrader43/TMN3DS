@@ -1,9 +1,12 @@
+#include <stdlib.h>
+#include <stdio.h>
 #include "fx.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "enemy.h"
 #include "particles.h"
 #include "settings.h"
 
@@ -12,7 +15,7 @@ static int animIndex(const Animator* a, const char* name) { return name && name[
 // FX.ShouldStop
 static bool shouldStop(const FX* fx)
 {
-	if (fx->anim.finished && fx->data->dieOnAnimationFinish)
+	if (fx->anim.finished && fx->dieOnAnimationFinish)
 		return true;
 	return fx->timer >= fx->timeLimit && fx->data->dieOnTimeLimit;
 }
@@ -24,6 +27,8 @@ static void fxStop(FX* fx)
 	if (!fx->data->persistent)
 		fx->obj.active = false; // (HandleLinkedFXParticleCleanup: no linked FX here)
 }
+
+void fxStopFX(FX* fx) { fxStop(fx); }
 
 static void fxReset(SceneObject* o, Scene* s)
 {
@@ -41,7 +46,9 @@ static void fxReset(SceneObject* o, Scene* s)
 	fx->alpha = 1; // (AnimColor back to white)
 	o->flipped = !fx->data->faceRightOnStart;
 	fx->link = NULL; // (GameObject2d.Reset)
+	fx->linkType = 0;
 	fx->linkAttachmentOffset = (Vec3){ 0, 0, 0 };
+	fx->dieOnAnimationFinish = fx->data->dieOnAnimationFinish;
 	// FX.Reset
 	int start = animIndex(&fx->anim, fx->data->startAnimation);
 	animatorSetAnim(&fx->anim, start >= 0 ? start : 0);
@@ -82,16 +89,33 @@ static void fxPostTick(SceneObject* o, Scene* s, float dt)
 	fx->linkPrevious = p;
 }
 
+// FX.LoseFocus: stopped, unless it lasts
+static void fxLoseFocus(SceneObject* o, Scene* s)
+{
+	(void)s;
+	FX* fx = (FX*)o;
+	if (!fx->data->persistent)
+		fxStop(fx);
+}
+
 static const ObjectVT fxVT = {
+	.loseFocus = fxLoseFocus,
 	.reset = fxReset,
 	.tick = fxTick,
 	.postTick = fxPostTick,
 	.updateVisibility = fxVisibility,
 };
 
+Vec3 sceneChildAttachmentPoint(const SceneObject* parent, int linkType)
+{
+	if (linkType == 1 && sceneHasBody(parent)) // (Character: VehiclePosition)
+		return (Vec3){ parent->pos.x, parent->pos.y, ((const Character*)parent)->floorHeight };
+	return parent->pos;
+}
+
 Vec3 fxChildPosition(const FX* fx)
 {
-	Vec3 p = fx->link->pos; // (GetChildAttachmentPoint: the parent's position)
+	Vec3 p = sceneChildAttachmentPoint(fx->link, fx->linkType);
 	return (Vec3){ p.x + fx->linkAttachmentOffset.x, p.y + fx->linkAttachmentOffset.y, p.z + fx->linkAttachmentOffset.z };
 }
 
@@ -273,7 +297,8 @@ void attackResultSpawnHitFX(Scene* s, const AttackResult* r)
 			int ry = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.y, ov.y + ov.h);
 			FX* fx = fxSpawn(s, gSettings.hitVFXPath, (Vec3){ (float)rx, victim->pos.y + 0.1f, (float)ry - 0.1f });
 			if (fx) {
-				fxPlay(fx, "Hitblocked"); // (Superblocked is for mutagen blocks)
+				extern bool enemyIsBlockingWithMutagen(const SceneObject* o);
+				fxPlay(fx, enemyIsBlockingWithMutagen(victim) ? "Superblocked" : "Hitblocked"); // (Super Shredder's: mutagen)
 				if (sideways)
 					fx->obj.flipped = r->normal.x > 0;
 			}
@@ -291,8 +316,9 @@ void attackResultSpawnHitFX(Scene* s, const AttackResult* r)
 	int ry = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.y, ov.y + ov.h);
 	Vec3 pos = { (float)rx, victim->pos.y + 0.1f, (float)ry - 0.1f };
 	bool heavy = r->damage.valid && r->damage.attack && r->damage.attack->isHeavyHit;
-	// (The frozen-mutation spark is for mutated players; Enemy.CanUseKOHitVFX is true for every ported enemy.)
-	const char* path = r->victimHasJustDied ? sceneSelectRandomizedFX(s, &gSettings.particleKOVFXPath)
+	// (The frozen-mutation spark is for mutated players.) Enemy.CanUseKOHitVFX: not FootMotorcycle.
+	bool koVFX = victim->kind != OBJ_ENEMY || enemyCanUseKOHitVFX((const struct Enemy*)victim);
+	const char* path = koVFX && r->victimHasJustDied ? sceneSelectRandomizedFX(s, &gSettings.particleKOVFXPath)
 	                   : heavy            ? sceneSelectRandomizedFX(s, &gSettings.particleHitHeavyVFXPath)
 	                                      : sceneSelectRandomizedFX(s, &gSettings.particleHitLightVFXPath);
 	SceneObject* o = sceneSpawnByPath(s, path, pos);
@@ -316,6 +342,16 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 	o->active = o->startActive;
 	sceneInvalidate(s, o);
 	o->pos = o->initialPos;
+	if (!b->anim.set) {
+		// (No animation set: an animator without data, no frames. Its random frame is still drawn, between 0 and
+		// a frame count of 0 less one.)
+		o->flipped = b->data->horizontalFlip;
+		b->anim.visible = o->startActive && b->data->startVisible;
+		b->alpha = 1;
+		if (b->data->useRandomFrame)
+			sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, -1);
+		return;
+	}
 	animatorReset(&b->anim);
 	o->flipped = false; // (FaceRightOnStart)
 	// BasicAnimatedGameObject.Reset
@@ -335,9 +371,12 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 
 static void basicAnimVisibility(SceneObject* o, Scene* s) { sceneUpdateAnimVisibility(s, o, &((BasicAnim*)o)->anim); }
 
+
 static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 {
 	BasicAnim* b = (BasicAnim*)o;
+	if (!b->anim.set)
+		return;
 	animatorTick(&b->anim, dt); // (fades aren't used here)
 	// TriggerableBasicAnim.Tick: its trigger animation over, back to its own (unless it stays triggered)
 	if (b->data->isTriggerable && !b->data->stayTriggered && b->anim.finished &&
@@ -355,7 +394,7 @@ static void basicAnimMessage(SceneObject* o, Scene* s, SceneObject* sender, int 
 	(void)sender;
 	(void)param;
 	BasicAnim* b = (BasicAnim*)o;
-	if (message == MSG_WAVE_START && b->data->isTriggerable) {
+	if (message == MSG_WAVE_START && b->data->isTriggerable && b->anim.set) {
 		int anim = animFind(b->anim.set, b->data->triggerAnimation);
 		animatorSetAnim(&b->anim, anim < 0 ? 0 : anim);
 	}
@@ -379,7 +418,8 @@ void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj,
 	b->obj.initialized = true;
 	b->data = data;
 	b->scene = s;
-	animatorInit(&b->anim, set);
+	if (set)
+		animatorInit(&b->anim, set);
 	b->anim.audible = &b->obj.visibleOnScreen;
 	b->anim.onEvent = basicAnimEvent;
 	b->anim.eventCtx = b;

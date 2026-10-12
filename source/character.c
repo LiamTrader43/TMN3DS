@@ -2,12 +2,17 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "breakable.h"
+#include "camblock.h"
 #include "fx.h"
 #include "projectile.h"
 #include "settings.h"
+
+struct Enemy; // (enemy.c: the enemy-specific rules some Character methods ask about)
 
 void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r);
 Vec3 charGrabVictimPosition(const Character* c);
@@ -70,11 +75,32 @@ void charSetBodyEnabled(Character* c, Scene* s, bool enabled)
 
 // ---- Queries ----
 
-bool charOnGround(const Character* c) { return c->col.correction.z < 0 && c->speed.z <= 0; }
+// Character.OnGround (a hover board at or under the ground level: on it; off a lost one: falling)
+bool charOnGround(const Character* c)
+{
+	if (charHasFlyingVehicle(c)) {
+		if (charIsVehicleDestroyed(c))
+			return false;
+		if (c->obj.pos.z <= 0)
+			return true;
+	}
+	return c->col.correction.z < 0 && c->speed.z <= 0;
+}
 
 // Actor2d.GoingTowardsTheFloor / IsOnGround
 static bool goingTowardsTheFloor(const Character* c) { return !c->displacementEnabled || c->speed.z <= 0; }
-bool charIsOnGround(const Character* c) { return c->timeOffGround <= 0 && goingTowardsTheFloor(c); }
+bool charIsOnGround(const Character* c)
+{
+	if (charHasFlyingVehicle(c)) { // (Character.IsOnGround)
+		if (charIsVehicleDestroyed(c))
+			return false;
+		if (c->obj.pos.z <= 0)
+			return true;
+	}
+	if (c->cvt && c->cvt->isOnGroundExtra && c->cvt->isOnGroundExtra(c))
+		return true;
+	return c->timeOffGround <= 0 && goingTowardsTheFloor(c);
+}
 
 const char* charAnimName(const Character* c) { return animatorName(&c->anim); }
 bool charAnimIs(const Character* c, const char* name) { return strcmp(animatorName(&c->anim), name) == 0; }
@@ -95,6 +121,13 @@ bool charHasCollidedWithPlayfieldOnX(const Character* c)
 	if ((c->col.correction.x > 0) != (c->maxSpeed.x < 0))
 		return c->speed.x != c->obj.pos.x - c->previousPos.x;
 	return true;
+}
+
+// RigidBody.HasCollidedWithPlayfieldOnZ
+bool charHasCollidedWithPlayfieldOnZ(const Character* c)
+{
+	Vec3 corr = c->col.correction;
+	return corr.z != 0 && (((corr.z > 0) != (c->maxSpeed.z < 0)) ? c->speed.z != c->obj.pos.z - c->previousPos.z : true);
 }
 
 bool charHasCollidedWithPlayfieldOnY(const Character* c)
@@ -156,18 +189,45 @@ static const LvlEquipPair* findEquipPair(const Character* c, const char* anim)
 // Character.PlayEquipmentAnimation
 void charPlayEquipmentAnimation(Character* c, const char* name, bool keepFrame, float speed)
 {
-	int idx = animFind(c->equip.set, name);
+	if (c->equipLocked)
+		return;
+	char buf[64];
+	const char* use = c->cvt && c->cvt->equipmentAnimName ? c->cvt->equipmentAnimName(c, name, buf, sizeof buf) : name;
+	int idx = animFind(c->equip.set, use);
 	if (idx < 0) {
 		animatorStop(&c->equip);
-		return;
+	} else {
+		animatorSetAnim(&c->equip, idx);
+		if (keepFrame)
+			animatorSetFrame(&c->equip, c->anim.frame);
+		else
+			animatorReplay(&c->equip);
+		c->equip.delay = c->anim.delay;
+		c->equip.playSpeed = speed;
 	}
-	animatorSetAnim(&c->equip, idx);
-	if (keepFrame)
-		animatorSetFrame(&c->equip, c->anim.frame);
-	else
-		animatorReplay(&c->equip);
-	c->equip.delay = c->anim.delay;
-	c->equip.playSpeed = speed;
+	// FootArbalest.PlayEquipmentAnimation: its ammo plays "<name>Ammo" alongside (stops without one)
+	if (c->ammo) {
+		snprintf(buf, sizeof buf, "%sAmmo", name);
+		int a = animFind(c->ammo->set, buf);
+		if (a < 0) {
+			animatorStop(c->ammo);
+			return;
+		}
+		animatorSetAnim(c->ammo, a);
+		if (keepFrame)
+			animatorSetFrame(c->ammo, c->anim.frame);
+		else
+			animatorReplay(c->ammo);
+		c->ammo->delay = c->anim.delay;
+		c->ammo->playSpeed = speed;
+	}
+}
+
+void charStopEquipmentAnimation(Character* c)
+{
+	animatorStop(&c->equip);
+	if (c->ammo)
+		animatorStop(c->ammo);
 }
 
 void charInitEquipment(Character* c, const AnimSet* set, const LvlEquipPair* pairs, int pairCount)
@@ -190,7 +250,7 @@ void charStopAnimation(Character* c)
 	// ground-pound enemy waiting to spawn isn't drawn; playing an animation shows it again).
 	animatorStop(&c->anim);
 	if (c->hasEquip)
-		animatorStop(&c->equip);
+		charStopEquipmentAnimation(c);
 }
 
 void charResumeAnimation(Character* c)
@@ -217,7 +277,7 @@ void charPlayAnimationBase(Character* c, const char* name, bool keepFrame, float
 		if (pair)
 			charPlayEquipmentAnimation(c, pair->equipmentAnim, keepFrame, speed);
 		else
-			animatorStop(&c->equip);
+			charStopEquipmentAnimation(c);
 	}
 }
 
@@ -226,6 +286,8 @@ void charSetAnimationSpeed(Character* c, float speed)
 	c->anim.playSpeed = speed;
 	if (c->hasEquip)
 		c->equip.playSpeed = speed;
+	if (c->ammo) // (FootArbalest.SetAnimationSpeed)
+		c->ammo->playSpeed = speed;
 }
 
 void charSetPaused(Character* c, bool paused)
@@ -233,12 +295,18 @@ void charSetPaused(Character* c, bool paused)
 	c->anim.paused = paused;
 	if (c->hasEquip && c->equip.visible)
 		c->equip.paused = paused;
+	if (c->ammo && c->ammo->visible) // (FootArbalest.Paused)
+		c->ammo->paused = paused;
 	if (c->cvt->setPaused)
 		c->cvt->setPaused(c, paused);
 }
 
 void charSetFlipped(Character* c, bool flipped)
 {
+	if (c->cvt->onSetFlipped && c->obj.flipped != flipped)
+		c->cvt->onSetFlipped(c, flipped);
+	if (c->facingLocked)
+		return;
 	if (c->obj.flipped != flipped) {
 		const char* cur = animatorName(&c->anim);
 		char buf[64];
@@ -266,7 +334,8 @@ void charSetFlipped(Character* c, bool flipped)
 	c->obj.flipped = flipped;
 }
 
-void charSetPosition(Character* c, Vec3 pos) { c->obj.pos = pos; }
+Vec3 charAdjustPosition(Character* c, Vec3 pos) { return c->cvt && c->cvt->adjustPosition ? c->cvt->adjustPosition(c, pos) : pos; }
+void charSetPosition(Character* c, Vec3 pos) { c->obj.pos = charAdjustPosition(c, pos); }
 
 // ---- Facing ----
 
@@ -277,8 +346,8 @@ void charFace(Character* c, Vec3 pos) { charSetFlipped(c, flipToTarget(c->obj.po
 
 void charFaceObject(Character* c, const SceneObject* o)
 {
-	// A projectile: its owner (unless a trigger's; deflecting projectiles isn't ported).
-	if (o && o->kind == OBJ_PROJECTILE) {
+	// A projectile: its owner (unless a trigger's, or it was deflected).
+	if (o && o->kind == OBJ_PROJECTILE && !((const Projectile*)o)->wasDeflected) {
 		const SceneObject* owner = ((const Projectile*)o)->owner;
 		if (owner && owner->kind != OBJ_TRIGGER3D)
 			o = owner;
@@ -337,6 +406,7 @@ void charStartJump(Character* c, float verticalSpeed, bool isNewJump)
 	c->accel.z = c->cls->jumpGravityAcceleration;
 	if (isNewJump)
 		c->startingJumpHeight = c->obj.pos.z;
+	charPlayVehicleAnimation(c, VEHICLE_ANIM_JUMP, false, 1);
 }
 
 // Vector3Displacement.ResetSpeed: stops everything, deceleration override included.
@@ -363,7 +433,25 @@ void charInitializePushback(Character* c, Impulse impulse, Vec3 normal)
 	c->pbWaitFrameForMirror = false;
 }
 
+static void basePushback(Character* c, Character* instigator);
+
+// "as Character": NULL for an object that isn't one (a StaticHazard's laser)
+static Character* asCharacter(SceneObject* o)
+{
+	return o && (o->kind == OBJ_PLAYER || o->kind == OBJ_ENEMY || o->kind == OBJ_PROJECTILE || o->kind == OBJ_BREAKABLE ||
+	             o->kind == OBJ_HAZARD || o->kind == OBJ_FROG_COASTER)
+	           ? (Character*)o
+	           : NULL;
+}
+
 void charApplyPushback(Character* c, Character* instigator)
+{
+	basePushback(c, instigator);
+	if (c->cvt->afterApplyPushback)
+		c->cvt->afterApplyPushback(c, instigator);
+}
+
+static void basePushback(Character* c, Character* instigator)
 {
 	Vec3 d = c->pbDir;
 	if (!c->canBePushedBack || (d.x == 0 && d.y == 0 && d.z == 0))
@@ -479,7 +567,89 @@ bool charObjectIsFreezable(const SceneObject* o)
 		return false;
 	if (o->kind == OBJ_PLAYER || o->kind == OBJ_ENEMY)
 		return true;
-	return o->kind == OBJ_PROJECTILE && ((const Projectile*)o)->data->projClass != 0;
+	return o->kind == OBJ_PROJECTILE && projectileClassIsFreezable(((const Projectile*)o)->data->projClass);
+}
+
+// ParisMath.IntersectSphereHitbox (the box local to its owner's position, its depth along y)
+static bool intersectSphereHitbox(Vec3 o, float radius, Vec3 at, Rect box, Range depth)
+{
+	float x = fmaxf(at.x + (float)box.x, fminf(o.x, at.x + (float)(box.x + box.w)));
+	float y = fmaxf(at.y + depth.min, fminf(o.y, at.y + depth.max));
+	float z = fmaxf(at.z + (float)(-(box.y + box.h)), fminf(o.z, at.z + (float)(-box.y)));
+	return (x - o.x) * (x - o.x) + (y - o.y) * (y - o.y) + (z - o.z) * (z - o.z) < radius * radius;
+}
+
+bool charIntersectSphereHitbox(Vec3 origin, float radius, Vec3 at, Rect box, Range depth)
+{
+	return intersectSphereHitbox(origin, radius, at, box, depth);
+}
+
+// Character.DoExplodeOnCharacter: within a quadrant (256 pixels) of it, the first box the sphere touches takes it
+static bool doExplodeOnCharacter(Character* t, Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin,
+                                 float radius, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg)
+{
+	if (!t->obj.active || !t->bodyEnabled || charIsDead(t))
+		return false;
+	for (int i = 0; i < excludeCount; i++)
+		if (exclude[i] == &t->obj)
+			return false;
+	int qx = ((int)t->obj.pos.x >> 8) - ((int)instigator->pos.x >> 8), qy = ((int)t->obj.pos.y >> 8) - ((int)instigator->pos.y >> 8);
+	if (abs(qx) > 1 || abs(qy) > 1)
+		return false;
+	for (int i = 0; i < charVulnBoxCount(t); i++) {
+		Rect b = charVulnBox(t, i, false);
+		const char* name = charVulnBoxName(t, i);
+		if (t->obj.active && b.w > 0 && b.h > 0 && strcmp(name, "ShieldBox") != 0 && strcmp(name, "BodyShieldBox") != 0 &&
+		    intersectSphereHitbox(origin, radius, t->obj.pos, b, t->cls->vulnerabilityBoxDepth)) {
+			DamageInfo d = dmg ? *dmg : damageInfoGenerate(attack, instigator);
+			charApplyAttackDirect(t, s, origin, &d, i);
+			return true;
+		}
+	}
+	return false;
+}
+
+int charExplodeOnCharactersEx(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
+                              int targetType, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg,
+                              SceneObject** out, int maxOut)
+{
+	int n = 0;
+	if (!instigator || (!attack && !dmg))
+		return 0;
+	if (targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_PLAYERS)
+		for (int i = 0; i < s->playerCount; i++)
+			if (doExplodeOnCharacter((Character*)s->players[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
+				if (n < maxOut)
+					out[n] = (SceneObject*)s->players[i]; // (a Player starts with its Character, which starts with its object)
+				n++;
+			}
+	if ((targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_ENEMIES) && s->currentCameraBlock) {
+		const CamBlock* b = (const CamBlock*)s->currentCameraBlock;
+		for (int i = b->contentCount - 1; i >= 0; i--)
+			if (i < b->contentCount && b->content[i]->kind == OBJ_ENEMY &&
+			    doExplodeOnCharacter((Character*)b->content[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
+				if (n < maxOut)
+					out[n] = b->content[i];
+				n++;
+			}
+	}
+	return n < maxOut ? n : maxOut;
+}
+
+void charExplodeOnCharacters(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
+                             int targetType)
+{
+	charExplodeOnCharactersEx(s, instigator, attack, origin, radius, targetType, NULL, 0, NULL, NULL, 0);
+}
+
+SceneObject* charStartDeathFX(Character* c, Scene* s)
+{
+	if (!c->cls->deathFXPath[0])
+		return NULL;
+	SceneObject* o = sceneSpawnByPath(s, c->cls->deathFXPath, c->obj.pos);
+	if (o && c->cls->deathFXInheritFlip)
+		sceneSetObjectFlipped(o, c->obj.flipped);
+	return o;
 }
 
 void charStartShake(Character* c, float duration, float frequency, float amplitude)
@@ -534,9 +704,16 @@ static void tickDamageTaker(Character* c, float dt)
 	}
 }
 
+static void hpChanged(Character* c)
+{
+	if (c->cvt && c->cvt->hpChanged)
+		c->cvt->hpChanged(c);
+}
+
 static void setHP(Character* c, int hp)
 {
 	c->hp = hp < c->minHP ? c->minHP : hp > c->maxHP ? c->maxHP : hp;
+	hpChanged(c);
 }
 
 // DamageTaker.Hurt (its health stat clamps HP).
@@ -564,6 +741,10 @@ static float getDamage(const DamageInfo* d, const Character* victim)
 	return n;
 }
 
+void charHurtDirect(Character* c, int damage) { setHP(c, c->hp - damage); }
+
+float charGetDamage(const DamageInfo* d, const Character* victim) { return getDamage(d, victim); }
+
 bool charHurt(Character* c, Scene* s, const DamageInfo* d)
 {
 	(void)s;
@@ -572,6 +753,12 @@ bool charHurt(Character* c, Scene* s, const DamageInfo* d)
 	int damage = (int)getDamage(d, c);
 	if (d->damageProperties & DAMAGE_FLAG_NO_IMMEDIATE_DAMAGE)
 		damage = 0;
+	if (c->hurtOwner) { // (KrangTorso.Hurt: its owner's HurtDirect; its owner beaten, both flash)
+		extern void enemyOnOwnerHurt(Character* c);
+		charHurtDirect(c->hurtOwner, damage);
+		enemyOnOwnerHurt(c);
+		return true;
+	}
 	return damageTakerHurt(c, damage);
 }
 
@@ -589,16 +776,20 @@ void charRevive(Character* c)
 	c->freezeIgnoreTimer = 0;
 	c->minHP = 0;
 	c->hp = c->maxHP;
+	hpChanged(c);
 	c->canBeHurt = true;
 	c->isInvulnerable = false;
 	c->blinkAccumulatedTime = 0;
 	c->canDoDamage = true;
 }
 
-void charStartPreDeath(Character* c)
+void charStartPreDeath(Character* c, Scene* s)
 {
+	// (Everyone ported has a body.)
 	if (c->cls->hasPreDeathFX) {
-		// (The pre-death effect object isn't ported yet.)
+		SceneObject* o = sceneSpawnByPath(s, c->cls->preDeathFXPath, c->obj.pos);
+		if (o && c->cls->preDeathFXInheritFlip)
+			sceneSetObjectFlipped(o, c->obj.flipped);
 		c->hasPreDeathTimer = true;
 		c->preDeathTimer = c->cls->preDeathDuration;
 	} else {
@@ -615,10 +806,30 @@ bool charUpdatePreDeath(Character* c, float dt)
 	return true;
 }
 
+// Character.SnapInsideCameraBounds: back inside the camera's frame (less its margins), up or down
+static void snapInsideCameraBounds(Character* c)
+{
+	const StageCamera* cam = c->scene ? c->scene->camera : NULL;
+	if (!cam)
+		return;
+	int mx = c->cameraMarginOverrideX >= 0 ? c->cameraMarginOverrideX : c->cls->cameraMarginX, my = c->cls->cameraMarginY;
+	mx = mx > 1 ? mx : 1;
+	my = my > 1 ? my : 1;
+	int top = (int)cam->y + my, bottom = (int)cam->y + CAMERA_FRAME_H - my; // (the screen zone, inflated inward)
+	int boxTop = (int)(c->obj.pos.y - c->obj.pos.z) + c->box.y, boxBottom = boxTop + c->box.h;
+	if (boxTop < top && c->collideWithCameraTop)
+		c->obj.pos.y += (float)(top - boxTop);
+	else if (boxBottom > bottom && c->collideWithCameraBottom)
+		c->obj.pos.y += (float)(bottom - boxBottom);
+}
+
 void charEnableFallOffBottomIfKO(Character* c)
 {
-	// (Flying vehicles aren't ported.) KO'd characters stop being held by the camera's bottom edge.
-	if (charIsDead(c))
+	// A hover board's rider back inside the frame; KO'd characters off a ride (or with it gone) stop being held by
+	// the camera's bottom edge.
+	if (charHasFlyingVehicle(c))
+		snapInsideCameraBounds(c);
+	if (charIsDead(c) && (c->vehicleType == VEHICLE_NONE || charIsVehicleDestroyed(c)))
 		c->collideWithCameraBottom = false;
 }
 
@@ -691,8 +902,25 @@ static bool shouldIgnoreAttack(Character* c, const DamageInfo* d)
 	// CanHitNewVictim: a frozen attacker can't hit anyone new.
 	if (!h && d->owner && (d->owner->kind == OBJ_PLAYER || d->owner->kind == OBJ_ENEMY) && charIsFrozen((const Character*)d->owner))
 		return true;
-	// (Projectile owners and boss-only multi-hits aren't ported yet.)
+	// A projectile never hits its owner, nor what it was told to ignore (unless it was deflected).
+	if (d->owner && d->owner->kind == OBJ_PROJECTILE) {
+		const Projectile* p = (const Projectile*)d->owner;
+		if (!p->wasDeflected && (p->owner == &c->obj || p->ignore == &c->obj))
+			return true;
+	}
 	if ((d->multiHitCount > 0 || damageMultiHitInfinite(d)) && d->multiHitBossOnly && h && h->multi)
+		return true;
+	extern bool enemyRatKingIgnoresDamage(const struct Enemy* e, const DamageInfo* d);
+	if (c->obj.kind == OBJ_ENEMY && enemyRatKingIgnoresDamage((const struct Enemy*)c, d)) // (RatKing.ShouldIgnoreAttack)
+		return true;
+	extern bool enemySlashIgnoresDamage(const struct Enemy* e, const DamageInfo* d);
+	if (c->obj.kind == OBJ_ENEMY && enemySlashIgnoresDamage((const struct Enemy*)c, d)) // (Slash.ShouldIgnoreAttack)
+		return true;
+	extern bool breakableIgnoresDamage(const Character* c, const DamageInfo* d);
+	if (c->obj.kind == OBJ_BREAKABLE && breakableIgnoresDamage(c, d)) // (MetalheadGroundDud.ShouldIgnoreAttack)
+		return true;
+	extern bool enemyTempestraBossIgnoresDamage(const struct Enemy* e, const DamageInfo* d);
+	if (c->obj.kind == OBJ_ENEMY && enemyTempestraBossIgnoresDamage((const struct Enemy*)c, d)) // (Tokka's, Tempestra's)
 		return true;
 	return false;
 }
@@ -759,6 +987,22 @@ static bool wasHitInValidShieldBox(const Character* c, const SceneObject* attack
 // Character.ProcessVulnerabilityBoxCollisionsDetected (shield blocker setup).
 void charFilterVulnerabilityHits(Character* c, const DamageInfo* d, int* boxes, int count)
 {
+	if (c->shieldWeakSpots) { // (WeakSpots setup: with a weak spot hit too, the shield box's hit is dropped)
+		bool other = false;
+		int shield = -1;
+		for (int i = 0; i < count; i++) {
+			if (wasHitInValidShieldBox(c, d->owner, boxes[i]))
+				shield = boxes[i];
+			else
+				other = true;
+		}
+		if (!other || shield == -1)
+			return;
+		for (int i = 0; i < count; i++)
+			if (boxes[i] == shield)
+				boxes[i] = -1;
+		return;
+	}
 	if (!d->canBeBlocked)
 		return;
 	int shield = -1;
@@ -819,35 +1063,41 @@ void charProcessAttackResult(Character* c, Scene* s, const AttackResult* r, bool
 static void internalHurt(Character* c, Scene* s, const DamageInfo* dIn, AttackResult* r)
 {
 	bool wasAlive = !charIsDead(c);
-	int currentHP = c->hp;
+	int currentHP = c->hurtOwner ? c->hurtOwner->hp : c->hp; // (CurrentHP: KrangTorso's its owner's)
 	DamageInfo dmg = *dIn;
 	float damage = getDamage(&dmg, c);
 	bool noKO = c->hasArmorNoKO || (c->currentAttack && c->currentAttack->attackerEffect == ATTACKER_EFFECT_ARMOR_NO_KO);
-	if (canBeArmored(c) && noKO && (float)c->hp <= damage) {
+	if (canBeArmored(c) && noKO && (float)currentHP <= damage) {
 		if (c->obj.kind == OBJ_PLAYER) {
 			dmg.hasDamagePlayer = true;
-			dmg.damagePlayer = (float)(c->hp - 1);
+			dmg.damagePlayer = (float)(currentHP - 1);
 		} else {
-			dmg.damage = (float)(c->hp - 1);
+			dmg.damage = (float)(currentHP - 1);
 		}
 	}
 	if (!c->cvt->hurt(c, s, &dmg))
 		return;
 	bool ko = charIsDead(c);
 	uint8_t t = dmg.damageType;
+	// CanGetFreezeDamage, CanGetBurnDamage, CanGetElectricDamage, CanGetSquishedDamage: players only (no mutations)
+	bool special = c->obj.kind == OBJ_PLAYER;
 	if (!ko && charIsCurrentlyArmored(c) && t != DAMAGE_HOLE && t != DAMAGE_SQUISHED)
 		r->result = RESULT_ARMORED;
 	else if (t == DAMAGE_DIZZY)
 		r->result = RESULT_DIZZY;
+	else if (!ko && (t == DAMAGE_FREEZE || t == DAMAGE_PARADOX_CRYSTAL_FREEZE) && special)
+		r->result = t == DAMAGE_PARADOX_CRYSTAL_FREEZE ? RESULT_PARADOX_CRYSTAL_FROZEN : RESULT_FROZEN;
+	else if (t == DAMAGE_BURN && special)
+		r->result = RESULT_BURNT;
+	else if (t == DAMAGE_ELECTRIC && special)
+		r->result = RESULT_ELECTROCUTED;
+	else if (!ko && t == DAMAGE_SQUISHED && charIsOnGround(c) && special)
+		r->result = RESULT_SQUISHED;
 	else if (t == DAMAGE_HOLE)
 		r->result = RESULT_FALL_IN_HOLE;
 	else if (t != DAMAGE_NORMAL && t != DAMAGE_POKE_DAMAGE && t != DAMAGE_STOMACH && t != DAMAGE_NO_KO &&
-	         t != DAMAGE_NO_KO_GRAB_ANTIC && t != DAMAGE_FREEZE && t != DAMAGE_PARADOX_CRYSTAL_FREEZE && t != DAMAGE_BURN &&
-	         t != DAMAGE_ELECTRIC && t != DAMAGE_SQUISHED)
+	         t != DAMAGE_NO_KO_GRAB_ANTIC)
 		r->result = RESULT_KNOCKDOWN;
-	else if ((t == DAMAGE_FREEZE || t == DAMAGE_PARADOX_CRYSTAL_FREEZE || t == DAMAGE_BURN || t == DAMAGE_ELECTRIC ||
-	          t == DAMAGE_SQUISHED) && 0)
-		r->result = RESULT_KNOCKDOWN; // (no character ported takes these specially)
 	else if (c->cvt->isInStateKnockdown(c) && (c->cls->juggleHitLimit >= 0 || c->juggleHitCount < c->cls->juggleHitLimit)) {
 		c->juggleHitCount++;
 		r->result = RESULT_JUGGLE;
@@ -875,6 +1125,8 @@ AttackResult charApplyAttack(Character* c, Scene* s, Character* attacker, int at
 {
 	AttackResult r = { 0 };
 	r.result = RESULT_UNAFFECTED;
+	if (attacker && c->cvt->ignoresAttacker && c->cvt->ignoresAttacker(c, attacker))
+		return r;
 	if (shouldIgnoreAttack(c, d))
 		return r; // AttackResult.Unaffected (no victim)
 	// CreateDefaultAttackResult
@@ -892,7 +1144,13 @@ AttackResult charApplyAttack(Character* c, Scene* s, Character* attacker, int at
 	int reaction = d->attack ? d->attack->hitDirectionType : HIT_DIR_RELATIVE_TO_PIVOT;
 	r.normal = (Vec3){ 1.0f * (float)charHitDirection(reaction, d->owner, &c->obj, signi(c->obj.pos.x - attacker->obj.pos.x)), 0, 0 };
 	c->lastAttacker = &attacker->obj;
-	if (d->canBeBlocked && wasHitInValidShieldBox(c, d->owner, vulnIndex)) {
+	if (attacker && c->cvt->blocksAttack && c->cvt->blocksAttack(c, attacker, d)) {
+		charAddHitToProcessed(c, d);
+		charBlockIncomingAttack(c, s, &r);
+		return r;
+	}
+	if ((d->canBeBlocked || (c->cvt->canAlwaysBlock && c->cvt->canAlwaysBlock(c))) &&
+	    wasHitInValidShieldBox(c, d->owner, vulnIndex)) {
 		charAddHitToProcessed(c, d);
 		charBlockIncomingAttack(c, s, &r);
 		return r;
@@ -961,10 +1219,12 @@ bool charApplyAttackDirect(Character* c, Scene* s, Vec3 origin, const DamageInfo
 void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r)
 {
 	charInitializePushback(c, r->damage.pushbackImpulse, r->normal);
-	charApplyPushback(c, (Character*)attackResultInstigator(r));
+	charApplyPushback(c, asCharacter(attackResultInstigator(r)));
 	c->hasStartedHitReaction = true;
 	if (c->obj.visibleOnScreen)
 		scenePlaySound(s, c->cls->blockSound);
+	if (c->cvt->onAttackBlock)
+		c->cvt->onAttackBlock(c, s, r);
 	r->result = RESULT_BLOCKED;
 	c->pendingHit = *r;
 	c->cvt->processAttackResult(c, s, r, true);
@@ -972,6 +1232,8 @@ void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r)
 
 void charOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 {
+	if (c->cvt->replaceAttackOutcome && c->cvt->replaceAttackOutcome(c, s, r))
+		return;
 	if (r->result == RESULT_UNAFFECTED)
 		return;
 	attackResultSpawnHitFX(s, r);
@@ -1006,8 +1268,9 @@ static void applyHitFreeze(Character* c, Scene* s, const AttackResult* r)
 		if (ok && c->syncedReactionTarget)
 			charStartFreeze(c->syncedReactionTarget, duration, true);
 	}
+	// The attacker: any Character (a thrown breakable too)
 	SceneObject* inst = attackResultInstigator(r);
-	if (inst && (inst->kind == OBJ_PLAYER || inst->kind == OBJ_ENEMY)) {
+	if (inst && (inst->kind == OBJ_PLAYER || inst->kind == OBJ_ENEMY || inst->kind == OBJ_BREAKABLE)) {
 		Character* ic = (Character*)inst;
 		if (ic->cvt->canBeFrozen(ic)) {
 			bool ok = charStartFreeze(ic, duration, false);
@@ -1052,7 +1315,7 @@ void charUpdateNormalHit(Character* c, Scene* s, float dt)
 		bool canBePushedBack = c->canBePushedBack;
 		if (c->cls->applyPushbackOnKO)
 			c->canBePushedBack = true;
-		charApplyPushback(c, (Character*)attackResultInstigator(&c->currentHit));
+		charApplyPushback(c, asCharacter(attackResultInstigator(&c->currentHit)));
 		if (c->cls->applyPushbackOnKO)
 			c->canBePushedBack = canBePushedBack;
 		if (!charIsDead(c) && c->cls->shakeOnHurt)
@@ -1105,7 +1368,7 @@ void charStartKnockdownHit(Character* c, Scene* s)
 		if (d->valid && d->attack && d->attack->cameraShakeDuration > 0)
 			sceneCameraShake(s, d->attack->cameraShakeIntensity[0], d->attack->cameraShakeIntensity[1], d->attack->cameraShakeDuration);
 		if (d->valid && d->knockdownVerticalRepositionHeight > 0)
-			c->obj.pos.z = c->obj.pos.z + d->knockdownVerticalRepositionHeight;
+			c->obj.pos = charAdjustPosition(c, (Vec3){ c->obj.pos.x, c->obj.pos.y, c->obj.pos.z + d->knockdownVerticalRepositionHeight });
 	}
 	c->hasStartedHitReaction = false;
 	c->hasBounced = false;
@@ -1318,14 +1581,40 @@ void charStopThrown(Character* c)
 	c->currentAttackDamage.valid = false;
 }
 
-void charUpdateGrabReaction(Character* c, Scene* s, float dt)
+static bool isZero(Vec3 v) { return v.x == 0 && v.y == 0 && v.z == 0; }
+
+// Character.UpdateGrabReaction: the victim follows its grabber (a player: to its hands, where its conveyor is taking
+// it), unless a conveyor is taking the victim itself; keeping its own, it's the victim that moves the grabber along
+void charUpdateGrabReactionEx(Character* c, Scene* s, float dt, bool keepOwnPlayfieldPassiveSpeed)
 {
 	(void)s;
-	(void)dt;
-	// Without playfield passive speeds (conveyors), only a player grabber moves its victim along.
-	if (c->grabInstigator && c->grabInstigator->obj.kind == OBJ_PLAYER)
-		c->obj.pos = charGrabVictimPosition(c->grabInstigator);
+	Character* g = c->grabInstigator;
+	Character* sync = c->syncedReactionInstigator;
+	Vec3 own = c->passiveSpeed;
+	if (keepOwnPlayfieldPassiveSpeed) {
+		if (g && isZero(g->passiveSpeed))
+			g->obj.pos = (Vec3){ g->obj.pos.x + own.x * dt, g->obj.pos.y + own.y * dt, g->obj.pos.z + own.z * dt };
+		else if (sync && isZero(sync->passiveSpeed))
+			sync->obj.pos = (Vec3){ sync->obj.pos.x + own.x * dt, sync->obj.pos.y + own.y * dt, sync->obj.pos.z + own.z * dt };
+		return;
+	}
+	if (!isZero(own))
+		return;
+	if (g) {
+		Vec3 gp = g->passiveSpeed;
+		if (g->obj.kind == OBJ_PLAYER) {
+			Vec3 v = charGrabVictimPosition(g);
+			c->obj.pos = (Vec3){ v.x + gp.x * dt, v.y + gp.y * dt, v.z + gp.z * dt };
+		} else {
+			c->obj.pos = (Vec3){ c->obj.pos.x + gp.x * dt, c->obj.pos.y + gp.y * dt, c->obj.pos.z + gp.z * dt };
+		}
+	} else if (sync) {
+		Vec3 sp = sync->passiveSpeed;
+		c->obj.pos = (Vec3){ c->obj.pos.x + sp.x * dt, c->obj.pos.y + sp.y * dt, c->obj.pos.z + sp.z * dt };
+	}
 }
+
+void charUpdateGrabReaction(Character* c, Scene* s, float dt) { charUpdateGrabReactionEx(c, s, dt, false); }
 
 Vec3 charGrabVictimPosition(const Character* c)
 {
@@ -1598,7 +1887,7 @@ void charRepositionOutsideWalls(Character* c, Scene* s)
 		int16_t h = physicsFindFloor(m, b, vx, vy, &flags, &empty);
 		if (empty)
 			break;
-		if ((flags & 0x0100) && h < 32767 && (float)h - position.z < 8) {
+		if ((flags & (s->allowSpawningOverPits ? 0x0300 : 0x0100)) && h < 32767 && (float)h - position.z < 8) { // (FLOOR, PIT)
 			c->obj.pos = (Vec3){ vx, vy, position.z };
 			return;
 		}
@@ -1659,15 +1948,43 @@ bool charSetupHomingTarget(Character* c, Scene* s, const AttackStats* a, int hom
 	return false;
 }
 
+// GetAttackAnimator / PlayAttackAnimation: the character's own animator unless its class says otherwise
+static Animator* attackAnimator(Character* c, const AttackStats* a)
+{
+	return c->cvt->attackAnimator ? c->cvt->attackAnimator(c, a) : &c->anim;
+}
+
+// Character.GetAttackAnimations: the attack's own, unless the class picks others
+static void attackAnimations(const Character* c, const AttackStats* a, const char** anim, const char** loop,
+                             const char** recovery)
+{
+	if (c->cvt && c->cvt->attackAnimations && c->cvt->attackAnimations(c, a, anim, loop, recovery))
+		return;
+	*anim = a->anim;
+	*loop = a->animLoop;
+	*recovery = a->animRecovery;
+}
+
+static void playAttackAnimation(Character* c, const AttackStats* a, const char* name)
+{
+	Animator* an = attackAnimator(c, a);
+	if (an == &c->anim)
+		charPlayAnimation(c, name, false, 1);
+	else // (CurrentAnimationName's setter)
+		animatorSetAnim(an, animFind(an->set, name));
+}
+
 void charStartAttack(Character* c, Scene* s, const AttackStats* a, int homing, bool checkHoming)
 {
 	if (a && attackIsMelee(a) && !a->keepCurrentSpeedDuringAntic)
 		c->maxSpeed = (Vec3){ c->maxSpeed.x * 0.0f, c->maxSpeed.y * 0.0f, c->maxSpeed.z * 1.0f };
 	if (a) {
-		if (a->anim[0])
-			charPlayAnimation(c, a->anim, false, 1);
-		else if (a->animLoop[0])
-			charPlayAnimation(c, a->animLoop, false, 1);
+		const char* anim, *loop, *recovery;
+		attackAnimations(c, a, &anim, &loop, &recovery);
+		if (anim[0])
+			playAttackAnimation(c, a, anim);
+		else if (loop[0])
+			playAttackAnimation(c, a, loop);
 		c->currentAttackDamage = damageInfoGenerate(a, &c->obj);
 	}
 	if (checkHoming && charSetupHomingTarget(c, s, a, homing)) {
@@ -1692,26 +2009,29 @@ bool charUpdateAttack(Character* c, Scene* s, float dt, int homing)
 			c->hasHomingTimer[homing] = false;
 		}
 	}
-	if (c->anim.finished) {
-		const char* name = animatorName(&c->anim);
-		if (equalsIgnoreCase(name, a->anim)) {
-			if (!a->animLoop[0])
+	Animator* an = attackAnimator(c, a);
+	const char* anim, *loop, *recovery;
+	attackAnimations(c, a, &anim, &loop, &recovery);
+	if (an->finished) {
+		const char* name = animatorName(an);
+		if (equalsIgnoreCase(name, anim)) {
+			if (!loop[0])
 				return true;
 			if (c->attackState != ATTACK_STATE_DELIVERY)
 				c->cvt->onAttackAnticEnd(c, s);
-			charPlayAnimation(c, a->animLoop, false, 1);
-		} else if (equalsIgnoreCase(name, a->animRecovery)) {
+			playAttackAnimation(c, a, loop);
+		} else if (equalsIgnoreCase(name, recovery)) {
 			return true;
 		}
 	}
-	if (equalsIgnoreCase(animatorName(&c->anim), a->animLoop) && c->hasAttackLoopTimer && !charIsFrozen(c)) {
+	if (equalsIgnoreCase(animatorName(an), loop) && c->hasAttackLoopTimer && !charIsFrozen(c)) {
 		c->attackLoopTimer -= dt;
 		if (c->attackLoopTimer <= 0) {
-			if (!a->animRecovery[0])
+			if (!recovery[0])
 				return true;
 			if (c->attackState != ATTACK_STATE_RECOVERY)
 				c->cvt->onAttackRecoveryStart(c, s);
-			charPlayAnimation(c, a->animRecovery, false, 1);
+			playAttackAnimation(c, a, recovery);
 		}
 	}
 	return false;
@@ -1774,11 +2094,11 @@ static Rect animAttackReach(const AnimSet* set, const char* animName)
 }
 
 // Character.GetAnimationAttackReach
-static Rect animationAttackReach(const Character* c, const char* animName)
+static Rect animationAttackReach(const Character* c, const Animator* an, const char* animName)
 {
-	if (animFind(c->anim.set, animName) < 0)
+	if (animFind(an->set, animName) < 0)
 		return (Rect){ 0, 0, 0, 0 };
-	Rect r = animAttackReach(c->anim.set, animName);
+	Rect r = animAttackReach(an->set, animName);
 	const LvlEquipPair* pair = c->hasEquip ? findEquipPair(c, animName) : NULL;
 	if (pair && animFind(c->equip.set, pair->equipmentAnim) >= 0)
 		r = rectUnion(r, animAttackReach(c->equip.set, pair->equipmentAnim));
@@ -1790,12 +2110,15 @@ Rect charGetAttackReach(const Character* c, const AttackStats* a)
 	Rect r = { 0, 0, 0, 0 };
 	if (!a)
 		return r;
-	if (a->anim[0])
-		r = rectUnion(r, animationAttackReach(c, a->anim));
-	if (a->animLoop[0])
-		r = rectUnion(r, animationAttackReach(c, a->animLoop));
-	if (a->animRecovery[0])
-		r = rectUnion(r, animationAttackReach(c, a->animRecovery));
+	const Animator* an = attackAnimator((Character*)c, a);
+	const char* anim, *loop, *recovery;
+	attackAnimations(c, a, &anim, &loop, &recovery);
+	if (anim[0])
+		r = rectUnion(r, animationAttackReach(c, an, anim));
+	if (loop[0])
+		r = rectUnion(r, animationAttackReach(c, an, loop));
+	if (recovery[0])
+		r = rectUnion(r, animationAttackReach(c, an, recovery));
 	return r;
 }
 
@@ -1804,12 +2127,47 @@ Rect charGetAttackReach(const Character* c, const AttackStats* a)
 static const TanmFrame* curFrame(const Character* c) { return &c->anim.set->frames[animatorFrame(&c->anim)]; }
 
 // AnimatedObject2d.TransformBox at the animator's position (the object's, plus its animation offset).
+// ParisMath.PivotPoint: the rectangle grown to take in a scaled corner (rounded half to even)
+static Rect pivotPoint(float x, float y, Rect r, float scale)
+{
+	x = (float)rint((double)(x * scale));
+	y = (float)rint((double)(y * scale));
+	if (x < (float)r.x) {
+		r.w += (int)((float)r.x - x);
+		r.x = (int)x;
+	}
+	if (y < (float)r.y) {
+		r.h += (int)((float)r.y - y);
+		r.y = (int)y;
+	}
+	if (x > (float)(r.x + r.w))
+		r.w += (int)(x - (float)(r.x + r.w));
+	if (y > (float)(r.y + r.h))
+		r.h += (int)(y - (float)(r.y + r.h));
+	return r;
+}
+
+// ParisMath.TransformBox scaled: the corners' box, grown from an empty one at the origin (its animator's Scale)
+static Rect scaleBox(const Character* c, Rect r)
+{
+	if (r.w <= 0 || c->scale == 0 || c->scale == 1)
+		return r;
+	Rect e = { 0, 0, 0, 0 };
+	e = pivotPoint((float)r.x, (float)r.y, e, c->scale);
+	e = pivotPoint((float)(r.x + r.w), (float)r.y, e, c->scale);
+	e = pivotPoint((float)r.x, (float)(r.y + r.h), e, c->scale);
+	e = pivotPoint((float)(r.x + r.w), (float)(r.y + r.h), e, c->scale);
+	return e;
+}
+
 static Rect transformBox(const Character* c, const TanmBox* b, bool global)
 {
-	Rect r = { b->x, b->y, b->w, b->h };
+	Rect r = scaleBox(c, (Rect){ b->x, b->y, b->w, b->h });
 	if (r.w > 0) {
 		if (c->obj.flipped)
 			r.x = -r.w - r.x;
+		if (c->obj.kind == OBJ_PROJECTILE && ((const Projectile*)c)->verticalFlipped) // (VerticalFlipped: a projectile's)
+			r.y = -r.h - r.y;
 		if (global) {
 			Vec3 p = { c->obj.pos.x + c->animOffset.x, c->obj.pos.y + c->animOffset.y, c->obj.pos.z + c->animOffset.z };
 			r.x += (int)p.x;
@@ -1834,15 +2192,72 @@ Rect charAnimVulnBox(const Character* c, const char* anim, int frame, int index)
 static const TanmFrame* equipFrame(const Character* c) { return &c->equip.set->frames[animatorFrame(&c->equip)]; }
 static bool equipShown(const Character* c) { return c->hasEquip && c->equip.visible; }
 
-int charAttackBoxCount(const Character* c)
+static bool boxAnimShown(const Character* c) { return c->boxAnimator && c->boxAnimator->visible; }
+static const TanmFrame* boxAnimFrame(const Character* c) { return &c->boxAnimator->set->frames[animatorFrame(c->boxAnimator)]; }
+
+static int baseAttackBoxCount(const Character* c)
 {
-	return curFrame(c)->attackCount + (equipShown(c) ? equipFrame(c)->attackCount : 0);
+	return curFrame(c)->attackCount + (equipShown(c) ? equipFrame(c)->attackCount : 0) +
+	       (boxAnimShown(c) ? boxAnimFrame(c)->attackCount : 0);
 }
 
-// The i-th attack box: the character's own, then the equipment's.
-static bool attackBoxAt(const Character* c, int i, const AnimSet** set, const TanmBox** box)
+// ---- Box layers ----
+
+static const TanmFrame* layerFrame(const CharBoxLayer* l) { return &l->anim->set->frames[animatorFrame(l->anim)]; }
+static bool layerShown(const CharBoxLayer* l) { return l->anim && l->anim->set && l->anim->visible; }
+
+// The box layer of the i-th box past `base` (vuln: of the vulnerability boxes), its box within (NULL: none)
+static const CharBoxLayer* layerBoxAt(const Character* c, int i, int base, bool vuln, const TanmBox** box)
+{
+	i -= base;
+	if (i < 0)
+		return NULL;
+	for (int k = 0; k < c->boxLayerCount; k++) {
+		const CharBoxLayer* l = &c->boxLayers[k];
+		if (!layerShown(l))
+			continue;
+		const TanmFrame* f = layerFrame(l);
+		int n = vuln ? f->vulnCount : f->attackCount;
+		if (i < n) {
+			*box = &l->anim->set->boxes[f->boxFirst + (vuln ? f->attackCount : 0) + i];
+			return l;
+		}
+		i -= n;
+	}
+	return NULL;
+}
+
+static int layerBoxCount(const Character* c, bool vuln)
+{
+	int n = 0;
+	for (int k = 0; k < c->boxLayerCount; k++)
+		if (layerShown(&c->boxLayers[k]))
+			n += vuln ? layerFrame(&c->boxLayers[k])->vulnCount : layerFrame(&c->boxLayers[k])->attackCount;
+	return n;
+}
+
+// AnimatedObject2d.TransformBox (global) at the layer's position and facing
+static Rect layerBox(const CharBoxLayer* l, const TanmBox* b, bool global)
+{
+	Rect r = { b->x, b->y, b->w, b->h };
+	if (r.w > 0) {
+		if (l->flipped)
+			r.x = -r.w - r.x;
+		if (global) {
+			r.x += (int)l->x;
+			r.y += (int)l->y;
+		}
+	}
+	return r;
+}
+
+int charAttackBoxCount(const Character* c) { return baseAttackBoxCount(c) + layerBoxCount(c, false); }
+
+// The i-th attack box: the character's own, then the equipment's, then the extra animator's (*extra true).
+static bool attackBoxAtEx(const Character* c, int i, const AnimSet** set, const TanmBox** box, bool* extra)
 {
 	const TanmFrame* f = curFrame(c);
+	*extra = false;
 	if (i < 0)
 		return false;
 	if (i < f->attackCount) {
@@ -1851,33 +2266,104 @@ static bool attackBoxAt(const Character* c, int i, const AnimSet** set, const Ta
 		return true;
 	}
 	i -= f->attackCount;
-	if (!c->hasEquip)
+	if (equipShown(c)) {
+		const TanmFrame* e = equipFrame(c);
+		if (i < e->attackCount) {
+			*set = c->equip.set;
+			*box = &c->equip.set->boxes[e->boxFirst + i];
+			return true;
+		}
+		i -= e->attackCount;
+	} else if (!boxAnimShown(c) && c->hasEquip) { // (the weapon's own box list, as before)
+		const TanmFrame* e = equipFrame(c);
+		if (i >= e->attackCount)
+			return false;
+		*set = c->equip.set;
+		*box = &c->equip.set->boxes[e->boxFirst + i];
+		return true;
+	}
+	if (!boxAnimShown(c))
 		return false;
-	const TanmFrame* e = equipFrame(c);
-	if (i >= e->attackCount)
+	const TanmFrame* x = boxAnimFrame(c);
+	if (i >= x->attackCount)
 		return false;
-	*set = c->equip.set;
-	*box = &c->equip.set->boxes[e->boxFirst + i];
+	*set = c->boxAnimator->set;
+	*box = &c->boxAnimator->set->boxes[x->boxFirst + i];
+	*extra = true;
 	return true;
+}
+
+static bool attackBoxAt(const Character* c, int i, const AnimSet** set, const TanmBox** box)
+{
+	bool extra;
+	return attackBoxAtEx(c, i, set, box, &extra);
 }
 
 Rect charAttackBox(const Character* c, int i)
 {
 	const AnimSet* set;
 	const TanmBox* b;
-	return attackBoxAt(c, i, &set, &b) ? transformBox(c, b, true) : (Rect){ 0, 0, 0, 0 };
+	bool extra;
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, baseAttackBoxCount(c), false, &b) : NULL;
+	if (l)
+		return layerBox(l, b, true);
+	if (!attackBoxAtEx(c, i, &set, &b, &extra))
+		return (Rect){ 0, 0, 0, 0 };
+	if (!extra)
+		return transformBox(c, b, true);
+	Rect r = { b->x, b->y, b->w, b->h }; // (TransformBox at the extra animator's own position and facing)
+	if (c->boxAnimFirstPerson) { // (ChromeDome.GetAttackBox: his fist's own box, then on the fist, his depth with it)
+		if (r.w > 0 && c->boxAnimFlipped)
+			r.x = -r.w - r.x;
+		r.x += (int)c->boxAnimPos[0] - 3;
+		int num = (int)c->boxAnimPos[1] + 41;
+		((Character*)c)->obj.pos.y = (float)(r.y + num);
+		r.y += num - r.h;
+		return r;
+	}
+	if (r.w > 0) {
+		if (c->boxAnimFlipped)
+			r.x = -r.w - r.x;
+		r.x += (int)c->boxAnimPos[0];
+		r.y += (int)c->boxAnimPos[1];
+	}
+	return r;
 }
 
 const char* charAttackBoxName(const Character* c, int i)
 {
 	const AnimSet* set;
 	const TanmBox* b;
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, baseAttackBoxCount(c), false, &b) : NULL;
+	if (l)
+		return animString(l->anim->set, b->name);
 	return attackBoxAt(c, i, &set, &b) ? animString(set, b->name) : "";
 }
 
-int charVulnBoxCount(const Character* c)
+static bool vulnAnimShown(const Character* c) { return c->vulnAnimator && c->vulnAnimator->visible; }
+static const TanmFrame* vulnAnimFrame(const Character* c) { return &c->vulnAnimator->set->frames[animatorFrame(c->vulnAnimator)]; }
+
+static int baseVulnBoxCount(const Character* c)
 {
 	return curFrame(c)->vulnCount + (equipShown(c) && c->equipmentVulnerable ? equipFrame(c)->vulnCount : 0);
+}
+
+static int ownVulnBoxCount(const Character* c) { return baseVulnBoxCount(c) + (vulnAnimShown(c) ? vulnAnimFrame(c)->vulnCount : 0); }
+
+int charVulnBoxCount(const Character* c) { return ownVulnBoxCount(c) + layerBoxCount(c, true); }
+
+// The extra animator's i-th vulnerability box (after the character's own)
+static bool extraVulnBoxAt(const Character* c, int i, const AnimSet** set, const TanmBox** box)
+{
+	i -= baseVulnBoxCount(c);
+	if (i < 0 || !vulnAnimShown(c))
+		return false;
+	const TanmFrame* x = vulnAnimFrame(c);
+	if (i >= x->vulnCount)
+		return false;
+	*set = c->vulnAnimator->set;
+	*box = &c->vulnAnimator->set->boxes[x->boxFirst + x->attackCount + i];
+	return true;
 }
 
 static bool vulnBoxAt(const Character* c, int i, const AnimSet** set, const TanmBox** box)
@@ -1885,6 +2371,8 @@ static bool vulnBoxAt(const Character* c, int i, const AnimSet** set, const Tanm
 	const TanmFrame* f = curFrame(c);
 	if (i < 0)
 		return false;
+	if (i >= baseVulnBoxCount(c))
+		return extraVulnBoxAt(c, i, set, box);
 	if (i < f->vulnCount) {
 		*set = c->anim.set;
 		*box = &c->anim.set->boxes[f->boxFirst + f->attackCount + i];
@@ -1905,6 +2393,24 @@ Rect charVulnBox(const Character* c, int i, bool global)
 {
 	const AnimSet* set;
 	const TanmBox* b;
+	extern bool enemyHasNoVulnerability(const struct Enemy* e);
+	if (c->obj.kind == OBJ_ENEMY && enemyHasNoVulnerability((const struct Enemy*)c)) // (Rat.GetVulnerabilityBox)
+		return (Rect){ 0, 0, 0, 0 };
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, ownVulnBoxCount(c), true, &b) : NULL;
+	if (l)
+		return layerBox(l, b, global);
+	if (extraVulnBoxAt(c, i, &set, &b)) { // (at the extra animator's own position and facing)
+		Rect r = { b->x, b->y, b->w, b->h };
+		if (r.w > 0) {
+			if (c->vulnAnimFlipped)
+				r.x = -r.w - r.x;
+			if (global) {
+				r.x += (int)c->vulnAnimPos[0];
+				r.y += (int)c->vulnAnimPos[1];
+			}
+		}
+		return r;
+	}
 	return vulnBoxAt(c, i, &set, &b) ? transformBox(c, b, global) : (Rect){ 0, 0, 0, 0 };
 }
 
@@ -1912,6 +2418,9 @@ const char* charVulnBoxName(const Character* c, int i)
 {
 	const AnimSet* set;
 	const TanmBox* b;
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, ownVulnBoxCount(c), true, &b) : NULL;
+	if (l)
+		return animString(l->anim->set, b->name);
 	return vulnBoxAt(c, i, &set, &b) ? animString(set, b->name) : "";
 }
 
@@ -1921,20 +2430,59 @@ const DamageInfo* charAttackBoxDamage(const Character* c, int i)
 	if (!c->canDoDamage || !c->cvt->canCurrentlyDoDamage(c))
 		return NULL;
 	const char* n = charAttackBoxName(c, i);
-	if (!strcmp(n, "BodyAttackBox") || !strcmp(n, "PokeTriggerBox") || !strcmp(n, "PokeAttackBox"))
-		return NULL;
+	if (!strcmp(n, "BodyAttackBox"))
+		return c->currentBodyAttackDamage.valid ? &c->currentBodyAttackDamage : NULL;
+	if (!strcmp(n, "PokeTriggerBox"))
+		return c->currentPokeTriggerDamage.valid ? &c->currentPokeTriggerDamage : NULL;
+	if (!strcmp(n, "PokeAttackBox"))
+		return c->currentPokeAttackDamage.valid ? &c->currentPokeAttackDamage : NULL;
 	return c->currentAttackDamage.valid ? &c->currentAttackDamage : NULL;
 }
 
 Range charAttackBoxDepth(const Character* c, int i)
 {
-	(void)i;
+	if (!strcmp(charAttackBoxName(c, i), "BodyAttackBox")) {
+		if (c->currentBodyAttackDamage.valid)
+			return rangeOffset(c->currentBodyAttackDamage.depth, c->obj.pos.y);
+		return (Range){ 0, 0 };
+	}
+	if (!strcmp(charAttackBoxName(c, i), "PokeTriggerBox") || !strcmp(charAttackBoxName(c, i), "PokeAttackBox")) {
+		const DamageInfo* d = charAttackBoxName(c, i)[4] == 'T' ? &c->currentPokeTriggerDamage : &c->currentPokeAttackDamage;
+		if (d->valid)
+			return rangeOffset(d->depth, c->obj.pos.y);
+		return (Range){ 0, 0 };
+	}
+	Range r;
+	const TanmBox* lb;
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, baseAttackBoxCount(c), false, &lb) : NULL;
+	if (l) // (a layer's: the current attack's depth about its own Y)
+		return c->currentAttackDamage.valid ? rangeOffset(c->currentAttackDamage.depth, l->depthY) : (Range){ 0, 0 };
+	if (c->cvt && c->cvt->attackBoxDepth && c->cvt->attackBoxDepth(c, i, &r))
+		return r;
 	if (c->currentAttackDamage.valid)
 		return rangeOffset(c->currentAttackDamage.depth, c->obj.pos.y);
 	return (Range){ 0, 0 };
 }
 
+void charStartBodyAttack(Character* c, const AttackStats* a)
+{
+	c->currentBodyAttack = a;
+	if (a) {
+		c->currentBodyAttackDamage = damageInfoGenerate(a, &c->obj);
+		c->currentBodyAttackDamage.attackId = ATTACK_ID_MULTIHIT;
+	}
+}
+
+void charStopBodyAttack(Character* c) { c->currentBodyAttack = NULL; }
+
 Range charVulnBoxDepth(const Character* c) { return rangeOffset(c->cls->vulnerabilityBoxDepth, c->obj.pos.y); }
+
+Range charVulnBoxDepthAt(const Character* c, int i)
+{
+	const TanmBox* b;
+	const CharBoxLayer* l = c->boxLayerCount ? layerBoxAt(c, i, ownVulnBoxCount(c), true, &b) : NULL;
+	return l ? rangeOffset(l->vulnDepth, l->depthY) : charVulnBoxDepth(c);
+}
 
 // Character.GetProjectileSpawnPosition: the current frame's first anchor, or the top of the frame.
 Vec3 charProjectileSpawnPositionAt(const Character* c, int anchorIndex)
@@ -1975,6 +2523,9 @@ static void onAnimationEvent(void* ctx, const Animator* a, const char* event)
 	Character* c = ctx;
 	// AnimatedGameObject.AnimationMessageReceived: SpawnFX messages first.
 	fxSpawnFromMessage(c->scene, event, c->obj.pos, a, c->obj.flipped, c->obj.flipped);
+	// Character.AnimationMessageReceived's "ArmorOff": the attack's armor ends there (the Foot Axe's swing)
+	if (!strcmp(event, "ArmorOff"))
+		c->isArmorActive = false;
 	if (c->cvt->onAnimationEvent)
 		c->cvt->onAnimationEvent(c, c->scene, event);
 }
@@ -1995,6 +2546,7 @@ void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const 
 	c->state = c->previousState = c->nextState = STATE_NONE;
 	c->obj.initialized = true;
 	c->maxHP = cls->maxHP;
+	c->hp = 1; // (Character's constructor: MinHP 0, MaxHP 1, so HP 1 until its first reset; a pooled one's not dead then)
 	c->canBePushedBack = true;
 	c->canPushbackBeMirrored = true;
 	c->pbSpeedFactor = cls->pushbackSpeedFactor;
@@ -2002,6 +2554,7 @@ void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const 
 	c->displacementEnabled = true;
 	c->collideWithBoundaryX = c->collideWithBoundaryY = true;
 	c->collideWithCameraTop = true;
+	c->canAutoScrollOverride = -1;
 }
 
 void charOnThrowImpactEvent(Character* c, Scene* s, const char* event)
@@ -2062,7 +2615,9 @@ void charReset(Character* c, Scene* s)
 	// as it starts, with its body reset.
 	c->obj.active = c->obj.startActive;
 	sceneInvalidate(s, &c->obj);
-	c->obj.pos = c->obj.initialPos;
+	c->obj.pos = c->cvt->adjustPosition ? c->cvt->adjustPosition(c, c->obj.initialPos) : c->obj.initialPos; // (its setter)
+	if (c->cvt->onSetFlipped && c->obj.flipped != !c->faceRightOnStart)
+		c->cvt->onSetFlipped(c, !c->faceRightOnStart);
 	c->obj.flipped = !c->faceRightOnStart;
 	c->hitCount = 0;
 	c->scale = 1; // (AnimatedObject2d.Reset)
@@ -2073,6 +2628,8 @@ void charReset(Character* c, Scene* s)
 	c->displacementEnabled = true;
 	c->bodyEnabled = c->obj.startActive;
 	c->collideWithBoundaryX = c->collideWithBoundaryY = true;
+	c->ignoreWalls = false;
+	c->collideWithNoTiles = false;
 	c->collideWithCameraTop = c->collideWithCameraBottom = true;
 	c->col = (CollisionResult){ 0 };
 	c->previousPos = c->obj.pos;
@@ -2090,13 +2647,19 @@ void charReset(Character* c, Scene* s)
 		animatorStop(&c->equip);
 	}
 	c->equipmentVulnerable = true;
+	charVehicleReset(c);
 	flashStop(&c->flash);
 	c->invisibleFromBlinking = false;
 	c->visible = true;
 	// Character.Reset
 	c->currentAttack = NULL;
 	c->currentAttackDamage.valid = false;
+	c->currentBodyAttack = NULL;
+	c->currentBodyAttackDamage.valid = false;
+	c->currentPokeTriggerDamage.valid = false;
+	c->currentPokeAttackDamage.valid = false;
 	c->hp = c->maxHP; // DamageTaker.Reset
+	hpChanged(c);
 	c->minHP = 0;
 	c->canBeHurt = true;
 	c->isInvulnerable = false;
@@ -2141,7 +2704,8 @@ void charReset(Character* c, Scene* s)
 void charPreTick(Character* c, Scene* s)
 {
 	(void)s;
-	c->stateChanged = false;
+	if (!c->canChangeBetweenTicks)
+		c->stateChanged = false;
 }
 
 void charTick(Character* c, Scene* s, float dt)
@@ -2149,6 +2713,7 @@ void charTick(Character* c, Scene* s, float dt)
 	c->previouslyOnGround = charOnGround(c);
 	if (c->hasEquip)
 		animatorTick(&c->equip, dt);
+	charUpdateVehicle(c, s, dt);
 	flashTick(&c->flash, dt);
 	if (c->knockdownPostRecoveryIgnoreTimer > 0)
 		c->knockdownPostRecoveryIgnoreTimer -= dt;
@@ -2176,7 +2741,7 @@ void charTick(Character* c, Scene* s, float dt)
 }
 
 // Vector3Displacement.UpdateSpeed: speed moves toward maxSpeed by the acceleration.
-static float updateSpeed(float dt, float speed, float accel, float decel, float maxSpeed)
+float charUpdateSpeed(float dt, float speed, float accel, float decel, float maxSpeed)
 {
 	bool over = fabsf(speed) > fabsf(maxSpeed);
 	float a = speed < maxSpeed ? fabsf(over ? decel : accel) : -fabsf(over ? decel : accel);
@@ -2188,6 +2753,21 @@ static float updateSpeed(float dt, float speed, float accel, float decel, float 
 		speed = maxSpeed;
 	}
 	return speed;
+}
+
+float charTimeToReachPosition(float pos, float accel, float speed, float maxSpeed, float end)
+{
+	const float dt = 1.0f / 60.0f;
+	float t = 0;
+	bool up = pos < end;
+	for (;;) {
+		t += dt;
+		speed = charUpdateSpeed(dt, speed, accel, accel, maxSpeed);
+		pos += speed * dt;
+		if (up ? (pos >= end || maxSpeed < 0) : (pos <= end || maxSpeed > 0))
+			break;
+	}
+	return t;
 }
 
 // The camera bounds that hold this body (CollisionManager.TestCameraCollisions / RigidBody.DoCameraCollision).
@@ -2243,17 +2823,32 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 			newPos.x += offset.x;
 		for (int i = 0; i < s->objectCount; i++) {
 			SceneObject* o = s->objects[i];
-			if (o->kind != OBJ_BUMPER)
+			// (the static PLAYFIELD bodies: bumpers, and a breakable that's part of the playfield)
+			BodyBox obox;
+			bool repulseX, repulseY;
+			if (o->kind == OBJ_BUMPER) {
+				Bumper* b = (Bumper*)o;
+				if (!b->bodyEnabled || !o->active || !(c->collisionMask & COL_PLAYFIELD)) // (a PLAYFIELD body: in its mask?)
+					continue;
+				obox = b->box;
+				repulseX = !b->disableRepulseOnX;
+				repulseY = !b->disableRepulseOnY;
+			} else if (o->kind == OBJ_BREAKABLE && o != &c->obj) {
+				Breakable* b = (Breakable*)o;
+				if (!b->c.bodyEnabled || !o->active || !(b->c.collisionType & COL_PLAYFIELD & c->collisionMask))
+					continue;
+				obox = b->c.box;
+				repulseX = !b->data->b.disableRepulseOnX;
+				repulseY = !b->data->b.disableRepulseOnY;
+			} else {
 				continue;
-			Bumper* b = (Bumper*)o;
-			if (!b->bodyEnabled || !o->active)
-				continue;
-			int nx = ((c->box.w + b->box.w) >> 8) + 1, ny = ((c->box.h + b->box.h) >> 8) + 1;
+			}
+			int nx = ((c->box.w + obox.w) >> 8) + 1, ny = ((c->box.h + obox.h) >> 8) + 1;
 			int bx = (int)o->pos.x >> 8, by = (int)o->pos.y >> 8;
 			if (abs(qx - bx) > nx || abs(qy - by) > ny)
 				continue;
 			float dx, dy;
-			if (!depth2D(position, c->box, o->pos, b->box, &dx, &dy))
+			if (!depth2D(position, c->box, o->pos, obox, &dx, &dy))
 				continue;
 			if (c->cvt->onCollision && !c->cvt->onCollision(c, o))
 				continue;
@@ -2262,13 +2857,13 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 			// SolveCollision (a static PLAYFIELD body: no previous displacement to follow)
 			float ex, ey;
 			bool solved = false;
-			if (depth2D(newPos, c->box, o->pos, b->box, &ex, &ey)) {
-				if (vertical && fabsf(ex) >= 0 && !b->disableRepulseOnY) {
+			if (depth2D(newPos, c->box, o->pos, obox, &ex, &ey)) {
+				if (vertical && fabsf(ex) >= 0 && repulseY) {
 					newPos.y += ey;
 					if (fabsf(ey) > fabsf(c->col.correction.y) || ey < 0)
 						c->col.correction.y = ey;
 					solved = true;
-				} else if (!vertical && fabsf(ey) >= 0 && !b->disableRepulseOnX) {
+				} else if (!vertical && fabsf(ey) >= 0 && repulseX) {
 					newPos.x += ex;
 					if (fabsf(ex) > fabsf(c->col.correction.x))
 						c->col.correction.x = ex;
@@ -2293,6 +2888,7 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 
 void charCollide(Character* c, Scene* s, float dt)
 {
+	c->hasPendingBodyPos = false;
 	if (!c->bodyEnabled)
 		return;
 	c->previousPos = c->obj.pos;
@@ -2300,9 +2896,9 @@ void charCollide(Character* c, Scene* s, float dt)
 	Vec3 moved = c->obj.pos;
 	if (c->displacementEnabled) {
 		Vec3 decel = c->hasOverrideDecel ? c->overrideDecel : c->accel;
-		c->speed.x = updateSpeed(dt, c->speed.x, c->accel.x, decel.x, c->maxSpeed.x);
-		c->speed.y = updateSpeed(dt, c->speed.y, c->accel.y, decel.y, c->maxSpeed.y);
-		c->speed.z = updateSpeed(dt, c->speed.z, c->accel.z, decel.z, c->maxSpeed.z);
+		c->speed.x = charUpdateSpeed(dt, c->speed.x, c->accel.x, decel.x, c->maxSpeed.x);
+		c->speed.y = charUpdateSpeed(dt, c->speed.y, c->accel.y, decel.y, c->maxSpeed.y);
+		c->speed.z = charUpdateSpeed(dt, c->speed.z, c->accel.z, decel.z, c->maxSpeed.z);
 		if (c->speed.x != 0 || c->speed.y != 0 || c->speed.z != 0) {
 			moved.x += c->speed.x * dt;
 			moved.y += c->speed.y * dt;
@@ -2324,18 +2920,50 @@ void charCollide(Character* c, Scene* s, float dt)
 		*res = (CollisionResult){ 0 };
 		Vec3 start = c->obj.pos;
 		Vec3 pos = withCamera ? physicsCameraCollision(c->box, moved, c->floorHeight, c->obj.pos.z, &bounds, res) : moved;
-		pos = physicsCollideEx(s->map, c->box, start, pos, c->collideWithBoundaryX, c->collideWithBoundaryY, res);
+		// (Each step sets the owner's Position: its setter has its say.)
+		physicsSetIgnoreWalls(c->ignoreWalls);
+		physicsSetBodySpeed(c->speed);
+		bool bx = c->collideWithBoundaryX && !c->collideWithNoTiles, by = c->collideWithBoundaryY && !c->collideWithNoTiles;
+		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, start, pos, bx, by, res));
 		Vec3 intermediate = pos;
-		pos = bodyCollisions(c, s, c->previousPos, pos);
-		pos = physicsCollideEx(s->map, c->box, intermediate, pos, c->collideWithBoundaryX, c->collideWithBoundaryY, res);
+		pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, pos));
+		physicsSetBodySpeed(c->speed);
+		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, intermediate, pos, bx, by, res));
+		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
+		physicsSetIgnoreWalls(false);
+		if (res->hasPassiveSpeed) // (RigidBody.PlayfieldPassiveSpeed: next frame's push)
+			c->passiveSpeed = res->passiveSpeed;
 		c->floorHeight = physicsBodyFloorHeight(s->map, c->box, pos);
 		c->obj.pos = pos;
 	} else {
 		c->col = (CollisionResult){ 0 };
 		if (withCamera)
 			moved = physicsCameraCollision(c->box, moved, c->floorHeight, c->obj.pos.z, &bounds, &c->col);
-		c->obj.pos = moved;
+		if (c->collisionMask != 0 && c->inBodyTest) {
+			// (no playfield collision, but it takes part in the body collisions: those set its position)
+			c->obj.pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, moved));
+		} else {
+			// (no collisions at all: the object follows its body only in PostTick)
+			c->hasPendingBodyPos = true;
+			c->pendingBodyPos = moved;
+			c->stalePos = c->obj.pos;
+		}
 	}
+}
+
+void charSyncBodyPosition(Character* c)
+{
+	// (Actor2d.PostTick: Position = BodyComponent.Position, its setter included, for any enabled body.)
+	if (!c->hasPendingBodyPos) {
+		if (c->bodyEnabled)
+			c->obj.pos = charAdjustPosition(c, c->obj.pos);
+		return;
+	}
+	c->hasPendingBodyPos = false;
+	// (A Position set since moved the body too; a disabled body leaves the object where it is.)
+	Vec3 a = c->obj.pos, b = c->stalePos;
+	if (c->bodyEnabled)
+		c->obj.pos = charAdjustPosition(c, a.x == b.x && a.y == b.y && a.z == b.z ? c->pendingBodyPos : a);
 }
 
 // Character.DetectStep: the highest ground along the edge the body ran into.
@@ -2381,11 +3009,14 @@ bool charDetectStep(const Character* c, const Scene* s, float* stepHeight) { ret
 void charPostTick(Character* c, Scene* s, float dt)
 {
 	runState(c, s, c->state, STEP_POSTTICK, dt);
+	c->canChangeBetweenTicks = false; // (FSM.PostTick)
+	charSyncBodyPosition(c);
 	if (c->col.correction.z < 0 && c->speed.z < 0)
 		c->speed.z = 0;
 	float stepHeight;
 	if (c->canStepHop && detectStep(c, s->map, &stepHeight) && c->obj.pos.z + gSettings.maxHopStepSize >= stepHeight)
 		c->obj.pos.z = stepHeight;
+	charVehiclePostTick(c, s);
 }
 
 void charTickFreezeFrame(Character* c, Scene* s, float dt)
@@ -2410,15 +3041,17 @@ Rect charEquipFrameRect(const Character* c, bool global)
 	return r;
 }
 
-// GameObject2d.UpdateScreenVisibility with the current frame's rectangle (at the animator's position).
-void charUpdateVisibility(Character* c, Scene* s)
+// Character.GetVisibilityZone: its current frame's rectangle (at the animator's position), with the shown weapon's
+// and board's
+Rect charVisibilityZone(const Character* c)
 {
 	const TanmAnim* an = &c->anim.set->anims[c->anim.anim];
 	float ax = c->obj.pos.x + c->animOffset.x, ay = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z);
 	int x, y, w, h;
 	if (c->anim.frame < (int)an->frameCount) {
 		const TanmFrame* f = &c->anim.set->frames[animatorFrame(&c->anim)];
-		x = f->rectX, y = f->rectY, w = f->rectW, h = f->rectH;
+		Rect fr = scaleBox(c, (Rect){ f->rectX, f->rectY, f->rectW, f->rectH });
+		x = fr.x, y = fr.y, w = fr.w, h = fr.h;
 		if (w > 0) {
 			if (c->obj.flipped)
 				x = -w - x;
@@ -2433,6 +3066,21 @@ void charUpdateVisibility(Character* c, Scene* s)
 		Rect r = rectUnion((Rect){ x, y, w, h }, charEquipFrameRect(c, true));
 		x = r.x, y = r.y, w = r.w, h = r.h;
 	}
+	Rect board; // (and the shown board's)
+	if (charVehicleFrameRect(c, &board)) {
+		Rect r = rectUnion((Rect){ x, y, w, h }, board);
+		x = r.x, y = r.y, w = r.w, h = r.h;
+	}
+	if (c->cvt->visibilityZone)
+		return c->cvt->visibilityZone(c, (Rect){ x, y, w, h });
+	return (Rect){ x, y, w, h };
+}
+
+// GameObject2d.UpdateScreenVisibility with its visibility zone.
+void charUpdateVisibility(Character* c, Scene* s)
+{
+	Rect vz = charVisibilityZone(c);
+	int x = vz.x, y = vz.y, w = vz.w, h = vz.h;
 	const StageCamera* cam = s->camera;
 	int cx = (int)cam->x, cy = (int)cam->y;
 	c->obj.visibleOnScreen = !cam->forceReset && x < cx + CAMERA_FRAME_W && cx < x + w && y < cy + CAMERA_FRAME_H &&
@@ -2483,6 +3131,15 @@ void charClassFromLevel(CharClass* d, const LvlCharClass* s)
 	d->preDeathDuration = s->preDeathDuration;
 	d->hasPreDeathFX = s->hasPreDeathFX;
 	d->hasDeathFX = s->hasDeathFX;
+	strcpy(d->preDeathFXPath, s->preDeathFXPath);
+	d->preDeathFXInheritFlip = s->preDeathFXInheritFlip;
+	strcpy(d->deathFXPath, s->deathFXPath);
+	d->ignoreAutoScrollWithoutVehicle = s->ignoreAutoScrollWithoutVehicle;
+	d->vehicleStartingType = (uint8_t)s->vehicleStartingType;
+	strcpy(d->vehicleRunStartAnim, s->vehicleRunStartAnim);
+	strcpy(d->vehicleRunAnim, s->vehicleRunAnim);
+	strcpy(d->vehicleRunToIdleAnim, s->vehicleRunToIdleAnim);
+	d->deathFXInheritFlip = s->deathFXInheritFlip;
 	strcpy(d->hurtSound, s->hurtSound);
 	strcpy(d->knockdownSound, s->knockdownSound);
 	strcpy(d->bounceSound, s->bounceSound);

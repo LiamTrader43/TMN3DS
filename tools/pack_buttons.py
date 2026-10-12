@@ -16,8 +16,8 @@ import xnb
 from sheets import convert_sheet, pow2
 
 # ButtonRender.MENU_BUTTON_TEXTURES' Switch column: MenuAccept is ButtonA there; the HUD's prompts show the backflip's
-# (A) and the special's (X), each with its "_Selected" look (the flash when it's pressed).
-BUTTONS = {n: "Global\\Controller\\Switch\\" + n for n in ("ButtonA", "ButtonA_Selected", "ButtonX", "ButtonX_Selected")}
+# (A) and the special's (X), each with its "_Selected" look (the flash when it's pressed); menus show MenuCancel's (B).
+BUTTONS = {n: "Global\\Controller\\Switch\\" + n for n in ("ButtonA", "ButtonA_Selected", "ButtonB", "ButtonX", "ButtonX_Selected")}
 
 
 def main():

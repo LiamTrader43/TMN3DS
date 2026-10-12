@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")/../.."
 gcc -O2 -std=c11 -Wall -Wextra -ffp-contract=off -Isource -Iinclude \
     tools/player_test/player_test.c source/player.c source/physics.c source/camera.c source/animdata.c \
-    source/character.c source/combat.c source/combatring.c source/scene.c source/random.c source/enemy.c source/projectile.c source/breakable.c source/tintedflash.c source/trigger.c source/fx.c source/particles.c source/cutscene.c source/pickup.c source/camblock.c \
+    source/character.c source/combat.c source/combatring.c source/scene.c source/random.c source/enemy.c source/projectile.c source/breakable.c source/tintedflash.c source/trigger.c source/fx.c source/particles.c source/cutscene.c source/pickup.c source/spawncoord.c source/hazard.c source/autoscroll.c source/vehicle.c source/camblock.c \
     -lm -o tools/player_test/player_test.exe
 status=0
 for ply in $(find extracted/player extracted/attack extracted/scripted -name "*.ply" | sort); do

@@ -22,19 +22,129 @@ static class LevelExport
         var sb = new StringBuilder();
         var w = new JsonOut(sb);
         Dump(w, cs, -2, true);
+        // The English text its dialog actions show (their LocIDs), and the CutsceneContext's skip prompt
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        var ids = new List<string> { "mnuHoldToSkip" };
+        foreach (var ch in cs.Chapters)
+            foreach (var a in ch.Actions)
+                if (a is Paris.Engine.Cutscenes.DialogAction da && !da.TextID.IsEmpty && !ids.Contains(da.TextID.ID))
+                    ids.Add(da.TextID.ID);
+        sb.Length--; // (the cutscene's closing brace)
+        sb.Append(",\"strings\":{");
+        for (int i = 0; i < ids.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            var sw = new JsonOut(sb);
+            sw.Key(ids[i]);
+            sw.Value(locById.TryGetValue(ids[i], out var s) ? s : "");
+        }
+        sb.Append("}}");
         File.WriteAllText(outPath, sb.ToString());
         Console.WriteLine($"{outPath}: {cs.Casting.Count} casts");
     }
 
-    public static void Run(int stageIndex, string outPath)
+    // Each dialog action's text as the game's Dialog lays it out in its cast's box (its lines), to check the port's
+    public static void RunDialogLines(string cutscenePath)
+    {
+        var cs = Paris.Engine.Context.ContextManager.Singleton.LoadContent<Paris.Engine.Cutscenes.Cutscene>(cutscenePath, false, true);
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        // (the renderer and the game's fonts, as SceneTrace.SetupStage makes them)
+        PlayerTrace.InitGameGlobals();
+        Paris.Engine.Data.EngineSettings.Singleton.GameLoaded();
+        var all = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        var renderer = new Paris.Engine.Graphics.Renderer(GameData.Graphics.GraphicsDevice, true, GameData.Game.Window);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", all).SetValue(renderer, GameData.Graphics);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_game", all).SetValue(renderer, GameData.Game);
+        renderer.Init();
+        renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList);
+        foreach (var ch in cs.Chapters)
+            foreach (var a in ch.Actions)
+                if (a is Paris.Engine.Cutscenes.DialogAction da)
+                {
+                    var cast = cs.Casting.Find(c => c.Id == a.Cast) as Paris.Engine.Cutscenes.DialogCutsceneCast;
+                    var dlg = (Paris.Engine.DialogSystem.Dialog)typeof(Paris.Engine.Cutscenes.DialogCutsceneCast)
+                        .GetField("_dialog", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(cast);
+                    dlg.Init();
+                    dlg.Play(locById.TryGetValue(da.TextID.ID, out var s) ? s : "", da.Duration);
+                    Console.WriteLine($"{da.TextID.ID}: {dlg.LinesPerBox} per box");
+                    foreach (var l in dlg.Lines) Console.WriteLine("  |" + l + "|");
+                }
+    }
+
+    // Some LocIDs' English text (the menus' strings the port needs), as a JSON object
+    public static void RunStrings(string outPath, IEnumerable<string> ids)
+    {
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginObject();
+        foreach (var id in ids)
+        {
+            w.Key(id);
+            w.Value(locById.TryGetValue(id, out var s) ? s : "");
+        }
+        w.EndObject();
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine($"{outPath}: {ids.Count()} strings");
+    }
+
+    // CreditsData.TEAM (the CreditsMenu's list), its categories in English
+    public static void RunCredits(string outPath)
+    {
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        var idField = typeof(Paris.Game.Data.CreditsData.CreditInfo).GetField("_categoryNameID", BindingFlags.Instance | BindingFlags.NonPublic);
+        var nameField = typeof(Paris.Game.Data.CreditsData.CreditInfo).GetField("_categoryName", BindingFlags.Instance | BindingFlags.NonPublic);
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginArray();
+        foreach (var c in Paris.Game.Data.CreditsData.TEAM)
+        {
+            w.BeginObject();
+            if (c is Paris.Game.Data.CreditsData.CreditInfoLegal legal)
+            {
+                w.Key("legal"); w.BeginArray();
+                foreach (var l in legal.Legal) w.Value(l);
+                w.EndArray();
+            }
+            // (CreditInfo.Category: its LocID's English text, or its plain name)
+            var id = idField.GetValue(c) as Paris.Engine.System.Localisation.LocID;
+            string cat = id != null && !id.IsEmpty ? (locById.TryGetValue(id.ID, out var s) ? s : "") : (nameField.GetValue(c) as string ?? "");
+            w.Key("category"); w.Value(cat);
+            w.Key("sectionStart"); w.Value(c.SectionStart);
+            w.Key("names");
+            if (c.Names == null) w.Null();
+            else { w.BeginArray(); foreach (var n in c.Names) w.Value(n); w.EndArray(); }
+            w.EndObject();
+        }
+        w.EndArray();
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine($"{outPath}: {Paris.Game.Data.CreditsData.TEAM.Length} credits");
+    }
+
+    // sceneIndex: which of the stage's scenes (rooms) to dump; another than the first is entered as Stage.GotoRoom does.
+    public static void Run(int stageIndex, string outPath, int sceneIndex = 0)
     {
         var stage = SceneTrace.SetupStage(stageIndex, "Leo", Vector3.Zero, 1, out _, out _);
+        if (sceneIndex > 0)
+            ((Paris.Game.System.Stage)stage).GotoRoom(sceneIndex, true);
         var scene = Scene2d.Active;
         var sb = new StringBuilder();
         var w = new JsonOut(sb);
         w.BeginObject();
         w.Key("stage"); w.Value(stageIndex);
-        w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[0]);
+        w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[sceneIndex]);
         // The stage's voice lines (Stage.Reset's generic intro line, GameContextManager's title card one)
         w.Key("skipGenericIntroVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
         w.Key("titleCardVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
@@ -52,7 +162,14 @@ static class LevelExport
             w.EndArray();
             w.Key("template"); w.Value(god.GameObjectTemplate);
             w.Key("pool"); w.Value(god.PoolObject);
+            // An enemy's AnimatedSpawnCoordinator (it creates its own, added to the scene by its Reset): its name
+            if (go is Paris.Game.Actor.EnemySpawn es &&
+                typeof(Paris.Game.Actor.EnemySpawn).GetField("_spawnCoordinator", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(es) is GameObject2d coord)
+            {
+                w.Key("spawnCoordinator"); w.Value(coord.Name);
+            }
             w.Key("props"); Dump(w, go, 0, true);
+            WriteAnimatorAnim(w, go);
             w.EndObject();
         }
         w.EndArray();
@@ -75,6 +192,7 @@ static class LevelExport
                 w.Key("type"); w.Value(go.GetType().Name);
                 w.Key("template"); w.Value(god.GameObjectTemplate);
                 w.Key("props"); Dump(w, go, 0, true);
+                WriteAnimatorAnim(w, go);
                 w.EndObject();
             }
             w.EndArray();
@@ -221,7 +339,7 @@ static class LevelExport
         {
             if (!(p.Name.Contains("Attack") || p.Name.Contains("Freeze") || p.Name.Contains("Gravity") || p.Name.Contains("Camera") ||
                   p.Name.Contains("Pushback") || p.Name.Contains("Hit") || p.Name.Contains("Shake") || p.Name.Contains("Death") || p.Name.Contains("DamageTaker") ||
-                  p.Name.Contains("ButtonDisplay")))
+                  p.Name.Contains("ButtonDisplay") || p.Name.Contains("AutoScroll")))
                 continue;
             object pv;
             try { pv = p.GetValue(Paris.Engine.Data.EngineSettings.Singleton); } catch { continue; }
@@ -231,6 +349,15 @@ static class LevelExport
         w.EndObject();
         File.WriteAllText(outPath, sb.ToString());
         Console.WriteLine($"{outPath}: {scene.GameObject2dList.Count} objects");
+    }
+
+    // The animation its animator is on after the setup (the level's saved state: an inactive enemy keeps it)
+    static void WriteAnimatorAnim(JsonOut w, GameObject2d go)
+    {
+        if (go is Paris.Engine.GameObject.AnimatedGameObject ag && ag.Animator != null && ag.Animator.AnimationData != null)
+        {
+            w.Key("animatorAnim"); w.Value(ag.Animator.CurrentAnimationName);
+        }
     }
 
     static bool IsOpaque(Type t)

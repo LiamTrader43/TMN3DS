@@ -1,10 +1,19 @@
+#include <stdio.h>
 #include "scene.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "breakable.h"
 #include "character.h"
+#include "pickup.h"
+#include "roomexit.h"
+#include "spawncoord.h"
+#include "spawner.h"
+#include "particles.h"
+#include "enemy.h"
+#include "settings.h"
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks)
 {
@@ -17,6 +26,9 @@ void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const Att
 
 void sceneFree(Scene* s)
 {
+	for (int i = 0; i < s->poolCount; i++)
+		if (s->pools[i].ownsObjects)
+			free(s->pools[i].objects);
 	for (int i = 0; i < 256; i++)
 		free(s->links[i]);
 	memset(s->links, 0, sizeof(s->links));
@@ -34,16 +46,195 @@ void sceneAdd(Scene* s, SceneObject* o)
 		s->players[s->playerCount++] = (struct Player*)o;
 }
 
-void sceneReset(Scene* s)
+void sceneAddTransient(Scene* s, SceneObject* o)
 {
-	// GameObjectLayer.Reset: spawned pool objects go back to their pools (Unspawn); every other object resets,
-	// then post-resets, last to first; then the screen visibility.
+	if (s->objectCount >= SCENE_MAX_OBJECTS)
+		return;
+	o->transient = true;
+	o->index = s->objectCount;
+	s->objects[s->objectCount++] = o;
+}
+
+void sceneRemoveObject(Scene* s, SceneObject* o)
+{
+	int i = o->index;
+	if (i < 0 || i >= s->objectCount || s->objects[i] != o)
+		return;
+	o->active = false;
+	memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
+	s->objectCount--;
+	for (; i < s->objectCount; i++)
+		s->objects[i]->index = i;
+	o->index = -1;
+}
+
+void sceneLoseFocus(Scene* s)
+{
 	for (int i = s->objectCount - 1; i >= 0; i--) {
 		SceneObject* o = s->objects[i];
-		if (!o->pooled)
+		if (o->vt && o->vt->loseFocus)
+			o->vt->loseFocus(o, s);
+	}
+}
+
+static void playfieldPostTick(Scene* s, float dt);
+
+void sceneRegainFocus(Scene* s)
+{
+	for (int i = s->objectCount - 1; i >= 0; i--) {
+		SceneObject* o = s->objects[i];
+		if (o->vt && o->vt->regainFocus)
+			o->vt->regainFocus(o, s);
+	}
+	for (int i = s->objectCount - 1; i >= 0; i--) {
+		SceneObject* o = s->objects[i];
+		if (o->vt && o->vt->postRegainFocus)
+			o->vt->postRegainFocus(o, s);
+	}
+	playfieldPostTick(s, 0); // (Scene2d.RegainFocus ends with Playfield.PostTick(0))
+}
+
+void sceneRemovePlayer(Scene* s, struct Player* p)
+{
+	for (int i = 0; i < s->playerCount; i++)
+		if (s->players[i] == p) {
+			memmove(&s->players[i], &s->players[i + 1], (size_t)(s->playerCount - i - 1) * sizeof(s->players[0]));
+			s->playerCount--;
+			break;
+		}
+}
+
+// GroupAttackDelayManager.CanStart / Start (AttackDelayGroup.FootWhip)
+bool sceneWhipAttackCanStart(const Scene* s, const struct Player* p)
+{
+	for (int i = 0; i < s->whipDelayCount; i++)
+		if (s->whipDelayPlayers[i] == p)
+			return s->whipDelayTimers[i] <= 0;
+	return true;
+}
+
+void sceneWhipAttackStart(Scene* s, struct Player* p)
+{
+	for (int i = 0; i < s->whipDelayCount; i++)
+		if (s->whipDelayPlayers[i] == p) {
+			s->whipDelayTimers[i] = gSettings.footWhipGroupAttackDelay;
+			return;
+		}
+	if (s->whipDelayCount < SCENE_MAX_PLAYERS) {
+		s->whipDelayPlayers[s->whipDelayCount] = p;
+		s->whipDelayTimers[s->whipDelayCount++] = gSettings.footWhipGroupAttackDelay;
+	}
+}
+
+// ---- Scene2d's player spawner ----
+
+void sceneAddSpawnPoint(Scene* s, int playerIndex, Vec3 pos)
+{
+	if (s->spawnPointCount >= SCENE_MAX_SPAWN_POINTS)
+		return;
+	s->spawnPointIndex[s->spawnPointCount] = playerIndex;
+	s->spawnPoints[s->spawnPointCount++] = pos;
+}
+
+void sceneRequestSpawnerDisabled(Scene* s, SceneObject* o)
+{
+	for (int i = 0; i < s->spawnDisablerCount; i++)
+		if (s->spawnDisablers[i] == o)
+			return;
+	if (s->spawnDisablerCount < SCENE_MAX_SPAWN_DISABLERS)
+		s->spawnDisablers[s->spawnDisablerCount++] = o;
+}
+
+void sceneStopRequestSpawnerDisabled(Scene* s, SceneObject* o)
+{
+	for (int i = 0; i < s->spawnDisablerCount; i++)
+		if (s->spawnDisablers[i] == o) {
+			memmove(&s->spawnDisablers[i], &s->spawnDisablers[i + 1], (size_t)(s->spawnDisablerCount - i - 1) * sizeof(SceneObject*));
+			s->spawnDisablerCount--;
+			break;
+		}
+	if (s->spawnDisablerCount == 0)
+		s->delayEnableSpawn = 0.1f;
+}
+
+// Scene2d.SpawnerEnabled (SpawnerEnabledOnStart: on)
+static bool spawnerEnabled(const Scene* s) { return s->spawnDisablerCount == 0 && s->delayEnableSpawn <= 0; }
+
+// Scene2d.GetSpawnPosition: the first spawn point, or the player's own, where it is (or on screen). (Without
+// any: where the other players are, or a floor found from the screen's bottom; not with one player spawning
+// at its point first.)
+static bool spawnPosition(const Scene* s, int index, bool atSpawnPoint, Vec3* out)
+{
+	Rect z = sceneScreenZone(s);
+	bool found = false, any = false;
+	for (int i = 0; i < s->spawnPointCount; i++) {
+		if (s->spawnPointIndex[i] == index || !any) {
+			any = true;
+			const Vec3* p = &s->spawnPoints[i];
+			if (atSpawnPoint || ((float)z.x <= p->x && p->x < (float)(z.x + z.w) && (float)z.y <= p->y &&
+			                     p->y < (float)(z.y + z.h))) { // (Rectangle.Contains(Position2D))
+				found = true;
+				*out = *p;
+			}
+		}
+	}
+	return found;
+}
+
+// Scene2d.SpawnPlayers / SpawnPlayer (this port's one player)
+static void spawnPlayers(Scene* s, bool atSpawnPoint);
+void sceneSpawnPlayers(Scene* s, bool atSpawnPoint) { spawnPlayers(s, atSpawnPoint); }
+static void spawnPlayers(Scene* s, bool atSpawnPoint)
+{
+	if (spawnerEnabled(s) && s->playerCount == 0 && s->spawnPlayer) {
+		Vec3 pos;
+		if (spawnPosition(s, 0, atSpawnPoint, &pos) && s->spawnPlayer(s, 0, pos, false, s->spawnPlayerCtx))
+			sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[0]);
+	}
+	if (spawnerEnabled(s))
+		s->attemptedToSpawnPlayersOnce = true;
+}
+
+void sceneTickSpawner(Scene* s, float dt)
+{
+	spawnPlayers(s, !s->attemptedToSpawnPlayersOnce);
+	// CleanUpCutsceneLockRequests
+	if (s->delayEnableSpawn > 0)
+		s->delayEnableSpawn -= dt;
+	for (int i = s->spawnDisablerCount - 1; i >= 0; i--)
+		if (!s->spawnDisablers[i]->active) {
+			memmove(&s->spawnDisablers[i], &s->spawnDisablers[i + 1], (size_t)(s->spawnDisablerCount - i - 1) * sizeof(SceneObject*));
+			s->spawnDisablerCount--;
+		}
+}
+
+void sceneReset(Scene* s)
+{
+	s->whipDelayCount = 0; // (GameInfo.SceneReset: GroupAttackDelayManager.Reset)
+	// (Scene2d.Reset: the spawner back to on (SpawnerEnabledOnStart), nothing disabling it, before the objects reset)
+	s->spawnDisablerCount = 0;
+	s->attemptedToSpawnPlayersOnce = false;
+	s->allowSpawningOverPits = false; // (then the autoscroll controller's reset, with the objects)
+	// (Scene2d.Reset: the ambient colors back to transparent; ColorOverlayGameObject.Reset: no flash)
+	memset(s->backgroundAmbient, 0, sizeof(s->backgroundAmbient));
+	memset(s->foregroundAmbient, 0, sizeof(s->foregroundAmbient));
+	memset(&s->backgroundOverlay, 0, sizeof(s->backgroundOverlay));
+	memset(&s->foregroundOverlay, 0, sizeof(s->foregroundOverlay));
+	// (GameCamera2d.Reset: Fader.Reset)
+	s->faderState = FADER_FADED_IN;
+	s->faderDuration = s->faderTimer = 0;
+	memcpy(s->faderColor, (const uint8_t[4]){ 0, 0, 0, 255 }, 4);
+	// GameObjectLayer.Reset: spawned pool objects go back to their pools (Unspawn) and other unsaved ones go
+	// (Uninit); every other object resets, then post-resets, last to first (unsaved ones added meanwhile neither);
+	// then the screen visibility.
+	for (int i = s->objectCount - 1; i >= 0; i--) {
+		SceneObject* o = s->objects[i];
+		if (!o->pooled && !o->transient)
 			continue;
 		o->active = false;
-		o->disposed = true;
+		o->disposed = o->pooled;
+		if (o->transient)
+			o->index = -1;
 		memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
 		s->objectCount--;
 	}
@@ -53,12 +244,17 @@ void sceneReset(Scene* s)
 		if (s->objects[i]->vt->reset)
 			s->objects[i]->vt->reset(s->objects[i], s);
 	for (int i = s->objectCount - 1; i >= 0; i--)
-		if (s->objects[i]->vt->postReset)
+		if (!s->objects[i]->transient && s->objects[i]->vt->postReset)
 			s->objects[i]->vt->postReset(s->objects[i], s);
+	// (NeedsVisibilityCheck: only the active ones; an inactive one keeps what it had, not visible from the start)
 	for (int i = 0; i < s->objectCount; i++)
-		if (s->objects[i]->vt->updateVisibility)
+		if (s->objects[i]->active && s->objects[i]->vt->updateVisibility)
 			s->objects[i]->vt->updateVisibility(s->objects[i], s);
 	s->started = true;
+	// GameInfo.SceneReset: SnapCameraToSpawnPosition (the first spawn point's closest spot on the camera's path)
+	if (s->camera && s->spawnPointCount > 0)
+		cameraSnapToClosestWaypoint(s->camera, s->spawnPoints[0].x, s->spawnPoints[0].y);
+	spawnPlayers(s, true); // (Scene2d.Reset's end)
 }
 
 SceneObject* sceneLevelObject(const Scene* s, int index)
@@ -75,12 +271,40 @@ SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos)
 	for (int i = 0; i < p->count && !o; i++)
 		if (p->objects[i]->disposed)
 			o = p->objects[i];
+	if (!o && s->growPool && p->count > 0) {
+		// All in use: GameObjectPoolManager makes a fifth more (rounded up), then spawns from them
+		int n = (int)ceil((double)((float)p->count * 0.2f));
+		SceneObject** grown = malloc((size_t)(p->count + n) * sizeof(SceneObject*));
+		if (grown) {
+			memcpy(grown, p->objects, (size_t)p->count * sizeof(SceneObject*));
+			int made = s->growPool(s, pool, grown + p->count, n, s->growPoolCtx);
+			if (p->ownsObjects)
+				free(p->objects);
+			p->objects = grown;
+			p->ownsObjects = true;
+			p->count += made;
+			for (int i = 0; i < p->count && !o; i++)
+				if (p->objects[i]->disposed)
+					o = p->objects[i];
+		}
+	}
 	if (!o)
-		return NULL; // (the game grows the pool; this stage's pools are big enough)
+		return NULL;
+	// (The pools are the stage's: one made in a room's scene may join another's.)
+	if (sceneHasBody(o))
+		((Character*)o)->scene = s;
+	else if (o->kind == OBJ_SPAWNER)
+		((AnimatedSpawner*)o)->scene = s;
+	else if (o->kind == OBJ_PARTICLEFX)
+		particleFXSetScene((ParticleFX*)o, s);
+	else if (o->kind == OBJ_SPAWN_COORDINATOR)
+		((SpawnCoordinator*)o)->scene = s;
 	sceneAdd(s, o);
 	o->disposed = false;
 	o->initialPos = pos;
 	o->startActive = true;
+	if (o->kind == OBJ_ENEMY) // (Creator = null)
+		((Enemy*)o)->creator = NULL;
 	if (o->vt->reset)
 		o->vt->reset(o, s);
 	if (o->vt->postReset)
@@ -88,6 +312,10 @@ SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos)
 	// JustSpawned
 	if (o->vt->updateVisibility)
 		o->vt->updateVisibility(o, s);
+	if (o->kind == OBJ_BREAKABLE) {
+		extern void breakableJustSpawned(struct Breakable * b, Scene * s);
+		breakableJustSpawned((struct Breakable*)o, s);
+	}
 	return o;
 }
 
@@ -121,6 +349,16 @@ uint32_t sceneRandomU32(Scene* s, const char* site)
 }
 
 double sceneRandomDouble(Scene* s, const char* site) { return (double)sceneRandomU32(s, site) * 2.3283064365386963E-10; }
+
+int sceneRandomNext(Scene* s, const char* site)
+{
+	for (;;) { // (MersenneTwister.Next: [0, int.MaxValue))
+		uint32_t v = s->randomUnrecorded ? s->randomUnrecorded(s->randomCtx, site) : sceneRandomU32(s, site);
+		int n = (int)(v >> 1);
+		if (n != 0x7FFFFFFF)
+			return n;
+	}
+}
 
 int sceneRandomInt(Scene* s, const char* site, int start, int end)
 {
@@ -212,22 +450,32 @@ static bool isCharacter(const SceneObject* o) { return o->kind == OBJ_PLAYER || 
 // GetVulnerabilityBoxDefaultType / GetAttackBoxDefaultType for the characters ported.
 static uint16_t vulnerabilityType(const SceneObject* o)
 {
+	extern bool breakableIsGroundDud(const SceneObject* o);
+	extern bool breakableIsShredderClone(const SceneObject* o);
+	if (breakableIsGroundDud(o) || breakableIsShredderClone(o)) // (MetalheadGroundDud, SuperShredderClone: hit as an enemy)
+		return COL_ENEMY;
 	return o->kind == OBJ_PLAYER ? COL_PLAYER : o->kind == OBJ_ENEMY ? COL_ENEMY : o->kind == OBJ_BREAKABLE ? COL_BREAKABLE : 0;
 }
 
 uint16_t enemyAttackBoxType(const Character* c);
 uint16_t projectileAttackBoxType(const Character* c);
+uint16_t hazardAttackBoxType(const Character* c);
+void hazardOnAttackOutcome(Character* c, Scene* s, const AttackResult* r);
 void projectileOnAttackOutcome(Character* c, Scene* s, const AttackResult* r);
 const SceneObject* projectileIgnored(const Character* c);
 
 static uint16_t attackType(const SceneObject* o)
 {
-	if (o->kind == OBJ_PLAYER)
-		return COL_ENEMY | COL_BREAKABLE;
+	if (o->kind == OBJ_PLAYER) // (Player.GetAttackBoxDefaultType: thrown by an enemy, it hits players)
+		return ((const Character*)o)->isThrownByOpponent ? (COL_PLAYER | COL_BREAKABLE) : (COL_ENEMY | COL_BREAKABLE);
 	if (o->kind == OBJ_ENEMY)
 		return enemyAttackBoxType((const Character*)o);
 	if (o->kind == OBJ_PROJECTILE)
 		return projectileAttackBoxType((const Character*)o);
+	if (o->kind == OBJ_HAZARD)
+		return hazardAttackBoxType((const Character*)o);
+	if (o->kind == OBJ_BAXTER_LASER) // (StaticHazard.GetAttackBoxDefaultType)
+		return COL_PLAYER;
 	if (o->kind == OBJ_BREAKABLE) {
 		// Breakable.GetAttackBoxDefaultType
 		int t = ((const Breakable*)o)->data->b.attackTargets;
@@ -319,12 +567,14 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 			if (rectIsEmpty(vb))
 				continue;
 			if (intersectHitboxes(box, attacker->obj.pos.y, charAttackBoxDepth(attacker, boxIndex), vb, vo->pos.y,
-			                      charVulnBoxDepth(victim)))
+			                      charVulnBoxDepthAt(victim, j)))
 				hits[nhits++] = j;
 		}
 		if (nhits == 0)
 			continue;
-		// (ProcessAttackBoxCollisionsDetected only matters online.)
+		// ProcessAttackBoxCollisionsDetected (JumperGrabber's: its bite only touches its target)
+		if (attacker->obj.kind == OBJ_ENEMY && enemyMeleeOnlyHitsTarget((const Enemy*)attacker, victim))
+			continue;
 		DamageInfo dmg = *dmgRef;
 		charFilterVulnerabilityHits(victim, &dmg, hits, nhits);
 		for (int k = 0; k < nhits; k++) {
@@ -334,8 +584,14 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 			if (!d)
 				d = &dmg;
 			AttackResult r = charApplyAttack(victim, s, attacker, boxIndex, d, hits[k]);
+			if (vo->kind == OBJ_ENEMY)
+				enemyAfterApplyAttack((Enemy*)vo, s, attacker, &r);
 			if (attacker->obj.kind == OBJ_PROJECTILE)
 				projectileOnAttackOutcome(attacker, s, &r);
+			else if (attacker->obj.kind == OBJ_HAZARD)
+				hazardOnAttackOutcome(attacker, s, &r);
+			else if (attacker->obj.kind == OBJ_BAXTER_LASER) // (GameObject2d.OnAttackOutcome: nothing)
+				;
 			else {
 				charOnAttackOutcome(attacker, s, &r);
 				if (attacker->cvt->onAttackOutcome)
@@ -362,8 +618,13 @@ static void doAttackBoxCollision(Scene* s)
 
 // ---- Frame ----
 
+
 void sceneTick(Scene* s, float dt)
 {
+	// GameInfo.Tick (the frame before's, after its stage tick): GroupAttackDelayManager's timers
+	for (int i = 0; i < s->whipDelayCount; i++)
+		s->whipDelayTimers[i] -= dt;
+	s->tickSerial++; // (Scene2d.Tick: ResetCache)
 	// Scene2d.TickFreezeFrame: the whole scene holds (objects only get their freeze-frame tick).
 	s->frozeThisFrame = s->freezeFrameDuration > 0;
 	if (s->freezeFrameDuration > 0) {
@@ -387,14 +648,39 @@ void sceneTick(Scene* s, float dt)
 	for (int i = 0; i < n; i++)
 		if (toTick[i]->vt->tick)
 			toTick[i]->vt->tick(toTick[i], s, dt);
-	// CollisionManager.Tick: every enabled body moves and collides.
+	// CollisionManager.Tick: every enabled body moves and collides. (UpdateBodiesCache first: a body invalidated since,
+	// enabled with something to collide with, is tested from then on, until it's found disabled; one isn't tested
+	// otherwise, even with a mask set since.)
+	for (int i = 0; i < s->invalidatedCount; i++) {
+		SceneObject* o = s->invalidated[i];
+		if (!sceneHasBody(o))
+			continue;
+		Character* c = (Character*)o;
+		if (!c->bodyEnabled)
+			c->inBodyTest = false;
+		else if (c->collisionMask != 0)
+			c->inBodyTest = true;
+	}
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
-		if (sceneHasBody(o))
+		if (sceneHasBody(o)) {
 			charCollide((Character*)o, s, dt);
+			// (a player's body, moved, touches the room exits' triggers: where it is now)
+			if (o->kind == OBJ_PLAYER)
+				for (int k = 0; k < s->objectCount; k++)
+					if (s->objects[k]->kind == OBJ_ROOM_EXIT)
+						roomExitCollide((RoomExit*)s->objects[k], s, (struct Player*)o);
+		} else if (o->kind == OBJ_PICKUP && o->active) {
+			pickupMove((Pickup*)o, dt);
+		}
 	}
 	doAttackBoxCollision(s);
-	// GameObjectLayer.PostTick, then screen visibility.
+	playfieldPostTick(s, dt);
+}
+
+// Playfield.PostTick: GameObjectLayer.PostTick, then screen visibility and the held objects' links
+static void playfieldPostTick(Scene* s, float dt)
+{
 	processRemoval(s);
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
@@ -405,6 +691,20 @@ void sceneTick(Scene* s, float dt)
 		SceneObject* o = s->objects[i];
 		if (o->active && o->vt->updateVisibility)
 			o->vt->updateVisibility(o, s);
+	}
+	// GameObject2d.UpdateChildLink: held objects follow their holders' moves
+	for (int i = 0; i < s->objectCount; i++) {
+		SceneObject* o = s->objects[i];
+		SceneObject* l = o->link;
+		if (!o->active || !l || !l->active)
+			continue;
+		if (l->pos.x != o->linkPrevious.x || l->pos.y != o->linkPrevious.y || l->pos.z != o->linkPrevious.z) {
+			o->pos.x += l->pos.x - o->linkPrevious.x;
+			o->pos.y += l->pos.y - o->linkPrevious.y;
+			o->pos.z += l->pos.z - o->linkPrevious.z;
+			o->linkPrevious = l->pos;
+			sceneInvalidate(s, o);
+		}
 	}
 }
 
@@ -436,6 +736,59 @@ void sceneCameraShake(Scene* s, float x, float y, float duration)
 	}
 }
 
+// ---- ColorOverlayGameObject ----
+
+void colorOverlayStartFlash(ColorOverlay* o, const uint8_t blendStart[4], const uint8_t blendEnd[4], float blendDuration,
+                            float opacity, float totalDuration)
+{
+	o->flashTimer = o->flashBlendTimer = 0;
+	memcpy(o->flashBlendStart, blendStart, 4);
+	memcpy(o->flashBlendEnd, blendEnd, 4);
+	o->flashBlendDuration = blendDuration;
+	o->flashOpacity = opacity;
+	o->flashDuration = totalDuration;
+}
+
+// ColorHelper.AlphaBlendMerge
+static void alphaBlendMerge(uint8_t out[4], const uint8_t dest[4], const uint8_t source[4], int opacity)
+{
+	int num = source[3] * opacity / 255;
+	int num2 = num + (255 - num) * dest[3] / 255;
+	num = num2 != 0 ? num * 255 / num2 : 0;
+	uint8_t r[4];
+	for (int k = 0; k < 3; k++)
+		r[k] = (uint8_t)(((255 - num) * dest[k] + num * source[k]) / 255);
+	r[3] = (uint8_t)(num2 > 255 ? 255 : num2);
+	memcpy(out, r, 4);
+}
+
+static float clamp01f(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+// ColorOverlayGameObject.TickFlash
+static void colorOverlayTick(ColorOverlay* o, const uint8_t ambient[4], float dt)
+{
+	o->flashTimer += dt;
+	o->flashBlendTimer += dt;
+	uint8_t color[4];
+	memcpy(color, ambient, 4);
+	if (o->flashTimer < o->flashDuration) {
+		float b = o->flashBlendDuration > 0 ? o->flashBlendTimer * 255.0f / o->flashBlendDuration : 255.0f;
+		b = b < 0 ? 0 : b > 255 ? 255 : b;
+		uint8_t c2[4];
+		alphaBlendMerge(c2, o->flashBlendStart, o->flashBlendEnd, (int)b);
+		// (Color.WithAlpha: the float color's alpha, as a byte)
+		c2[3] = (uint8_t)(clamp01f(o->flashDuration > 0 ? o->flashTimer / o->flashDuration * o->flashOpacity : 1) * 255.0f);
+		alphaBlendMerge(color, color, c2, 255);
+	}
+	memcpy(o->output, color, 4);
+}
+
+void sceneTickColorOverlays(Scene* s, float dt)
+{
+	colorOverlayTick(&s->backgroundOverlay, s->backgroundAmbient, dt);
+	colorOverlayTick(&s->foregroundOverlay, s->foregroundAmbient, dt);
+}
+
 void sceneUpdateCameraShake(Scene* s, float dt)
 {
 	if (s->shakeTimer <= 0) {
@@ -451,6 +804,110 @@ void sceneUpdateCameraShake(Scene* s, float dt)
 		int rw = (int)(s->shakeX * 2.0f), rh = (int)(s->shakeY * 2.0f);
 		s->shakeOffsetX = (float)sceneRandomInt(s, "GameCamera2d.UpdateCameraShake", rx, rx + rw);
 		s->shakeOffsetY = (float)sceneRandomInt(s, "GameCamera2d.UpdateCameraShake", ry, ry + rh);
+	}
+}
+
+void sceneFaderStart(Scene* s, float duration, const uint8_t color[4])
+{
+	if (duration > 0) {
+		s->faderDuration = duration;
+		s->faderTimer = duration;
+		s->faderState = FADER_FADING_OUT;
+	} else {
+		s->faderState = FADER_FADED_OUT;
+	}
+	memcpy(s->faderColor, color, 4);
+}
+
+void sceneFaderStop(Scene* s, float duration, const uint8_t color[4])
+{
+	if (duration > 0) {
+		s->faderState = FADER_FADING_IN;
+		s->faderDuration = duration;
+		s->faderTimer = duration;
+	} else {
+		s->faderState = FADER_FADED_IN;
+	}
+	memcpy(s->faderColor, color, 4);
+}
+
+void sceneFaderTick(Scene* s, float dt)
+{
+	if (s->faderState == FADER_FADING_IN || s->faderState == FADER_FADING_OUT) {
+		s->faderTimer -= dt;
+		if (s->faderTimer <= 0)
+			s->faderState = s->faderState != FADER_FADING_IN ? FADER_FADED_OUT : FADER_FADED_IN;
+	}
+}
+
+float sceneFaderIntensity(const Scene* s)
+{
+	float progress = 0;
+	if (s->faderDuration != 0) {
+		progress = s->faderTimer / s->faderDuration;
+		progress = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+	}
+	switch (s->faderState) {
+	case FADER_FADED_OUT: return 1;
+	case FADER_FADING_OUT: return 1 - progress;
+	case FADER_FADING_IN: return progress;
+	default: return 0;
+	}
+}
+
+ContextFade gContextFade;
+
+void contextFadeReset(void)
+{
+	memset(&gContextFade, 0, sizeof(gContextFade));
+	gContextFade.state = FADER_FADED_IN;
+	gContextFade.color[3] = 255;
+}
+
+void contextFadeOut(float duration, const uint8_t color[4])
+{
+	if (duration > 0) {
+		gContextFade.duration = duration;
+		gContextFade.timer = duration;
+		gContextFade.state = FADER_FADING_OUT;
+	} else {
+		gContextFade.state = FADER_FADED_OUT;
+	}
+	memcpy(gContextFade.color, color, 4);
+}
+
+void contextFadeIn(float duration)
+{
+	if (duration > 0) {
+		gContextFade.state = FADER_FADING_IN;
+		gContextFade.duration = duration;
+		gContextFade.timer = duration;
+	} else {
+		gContextFade.state = FADER_FADED_IN;
+	}
+}
+
+void contextFadeTick(float dt)
+{
+	if (gContextFade.state == FADER_FADING_IN || gContextFade.state == FADER_FADING_OUT) {
+		gContextFade.timer -= dt;
+		if (gContextFade.timer <= 0)
+			gContextFade.state = gContextFade.state != FADER_FADING_IN ? FADER_FADED_OUT : FADER_FADED_IN;
+	}
+}
+
+float contextFadeIntensity(void)
+{
+	float progress = 0;
+	if (gContextFade.duration != 0) {
+		progress = gContextFade.timer / gContextFade.duration;
+		progress = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+	}
+	switch (gContextFade.state) {
+	case FADER_FADED_OUT: return 1;
+	case FADER_FADING_OUT: return 1 - progress;
+	case FADER_FADING_IN: return progress;
+	default: return 0;
 	}
 }
 
@@ -532,4 +989,68 @@ void bumperInit(Bumper* b, Scene* s, const char* name, Vec3 pos, bool startActiv
 	b->disableRepulseOnY = (flags & 4) != 0;
 	b->permitProjectiles = (flags & 8) != 0;
 	sceneAdd(s, &b->obj);
+}
+
+// ParisMath.GetMinimumIntersectionDepth on one axis: zero unless the spans overlap.
+static bool spansOverlap(float a, float wa, float b, float wb)
+{
+	float ha = wa / 2.0f, hb = wb / 2.0f;
+	float d = (a + ha) - (b + hb);
+	float m = fabsf(ha) + fabsf(hb);
+	if (fabsf(d) >= m)
+		return false;
+	return (d > 0 ? m - d : -m - d) != 0;
+}
+
+bool sceneRectCollidesWithPlayfield(const Scene* s, Rect r, uint16_t mask) { return sceneRectCollidesWithPlayfieldEx(s, r, mask, false); }
+
+static bool rectCollides(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru, bool testWithObjects);
+bool sceneRectCollidesWithPlayfieldEx(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru)
+{
+	return rectCollides(s, r, mask, ignoreFallThru, true);
+}
+
+bool sceneRectCollidesWithTiles(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru)
+{
+	return rectCollides(s, r, mask, ignoreFallThru, false);
+}
+
+static bool rectCollides(const Scene* s, Rect r, uint16_t mask, bool ignoreFallThru, bool testWithObjects)
+{
+	const CollisionMap* m = s->map;
+	int ts = m->tileSize;
+	float bottom = (float)(r.y + r.h > r.y ? r.y + r.h : r.y);
+	int x0 = (int)((float)r.x / (float)ts);
+	int y0 = (int)((bottom - (float)abs(r.h)) / (float)ts);
+	x0 = x0 < 0 ? 0 : x0;
+	y0 = y0 < 0 ? 0 : y0;
+	int x1 = (int)ceilf((float)(r.x + r.w) / (float)ts) - 1, y1 = (int)ceilf(bottom / (float)ts) - 1;
+	int mx = m->width > 0 ? m->width - 1 : 0, my = m->height > 0 ? m->height - 1 : 0;
+	x1 = x1 < mx ? x1 : mx;
+	y1 = y1 < my ? y1 : my;
+	for (int i = y0; i <= y1; i++)
+		for (int j = x0; j <= x1; j++) {
+			uint16_t t = m->tileMasks[i * m->width + j];
+			if (!(t & mask) || (t & 0x0040) || (t & 0x0010) || (ignoreFallThru && (t & 0x0008))) // (QUICKSAND, MODIFY_SPEED, FALLTHRU)
+				continue;
+			if (spansOverlap((float)r.x, (float)r.w, (float)(j * ts), (float)ts) &&
+			    spansOverlap((float)r.y, (float)r.h, (float)(i * ts), (float)ts))
+				return true;
+		}
+	// testWithObjects: the PLAYFIELD bodies too (bumpers and playfield breakables: PHYSICALS, which every caller's
+	// mask shares)
+	for (int i = 0; testWithObjects && i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		BodyBox b;
+		if (o->kind == OBJ_BUMPER && ((const Bumper*)o)->bodyEnabled)
+			b = ((const Bumper*)o)->box;
+		else if (o->kind == OBJ_BREAKABLE && ((const Character*)o)->bodyEnabled && (((const Character*)o)->collisionType & COL_PLAYFIELD))
+			b = ((const Character*)o)->box;
+		else
+			continue;
+		if (spansOverlap((float)r.x, (float)r.w, o->pos.x + (float)b.x, (float)b.w) &&
+		    spansOverlap((float)r.y, (float)r.h, o->pos.y + (float)b.y, (float)b.h))
+			return true;
+	}
+	return false;
 }

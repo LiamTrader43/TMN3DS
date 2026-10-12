@@ -5,7 +5,7 @@
 #include "anim_format.h"
 
 #define TSTG_MAGIC   0x47545354u /* "TSTG" */
-#define TSTG_VERSION 3
+#define TSTG_VERSION 4 // (version 3: the same without the collision tile ids)
 
 enum {
 	TSTG_FLIP_H      = 1 << 0,
@@ -33,7 +33,8 @@ typedef struct {
 	uint32_t musicIntro;
 	uint16_t hmWidth;        // heightmap, row-major after the object table, each hmWidth * hmHeight:
 	uint16_t hmHeight;       //   int16 heights, uint16 flags, int16 pit detection heights,
-	                         //   uint16 collision tile flags, uint16 collision tile flags with tile flip applied
+	                         //   uint16 collision tile flags, uint16 collision tile flags with tile flip applied,
+	                         //   then (version 4) uint8 collision tile ids (Tile.TileID: its speed modifier), padded to 4
 	uint16_t hmTileSize;
 	uint16_t pathCount;      // camera path: float x, y pairs (camera center), after the heightmap
 } TstgHeader;

@@ -1,0 +1,579 @@
+"""Draw the port's front-end screens as the 3DS's top screen shows them (400x240), from the player's own copy of the
+game: its menus' layouts (extracted/menu/<Name>.json, `TMNTExtract menu`), animation sets (extracted/anims,
+`TMNTExtract anims`) and fonts (extracted/fonts, `TMNTExtract font`), with the pictures cut from the game's own
+textures. Nothing of the game is stored in the repository: the PNGs go to a git-ignored folder.
+
+What's drawn follows source/frontend.c (and source/menu.c, source/font.c): the game's 480x270 screen centered on the
+top screen (40 px off each side, 15 off the top), the header and footer corner pieces moved to the 3DS screen's
+corners, the selection lists as SelectionMenuControl draws them, the button prompts from the 3DS screen's bottom
+right corner. Animations are shown as they are `--time` seconds into the screen.
+
+Usage:
+    py tools/mock_screens.py <gameDir> [outDir] [--time SECONDS] [--scale N] [screen...]
+
+Screens: title, difficulty, continue, gameover (all by default). outDir defaults to extracted/mocks.
+"""
+import json
+import math
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import xnb  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXTRACTED = os.path.join(ROOT, "extracted")
+SCREEN_W, SCREEN_H, HUD_W, HUD_H = 400, 240, 480, 270
+OX, OY = (SCREEN_W - HUD_W) / 2, (SCREEN_H - HUD_H) / 2
+
+TEXT_SELECTED = (255, 251, 63, 255)  # GameColors.TextSelected
+TEXT_DESELECTED = (255, 255, 255, 255)
+BLACK = (0, 0, 0, 255)
+
+
+# ---- The game's data ----
+
+class Game:
+    def __init__(self, game_dir):
+        self.content = os.path.join(game_dir, "Content")
+        self.textures = {}
+        self.sets = {}
+        self.fonts = {}
+        strings_path = os.path.join(EXTRACTED, "menu", "FrontendStrings.json")
+        self.strings = json.load(open(strings_path, encoding="utf-8")) if os.path.exists(strings_path) else {}
+
+    def texture(self, rel):
+        """A game texture (Content-relative, no extension) as an HxWx4 array."""
+        if rel not in self.textures:
+            self.textures[rel] = xnb.load_texture(os.path.join(self.content, rel.replace("\\", os.sep) + ".zxnb"))
+        return self.textures[rel]
+
+    def anim_set(self, path, row=1):
+        key = (path, row)
+        if key not in self.sets:
+            self.sets[key] = AnimSet(self, path, row)
+        return self.sets[key]
+
+    def font(self, name):
+        if name not in self.fonts:
+            self.fonts[name] = Font(self, name)
+        return self.fonts[name]
+
+    def string(self, sid, fallback=""):
+        return self.strings.get(sid, fallback)
+
+
+class AnimSet:
+    """An animation set: its frames' pictures from the game's atlases (a paletted set in a palette row)."""
+
+    def __init__(self, game, path, row):
+        rel = path.replace("\\", "/")
+        doc = json.load(open(os.path.join(EXTRACTED, "anims", rel + ".json"), encoding="utf-8"))
+        src_dir = os.path.dirname(doc["source"].replace("\\", "/"))
+        self.doc = doc
+        self.atlases = [game.texture(src_dir + "/" + t) for t in doc["textures"][:max(1, doc["baseTextureCount"])]]
+        if doc["palette"]:  # (pack_anims: the red channel is the palette index; index 0 transparent)
+            palette = game.texture(src_dir + "/" + doc["palette"])
+            clear = (palette[..., 3] == 0).all(axis=0)
+            remap = np.arange(256, dtype=np.uint8)
+            remap[clear[:256]] = 0
+            if not clear[0]:
+                swap = int(np.flatnonzero(clear)[0])
+                remap[0] = swap
+                palette = np.array(palette)
+                palette[:, [0, swap]] = palette[:, [swap, 0]]
+            colors = palette[min(row, palette.shape[0] - 1)]
+            self.atlases = [colors[remap[a[..., 0]]] for a in self.atlases]
+        self.anims = {a["name"].lower(): a for a in doc["animations"]}
+        self.first = doc["animations"][0]["name"] if doc["animations"] else ""
+
+    def frame_at(self, anim, t):
+        """The frame `anim` (looping) shows t seconds in."""
+        a = self.anims.get((anim or self.first).lower())
+        if not a or not a["frames"]:
+            return None
+        total = sum(f["duration"] for f in a["frames"])
+        if total > 0:
+            t = math.fmod(t, total)
+        for f in a["frames"]:
+            if t < f["duration"]:
+                return f
+            t -= f["duration"]
+        return a["frames"][-1]
+
+    def picture(self, frame):
+        x, y, w, h = frame["rect"]
+        if w <= 0 or h <= 0:
+            return None
+        return self.atlases[frame["tex"]][y:y + h, x:x + w]
+
+
+class Font:
+    """A game bitmap font (the glyphs the port's font sheet keeps), drawn as source/font.c does."""
+
+    def __init__(self, game, name):
+        d = json.load(open(os.path.join(EXTRACTED, "fonts", name + ".json"), encoding="utf-8"))
+        self.spacing, self.space = d["characterSpacing"], d["spaceSize"]
+        self.glyphs = {int(k): g for k, g in d["glyphs"].items()}
+        self.pages = {}
+        self.base = d["textureFilename"]
+        self.game = game
+
+    def page(self, i):
+        if i not in self.pages:
+            self.pages[i] = self.game.texture(self.base + str(i))
+        return self.pages[i]
+
+    def glyph(self, code):
+        g = self.glyphs.get(code)
+        if g is None and code in (8211, 12540):
+            g = self.glyphs.get(ord("-"))
+        return g
+
+    def width(self, text):
+        w = 0
+        for i, ch in enumerate(text):
+            code = ord(ch)
+            if code in (32, 160):
+                w += self.space
+                continue
+            g = self.glyph(code)
+            if not g:
+                continue
+            w += g["zone"][2]
+            if i + 1 < len(text):
+                w += self.spacing + g["kerning"]
+        return w
+
+    def draw(self, canvas, text, x, y, color, outline=None, gradient=None):
+        px, prev = x, 0
+        for i, ch in enumerate(text):
+            code = ord(ch)
+            if code in (32, 160):
+                px += self.space
+                prev = code
+                continue
+            g = self.glyph(code)
+            if not g:
+                prev = code
+                continue
+            top = y + g["offsetY"]
+            if outline and outline[3] > 0 and g["outlineTex"] >= 0 and g["outline"][2] > 0:
+                ox, oy, ow, oh = g["outline"]
+                img, dx = self.page(g["outlineTex"])[oy:oy + oh, ox:ox + ow], 0
+                if outline[3] < 255 and prev not in (0, 32):  # (a translucent outline skips its first column)
+                    img, dx = img[:, 1:], 1
+                blit(canvas, img, px + dx, top, outline)
+            zx, zy, zw, zh = g["zone"]
+            img = self.page(g["main"])[zy:zy + zh, zx:zx + zw]
+            if gradient:  # (fontDrawGradient: row r of the glyph from color to color2)
+                for r in range(zh):
+                    t = min(max((r + g["offsetY"] + 18) / 10.0, 0.0), 1.0)
+                    c = tuple(int(gradient[0][k] + (gradient[1][k] - gradient[0][k]) * t) for k in range(4))
+                    blit(canvas, img[r:r + 1], px, top + r, c)
+            else:
+                blit(canvas, img, px, top, color)
+            px += zw
+            if i + 1 < len(text):
+                px += self.spacing + g["kerning"]
+            prev = code
+
+
+# ---- Drawing ----
+
+def blit(canvas, img, x, y, tint=(255, 255, 255, 255)):
+    """Draws img (HxWx4, straight alpha) at (x, y), its color multiplied by tint (C2D's multiply tint)."""
+    if img is None:
+        return
+    x, y = int(math.floor(x)), int(math.floor(y))
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, canvas.shape[1]), min(y + h, canvas.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return
+    src = img[y0 - y:y1 - y, x0 - x:x1 - x].astype(np.float32) * (np.array(tint, np.float32) / 255.0)
+    a = src[..., 3:4] / 255.0
+    dst = canvas[y0:y1, x0:x1]
+    dst[..., :3] = src[..., :3] * a + dst[..., :3] * (1 - a)
+
+
+def draw_text_aligned(canvas, font, text, x, y, alignment, color, outline=None):
+    """menuDrawTextAligned"""
+    if not text:
+        return
+    if alignment == 1:
+        x -= math.ceil(font.width(text) * 0.5)
+    elif alignment == 2:
+        x -= font.width(text)
+    font.draw(canvas, text, round(x), round(y), color, outline)
+
+
+def draw_title(canvas, font, text, x, y, alignment, color, color2, inner, outer):
+    """menuDrawTitle: the outer outline 3 px out, the inner within 2 px, then the text's gradient"""
+    if not text:
+        return
+    x, y = math.floor(x), math.floor(y)
+    w = font.width(text)
+    left = x - math.ceil(w * 0.5) if alignment == 1 else x - w if alignment == 2 else x
+    for p in range(3):
+        for j in range(-3, 4):
+            for k in range(-3, 4):
+                aj, ak = abs(j), abs(k)
+                px, py = round(left + j), round(y + k)
+                if p == 0 and (aj >= 3 or ak >= 3):
+                    font.draw(canvas, text, px, py, outer)
+                elif p == 1 and aj < 3 and ak < 3:
+                    font.draw(canvas, text, px, py, inner)
+                elif p == 2 and j == 0 and k == 0:
+                    font.draw(canvas, text, px, py, None, gradient=(color, color2))
+
+
+ALIGN = {"Left": 0, "Centered": 1, "Center": 1, "Right": 2}
+
+
+def rgba(v, default=(255, 255, 255, 255)):
+    return tuple(v) if v else default
+
+
+class Menu:
+    """A menu's controls in drawing order (its tree flattened), each with what the screen changes about it."""
+
+    def __init__(self, game, name, keep=None):
+        doc = json.load(open(os.path.join(EXTRACTED, "menu", name + ".json"), encoding="utf-8"))
+        self.game = game
+        self.controls = []
+        self.dialogs = {}
+
+        def walk(o, parent, root):
+            c = {"d": o, "parent": parent, "visible": bool(o.get("Visible", True)), "dx": 0.0, "dy": 0.0,
+                 "anim": o.get("StartAnim") or "", "color": rgba(o.get("StartAnimColor")), "text": None,
+                 "root": root}
+            if keep is not None and root not in keep:
+                c["visible"] = False
+            self.controls.append(c)
+            for ch in o.get("children", []):
+                walk(ch, c, root)
+
+        for top in doc:
+            walk(top, None, top.get("Name"))
+        frontend = os.path.join(ROOT, "romfs", "menu", "Frontend.txt")
+        if os.path.exists(frontend):  # (the DialogControls' box parameters: tools/pack_frontend.py)
+            for line in open(frontend, encoding="utf-8"):
+                f = line.rstrip("\n").split("\t")
+                if f[0] == "dialog" and f[1] == name:
+                    self.dialogs[f[2]] = [float(v) for v in f[3:9]] + [f[9] == "1"]
+        self.selection_hook = None
+
+    def find(self, name):
+        for c in self.controls:
+            if c["d"].get("Name") == name:
+                return c
+        return None
+
+    def shown(self, c):
+        while c:
+            if not c["visible"]:
+                return False
+            c = c["parent"]
+        return True
+
+    def draw(self, canvas, t):
+        for c in self.controls:
+            if not self.shown(c):
+                continue
+            d = c["d"]
+            x, y = OX + d["Position"][0] + c["dx"], OY + d["Position"][1] + c["dy"]
+            kind = d["type"]
+            if kind == "SelectionMenuControl":
+                if self.selection_hook:
+                    self.selection_hook(canvas, d, x, y)
+                continue
+            if kind in ("AnimatedObjectControl", "TiledAnimatedObjectControl") and d.get("AnimationPath"):
+                aset = self.game.anim_set(d["AnimationPath"], d.get("Palette") or 1)
+                f = aset.frame_at(c["anim"], t)
+                if f and c["color"][3] > 0:
+                    blit(canvas, aset.picture(f), math.floor(x) + f["pos"][0], math.floor(y) + f["pos"][1], c["color"])
+                continue
+            font_name = d.get("TextFont")
+            if not font_name:
+                continue
+            font = self.game.font(font_name)
+            align = ALIGN.get(d.get("TextAlignement") or d.get("Alignment") or "Left", 0)  # (pack_menu.py's order)
+            if kind == "MenuTitleHeader":
+                text = (c["text"] if c["text"] is not None else d.get("TitleOverride") or d["Title"]["text"]).upper()
+                draw_title(canvas, font, text, x, y, align, rgba(d.get("TextColor")), rgba(d.get("TextColor2")),
+                           rgba(d.get("InnerOutlineColor")), rgba(d.get("OuterOutlineColor")))
+            elif kind == "MenuTextControl":
+                text = c["text"] if c["text"] is not None else d.get("OverrideString") or d["Text"]["text"]
+                if d.get("Case") == "Uppercase":
+                    text = text.upper()
+                outline = rgba(c.get("outline") or d.get("OutlineColor"), (0, 0, 0, 0))
+                draw_text_aligned(canvas, font, text, x, y, align, c.get("textColor") or rgba(d.get("TextColor")),
+                                  outline if outline[3] else None)
+            elif kind == "DialogControl" and d.get("Name") in self.dialogs:
+                self.draw_dialog(canvas, c, font, x, y)
+
+    def draw_dialog(self, canvas, c, font, x, y):
+        """A DialogControl's first box of lines (Dialog's layout: lines no wider than its text width), centered"""
+        d = c["d"]
+        box_w, box_h, tox, toy, lox, loy, center = c.get("dialog") or self.dialogs[d["Name"]]
+        text = c["text"] if c["text"] is not None else d["Text"]["text"] or self.game.string(d["Text"]["id"])
+        if d.get("Case") == "Uppercase":
+            text = text.upper()
+        text_w = box_w - tox * 2
+        per_box = int((box_h - toy * 2) / loy) if loy > 0 else 1
+        lines = []
+        for para in text.split("\n"):
+            line = ""
+            for word in para.split(" "):
+                cand = word if not line else line + " " + word
+                if line and font.width(cand) > text_w:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = cand
+            lines.append(line)
+        vx, vy = x + tox + (math.ceil(text_w / 2) if center else 0), y + toy
+        color, outline = rgba(d.get("TextColor")), rgba(d.get("OutlineColor"), (0, 0, 0, 0))
+        for line in lines[:per_box]:
+            zx = -math.floor(font.width(line) / 2) if center else 0
+            font.draw(canvas, line, round(vx + zx), round(vy), color, outline if outline[3] else None)
+            vx += lox
+            vy += loy
+
+
+def anchor_corners(menu):
+    """(the corner pieces at the 3DS screen's corners, as the button prompts are)"""
+    header, footer = menu.find("Header"), menu.find("Footer")
+    if header:
+        header["dx"], header["dy"] = -OX, -OY
+    if footer:  # (its own place, relative to the header's: from the game screen's corner to the 3DS screen's)
+        footer["dx"], footer["dy"] = OX, OY
+
+
+def selection_list(game, items, selected, centered, cursor_anim, cursor_off, stripes_off, cursor_tint):
+    """SelectionMenuControl.Render: the cursor first (CursorDrawnOver false), then each item: the stripes behind it
+    unless selected, its text (TextSelectionItem, upper case, outlined black)"""
+    cursor = game.anim_set("2d/Animations/Menu/Common/Cursor/Cursor")
+    stripes = game.anim_set("2d/Animations/Menu/Common/Stripes/Stripes")
+    cf, sf = cursor.frame_at(cursor_anim, 0), stripes.frame_at(cursor_anim, 0)
+
+    def hook(canvas, d, x, y):
+        blit(canvas, cursor.picture(cf), math.floor(x + cursor_off[0]) + cf["pos"][0],
+             math.floor(y + cursor_off[1] + 24 * selected) + cf["pos"][1], cursor_tint)
+        for k, text in enumerate(items):
+            iy = y + 24 * k
+            sel = k == selected
+            if not sel:
+                blit(canvas, stripes.picture(sf), math.floor(x + stripes_off[0]) + sf["pos"][0],
+                     math.floor(iy + stripes_off[1]) + sf["pos"][1])
+            font = game.font("BigAppleEmboss" if sel else "BigAppleOutline")
+            draw_text_aligned(canvas, font, text.upper(), x, iy, 1 if centered else 0,
+                              TEXT_SELECTED if sel else TEXT_DESELECTED, BLACK)
+    return hook
+
+
+def button_prompts(game, canvas, cancel):
+    """ButtonDisplay (frontend.c drawButtonPrompts): A and its OK icon, then B and its Back icon, from 9 px in from the
+    3DS screen's bottom right"""
+    icons = game.anim_set("2d/Animations/Menu/Common/Icons/Icons")
+    glyphs = [game.texture("Global/Controller/Switch/ButtonA"), game.texture("Global/Controller/Switch/ButtonB")]
+    frames = [icons.frame_at("OkWhite", 0), icons.frame_at("BackWhite", 0)]
+    n = 2 if cancel else 1
+    button_off, text_off, icon_off = (0, 2), (-1, -3), (2, 0)
+    x, y = SCREEN_W - 9.0, SCREEN_H - 9.0
+    for k in range(n):
+        x -= frames[k]["rect"][2] + button_off[0] + text_off[0] + glyphs[k].shape[1]
+    x += button_off[0] + text_off[0]
+    for k in range(n):
+        gh, gw = glyphs[k].shape[:2]
+        by = int(gh / 4.0) + button_off[1]
+        blit(canvas, glyphs[k], math.floor(x), math.floor(y + by) - gh - 1)
+        x += gw + icon_off[0]
+        f = frames[k]
+        blit(canvas, icons.picture(f), math.floor(x) + f["pos"][0], math.floor(y + icon_off[1]) + f["pos"][1])
+        x += f["rect"][2] + button_off[0]
+
+
+# ---- The screens ----
+
+def title_screen_base(game, t):
+    menu = Menu(game, "MainMenu", keep={"TitleScreen"})
+    label, banner = menu.find("PressAnyButton"), menu.find("StartBanner")
+    # (StateTitleScreen's pulse t seconds in)
+    snap = lambda v: math.floor(v * 32.0 + 0.5) / 32.0
+    a = snap(min(max(math.cos(t * 4.0) * 0.5 + 0.6, 0.0), 1.0))
+    a2 = snap(min(max(math.cos(t * 2.0) * 0.3 + 0.6, 0.6), 1.0))
+    if label:
+        tc = rgba(label["d"].get("TextColor"))
+        label["textColor"] = tc[:3] + (int(255 * a),)
+        label["outline"] = (91, 53, 140, int(255 * a))
+    if banner:
+        banner["color"] = (255, 255, 255, int(255 * a2))
+    return menu, None
+
+
+# (frontend.c's 3DS title layout, TITLE_LOGO_SHIFT: the logo, its banner and the prompt this far left; the legal lines' box the 3DS screen's width less
+# 4 px a side, its lines centered on it, a line higher to hold the fourth line the narrower box needs)
+FIT_LOGO_SHIFT = -32
+FIT_LEGAL_MARGIN = 4
+
+
+def screen_title(game, t):
+    menu, prompts = title_screen_base(game, t)
+    for name in ("TitleLogo", "StartBanner", "PressAnyButton"):
+        c = menu.find(name)
+        if c:
+            c["dx"] = FIT_LOGO_SHIFT
+    legal = menu.find("LegalLines")
+    if legal and "LegalLines" in menu.dialogs:
+        box_w, box_h, tox, toy, lox, loy, center = menu.dialogs["LegalLines"]
+        d = legal["d"]
+        width = SCREEN_W - 2 * FIT_LEGAL_MARGIN
+        font = game.font(d["TextFont"])
+        # (the copyright's second and third lines as one paragraph, wrapped evenly over as few lines as the box's
+        # width allows: no word left alone on a line)
+        text = d["Text"]["text"] or game.string("mnuTitleLegal")
+        parts = text.split("\n")
+        if len(parts) == 3:
+            parts = [parts[0], parts[1] + " " + parts[2]]
+        lines = [line for p in parts for line in balanced_wrap(font, p, width)]
+        legal["text"] = "\n".join(lines)
+        legal["dialog"] = [width, toy * 2 + loy * len(lines), tox, toy, lox, loy, center]
+        # (its box from 4 px in; its last line's lowest pixels (3 below the baseline) 4 px above the bottom)
+        legal["dx"] = FIT_LEGAL_MARGIN - (OX + d["Position"][0])
+        last = OY + d["Position"][1] + toy + loy * (len(lines) - 1)
+        legal["dy"] = (SCREEN_H - FIT_LEGAL_MARGIN - 3) - last
+    return menu, prompts
+
+
+def balanced_wrap(font, text, width):
+    """The words in as few lines as fit `width`, the longest line as short as can be"""
+    words = text.split(" ")
+
+    def line_w(i, j):  # (the line as one string, as frontend.c's balancedWrap measures it)
+        return font.width(" ".join(words[i:j]))
+
+    for n in range(1, len(words) + 1):
+        # best[i][k]: the smallest longest line for words[i:] in k lines (and its first break)
+        memo = {}
+
+        def best(i, k):
+            if (i, k) in memo:
+                return memo[(i, k)]
+            if k == 1:
+                w = line_w(i, len(words))
+                r = (w, len(words)) if w <= width else (float("inf"), len(words))
+            else:
+                r = (float("inf"), len(words))
+                for j in range(i + 1, len(words) - k + 2):
+                    w = line_w(i, j)
+                    if w > width:
+                        break
+                    rest = best(j, k - 1)[0]
+                    if max(w, rest) < r[0]:
+                        r = (max(w, rest), j)
+            memo[(i, k)] = r
+            return r
+
+        if best(0, n)[0] != float("inf"):
+            lines, i, k = [], 0, n
+            while k > 0:
+                j = best(i, k)[1]
+                lines.append(" ".join(words[i:j]))
+                i, k = j, k - 1
+            return lines
+    return [text]
+
+
+def screen_difficulty(game, t):
+    menu = Menu(game, "MainMenu", keep={"Background", "Header", "DifficultyGroup", "Portrait"})
+    anchor_corners(menu)
+    items = [game.string(s, s) for s in ("mnuEasy", "mnuNormal", "mnuHard")]
+    menu.selection_hook = selection_list(game, items, 1, False, "Right", (192, -6), (192, -7), TEXT_SELECTED)
+    return menu, True
+
+
+def gameover_menu(game, state):
+    menu = Menu(game, "GameOver")
+    anchor_corners(menu)
+    for c in menu.controls:
+        if c["d"]["type"] == "NinePatchControl":
+            c["visible"] = False
+    for name, vis in (("GameOverMenuSelection", False), ("ContinueGroup", state == "continue"),
+                      ("GameOverGroup", state == "gameover")):
+        c = menu.find(name)
+        if c:
+            c["visible"] = vis
+    return menu
+
+
+def screen_continue(game, t):
+    menu = gameover_menu(game, "continue")
+    items = [game.string(s, s) for s in ("mnuContinueContinue", "mnuContinueAbandon")]
+    menu.selection_hook = selection_list(game, items, 0, True, "Center", (0, -6), (0, -6), (255, 255, 255, 255))
+    remaining = menu.find("RemainingContinues")
+    if remaining:  # (FloatTextControl: its format with Normal's starting continues)
+        d = remaining["d"]
+        fmt = game.string("mnuContinueRemainingContinues", d.get("FormatLocID", {}).get("text", "{0}"))
+        remaining["extra"] = (fmt.replace("{0}", "4").upper(), d)
+    return menu, False
+
+
+def screen_gameover(game, t):
+    return gameover_menu(game, "gameover"), False
+
+
+SCREENS = {"title": screen_title, "difficulty": screen_difficulty, "continue": screen_continue,
+           "gameover": screen_gameover}
+
+
+def render(game, name, t):
+    menu, prompts = SCREENS[name](game, t)
+    canvas = np.zeros((SCREEN_H, SCREEN_W, 4), np.float32)
+    canvas[..., 3] = 255
+    menu.draw(canvas, t)
+    for c in menu.controls:  # (FloatTextControls the screen fills in)
+        if c.get("extra") and menu.shown(c):
+            text, d = c["extra"]
+            draw_text_aligned(canvas, game.font(d["TextFont"]), text, OX + d["Position"][0], OY + d["Position"][1],
+                              ALIGN.get(d.get("TextAlignement"), 0), rgba(d.get("TextColor")),
+                              rgba(d.get("OutlineColor"), (0, 0, 0, 0)))
+    if prompts is not None:
+        button_prompts(game, canvas, prompts)
+    return Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)[..., :3])
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        sys.exit(__doc__)
+    t, scale, rest = 2.18, 2, []
+    i = 0
+    while i < len(args):
+        if args[i] == "--time":
+            t = float(args[i + 1])
+            i += 2
+        elif args[i] == "--scale":
+            scale = int(args[i + 1])
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    game = Game(rest[0])
+    out_dir = rest[1] if len(rest) > 1 and rest[1] not in SCREENS else os.path.join(EXTRACTED, "mocks")
+    names = [n for n in rest[1:] if n in SCREENS] or list(SCREENS)
+    os.makedirs(out_dir, exist_ok=True)
+    for name in names:
+        img = render(game, name, t)
+        if scale > 1:
+            img = img.resize((SCREEN_W * scale, SCREEN_H * scale), Image.NEAREST)
+        path = os.path.join(out_dir, name + ".png")
+        img.save(path)
+        print(path)
+
+
+if __name__ == "__main__":
+    main()

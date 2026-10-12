@@ -30,6 +30,10 @@ uint32_t animFrameStamp(void);
 // Sheets loaded since the last reset (after a level's preload: what it missed), and the last one's name.
 void     animResetLateLoads(void);
 int      animLateLoads(const char** last);
+// Puts the count back (loads during a loading screen, such as an ending's own, aren't late)
+void     animSetLateLoads(int count, const char* last);
+// Logging each late load to sdmc:/3ds/TMN3DS/late_sheets.log, with a note of what's playing (NULL: unchanged)
+void     animSetLateLogging(bool on, const char* context);
 // Loads all of a view's sheets now; false if any failed.
 bool animLoadAllSheets(AnimSet* view);
 // Loads now the sheets an animation's frames use.
@@ -52,6 +56,9 @@ void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float
 // ...multiplied by a color (Animator.AnimColor; white: as it is), and clipped as above unless clipWidth < 0.
 void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                           float clipWidth, u32 color);
+// ...unflipped, only its part within [clipL, clipR) x [clipT, clipB) (screen pixels).
+void animDrawFrameRect(const AnimSet* set, uint32_t frame, float x, float y, float depth, float clipL, float clipT,
+                       float clipR, float clipB);
 // ...scaled around its origin (Animator.Scale, as SpriteBatch draws it).
 void animDrawFrameScaled(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                          float scale, const C2D_ImageTint* tint);

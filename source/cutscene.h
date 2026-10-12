@@ -74,9 +74,11 @@ void cutscenePlayerResolve(CutscenePlayer* cp);
 bool cutscenePlayerIsPlaying(const CutscenePlayer* cp);
 // CutscenePlayer.IsDone: its cutscene has played out.
 bool cutscenePlayerIsDone(const CutscenePlayer* cp);
+// CutscenePlayer.Start: its cutscene plays
+void cutscenePlayerStart(CutscenePlayer* cp);
 
 // Player.DetectCutsceneLock: the first active cutscene player playing one that locks the players (NULL if none).
-CutscenePlayer* cutsceneDetectLock(Scene* s);
+SceneObject* cutsceneDetectLock(Scene* s);
 
 // EasingTranslationAction's easing: from `from` to `to` at step (0..1) with an EASING_TYPES type and direction
 // (tools/level_format.py).
