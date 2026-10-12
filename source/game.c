@@ -1568,12 +1568,9 @@ static Ending* nextEnding(void)
 	char saved[96];
 	snprintf(saved, sizeof(saved), "%s", last);
 	Ending* e = NULL;
-	animSetLateLogging(false, NULL);
 	while (!e && gEndingNext < gEndingCount)
 		e = endingCreate(gEndings[gEndingNext++]);
 	animSetLateLoads(late, saved);
-	if (e)
-		animSetLateLogging(true, gEndings[gEndingNext - 1]);
 	return e;
 }
 
@@ -2926,7 +2923,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				C3D_FrameEnd(0);
 				printf("Loading %s...\n", stagePaths[stageIndex]);
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
-				animSetLateLogging(false, stagePaths[stageIndex]);
 				char levelPath[96];
 				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
@@ -3073,7 +3069,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					titleCardOut(top, titleCardIn(top, card));
 					scenePlayMusic(scene);
 					animResetLateLoads(); // (the card's own sheets aren't the level's)
-					animSetLateLogging(true, NULL);
 					consoleClear();
 				}
 				if (!loaded) {

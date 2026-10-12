@@ -208,29 +208,6 @@ static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
 // Sheets loaded since animResetLateLoads (what the level's preload missed): how many, and the last one's name.
 static int gLateLoads;
 static char gLastLateLoad[96];
-// Each late load is also appended to a log on the SD card (with what was playing), while logging is on.
-#define LATE_LOG_PATH "sdmc:/3ds/TMN3DS/late_sheets.log"
-static bool gLateLogging;
-static char gLateContext[96];
-
-void animSetLateLogging(bool on, const char* context)
-{
-	gLateLogging = on;
-	if (context)
-		snprintf(gLateContext, sizeof(gLateContext), "%s", context);
-}
-
-static void logLateLoad(void)
-{
-	if (!gLateLogging)
-		return;
-	FILE* f = fopen(LATE_LOG_PATH, "a");
-	if (!f)
-		return;
-	fprintf(f, "%s\tframe %lu\t%s\n", gLateContext, (unsigned long)gFrameStamp, gLastLateLoad);
-	fclose(f);
-}
-
 void animResetLateLoads(void)
 {
 	gLateLoads = 0;
@@ -267,7 +244,6 @@ static C3D_Tex* sheetTex(const AnimSet* set, int i)
 		if (ok) {
 			gLateLoads++;
 			snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s row %d", animString(set, set->sheetNames[i]), set->paletteRow);
-			logLateLoad();
 		}
 	}
 	set->sheetUsed[i] = gFrameStamp;

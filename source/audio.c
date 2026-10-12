@@ -118,6 +118,8 @@ static struct {
 	AudioRandom       random;
 	float             soundVolume, voVolume, musicVolume;
 	bool              voiceUsed[CHANNELS];
+	uint32_t          voiceFreedTick[CHANNELS]; // (the tick a voice was last let go: see allocVoice)
+	uint32_t          ticks;
 	int               voicePeak, voiceFails; // (diagnostics: the most voices in use, plays that found none free)
 } A;
 
@@ -136,20 +138,30 @@ static float drawFloat(const char* site, float lo, float hi)
 
 // ---- DSP voices ----
 
+// A free DSP voice: one that wasn't let go this tick or the last, if there's one (a voice cut off and started
+// again at once can still be playing out its old buffer: the new sound stutters), else any free one.
+#define VOICE_REST_TICKS 2
+
 static int allocVoice(void)
 {
-	for (int c = FIRST_SFX_CH; c < CHANNELS; c++)
-		if (!A.voiceUsed[c]) {
-			A.voiceUsed[c] = true;
-			int used = 0;
-			for (int k = FIRST_SFX_CH; k < CHANNELS; k++)
-				used += A.voiceUsed[k];
-			if (used > A.voicePeak)
-				A.voicePeak = used;
-			return c;
-		}
-	A.voiceFails++;
-	return -1;
+	int pick = -1;
+	for (int c = FIRST_SFX_CH; c < CHANNELS && pick < 0; c++)
+		if (!A.voiceUsed[c] && A.ticks - A.voiceFreedTick[c] >= VOICE_REST_TICKS)
+			pick = c;
+	for (int c = FIRST_SFX_CH; c < CHANNELS && pick < 0; c++)
+		if (!A.voiceUsed[c])
+			pick = c;
+	if (pick < 0) {
+		A.voiceFails++;
+		return -1;
+	}
+	A.voiceUsed[pick] = true;
+	int used = 0;
+	for (int k = FIRST_SFX_CH; k < CHANNELS; k++)
+		used += A.voiceUsed[k];
+	if (used > A.voicePeak)
+		A.voicePeak = used;
+	return pick;
 }
 
 static void freeVoice(int* v)
@@ -158,6 +170,7 @@ static void freeVoice(int* v)
 		if (A.dsp)
 			ndspChnWaveBufClear(*v);
 		A.voiceUsed[*v] = false;
+		A.voiceFreedTick[*v] = A.ticks;
 		*v = -1;
 	}
 }
@@ -1078,6 +1091,7 @@ void audioTick(float dt)
 {
 	if (!A.ok)
 		return;
+	A.ticks++;
 	if (!A.paused) {
 		A.time += dt;
 		for (int i = 0; i < A.soundCount; i++)

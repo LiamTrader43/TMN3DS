@@ -590,6 +590,7 @@ static void frameBegin(C3D_RenderTarget* top)
 	C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 255));
 }
 
+
 static void frameEnd(const Fade* f)
 {
 	// (the bottom screen's graphics memory line, kept current: twice a second)
@@ -835,7 +836,7 @@ static bool runTitle(C3D_RenderTarget* top)
 					m->ctl[banner].color = C2D_Color32(255, 255, 255, 255);
 				playSound("Menus\\MainMenu_Confirm");
 				if (titleVO >= 0)
-					audioStop(titleVO, false);
+					audioStop(titleVO, true); // (cut off at once, not left to finish its line)
 				playSound("VO\\TitlePressStart");
 				pressed = true;
 				fadeTo(&fade, 1, 0.5f); // (StateFadeToSection: RequestFadeOut(0.5))

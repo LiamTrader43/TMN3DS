@@ -32,8 +32,6 @@ void     animResetLateLoads(void);
 int      animLateLoads(const char** last);
 // Puts the count back (loads during a loading screen, such as an ending's own, aren't late)
 void     animSetLateLoads(int count, const char* last);
-// Logging each late load to sdmc:/3ds/TMN3DS/late_sheets.log, with a note of what's playing (NULL: unchanged)
-void     animSetLateLogging(bool on, const char* context);
 // Loads all of a view's sheets now; false if any failed.
 bool animLoadAllSheets(AnimSet* view);
 // Loads now the sheets an animation's frames use.
