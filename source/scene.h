@@ -214,6 +214,7 @@ struct Scene {
 	char                music[48], musicIntro[48]; // Scene2d.Music, MusicIntro: the stage's music
 	int                 stageNumber;               // StageData.Index (the HUD's: 0 when unknown)
 	bool                levelCompleted;
+	bool                disablePitRendering;         // GameObjectLayer.DisablePitRendering (hover board stages)
 	float               levelCompleteTime;
 	int                 levelCompleteHits, levelCompleteStreak, levelCompleteKOs;
 	// Message links, in registration order (MessageSystem.Link); broadcasts go to them last first.

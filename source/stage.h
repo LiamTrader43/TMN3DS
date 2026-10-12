@@ -73,6 +73,8 @@ typedef struct {
 	float          scale;         // Animator.Scale around its origin (the screen toss); 0 means 1
 	float          rotation;      // radians, around its origin (particles)
 	const char*    layer;         // its render priority's name; NULL or "" for the Default layer
+	bool           inPit;         // inside a pit (GameObject2d.GetGamePriorityInfo): on the stage's PitObjects layer
+	                              // when that's behind its own (and its own isn't a background one)
 	bool           tinted;        // a color laid over the sprite and its overlay: lerp(sprite, tint, tintBlend)
 	u32            tint;
 	float          tintBlend;

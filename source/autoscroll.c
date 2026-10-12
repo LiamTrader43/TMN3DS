@@ -658,10 +658,11 @@ void arrangementInit(Arrangement* r, const LvlArrangement* data, const LvlObject
 
 static void vsReset(SceneObject* o, Scene* s)
 {
-	(void)s;
 	o->active = o->startActive;
 	o->pos = o->initialPos;
-	// (A hover board stage turns off drawing the pits: no hover boards here.)
+	// (A hover board stage: nothing's drawn inside the pits it rides over)
+	if (((VehicleSpawner*)o)->data->vehicleStartingType == VEHICLE_HOVER_CHEAPSKATE_PLAYER)
+		s->disablePitRendering = true;
 }
 
 static void vsMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)

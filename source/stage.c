@@ -398,6 +398,7 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 		actorPriority = 0;
 	// Shadows go on the game's shadow layer, over everything else on it.
 	int shadowPriority = findPriority(st, "BG/Overlay02");
+	int pitPriority = findPriority(st, "PitObjects");
 	for (int i = 0; i < actorCount; i++) {
 		if (!actors[i].set)
 			continue;
@@ -408,6 +409,9 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 			if (priority < 0)
 				priority = st->hdr->priorityCount - 1;
 		}
+		// Inside a pit: behind the ground over it (its PitObjects layer), from a layer in front of that
+		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
+			priority = pitPriority;
 		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, 0, i };
 		float flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
 		if (actors[i].shadow)

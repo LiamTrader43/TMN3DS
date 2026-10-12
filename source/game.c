@@ -1828,6 +1828,17 @@ static void viewUpdate(ScreenView* v, const StageCamera* cam, const Stage* st, c
 	v->y = roundf(fminf(fmaxf(v->slideY, 0), fmaxf(st->hdr->playfieldH - 240.0f, 0)));
 }
 
+// GameObject2d.IsInsidePit as drawing sees it (Actor2d: its body's; Player: in a cutscene without a body, under the
+// ground), unless the stage doesn't draw the pits (DisablePitRendering)
+static bool actorInsidePit(const Character* c)
+{
+	if (c->scene && c->scene->disablePitRendering)
+		return false;
+	if (c->obj.kind == OBJ_PLAYER && !c->bodyEnabled && c->state == PLAYER_STATE_CUTSCENE)
+		return c->obj.pos.z < 0;
+	return c->col.insidePit;
+}
+
 // A character as drawn by Character.Render: its animator (unless hidden or blinking), its weapon over it,
 // and its shadow.
 static bool characterActor(const Character* c, int row, bool shadow, StageActor* out)
@@ -1845,6 +1856,7 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 		.scale = c->scale, // (Character.Scale: the animator and its equipment)
 		.rotation = c->animRotation,
 		.layer = c->renderLayer,
+		.inPit = actorInsidePit(c),
 		.shadow = shadow && c->shadowVisible && !charHasFlyingVehicle(c), // (a hover board's rider: none)
 		.floorHeight = c->floorHeight,
 	};
