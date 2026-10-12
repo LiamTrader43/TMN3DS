@@ -11,6 +11,8 @@ typedef struct Ending Ending;
 // Loads it and starts it (Cutscene.Start); NULL if it isn't there.
 Ending* endingCreate(const char* name);
 void endingDestroy(Ending* e);
+// Loads every sheet of its pictures now (else each loads when first drawn); false if one didn't.
+bool endingPreload(Ending* e);
 // Cutscene.Tick, with its player's screen fade.
 void endingTick(Ending* e, float dt);
 // Cutscene.IsDone: every action has run.

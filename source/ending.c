@@ -359,6 +359,15 @@ Ending* endingCreate(const char* name)
 	return e;
 }
 
+bool endingPreload(Ending* e)
+{
+	bool ok = true;
+	for (int i = 0; e && i < e->setCount; i++)
+		if (e->sets[i].ok && !animLoadAllSheets(&e->sets[i].view))
+			ok = false;
+	return ok;
+}
+
 void endingDestroy(Ending* e)
 {
 	if (!e)

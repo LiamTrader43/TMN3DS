@@ -19,7 +19,7 @@
 #define SCREEN_W   400
 #define SCREEN_H   240
 #define DEPTH      0.9f // (everything here at one depth: drawn in order, as the menus are)
-#define MAX_SETS   40
+#define MAX_SETS   128 // (preloaded: the menus' sets and each character's portrait in each palette row)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
 #define MAX_STRINGS 32
@@ -33,6 +33,7 @@ typedef struct {
 	int     row;
 	AnimSet data, view;
 	bool    ok;
+	bool    pinned; // (preloaded: kept until the menus are done)
 } FeSet;
 
 typedef struct {
@@ -218,7 +219,7 @@ static void freeUnusedSets(void)
 {
 	for (int s = 0; s < MAX_SETS; s++) {
 		// (the prompts' icons and the lists' cursor and stripes stay)
-		if (!gSets[s].path[0] || !strcmp(gSets[s].path, "anim/Menu/Common/Icons/Icons.anm") ||
+		if (!gSets[s].path[0] || gSets[s].pinned || !strcmp(gSets[s].path, "anim/Menu/Common/Icons/Icons.anm") ||
 		    !strcmp(gSets[s].path, "anim/Menu/Common/Cursor/Cursor.anm") ||
 		    !strcmp(gSets[s].path, "anim/Menu/Common/Stripes/Stripes.anm"))
 			continue;
@@ -591,6 +592,12 @@ static void frameBegin(C3D_RenderTarget* top)
 
 static void frameEnd(const Fade* f)
 {
+	// (the bottom screen's graphics memory line, kept current: twice a second)
+	static int memoryTimer;
+	if (--memoryTimer <= 0) {
+		memoryTimer = 30;
+		dataPrintMemoryFree();
+	}
 	if (f->level > 0)
 		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(f->level, 1))));
 	C3D_FrameEnd(0);
@@ -1447,10 +1454,93 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	return result;
 }
 
+// ---- Preloading ----
+
+// The story intro, loaded with the menus when there's room for it (frontendTakeIntro hands it over)
+static Ending* gIntro;
+#define INTRO_NAME        "StoryIntro"
+#define INTRO_SONG        "CS_Intro" // (its music action's)
+#define INTRO_BANK        "Story"    // (its sounds' bank: game.c's STORY_BANK)
+#define INTRO_MIN_FREE_MB 64 // (its pictures take about 46 MB of graphics memory: that and room to spare)
+
+// A set and all its sheets now, kept until the menus are done
+static void preloadSet(const char* path, int row)
+{
+	int s = loadSet(path, row);
+	if (s < 0)
+		return;
+	animLoadAllSheets(&gSets[s].view);
+	gSets[s].pinned = true;
+}
+
+// Everything the menus show, loaded behind the black before the title (so nothing loads while they're on screen):
+// the title's, the main menu's and the character select's sets with all their sheets, each character's portrait in
+// each palette row it can be picked in, the lists' cursor and stripes, the prompts' icons, the fonts; then the story
+// intro's pictures, with room enough for them.
+static void preloadAll(C3D_RenderTarget* top)
+{
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+	C3D_FrameEnd(0);
+	static const char* const kMenus[][2] = {
+		{ "MainMenu", "TitleScreen,Background,Header,DifficultyGroup,Portrait" }, // (runTitle's and runDifficulty's)
+		{ "CharacterSelect", NULL },
+	};
+	for (unsigned k = 0; k < sizeof(kMenus) / sizeof(kMenus[0]); k++) {
+		FeMenu* m = menuOpen(kMenus[k][0], kMenus[k][1]);
+		if (!m)
+			continue;
+		for (int i = 0; i < m->count; i++)
+			if (m->ctl[i].set >= 0) {
+				animLoadAllSheets(&gSets[m->ctl[i].set].view);
+				gSets[m->ctl[i].set].pinned = true;
+			}
+		menuClose(m);
+	}
+	for (int i = 0; i < gCharCount; i++) {
+		char path[96];
+		snprintf(path, sizeof(path), "anim/Menu/CharacterSelect/%s/%s.anm", gChars[i].internalName, gChars[i].internalName);
+		int s = loadSet(path, 1);
+		int rows = s >= 0 ? gSets[s].data.hdr->paletteRows : 0;
+		preloadSet(path, 1);
+		for (int row = 2; row < rows; row++)
+			if (validPalette(&gChars[i], row))
+				preloadSet(path, row);
+	}
+	preloadSet("anim/Menu/Common/Cursor/Cursor.anm", 1);
+	preloadSet("anim/Menu/Common/Stripes/Stripes.anm", 1);
+	preloadSet("anim/Menu/Common/Icons/Icons.anm", 1);
+	static const char* const kFonts[] = { "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline", "NutshellNewsEmboss",
+	                                      "NutshellNewsOutline", "AverageJoe" };
+	for (unsigned k = 0; k < sizeof(kFonts) / sizeof(kFonts[0]); k++)
+		font(kFonts[k]);
+	// The menus' music (the main menu's, with its intro, and the character select's) and the story intro's sounds and
+	// music (cutscene/StoryIntro.txt's song): all in memory, played from there
+	audioPreloadMusic("MISC_Menu_Loop");
+	audioPreloadMusic("MISC_Character_Select_Loop");
+	audioPreloadMusic(INTRO_SONG);
+	audioLoadBank(INTRO_BANK);
+	if (!gIntro && linearSpaceFree() >= (u32)INTRO_MIN_FREE_MB * 1024 * 1024) {
+		gIntro = endingCreate(INTRO_NAME);
+		endingPreload(gIntro);
+	}
+}
+
+Ending* frontendTakeIntro(void)
+{
+	Ending* e = gIntro;
+	gIntro = NULL;
+	return e;
+}
+
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 {
+	// (the bottom screen's "Loading..." line, under the memory line, while the menus load)
+	printf("\x1b[%d;1HLoading...\x1b[K", MEMORY_LINE_ROW + 2);
+	fflush(stdout);
 	if (!loadFrontendData()) {
 		freeFrontendData();
+		printf("\x1b[%d;1H\x1b[K", MEMORY_LINE_ROW + 2);
 		return aptMainLoop();
 	}
 	srand((unsigned)svcGetSystemTick()); // (the portraits' delays)
@@ -1458,6 +1548,9 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	audioLoadBank("Menu");
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
+	preloadAll(top);
+	printf("\x1b[%d;1H\x1b[K", MEMORY_LINE_ROW + 2);
+	dataPrintMemoryFree();
 	bool ok = false;
 	out->difficulty = 1;
 	for (bool title = true;;) {
@@ -1482,7 +1575,11 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		}
 	}
 	audioStopMusic(0);
-	audioExit();
+	if (!ok) { // (no game to play it in: its intro, banks and songs with it)
+		audioExit();
+		endingDestroy(gIntro);
+		gIntro = NULL;
+	} // (else the audio goes on into the game, the story intro's bank and song in it: audioInit keeps them)
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
 	freeAllSets();
@@ -1580,6 +1677,15 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 			snprintf(c[title].text, sizeof(c[0].text), "%s", str("mnuGameOver"));
 		if (continueTitle >= 0)
 			snprintf(c[continueTitle].text, sizeof(c[0].text), "%s", str("mnuContinueTitle"));
+		// (on the 3DS the text is centered on its screen's height: the titles' tops to the continues line's bottom,
+		// game y 7 to 223, are 15 + 8 px above the screen's top once centered on the game screen, so all of it 20 px
+		// lower: 12 px clear above and below)
+		const float textShiftY = 20;
+		int continueList = find(m, "ContinueMenuSelection", -1);
+		int shifted[4] = { title, continueTitle, remaining, continueList };
+		for (int k = 0; k < 4; k++)
+			if (shifted[k] >= 0)
+				c[shifted[k]].dy = textShiftY;
 		// Init: both groups hidden (and the score windows: no leaderboards here); Reset: arcade, the menu's list
 		// hidden, Continue with continues left, else Submitting (here straight to Game Over: no leaderboards)
 		for (int i = 0; i < m->count; i++)
@@ -1661,7 +1767,8 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 					snprintf(buf, sizeof(buf), "%s", fmt);
 				upper(buf);
 				if (f)
-					menuDrawTextAligned(f, buf, ox + d->x, oy + d->y, 1, 1, c[remaining].textColor, c[remaining].outlineColor);
+					menuDrawTextAligned(f, buf, ox + d->x, oy + d->y + c[remaining].dy, 1, 1, c[remaining].textColor,
+					                    c[remaining].outlineColor);
 			}
 			drawButtonPrompts(false); // (ActiveButtons: Accept)
 			frameEnd(&fade);

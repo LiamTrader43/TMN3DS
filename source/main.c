@@ -22,7 +22,8 @@ static void printMenu(void)
 	printf("  B      Animation viewer\n");
 	printf("  START  Exit\n\n");
 	printf("Data is read from\n" TMN_DATA_ROOT "\n\n");
-	printf("Graphics memory free: %.1f MB\n", linearSpaceFree() / 1048576.0f);
+	dataPrintMemoryFree();
+	printf("\n");
 }
 
 int main(void)

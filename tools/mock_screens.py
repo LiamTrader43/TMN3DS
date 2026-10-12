@@ -507,6 +507,11 @@ def gameover_menu(game, state):
         c = menu.find(name)
         if c:
             c["visible"] = vis
+    # (frontend.c: the text centered on the 3DS screen's height, 20 px lower)
+    for name in ("MenuTitle", "ContinueTitle", "RemainingContinues", "ContinueMenuSelection"):
+        c = menu.find(name)
+        if c:
+            c["dy"] = 20
     return menu
 
 
@@ -538,7 +543,7 @@ def render(game, name, t):
     for c in menu.controls:  # (FloatTextControls the screen fills in)
         if c.get("extra") and menu.shown(c):
             text, d = c["extra"]
-            draw_text_aligned(canvas, game.font(d["TextFont"]), text, OX + d["Position"][0], OY + d["Position"][1],
+            draw_text_aligned(canvas, game.font(d["TextFont"]), text, OX + d["Position"][0], OY + d["Position"][1] + c["dy"],
                               ALIGN.get(d.get("TextAlignement"), 0), rgba(d.get("TextColor")),
                               rgba(d.get("OutlineColor"), (0, 0, 0, 0)))
     if prompts is not None:

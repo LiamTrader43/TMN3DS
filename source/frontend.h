@@ -7,6 +7,8 @@
 #include <citro2d.h>
 #include <stdbool.h>
 
+#include "ending.h"
+
 typedef struct {
 	char animProject[24]; // the character's anim/Players/<folder> (its characters.bin entry's)
 	int  palette;         // the palette (texture row) picked
@@ -16,6 +18,10 @@ typedef struct {
 // Runs the title screen, the difficulty select (cancelling it goes back to the title) and then the character select
 // (cancelling it goes back to the difficulty select) until the player picks a character; false if the app is closing.
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out);
+
+// The story intro frontendRun loaded with the menus (all its pictures in memory, NULL if there wasn't room for them
+// alongside the menus'): the caller plays and destroys it.
+Ending* frontendTakeIntro(void);
 
 // The game over (GameOverMenu, one player in arcade), the stage gone: Continue? with continues left (using one:
 // *continuesLeft goes down), else Game Over. 1: continue (the stage again), 0: the game's over (to the title), -1: the

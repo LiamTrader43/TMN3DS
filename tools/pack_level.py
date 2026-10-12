@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import level_format as lf
+import prop_subsets
 from pack_anims import effect_subset_path
 
 ENEMY_ATTACKS = {
@@ -186,6 +187,15 @@ def main():
         return lv
     level = merge_rooms([without_spawned(json.load(open(f, encoding="utf-8"))) for f in [src] + sys.argv[3:]])
     attack_index = {name: i for i, name in enumerate(level["attacks"])}
+    # The level's own copies of shared sets for its props (tools/prop_subsets.py), where they've been packed
+    # (tools/pack_prop_subsets.py): {the set: its copy's romfs path}
+    romfs_dir = os.path.dirname(os.path.dirname(os.path.abspath(dst)))
+    anim_json_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted", "anims")
+    rooms_raw = [json.load(open(f, encoding="utf-8")) for f in [src] + sys.argv[3:]]
+    shared = prop_subsets.stage_object_sets(os.path.dirname(os.path.abspath(src)))
+    prop_copies = {s: "anim/" + copy + ".anm"
+                   for s, (copy, _) in prop_subsets.subsets_for(rooms_raw, shared, anim_json_dir).items()
+                   if os.path.exists(os.path.join(romfs_dir, "anim", copy + ".anm"))}
     group_names = list(level["groups"])
     group_index = {name: i for i, name in enumerate(group_names)}
 
@@ -633,7 +643,8 @@ def main():
         elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim"):
             kind, data = 12, len(basic_anims)
             values = dict(p)
-            values["@animSet"] = anim_or_empty(p.get("AnimationSet"))  # ("": none, an empty animator)
+            values["@animSet"] = (prop_copies.get(prop_subsets.set_rel(p.get("AnimationSet"))) or
+                                  anim_or_empty(p.get("AnimationSet")))  # ("": none, an empty animator)
             values["@hasShadow"] = o["type"] == "BasicShadowAnimatedGameObject" and p.get("ShadowEnabled", True)
             values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)

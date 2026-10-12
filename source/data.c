@@ -2,7 +2,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <3ds.h>
 #include <tex3ds.h>
+
+void dataPrintMemoryFree(void)
+{
+	printf("\x1b[%d;1HGraphics memory free: %.1f MB\x1b[K", MEMORY_LINE_ROW, linearSpaceFree() / 1048576.0f);
+	fflush(stdout);
+}
 
 void* dataReadFile(const char* rel, size_t* size)
 {

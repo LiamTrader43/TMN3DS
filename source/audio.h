@@ -17,6 +17,7 @@ typedef struct {
 } AudioRandom;
 
 // Starts the DSP (false if it can't: no dspfirm.cdc; the logic runs silently then) and reads sound/sounds.bin.
+// (Again while it's running: nothing; it keeps its banks, songs and sounds.)
 bool audioInit(void);
 void audioExit(void);
 bool audioHasDSP(void);
@@ -46,6 +47,10 @@ void audioTick(float dt);
 void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume);
 void audioStopMusic(float fadeDuration);
 const char* audioCurrentMusic(void);
+// A song read whole into memory now (the regular heap): played from there, not streamed from the card. Kept until
+// audioFreePreloadedMusic (or audioExit), which stops it first if it's the one playing.
+bool audioPreloadMusic(const char* song);
+void audioFreePreloadedMusic(void);
 // Memory the loaded banks take (bytes).
 uint32_t audioBankBytes(void);
 // The most DSP voices sound effects have used at once, and the plays that found none free.

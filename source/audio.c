@@ -522,6 +522,8 @@ static void groupPlay(Group* g, int playerID)
 
 bool audioInit(void)
 {
+	if (A.ok) // (the menus' audio, with what they preloaded for the game, goes on into it)
+		return true;
 	memset(&A, 0, sizeof(A));
 	size_t size;
 	uint8_t* b = dataReadFile("sound/sounds.bin", &size);
@@ -578,6 +580,7 @@ static void musicFree(void);
 void audioExit(void)
 {
 	musicFree();
+	audioFreePreloadedMusic();
 	audioFreeBanks();
 	if (A.dsp)
 		ndspExit();
@@ -807,6 +810,8 @@ void audioPauseAll(bool paused)
 
 typedef struct {
 	FILE*    f;
+	const uint8_t* mem;        // (a preloaded song: its file in memory, read from instead of f)
+	size_t   memSize;
 	char     name[64];
 	uint32_t introSamples, loopSamples, blockFrames;
 	int16_t  coefs[2][16];
@@ -863,9 +868,16 @@ static bool musicQueue(int i)
 	}
 	uint32_t blk = gSong.nextBlock++;
 	uint32_t bytes = gSong.blockFrames * 8;
-	fseek(gSong.f, gSong.dataStart + (long)blk * (long)bytes * 2, SEEK_SET);
-	if (fread(gSong.buf[i], 1, bytes * 2, gSong.f) != bytes * 2)
-		return false;
+	size_t at = (size_t)gSong.dataStart + (size_t)blk * bytes * 2;
+	if (gSong.mem) {
+		if (at + bytes * 2 > gSong.memSize)
+			return false;
+		memcpy(gSong.buf[i], gSong.mem + at, bytes * 2);
+	} else {
+		fseek(gSong.f, (long)at, SEEK_SET);
+		if (fread(gSong.buf[i], 1, bytes * 2, gSong.f) != bytes * 2)
+			return false;
+	}
 	DSP_FlushDataCache(gSong.buf[i], bytes * 2);
 	bool inLoop = blk >= gSong.introBlocks;
 	uint32_t partBlk = inLoop ? blk - gSong.introBlocks : blk;
@@ -891,20 +903,73 @@ static bool musicQueue(int i)
 	return true;
 }
 
+// Songs read whole into memory (audioPreloadMusic)
+#define MAX_PRELOADED_SONGS 4
+static struct {
+	char     name[64];
+	uint8_t* data;
+	size_t   size;
+} gPreloaded[MAX_PRELOADED_SONGS];
+
+bool audioPreloadMusic(const char* song)
+{
+	int slot = -1;
+	for (int i = 0; i < MAX_PRELOADED_SONGS; i++) {
+		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, song))
+			return true;
+		if (!gPreloaded[i].data && slot < 0)
+			slot = i;
+	}
+	if (slot < 0)
+		return false;
+	char rel[96];
+	snprintf(rel, sizeof(rel), "music/%s.mus", song);
+	size_t size;
+	uint8_t* data = dataReadFile(rel, &size);
+	if (!data)
+		return false;
+	snprintf(gPreloaded[slot].name, sizeof(gPreloaded[slot].name), "%s", song);
+	gPreloaded[slot].data = data;
+	gPreloaded[slot].size = size;
+	return true;
+}
+
+void audioFreePreloadedMusic(void)
+{
+	if (gSong.mem) // (the song playing is one of them)
+		musicFree();
+	for (int i = 0; i < MAX_PRELOADED_SONGS; i++) {
+		free(gPreloaded[i].data);
+		memset(&gPreloaded[i], 0, sizeof(gPreloaded[i]));
+	}
+}
+
 static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
 {
 	musicFree();
-	char path[256];
-	snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
-	FILE* f = fopen(path, "rb");
-	if (!f)
-		return false;
 	uint8_t head[16 + 64 + 8];
-	if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "TMUS", 4) != 0) {
-		fclose(f);
-		return false;
+	int pre = -1;
+	for (int i = 0; i < MAX_PRELOADED_SONGS && pre < 0; i++)
+		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, name))
+			pre = i;
+	if (pre >= 0) {
+		if (gPreloaded[pre].size < sizeof(head) || memcmp(gPreloaded[pre].data, "TMUS", 4) != 0)
+			return false;
+		memcpy(head, gPreloaded[pre].data, sizeof(head));
+		gSong.mem = gPreloaded[pre].data;
+		gSong.memSize = gPreloaded[pre].size;
+	} else {
+		char path[256];
+		snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
+		FILE* f = fopen(path, "rb");
+		if (!f)
+			return false;
+		if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "TMUS", 4) != 0) {
+			fclose(f);
+			return false;
+		}
+		gSong.f = f;
 	}
-	gSong.f = f;
 	snprintf(gSong.name, sizeof(gSong.name), "%s", name);
 	memcpy(&gSong.introSamples, head + 4, 4);
 	memcpy(&gSong.loopSamples, head + 8, 4);

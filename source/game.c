@@ -1732,14 +1732,20 @@ static float gDelayLevelIntroVO = 0.5f;
 
 // A level's sounds: its bank (sound/<level>.bnk) and the player character's (sound/<its animation folder>.bnk),
 // every sound's state fresh, and its stage music (Stage.Init: Scene2d.PlayMusic).
+// A level's sound bank: its file's name (level/Stage_01.lvl: Stage_01)
+static void levelBankName(const char* levelPath, char* name, size_t max)
+{
+	const char* base = strrchr(levelPath, '/');
+	base = base ? base + 1 : levelPath;
+	snprintf(name, max, "%.*s", (int)strcspn(base, "."), base);
+}
+
 static void startLevelAudio(Scene* s, const char* levelPath, const char* charAnimSet)
 {
 	audioStopMusic(0);
 	char name[64];
-	const char* base = strrchr(levelPath, '/');
-	base = base ? base + 1 : levelPath;
-	snprintf(name, sizeof(name), "%.*s", (int)strcspn(base, "."), base);
-	if (!audioBankLoaded(name)) // (the title card loads the level's bank before it)
+	levelBankName(levelPath, name, sizeof(name));
+	if (!audioBankLoaded(name))
 		audioFreeBanks();
 	audioResetAll();
 	AudioRandom r = { audioRandInt, audioRandFloat, s };
@@ -2566,7 +2572,12 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 static void playStoryIntro(C3D_RenderTarget* top)
 {
 	audioLoadBank(STORY_BANK);
-	Ending* e = endingCreate("StoryIntro");
+	// (its pictures all loaded before it starts: with the menus if there was room, else now, behind the black)
+	Ending* e = frontendTakeIntro();
+	if (!e) {
+		e = endingCreate("StoryIntro");
+		endingPreload(e);
+	}
 	if (!e)
 		return;
 	HoldToSkip skip;
@@ -2755,11 +2766,10 @@ static void drawTitleCardFrame(C3D_RenderTarget* top, const TitleCard* tc, float
 
 // SwitchToContext to a stage and the card's ticks: the card fades in from black; once in, the title card jingle
 // plays, its voice line a second later, and it stays until its song's 6 seconds are up. (The game loads the stage
-// meanwhile; here the stage is loaded first, its sounds with it, then titleCardOut fades the card out.) NULL if the
-// stage has no card.
-static TitleCard* titleCardIn(C3D_RenderTarget* top, int stage)
+// meanwhile. Here all of it is loaded first, the card's pictures before the stage's (they'd find no room after:
+// its corners take 12 MB), then the card plays, and titleCardOut fades it out.) The card back (NULL: none).
+static TitleCard* titleCardIn(C3D_RenderTarget* top, TitleCard* tc)
 {
-	TitleCard* tc = titleCardCreate(stage, fontNamed);
 	if (!tc)
 		return NULL;
 	float fade = TITLE_CARD_FADE, song = TITLE_CARD_SONG, delayVO = 1;
@@ -2903,9 +2913,16 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				C2D_SceneBegin(top);
 				C3D_FrameEnd(0);
 				printf("Loading %s...\n", stagePaths[stageIndex]);
+				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				animSetLateLogging(false, stagePaths[stageIndex]);
 				char levelPath[96];
 				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
+				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
+				TitleCard* card;
+				{
+					const char* n = strstr(stagePaths[stageIndex], "Stage_");
+					card = titleCardCreate(n ? atoi(n + 6) : 0, fontNamed);
+				}
 				void* blob = readLevel(levelPath);
 				hasLevel = blob != NULL;
 				if (!blob)
@@ -3041,13 +3058,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					free(blob);
 				if (loaded) {
 					// The stage's title card, then its music
-					titleCardOut(top, titleCardIn(top, scene->stageNumber));
+					titleCardOut(top, titleCardIn(top, card));
 					scenePlayMusic(scene);
 					animResetLateLoads(); // (the card's own sheets aren't the level's)
 					animSetLateLogging(true, NULL);
 					consoleClear();
 				}
 				if (!loaded) {
+					titleCardDestroy(card);
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the stage");
 					printf("Graphics memory free: %.1f MB\n", linearSpaceFree() / 1048576.0f);
 					printf("START for the menu.\n");
