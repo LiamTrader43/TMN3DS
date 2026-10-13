@@ -28,3 +28,6 @@ obj/
 
 # Release builds (tools/release/make_release.py)
 /dist/
+
+# Build logs
+*.log
