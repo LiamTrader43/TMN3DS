@@ -1,0 +1,127 @@
+"""Make the Windows release: one zip with TMN3DS.3dsx and the TMN3DS Data Builder (tools/extractor_gui.py frozen with
+PyInstaller, Python and its packages inside), and in its bin/ what the builder runs: TMNTExtract (self-contained: no
+.NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go in: the builder reads the player's own
+copy (TMNTExtract loads the game's assemblies from it), and the 3dsx gets libctru's default icon, not icon.png (the
+game's art).
+
+Usage:
+    py tools/release/make_release.py [--version v] [--game <gameDir>]
+
+Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), devkitPro (make, tex3ds), ffmpeg (FFMPEG or on
+PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
+dist/TMN3DS-<version>-windows.zip.
+"""
+import ast
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.dirname(HERE)
+REPO = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+import build_romfs  # noqa: E402
+
+APP = "TMN3DS Data Builder"
+DEVKITPRO_BASH = r"C:\devkitPro\msys2\usr\bin\bash.exe"
+
+
+def run(args, **kw):
+    print(">", " ".join('"%s"' % a if " " in a else a for a in args), flush=True)
+    subprocess.run(args, check=True, **kw)
+
+
+def tool_imports():
+    """Every module the pack scripts import that isn't one of them (PyInstaller can't see into scripts it only
+    carries as files: these go in as hidden imports)"""
+    local = {os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(TOOLS, "*.py"))}
+    found = set()
+    for f in glob.glob(os.path.join(TOOLS, "*.py")):
+        for node in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
+            if isinstance(node, ast.Import):
+                found |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                found.add(node.module)
+                found |= {node.module + "." + a.name for a in node.names if node.module == "PIL"}
+    return sorted(m for m in found if m.split(".")[0] not in local)
+
+
+def build_extract(stage, game):
+    """TMNTExtract, self-contained (the .NET runtime beside it), into bin/TMNTExtract"""
+    run(["dotnet", "publish", os.path.join(TOOLS, "TMNTExtract"), "-c", "Release", "-r", "win-x64", "--self-contained",
+         "true", "-p:GameDir=" + game, "-o", os.path.join(stage, "bin", "TMNTExtract")])
+    # (never the game's own: the project references them without copying, but make sure)
+    for name in ("ParisEngine.dll", "ParisSerializers.dll", "TMNT.exe", "FNA.dll"):
+        p = os.path.join(stage, "bin", "TMNTExtract", name)
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def build_3dsx(stage):
+    """The app with libctru's default icon (its own build folder and name: the dev build stays as it is)"""
+    # (ICON is relative to the repo: libctru's icon copied into the release's build folder)
+    run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && "
+         "mkdir -p build_release && cp $DEVKITPRO/libctru/default_icon.png build_release/default_icon.png && make "
+         "BUILD=build_release TARGET=TMN3DS_release ICON=build_release/default_icon.png" % REPO.replace("\\", "/")])
+    shutil.copy2(os.path.join(REPO, "TMN3DS_release.3dsx"), os.path.join(stage, "TMN3DS.3dsx"))
+
+
+def build_app(stage, work):
+    """The builder's window, frozen (one folder: it starts at once, nothing to unpack), the pack scripts beside it"""
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", APP,
+            "--distpath", stage, "--workpath", os.path.join(work, "pyinstaller"), "--specpath", work,
+            "--add-data", os.path.join(TOOLS, "*.py") + os.pathsep + "tools"]
+    for m in tool_imports():
+        args += ["--hidden-import", m]
+    args.append(os.path.join(TOOLS, "extractor_gui.py"))
+    run(args)
+
+
+def copy_tools(app_dir):
+    """tex3ds, ffmpeg and dspadpcm into the app's bin/, their licenses beside them"""
+    bin_dir = os.path.join(app_dir, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    for name in ("tex3ds", "ffmpeg", "dspadpcm"):
+        path, how = build_romfs.find_tool(name)
+        if not path:
+            sys.exit("%s not found" % name)
+        shutil.copy2(path, os.path.join(bin_dir, name + ".exe"))
+        lic = os.path.join(os.path.dirname(os.path.dirname(path)), "LICENSE")
+        if name == "ffmpeg" and os.path.exists(lic):
+            shutil.copy2(lic, os.path.join(bin_dir, "ffmpeg-LICENSE.txt"))
+
+
+def main():
+    args = sys.argv[1:]
+    version = args[args.index("--version") + 1] if "--version" in args else "dev"
+    game = args[args.index("--game") + 1] if "--game" in args else r"D:\SteamLibrary\steamapps\common\TMNT"
+    if build_romfs.check_game(game):
+        sys.exit(build_romfs.check_game(game) + " (--game: TMNTExtract compiles against the game's assemblies)")
+    dist = os.path.join(REPO, "dist")
+    work = os.path.join(REPO, "build", "release")
+    name = "TMN3DS-%s-windows" % version
+    stage = os.path.join(work, name)
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage)
+    build_app(stage, work)
+    app_dir = os.path.join(stage, APP)
+    build_extract(app_dir, game)
+    copy_tools(app_dir)
+    build_3dsx(app_dir)  # (beside the builder, which copies it next to the data)
+    shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
+    shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))
+    os.makedirs(dist, exist_ok=True)
+    out = os.path.join(dist, name + ".zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for root, _, files in os.walk(stage):
+            for f in files:
+                p = os.path.join(root, f)
+                z.write(p, os.path.relpath(p, os.path.dirname(stage)))
+    print("%s: %.1f MB" % (out, os.path.getsize(out) / 1048576))
+
+
+if __name__ == "__main__":
+    main()

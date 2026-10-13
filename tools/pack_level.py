@@ -12,6 +12,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import level_format as lf
 import prop_subsets
+# (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
+EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
 from pack_anims import effect_subset_path
 
 ENEMY_ATTACKS = {
@@ -190,7 +192,7 @@ def main():
     # The level's own copies of shared sets for its props (tools/prop_subsets.py), where they've been packed
     # (tools/pack_prop_subsets.py): {the set: its copy's romfs path}
     romfs_dir = os.path.dirname(os.path.dirname(os.path.abspath(dst)))
-    anim_json_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted", "anims")
+    anim_json_dir = os.path.join(EXTRACTED, "anims")
     rooms_raw = [json.load(open(f, encoding="utf-8")) for f in [src] + sys.argv[3:]]
     shared = prop_subsets.stage_object_sets(os.path.dirname(os.path.abspath(src)))
     prop_copies = {s: "anim/" + copy + ".anm"

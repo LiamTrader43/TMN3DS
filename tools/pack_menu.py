@@ -2,9 +2,11 @@
 children flattened (their positions are already the screen's), with what drawing them needs.
 
 Usage:
-    py tools/pack_menu.py <menuJsonDir> <romfsDir> Name[:Top,Top...]...
+    py tools/pack_menu.py <menuJsonDir> <romfsDir> [Out=]Name[:Top,Top...]...
 
-(Name:Top,... keeps only those top-level controls and what's in them: the parts of a big menu the port shows.)
+(Name:Top,... keeps only those top-level controls and what's in them: the parts of a big menu the port shows.
+Out=Name:... writes them to menu/<Out>.mnu instead: one part of a menu as a file of its own. A NinePatchControl's
+Size goes where a ColoredBoxControl's Dimensions do.)
 
 .mnu (little endian): "TMNU", u32 count, then per control (252 bytes): char name[32], type[24], font[24],
 text[64] (English), overrideString[32]; f32 x, y, scale; i32 alignment (0 left, 1 centered, 2 right); u8 textColor[4],
@@ -98,7 +100,11 @@ def ext_record(o):
 
 
 def pack_menu(json_dir, romfs_dir, name):
+    out_name, eq, name = name.partition("=")
+    if not eq:
+        name, out_name = out_name, ""
     name, _, tops = name.partition(":")
+    out_name = out_name or name
     keep = set(tops.split(",")) if tops else None
     controls = []
     for o in json.load(open(os.path.join(json_dir, name + ".json"), encoding="utf-8")):
@@ -113,7 +119,7 @@ def pack_menu(json_dir, romfs_dir, name):
                struct.pack("<3fi", pos[0], pos[1], o.get("Scale") or 1, ALIGN.get(align, 0)) +
                rgba(o.get("TextColor")) + rgba(o.get("OutlineColor")) + rgba(o.get("InnerOutlineColor")) +
                rgba(o.get("OuterOutlineColor")) + rgba(o.get("TextColor2", [255, 255, 255, 255])) + rgba(o.get("Color")) +
-               struct.pack("<4i", *[int(v) for v in (o.get("Dimensions") or [0, 0, 0, 0])]) +
+               struct.pack("<4i", *[int(v) for v in (o.get("Dimensions") or o.get("Size") or [0, 0, 0, 0])]) +
                struct.pack("<i", 1 if o.get("Visible", True) else 0) +
                struct.pack("<2f", *(o.get("DropShadowOffset") or [0, 0])) + rgba(o.get("DropShadowColor")) +
                struct.pack("<i", parent))
@@ -123,9 +129,9 @@ def pack_menu(json_dir, romfs_dir, name):
     for o, _ in controls:
         out += ext_record(o)
     os.makedirs(os.path.join(romfs_dir, "menu"), exist_ok=True)
-    with open(os.path.join(romfs_dir, "menu", name + ".mnu"), "wb") as f:
+    with open(os.path.join(romfs_dir, "menu", out_name + ".mnu"), "wb") as f:
         f.write(out)
-    print(f"menu/{name}.mnu: {len(controls)} controls")
+    print(f"menu/{out_name}.mnu: {len(controls)} controls")
 
 
 def main():

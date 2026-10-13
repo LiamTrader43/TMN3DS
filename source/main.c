@@ -38,6 +38,7 @@ int main(void)
 	consoleInit(GFX_BOTTOM, NULL);
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
+	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
 	printMenu();
 	while (aptMainLoop()) {
 		hidScanInput();

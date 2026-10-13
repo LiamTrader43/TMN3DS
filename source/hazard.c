@@ -369,15 +369,37 @@ static void manholeOnHitTarget(Hazard* h, Scene* s, Player* p)
 	if (!playerBlockedAt(p, s, v))
 		playerSetClimbOutPosition(p, v);
 	p->climbOutRepositionDelay = 0.1f;
-	// (Its speech bubble, a line from the fallen player after FallInHoleMessageDelay, is drawing only.)
+	// (the fallen player's line in a speech bubble, after FallInHoleMessageDelay)
+	if (d->showBubble && h->bubbleMessageCount < SCENE_MAX_PLAYERS) {
+		h->bubbleMessages[h->bubbleMessageCount].delayTimer = 0;
+		snprintf(h->bubbleMessages[h->bubbleMessageCount].locId, sizeof(h->bubbleMessages[0].locId), "%s%s",
+		         d->speechBubbleLocPrefix, p->pf->internalName);
+		h->bubbleMessageCount++;
+	}
+}
+
+// Manhole.Tick's end: each line due spawns its bubble at the manhole
+static void manholeTickBubbles(Hazard* h, Scene* s, float dt)
+{
+	float delay = gSettings.fallInHoleMessageDelay;
+	for (int i = h->bubbleMessageCount - 1; i >= 0; i--) {
+		float before = h->bubbleMessages[i].delayTimer;
+		h->bubbleMessages[i].delayTimer += dt;
+		if (h->bubbleMessages[i].delayTimer >= delay && before < delay) {
+			sceneSpawnSpeechBubble(s, h->c.obj.pos.x, h->c.obj.pos.y, h->bubbleMessages[i].locId, true);
+			memmove(&h->bubbleMessages[i], &h->bubbleMessages[i + 1],
+			        (size_t)(h->bubbleMessageCount - i - 1) * sizeof(h->bubbleMessages[0]));
+			h->bubbleMessageCount--;
+		}
+	}
 }
 
 // Manhole.Tick: open, it swallows the players who step onto it.
-static void manholeTick(Hazard* h, Scene* s)
+static void manholeSwallow(Hazard* h, Scene* s)
 {
 	Character* c = &h->c;
 	const LvlHazard* d = D(h);
-	if (c->state == HAZARD_SURVIVAL_HIDDEN || !c->obj.visibleOnScreen || !h->isOpen)
+	if (!c->obj.visibleOnScreen || !h->isOpen)
 		return;
 	float ox, oy;
 	reachOrigin(h, &ox, &oy);
@@ -488,6 +510,7 @@ static void hzReset(SceneObject* o, Scene* s)
 		c->collisionMask = 0;
 	// Manhole.Reset
 	h->isOpen = true;
+	h->bubbleMessageCount = 0;
 	if (d->isManhole)
 		play(h, d->activeAnimation);
 	// ExpandableHazard.Reset: its row's frame (the current frame's, as wide as the row)
@@ -558,8 +581,10 @@ static void hzTick(SceneObject* o, Scene* s, float dt)
 	// AnimatedGameObject.Tick, then Actor2d's state
 	animatorTick(&c->anim, dt);
 	charRunState(c, s, STEP_TICK, dt);
-	if (D(h)->isManhole)
-		manholeTick(h, s);
+	if (D(h)->isManhole && c->state != HAZARD_SURVIVAL_HIDDEN) { // (Manhole.Tick)
+		manholeSwallow(h, s);
+		manholeTickBubbles(h, s, dt);
+	}
 }
 
 static void hzPostTick(SceneObject* o, Scene* s, float dt)

@@ -129,6 +129,19 @@ typedef struct {
 	bool         ownsObjects;  // grown: `objects` is its own allocation (sceneFree frees it)
 } ScenePool;
 
+// SpeechBubbleFX (FX\SpeechBubbleFX, pooled: EngineSettings.MaxPlayers of them): a line over a spot that opens,
+// shakes, holds and closes. Only its state here; drawn by the game (its text by its LocID).
+#define SCENE_MAX_BUBBLES 6
+enum { BUBBLE_HIDDEN, BUBBLE_OPENING, BUBBLE_OPENED, BUBBLE_CLOSING };
+typedef struct {
+	bool  active;
+	int   state;
+	float x, y;                       // Position2D
+	float localTimer, shakeTimer, progress; // _localTimer, _shakeTimer, _bubbleProgress
+	bool  shakeOnMessage;
+	char  locId[64];                  // _message
+} SpeechBubble;
+
 // GameInfo's randomized FX sequence for one list (fx.h).
 #define SCENE_MAX_RANDOMIZED_FX 8
 typedef struct {
@@ -215,6 +228,8 @@ struct Scene {
 	int                 stageNumber;               // StageData.Index (the HUD's: 0 when unknown)
 	bool                levelCompleted;
 	bool                disablePitRendering;         // GameObjectLayer.DisablePitRendering (hover board stages)
+	bool                disableCameraShake;          // Scene2d.DisableCameraShake (the Shaking Effects option off)
+	SpeechBubble        bubbles[SCENE_MAX_BUBBLES];  // the SpeechBubbleFX pool's
 	float               levelCompleteTime;
 	int                 levelCompleteHits, levelCompleteStreak, levelCompleteKOs;
 	// Message links, in registration order (MessageSystem.Link); broadcasts go to them last first.
@@ -250,6 +265,8 @@ void sceneAdd(Scene* s, SceneObject* o);
 void sceneAddTransient(Scene* s, SceneObject* o);
 // Scene2d.RemoveGameObject (uninit: inactive); nothing if it isn't in the list.
 void sceneRemoveObject(Scene* s, SceneObject* o);
+// !SettingsSaveGame.StaticShakingEnabled: each scene's disableCameraShake at its reset (false unless the options say)
+extern bool gDisableCameraShake;
 // Scene2d.Reset for the objects (each object's Reset, then PostReset).
 void sceneReset(Scene* s);
 // GroupAttackDelayManager.CanStart / Start for the FootWhip group
@@ -323,6 +340,9 @@ void sceneSpawnPlayers(Scene* s, bool atSpawnPoint);
 Rect sceneScreenZone(const Scene* s);
 // Scene2d.ApplyGeneralCameraShake (GameCamera2d.ApplyCameraShake): only moves the picture.
 void sceneCameraShake(Scene* s, float x, float y, float duration);
+// GameObjectPoolManager.SpawnObject(SpeechBubbleFX, pos).Start(message, shake): the pool's first one not in use (none:
+// nothing)
+void sceneSpawnSpeechBubble(Scene* s, float x, float y, const char* locId, bool shake);
 // GameCamera2d.UpdateCameraShake, from the camera's PostTick (after the scene's frame): a new random offset
 // within the shrinking shake.
 void sceneUpdateCameraShake(Scene* s, float dt);

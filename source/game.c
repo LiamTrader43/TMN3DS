@@ -7,7 +7,8 @@
 //   B                   jump (tap again quickly for a super jump)
 //   Y                   attack (hold for a heavy swing; with jump for a rising kick)
 //   A                   dodge (backflip; toward where you face, a round-off)
-//   START               pause menu: stage and character choice, collision overlay, quit
+//   START               pause menu (the game's: options, move list, return to the title; its Debug item opens
+//                       the debug menu: stage and character choice, collision overlay, quit)
 // (Special and taunt, the game's top face button and right shoulder, come with their moves.)
 #include <3ds.h>
 #include <citro2d.h>
@@ -36,6 +37,7 @@
 #include "fx.h"
 #include "particles.h"
 #include "font.h"
+#include "menu.h"
 #include "pickup.h"
 #include "minigame.h"
 #include "exotic.h"
@@ -1212,6 +1214,178 @@ static const GameFont* fontNamed(const char* name)
 	return NULL;
 }
 
+// ---- Speech bubbles (SpeechBubbleFX.RenderOverlay) ----
+
+// A texture of tools/pack_buttons.py's (menu/<name>.t3x, its size in .btn)
+typedef struct {
+	C3D_Tex tex;
+	int     w, h;
+	bool    ok;
+} Glyph;
+
+static Glyph gBubble, gBubbleTip;
+// menu/GameStrings.txt: the lines the game shows (id, text)
+static struct { char id[48]; char text[96]; } gGameStrings[32];
+static int gGameStringCount;
+
+static void loadGlyphNamed(Glyph* g, const char* name)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "menu/%s.btn", name);
+	size_t size;
+	uint16_t* wh = dataReadFile(path, &size);
+	snprintf(path, sizeof(path), "menu/%s.t3x", name);
+	if (wh && size >= 4 && dataLoadTexture(path, &g->tex)) {
+		g->w = wh[0];
+		g->h = wh[1];
+		g->ok = true;
+	}
+	free(wh);
+}
+
+static void freeGlyph(Glyph* g)
+{
+	if (g->ok)
+		C3D_TexDelete(&g->tex);
+	g->ok = false;
+}
+
+static void loadSpeechBubbles(void)
+{
+	loadGlyphNamed(&gBubble, "BubbleRoundedNinePatch");
+	loadGlyphNamed(&gBubbleTip, "BubbleRoundedTip");
+	gGameStringCount = 0;
+	size_t size;
+	char* raw = dataReadFile("menu/GameStrings.txt", &size);
+	char* t = raw ? realloc(raw, size + 1) : NULL;
+	if (!t) {
+		free(raw);
+		return;
+	}
+	t[size] = 0;
+	for (char* line = strtok(t, "\n"); line && gGameStringCount < 32; line = strtok(NULL, "\n")) {
+		char* tab = strchr(line, '\t');
+		if (!tab)
+			continue;
+		*tab = 0;
+		snprintf(gGameStrings[gGameStringCount].id, sizeof(gGameStrings[0].id), "%s", line);
+		snprintf(gGameStrings[gGameStringCount].text, sizeof(gGameStrings[0].text), "%s", tab + 1);
+		gGameStringCount++;
+	}
+	free(t);
+}
+
+static void freeSpeechBubbles(void)
+{
+	freeGlyph(&gBubble);
+	freeGlyph(&gBubbleTip);
+	gGameStringCount = 0;
+}
+
+static const char* gameString(const char* id)
+{
+	for (int i = 0; i < gGameStringCount; i++)
+		if (!strcmp(gGameStrings[i].id, id))
+			return gGameStrings[i].text;
+	return id; // (LocID.GetString: a missing string shows its ID)
+}
+
+// A part of a glyph's texture (sx, sy, sw, sh) drawn over (dx, dy, dw, dh), its alpha times `alpha`
+static void drawGlyphPart(const Glyph* g, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh,
+                          float alpha)
+{
+	if (!g->ok || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)sw, .height = (u16)sh,
+		.left = sx / g->tex.width, .right = (sx + sw) / g->tex.width,
+		.top = 1.0f - sy / g->tex.height, .bottom = 1.0f - (sy + sh) / g->tex.height,
+	};
+	C2D_Image img = { (C3D_Tex*)&g->tex, &sub };
+	C2D_ImageTint tint;
+	C2D_AlphaImageTint(&tint, alpha);
+	C2D_DrawImageAt(img, dx, dy, 0.9f, &tint, dw / sw, dh / sh);
+}
+
+// Renderer.WrapString(font, text, 0, width): broken at the last space before a line runs wider than `width`
+static int wrapString(const GameFont* f, const char* text, int width, char lines[][96], int max)
+{
+	int n = 0, len = (int)strlen(text), space = 0, start = 0;
+	char buf[96];
+	for (int i = 0; i < len;) {
+		char ch = text[i];
+		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+			space = i++;
+			continue;
+		}
+		snprintf(buf, sizeof(buf), "%.*s", i + 1 - start, text + start);
+		if (fontMeasureWidth(f, buf) > (float)width && space - start > 0) {
+			if (n < max)
+				snprintf(lines[n++], 96, "%.*s", space - start, text + start);
+			start = space + 1;
+		}
+		i++;
+	}
+	if (n < max)
+		snprintf(lines[n++], 96, "%s", text + start);
+	return n;
+}
+
+// SpeechBubbleFX.RenderOverlay: the bubble (a nine-patch growing with its progress, fading in 4 steps, rising 20 px
+// into place, shaking), its tip under it once 70% open, its text (black, centered, 12 px a line) once open
+static void drawSpeechBubbles(const Scene* s, float drawX, float drawY)
+{
+	const GameFont* f = fontNamed("AverageJoe");
+	for (int i = 0; i < SCENE_MAX_BUBBLES; i++) {
+		const SpeechBubble* b = &s->bubbles[i];
+		if (!b->active || !(b->progress > 0) || !gBubble.ok || !gBubbleTip.ok || !f)
+			continue;
+		// Start: the text wrapped to 66 px, the bubble its width (80 if more than a line) + 14, its lines' height + 5
+		char lines[4][96];
+		int n = wrapString(f, gameString(b->locId), 66, lines, 4);
+		int textW = n == 1 ? (int)fontMeasureWidth(f, lines[0]) : 80;
+		int fullW = textW + 14, fullH = (n > 1 ? n : 1) * 12 + 5;
+		float fade = floorf(fminf(fmaxf(b->progress / 0.5f, 0), 1) * 4.0f) / 4.0f;
+		float rise = fminf(fmaxf(b->progress, 0), 1);
+		float shake = fminf(fmaxf(b->shakeTimer / 0.1f, 0), 1);
+		shake = shake * shake * shake;
+		float vx = b->x - sinf((b->shakeTimer + b->shakeTimer * b->shakeTimer) * 55.0f) * 2.0f * shake;
+		float vy = b->y + (1 - rise) * 20.0f - sinf(shake * (float)M_PI) * 1.0f;
+		vx = floorf(vx);
+		vy = floorf(vy);
+		int w = (int)((float)fullW * b->progress), h = (int)((float)fullH * b->progress);
+		w = w > 28 ? w : 28;
+		h = h > 16 ? h : 16;
+		float bx = vx + (float)(-(w / 2)), by = vy - 8 - (float)h;
+		int my = h / 2 < 8 ? 8 : h / 2 > 14 ? 14 : h / 2; // (its top and bottom margins)
+		const float mx = 14;
+		float sx = bx - drawX, sy = by - drawY;
+		float tw = (float)gBubble.w - 2 * mx, th = (float)gBubble.h - 2 * (float)my;
+		float cw = (float)w - 2 * mx, ch = (float)h - 2 * (float)my;
+		float srcX[3] = { 0, mx, mx + tw }, srcW[3] = { mx, tw, mx }, dstX[3] = { sx, sx + mx, sx + mx + cw }, dstW[3] = { mx, cw, mx };
+		float srcY[3] = { 0, (float)my, (float)my + th }, srcH[3] = { (float)my, th, (float)my };
+		float dstY[3] = { sy, sy + (float)my, sy + (float)my + ch }, dstH[3] = { (float)my, ch, (float)my };
+		for (int r = 0; r < 3; r++)
+			for (int c = 0; c < 3; c++)
+				drawGlyphPart(&gBubble, srcX[c], srcY[r], srcW[c], srcH[r], dstX[c], dstY[r], dstW[c], dstH[r], fade);
+		float tip = fminf(fmaxf((b->progress - 0.7f) / 0.3f, 0), 1);
+		if (tip > 0) {
+			float tipH = (float)(int)((float)gBubbleTip.h * tip);
+			drawGlyphPart(&gBubbleTip, 0, 0, (float)gBubbleTip.w, tipH, vx + (float)(-(gBubbleTip.w / 2)) - drawX,
+			              vy - (float)gBubbleTip.h + 1 - drawY, (float)gBubbleTip.w, tipH, fade);
+		}
+		if (!(b->progress >= 1))
+			continue;
+		float ty = by + (float)my - 2;
+		if (n == 1)
+			ty += 6;
+		for (int k = 0; k < n; k++) {
+			menuDrawTextAligned(f, lines[k], vx - drawX, ty - drawY, 1, 1, C2D_Color32(0, 0, 0, (u8)(255.0f * fade)), 0);
+			ty += 12;
+		}
+	}
+}
+
 // Text in the system font with an outline (the game's outlined fonts aren't ported), centered on (x, y) when
 // centered, else from its top left.
 static void drawOutlinedText(const char* str, float x, float y, float scale, u32 color, u32 outline, bool centered)
@@ -1517,6 +1691,9 @@ static struct {
 // GameInfo.ArcadeContinuesLeft (ResetArcade: ArcadeStartingContinueCount for the difficulty, set with the first
 // stage's settings; -1 until then)
 static int gContinuesLeft = -1;
+// GameInfo.ArcadeSessionTime: the arcade game's earlier stages' times (ApplyLevelEndArcadeStats, at a stage's end and
+// the game over), the pause menu's timer counting on from it
+static float gArcadeSessionTime;
 // MainHUD's game over: called (one player in arcade: KO with no lives left), and the 2 s before OnGameOver
 static bool  gCalledGameOver;
 static float gDelayGameOver;
@@ -2573,7 +2750,7 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 		}
 		printf("\x1b[0m\n");
 	}
-	printf("\x1b[26;1HUp/Down choose   Left/Right change\nA select   B/START resume");
+	printf("\x1b[26;1HUp/Down choose   Left/Right change\nA select   B back   START resume");
 }
 
 // CharacterSelect.StartLevel: the story intro in the CutsceneContext (its sounds' bank loaded for it; holding START
@@ -2844,6 +3021,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	static CompletionHUD completionHUD;
 	completionLoad(&completionHUD);
 	loadButtonGlyphs();
+	loadSpeechBubbles();
 	static const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets };
 	Hud* hud = hudCreate(&hudEnv);
 	audioInit(); // (without the DSP firmware the sounds' logic still runs, silently)
@@ -2870,6 +3048,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	gDifficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
 	gContinuesLeft = -1;
 	gArcadeInfo.carry = false;
+	gArcadeSessionTime = 0;
+	gDisableCameraShake = !frontendShakingEnabled();
 	bool toTitle = false; // (the game over or the credits: back to the title screen)
 
 	Stage* st = &gStages[0]; // (the current room's)
@@ -2878,7 +3058,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	StageCamera* cam = &gCams[0];
 	bool stageLoaded = false, loaded = false, overlay = false, needLoad = true, quit = false, hasLevel = false;
 	ScreenView view = { 0 };
-	PauseMenu menu = { 0 };
+	PauseMenu menu = { 0 }; // (the debug menu: from the pause menu's Debug item, or START with no stage loaded)
+	bool paused = false;    // (MainHUD.Paused: the pause menu open, the game not ticking)
+	float quitFade = -1;    // (the pause menu's return to the main menu: SwitchToContext's second of black)
 	float oldStickX = 0, oldStickY = 0;
 	float tickMs = 0, tickMsMax = 0, cpuMs = 0, gpuMs = 0, cpuMsMax = 0, gpuMsMax = 0;
 	int maxParticles = 0, maxFX = 0, frames = 0, slowFrames = 0;
@@ -3086,8 +3268,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		if (menu.open) {
 			// The game is paused while the menu is open.
 			bool changed = true;
-			if (down & (KEY_B | KEY_START)) {
+			if (down & KEY_B) {
+				menu.open = false; // (back to the pause menu, if it was opened from it)
+			} else if (down & KEY_START) {
 				menu.open = false;
+				if (paused) {
+					pauseClose();
+					paused = false;
+				}
 			} else if (down & KEY_DUP) {
 				menu.item = (menu.item + MENU_COUNT - 1) % MENU_COUNT;
 			} else if (down & KEY_DDOWN) {
@@ -3106,6 +3294,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				switch (menu.item) {
 				case MENU_RESUME:
 					menu.open = false;
+					if (paused) {
+						pauseClose();
+						paused = false;
+					}
 					break;
 				case MENU_STAGE:
 				case MENU_CHARACTER:
@@ -3127,19 +3319,54 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				changed = false;
 			}
 			if (!menu.open) {
-				audioPauseAll(false);
 				consoleClear();
 				statusTimer = 0;
 			} else if (changed) {
 				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
 			}
-			if (needLoad || quit)
+			if (needLoad || quit) {
+				if (paused) {
+					pauseClose();
+					paused = false;
+				}
 				continue;
-		} else if ((down & KEY_START) && hudState < 6) { // (no pause menu in the cutscene context or the credits)
-			audioPauseAll(true);
+			}
+		} else if (quitFade >= 0) {
+			// SwitchToContext(main menu, 1 s, black): the music fading with it, then the title
+			quitFade += FRAME_TIME;
+			if (quitFade >= 1) {
+				quitFade = -1;
+				quit = true;
+				toTitle = true;
+				continue;
+			}
+		} else if (paused) {
+			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
+			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
+			int r = pauseUpdate(down, &info);
+			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
+			gDisableCameraShake = !frontendShakingEnabled();
+			scene->disableCameraShake = gDisableCameraShake;
+			if (r == PAUSE_RESUME) {
+				pauseClose();
+				paused = false;
+			} else if (r == PAUSE_QUIT) {
+				quitFade = 0;
+				audioStopMusic(1);
+			} else if (r == PAUSE_DEBUG) {
+				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character };
+				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
+			}
+		} else if ((down & KEY_START) && !loaded) { // (no stage: the debug menu, to pick another)
 			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character };
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
+		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
+			// MainHUD.CanMenuPause (playing, the level not completed): Paused
+			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
+			paused = pauseOpen(fontNamed, &info);
 		}
+		if (paused || menu.open || quitFade >= 0)
+			audioTick(FRAME_TIME);
 
 		if (!loaded) {
 			gspWaitForVBlank();
@@ -3147,7 +3374,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		}
 
 		// (From the stage's end on, the context switch's fade: ContextManager doesn't tick the stage any more.)
-		if (!menu.open && hudState >= 6) {
+		bool halted = menu.open || paused || quitFade >= 0;
+		if (!halted && hudState >= 6) {
 			audioTick(FRAME_TIME);
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
 			                        stageIndex, stagePaths);
@@ -3157,6 +3385,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				continue;
 			}
 			if (hudState == 15) {
+				gArcadeSessionTime += scene->timeInStage; // (ApplyLevelEndArcadeStats)
 				// GameOverMenu, its own context: the stage gone first
 				int lives = gSettings.arcadeStartingLifeCount[gDifficulty];
 				audioStopAll();
@@ -3183,6 +3412,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				// The next arcade stage (GameInfo.CurrentStageData = its successor): loaded like any, the player
 				// info kept
 				hudState = 7;
+				gArcadeSessionTime += scene->timeInStage; // (ApplyLevelEndArcadeStats)
 				gArcadeInfo.carry = true;
 				gArcadeInfo.score = pl->score;
 				gArcadeInfo.lives = pl->lifeCount;
@@ -3196,7 +3426,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					}
 				continue;
 			}
-		} else if (!menu.open) {
+		} else if (!halted) {
 			PlayerInput in = readInput(&oldStickX, &oldStickY);
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
@@ -3335,12 +3565,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 		drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
 		drawEnemyWarnings(scene, drawX, drawY);
+		drawSpeechBubbles(scene, drawX, drawY);
 		drawChromeDomeViews(scene, drawX, drawY);
 		// Player.RenderOverlay, then MainHUD's screen
 		if (gPlayerIn)
 			hudDrawOverlay(hud, scene, pl, drawX, drawY);
 		if (loaded)
 			hudDraw(hud, scene, pl);
+		if (paused)
+			pauseDraw();
 		// The camera's fader (ColorFadeFX.Render: over the HUD, under what it draws over the drapes)
 		if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
 			const uint8_t* fc = scene->faderColor;
@@ -3355,7 +3588,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// The HUD is the screen's, not the stage's: the game's 480x270 screen centered on the top screen (wherever the
 		// 3DS view sits within the camera's frame).
 		// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
-		goArrowDraw(400.0f - CAMERA_FRAME_W, 0);
+		if (!paused) // (UnpausedGroup)
+			goArrowDraw(400.0f - CAMERA_FRAME_W, 0);
 		completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
 		// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
 		if (completionIsIdle(&completionHUD))
@@ -3372,6 +3606,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			creditsDraw(gCredits);
 		if (overlay)
 			drawCollision(st, drawX, drawY);
+		if (quitFade >= 0)
+			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (quitFade > 1 ? 1 : quitFade))));
 		C3D_FrameEnd(0);
 		(void)t0;
 		// citro3d's measures of the last frame: CPU time building it, GPU time drawing it. Maxima start after
@@ -3436,6 +3672,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			printf("\x1b[25;1HMove: pad (double-tap: sprint)\nB jump   Y attack (hold: heavy)\nA dodge  X special\nL taunt  START menu");
 		}
 	}
+	if (paused)
+		pauseClose();
 	freeRooms();
 	if (loaded || stageLoaded) {
 		levelFree(&gLevel);
@@ -3446,6 +3684,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	completionFree(&completionHUD);
 	hudDestroy(hud);
 	freeButtonGlyphs();
+	freeSpeechBubbles();
 	gPlaySoundHook = NULL;
 	gAudioHooks = NULL;
 	audioExit();

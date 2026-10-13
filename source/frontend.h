@@ -8,6 +8,7 @@
 #include <stdbool.h>
 
 #include "ending.h"
+#include "font.h"
 
 typedef struct {
 	char animProject[24]; // the character's anim/Players/<folder> (its characters.bin entry's)
@@ -27,3 +28,24 @@ Ending* frontendTakeIntro(void);
 // *continuesLeft goes down), else Game Over. 1: continue (the stage again), 0: the game's over (to the title), -1: the
 // app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
+
+// The options' settings (the volumes, the shaking) from sdmc:/3ds/TMN3DS/settings.cfg, applied (none: the audio's
+// defaults kept); the pause menu's Options save them there.
+void frontendLoadSettings(void);
+// SettingsSaveGame.StaticShakingEnabled (Scene2d.DisableCameraShake its opposite)
+bool frontendShakingEnabled(void);
+
+// The pause menu (MainHUD's Paused, Options, MovesList and Popup states, arcade, one player), drawn over the paused
+// game with the game's fonts (fontSource), its menus' graphics loaded while it's open. Plus the port's Debug menu item.
+typedef struct {
+	float time;       // GameInfo.TimeInStage + ArcadeSessionTime
+	int   difficulty; // 0 easy, 1 normal, 2 hard
+} PauseInfo;
+enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG };
+bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo* info);
+// A frame's input: PAUSE_OPEN (still open), PAUSE_RESUME (unpaused), PAUSE_QUIT (the return to the main menu
+// confirmed) or PAUSE_DEBUG (the debug menu picked; the menu stays open). It doesn't close itself.
+int  pauseUpdate(u32 down, const PauseInfo* info);
+// Over the game's frame, before C3D_FrameEnd
+void pauseDraw(void);
+void pauseClose(void);

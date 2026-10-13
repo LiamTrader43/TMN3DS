@@ -23,25 +23,26 @@ import numpy as np
 import pack_sounds as ps
 
 CREDITS_MUSIC = "Credits_Medley"  # CreditsMenu.Reset
+# (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
+EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
 
 
 def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     game_dir, romfs_dir, bank = sys.argv[1:4]
-    root = os.path.dirname(ps.HERE)
-    snd = json.load(open(os.path.join(root, "extracted", "audio", "sounds.json"), encoding="utf-8"))
+    snd = json.load(open(os.path.join(EXTRACTED, "audio", "sounds.json"), encoding="utf-8"))
     sounds, groups = snd["sounds"], snd["groups"]
     for i, s in enumerate(sounds):
         s["index"] = i
     sounds_by = {s["id"].lower(): s for s in sounds}
     groups_by = {g["id"].lower(): g for g in groups}
-    cutscenes = [json.load(open(os.path.join(root, "extracted", "cutscenes", n + ".json"), encoding="utf-8"))
+    cutscenes = [json.load(open(os.path.join(EXTRACTED, "cutscenes", n + ".json"), encoding="utf-8"))
                  for n in sys.argv[4:]]
     # Their sounds: as a level's cutscenes' (find_sound_names reads the animation sets' messages too)
     level = {"cutscenes": cutscenes, "objects": [], "pools": []}
     names = set(sounds_by) | set(groups_by)
-    found = ps.find_sound_names(level, os.path.join(root, "extracted", "anims"), names)["level"]
+    found = ps.find_sound_names(level, os.path.join(EXTRACTED, "anims"), names)["level"]
     found -= set(ps.CODE_SOUNDS)  # (the stages' code sounds: their banks have them)
     found |= {n for n in os.environ.get("EXTRA_SOUNDS", "").split(",") if n and n.lower() in names}
     ids = ps.expand(found, sounds_by, groups_by)

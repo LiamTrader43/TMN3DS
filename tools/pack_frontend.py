@@ -31,6 +31,10 @@ def main():
         sys.exit(__doc__)
     ext, romfs = sys.argv[1:3]
     strings = json.load(open(os.path.join(ext, "menu", "FrontendStrings.json"), encoding="utf-8"))
+    # (the pause menu's: its items, options, move list and popup, `TMNTExtract strings` into PauseStrings.json)
+    pause = os.path.join(ext, "menu", "PauseStrings.json")
+    if os.path.exists(pause):
+        strings.update(json.load(open(pause, encoding="utf-8")))
     level = json.load(open(os.path.join(ext, "level", "Stage_01.json"), encoding="utf-8"))
     lines = [["string", k, esc(v)] for k, v in strings.items()]
     for name, c in level["characterInfo"].items():
@@ -49,13 +53,19 @@ def main():
         for c in o.get("children") or []:
             dialogs(menu, c, seen)
 
-    for menu in ("MainMenu", "CharacterSelect"):
+    for menu in ("MainMenu", "CharacterSelect", "Popup"):
         seen = set()
         for o in json.load(open(os.path.join(ext, "menu", menu + ".json"), encoding="utf-8")):
             dialogs(menu, o, seen)
     os.makedirs(os.path.join(romfs, "menu"), exist_ok=True)
     with open(os.path.join(romfs, "menu", "Frontend.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("".join("\t".join(l) + "\n" for l in lines))
+    # (the game's own strings, loaded with a stage: the speech bubbles' lines, `TMNTExtract strings` into
+    # GameStrings.json) into menu/GameStrings.txt: id, text
+    game = os.path.join(ext, "menu", "GameStrings.json")
+    if os.path.exists(game):
+        with open(os.path.join(romfs, "menu", "GameStrings.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(k + "\t" + esc(v) + "\n" for k, v in json.load(open(game, encoding="utf-8")).items()))
     print(f"menu/Frontend.txt: {len(strings)} strings, {len(level['characterInfo'])} characters")
 
 

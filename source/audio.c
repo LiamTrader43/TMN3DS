@@ -533,6 +533,38 @@ static void groupPlay(Group* g, int playerID)
 
 // ---- Public ----
 
+// AudioManager's volumes, as the options set them (the settings' defaults: master 35%, music 42%, sound and voice
+// 75%). Kept outside A: they outlast the audio's restarts.
+static float gMasterVolume = 0.35f, gMusicOption = 0.42f, gSoundOption = 0.75f, gVoiceOption = 0.75f;
+
+static void musicMix(void);
+
+static void applyVolumes(void)
+{
+	A.soundVolume = gMasterVolume * gSoundOption;
+	A.voVolume = gMasterVolume * gVoiceOption;
+	A.musicVolume = gMasterVolume * gMusicOption;
+}
+
+void audioSetVolumes(float master, float music, float sound, float voice)
+{
+	gMasterVolume = master;
+	gMusicOption = music;
+	gSoundOption = sound;
+	gVoiceOption = voice;
+	applyVolumes();
+	if (A.ok)
+		musicMix(); // (the song playing at its new volume at once; sounds take theirs as they play)
+}
+
+void audioGetVolumes(float* master, float* music, float* sound, float* voice)
+{
+	*master = gMasterVolume;
+	*music = gMusicOption;
+	*sound = gSoundOption;
+	*voice = gVoiceOption;
+}
+
 bool audioInit(void)
 {
 	if (A.ok) // (the menus' audio, with what they preloaded for the game, goes on into it)
@@ -574,9 +606,7 @@ bool audioInit(void)
 	for (int i = 0; i < A.groupCount; i++)
 		A.groups[i].def = &A.groupDefs[i];
 	// The game's mix: the settings' master and sound volumes (35% and 75%, music 42%), the options at full.
-	A.soundVolume = 0.35f * 0.75f;
-	A.voVolume = 0.35f * 0.75f;
-	A.musicVolume = 0.35f * 0.42f;
+	applyVolumes();
 	A.ok = true;
 	audioResetAll();
 	A.dsp = R_SUCCEEDED(ndspInit());

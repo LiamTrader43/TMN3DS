@@ -208,9 +208,13 @@ void sceneTickSpawner(Scene* s, float dt)
 		}
 }
 
+bool gDisableCameraShake;
+
 void sceneReset(Scene* s)
 {
 	s->whipDelayCount = 0; // (GameInfo.SceneReset: GroupAttackDelayManager.Reset)
+	s->disableCameraShake = gDisableCameraShake; // (and the shaking as the options have it)
+	memset(s->bubbles, 0, sizeof(s->bubbles)); // (the pooled speech bubbles back to their pool)
 	// (Scene2d.Reset: the spawner back to on (SpawnerEnabledOnStart), nothing disabling it, before the objects reset)
 	s->spawnDisablerCount = 0;
 	s->attemptedToSpawnPlayersOnce = false;
@@ -619,6 +623,65 @@ static void doAttackBoxCollision(Scene* s)
 // ---- Frame ----
 
 
+// SpeechBubbleFX.Tick: its FSM (Opening 0.2 s, Opened 1.2 s with its shake, Closing: shrinking over 0.2 s, gone
+// after 0.5 s)
+static void speechBubbleChangeState(SpeechBubble* b, int state)
+{
+	b->state = state;
+	b->localTimer = 0;
+	if (state == BUBBLE_HIDDEN) {
+		b->progress = 0;
+	} else if (state == BUBBLE_OPENED) {
+		b->progress = 1;
+		if (b->shakeOnMessage)
+			b->shakeTimer = 0.1f;
+	}
+}
+
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+static void speechBubbleTick(SpeechBubble* b, float dt)
+{
+	switch (b->state) {
+	case BUBBLE_OPENING:
+		b->localTimer += dt;
+		b->progress = clamp01(b->localTimer / 0.2f);
+		if (b->localTimer >= 0.2f)
+			speechBubbleChangeState(b, BUBBLE_OPENED);
+		break;
+	case BUBBLE_OPENED:
+		b->localTimer += dt;
+		b->shakeTimer = fmaxf(b->shakeTimer - dt, 0);
+		if (b->localTimer >= 1.2f)
+			speechBubbleChangeState(b, BUBBLE_CLOSING);
+		break;
+	case BUBBLE_CLOSING:
+		b->localTimer += dt;
+		b->progress = clamp01(1 - b->localTimer / 0.2f);
+		if (b->localTimer >= 0.5f)
+			b->active = false; // (DisappearOnDone)
+		break;
+	}
+}
+
+void sceneSpawnSpeechBubble(Scene* s, float x, float y, const char* locId, bool shake)
+{
+	for (int i = 0; i < SCENE_MAX_BUBBLES; i++) {
+		SpeechBubble* b = &s->bubbles[i];
+		if (b->active)
+			continue;
+		// (Reset, then Start)
+		memset(b, 0, sizeof(*b));
+		b->active = true;
+		b->x = x;
+		b->y = y;
+		snprintf(b->locId, sizeof(b->locId), "%s", locId);
+		b->shakeOnMessage = shake;
+		speechBubbleChangeState(b, BUBBLE_OPENING);
+		return;
+	}
+}
+
 void sceneTick(Scene* s, float dt)
 {
 	// GameInfo.Tick (the frame before's, after its stage tick): GroupAttackDelayManager's timers
@@ -636,6 +699,11 @@ void sceneTick(Scene* s, float dt)
 		}
 		return;
 	}
+	// (the speech bubbles, pooled objects that tick with the others: only their own state; spawned this frame, from
+	// the next one, as objects added during the tick)
+	for (int i = 0; i < SCENE_MAX_BUBBLES; i++)
+		if (s->bubbles[i].active)
+			speechBubbleTick(&s->bubbles[i], dt);
 	// GameObjectLayer.Tick: the objects that may tick this frame pre-tick, then tick.
 	static SceneObject* toTick[SCENE_MAX_OBJECTS];
 	int n = 0;
@@ -723,7 +791,7 @@ static void clearCameraShake(Scene* s)
 
 void sceneCameraShake(Scene* s, float x, float y, float duration)
 {
-	if (duration > 0) {
+	if (duration > 0 && !s->disableCameraShake) {
 		s->shakeTimer = duration;
 		s->shakeX = x;
 		s->shakeY = y;
@@ -791,7 +859,7 @@ void sceneTickColorOverlays(Scene* s, float dt)
 
 void sceneUpdateCameraShake(Scene* s, float dt)
 {
-	if (s->shakeTimer <= 0) {
+	if (s->shakeTimer <= 0 || s->disableCameraShake) {
 		clearCameraShake(s);
 		return;
 	}

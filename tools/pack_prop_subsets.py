@@ -18,14 +18,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_anims  # noqa: E402
 import prop_subsets  # noqa: E402
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
+EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
 
 
 def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     game_dir, json_dir, romfs_dir = sys.argv[1:4]
-    level_dir = sys.argv[4] if len(sys.argv) > 4 else os.path.join(ROOT, "extracted", "level")
+    level_dir = sys.argv[4] if len(sys.argv) > 4 else os.path.join(EXTRACTED, "level")
     content_dir = os.path.join(game_dir, "Content")
     shared = prop_subsets.stage_object_sets(level_dir)
     levels = defaultdict(list)  # (a level's rooms: Stage_07, Stage_07_part2...)

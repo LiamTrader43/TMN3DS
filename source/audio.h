@@ -46,6 +46,9 @@ void audioTick(float dt);
 // AudioManager.PlayMusic / StopMusic (music/<song>.mus; the intro is in the same file).
 void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume);
 void audioStopMusic(float fadeDuration);
+// AudioManager.MasterVolume, MusicVolume, SoundVolume, VoiceOverVolume (0 to 1; the options'), kept across audioInit
+void audioSetVolumes(float master, float music, float sound, float voice);
+void audioGetVolumes(float* master, float* music, float* sound, float* voice);
 const char* audioCurrentMusic(void);
 // A song read whole into memory now (the regular heap): played from there, not streamed from the card. Kept until
 // audioFreePreloadedMusic (or audioExit), which stops it first if it's the one playing.

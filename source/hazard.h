@@ -39,6 +39,12 @@ typedef struct Hazard {
 	bool               hasOverlay, hasEmbers;
 	Vec3               overlayPos;
 	Rect               selectionBox;  // ExpandableHazard: its row's frame, as of its reset (its visibility zone)
+	// Manhole._bubbleMessages: the fallen players' lines, each waiting FallInHoleMessageDelay
+	struct {
+		float delayTimer;
+		char  locId[64];
+	} bubbleMessages[SCENE_MAX_PLAYERS];
+	int                bubbleMessageCount;
 } Hazard;
 
 void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const AnimSet* set, const AttackList* attacks,

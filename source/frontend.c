@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "anim.h"
 #include "audio.h"
@@ -22,8 +23,8 @@
 #define MAX_SETS   128 // (preloaded: the menus' sets and each character's portrait in each palette row)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
-#define MAX_STRINGS 32
-#define MAX_DIALOGS 8
+#define MAX_STRINGS 160 // (the menus' and the pause menu's)
+#define MAX_DIALOGS 12
 #define MAX_PANELS 6
 
 // ---- Loaded data: animation sets (each in a palette row), fonts, Frontend.txt ----
@@ -66,10 +67,15 @@ static const char* str(const char* id)
 	return "";
 }
 
+// (in a stage: the game's fonts, already loaded, rather than copies; see pauseOpen)
+static const GameFont* (*gFontSource)(const char* name);
+
 static const GameFont* font(const char* name)
 {
 	if (!name || !name[0])
 		return NULL;
+	if (gFontSource)
+		return gFontSource(name);
 	for (int i = 0; i < MAX_FONTS; i++) {
 		if (gFonts[i].tried && !strcmp(gFonts[i].name, name))
 			return gFonts[i].font.ok ? &gFonts[i].font : NULL;
@@ -371,9 +377,29 @@ static void setDialogText(FeMenu* m, int i, const char* text)
 	dialogGoToEndOfBlock(c->dialog);
 }
 
+// Whether `name` is one of a comma separated list's
+static bool inList(const char* list, const char* name)
+{
+	size_t len = strlen(name);
+	for (const char* p = list; p && *p;) {
+		const char* e = strchr(p, ',');
+		size_t n = e ? (size_t)(e - p) : strlen(p);
+		if (n == len && !strncmp(p, name, n))
+			return true;
+		p += n + (e ? 1 : 0);
+	}
+	return false;
+}
+
+// menuOpen, also leaving out the controls named in `skip` (comma separated) and what's in them: hidden, their
+// animations not loaded (a menu's parts this screen never shows)
+static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip);
+
 // The menu, only its top-level controls named in `keep` (comma separated; NULL: all) and what's in them: the others
 // hidden, their animations not loaded
-static FeMenu* menuOpen(const char* name, const char* keep)
+static FeMenu* menuOpen(const char* name, const char* keep) { return menuOpenEx(name, keep, NULL); }
+
+static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip)
 {
 	FeMenu* m = calloc(1, sizeof(FeMenu));
 	if (!m)
@@ -411,6 +437,15 @@ static FeMenu* menuOpen(const char* name, const char* keep)
 				p += n + (e ? 1 : 0);
 			}
 			if (!kept) {
+				c->visible = false;
+				continue;
+			}
+		}
+		if (skip) {
+			bool skipped = false;
+			for (int k = i, guard = 0; k >= 0 && guard < 16 && !skipped; k = m->menu.controls[k].parent, guard++)
+				skipped = inList(skip, m->menu.controls[k].name);
+			if (skipped) {
 				c->visible = false;
 				continue;
 			}
@@ -517,6 +552,11 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 				animDrawFrame(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, false);
 			else if (c->color >> 24)
 				animDrawFrameColored(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, false, -1, c->color);
+			continue;
+		}
+		if (!strcmp(d->type, "ColoredBoxControl")) { // (DrawBox, its color not premultiplied)
+			C2D_DrawRectSolid(x + (float)d->box[0], y + (float)d->box[1], DEPTH, (float)d->box[2], (float)d->box[3],
+			                  menuColor(d->boxColor));
 			continue;
 		}
 		const GameFont* f = font(d->font);
@@ -641,18 +681,27 @@ static void freeGlyph(ButtonGlyph* g)
 static const float kButtonOffset[2] = { 0, 2 }, kTextOffset[2] = { -1, -3 }, kIconOffset[2] = { 2, 0 };
 
 // ButtonDisplay.RefreshLayout and Render, horizontal, its origin 9 pixels in from the screen's bottom right (the 3DS
-// screen's, as the HUD's prompts are): Accept (A, the OK icon) then, with `cancel`, Cancel (B, the Back icon)
-static void drawButtonPrompts(bool cancel)
+// screen's, as the HUD's prompts are): with `accept` Accept (A, the OK icon), then with `cancel` Cancel (B, the Back
+// icon)
+static void drawPrompts(bool accept, bool cancel)
 {
-	int n = cancel ? 2 : 1;
 	int iconSet = loadSet("anim/Menu/Common/Icons/Icons.anm", 1);
 	if (iconSet < 0 || !gButtonA.ok || !gButtonB.ok)
 		return;
 	const AnimSet* icons = &gSets[iconSet].view;
-	const ButtonGlyph* glyphs[2] = { &gButtonA, &gButtonB };
-	const char* iconNames[2] = { "OkWhite", "BackWhite" };
+	const ButtonGlyph* glyphs[2];
+	const char* iconNames[2];
+	int n = 0;
+	if (accept) {
+		glyphs[n] = &gButtonA;
+		iconNames[n++] = "OkWhite";
+	}
+	if (cancel) {
+		glyphs[n] = &gButtonB;
+		iconNames[n++] = "BackWhite";
+	}
 	uint32_t frames[2];
-	for (int k = 0; k < 2; k++) {
+	for (int k = 0; k < n; k++) {
 		int a = animFind(&gSets[iconSet].data, iconNames[k]);
 		if (a < 0)
 			return;
@@ -678,6 +727,9 @@ static void drawButtonPrompts(bool cancel)
 		x += (float)icons->frames[frames[k]].rectW + kButtonOffset[0];
 	}
 }
+
+// Accept, and with `cancel` Cancel
+static void drawButtonPrompts(bool cancel) { drawPrompts(true, cancel); }
 
 // ---- The title screen (MainMenu.StateTitleScreen) ----
 
@@ -1787,4 +1839,599 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 	freeFrontendData();
 	audioFreeBanks();
 	return result;
+}
+
+// ---- The pause menu (MainHUD's PauseMenu: one player in arcade) ----
+
+// MainHUD.States: Paused, Options, MovesList, and the return to main menu's Popup
+enum { PAUSE_STATE_PAUSED, PAUSE_STATE_OPTIONS, PAUSE_STATE_MOVE_LIST, PAUSE_STATE_POPUP };
+// PauseMenuSelection, arcade (Leave and ReturnToMap hidden), then the port's own: the debug menu
+enum { PAUSE_ITEM_RESUME, PAUSE_ITEM_OPTIONS, PAUSE_ITEM_MOVE_LIST, PAUSE_ITEM_RETURN, PAUSE_ITEM_DEBUG, PAUSE_ITEM_COUNT };
+static const char* const kPauseIds[4] = { "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu" };
+// Options.SetupOptions (PauseMenu), the 3DS's: the volumes and the shaking
+enum { OPTION_MASTER, OPTION_MUSIC, OPTION_SOUND, OPTION_VOICE, OPTION_SHAKING, OPTION_COUNT };
+static const char* const kOptionIds[OPTION_COUNT] = { "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume",
+                                                      "mnuVoiceOverVolume", "optnShakingEffects" };
+// MovesTypes, in order
+static const char* const kMoves[] = {
+	"Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
+	"ShoulderThrow", "FlingToss", "FlingSlam", "HeavySwing", "RisingKick", "DiveKick", "ShoulderBash",
+	"SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
+	"SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin", "HomerunSwing",
+};
+#define MOVE_COUNT      ((int)(sizeof(kMoves) / sizeof(kMoves[0])))
+#define MOVE_LIST_SHOWN 4 // (MoveListSelection.MaxShownItems)
+#define MAX_INLINE      20
+#define SETTINGS_PATH   "sdmc:/3ds/TMN3DS/settings.cfg"
+
+// The options' values (the volumes 0 to 20 in 5% steps; the shaking 0 on, 1 off), as the settings file keeps them
+static int  gOptions[OPTION_COUNT] = { -1 };
+static bool gShakingEnabled = true; // (SettingsSaveGame.StaticShakingEnabled)
+
+static struct {
+	FeMenu*     m;
+	FeMenu*     popup;
+	int         state;
+	int         selection, optionSelection, moveSelection;
+	bool        optionsChanged;
+	int         pauseList, optionsList, moveList;
+	int         cursorCenterSet, stripesCenterSet, cursorLeftSet, stripesLeftSet, stripeSet;
+	uint32_t    cursorCenter, stripesCenter, cursorLeft, stripesLeft, stripe;
+	int         timer, timerText, timerTime, difficulty, difficultyValue, pauseTitle, optionsTitle, moveListTitle;
+	int         popupDialog, popupWindow, popupBox;
+	float       timerTextX;
+	ButtonGlyph window, arrowLeft, arrowRight;
+	struct { char name[24]; ButtonGlyph g; } inl[MAX_INLINE]; // (the move list's buttons and icons)
+	PauseInfo   info;
+} gPause;
+
+static void applyOptions(void)
+{
+	float v[4];
+	for (int k = 0; k < 4; k++)
+		v[k] = (float)gOptions[k] * 5.0f / 100.0f;
+	audioSetVolumes(v[OPTION_MASTER], v[OPTION_MUSIC], v[OPTION_SOUND], v[OPTION_VOICE]);
+	gShakingEnabled = gOptions[OPTION_SHAKING] == 0;
+}
+
+// The options from the audio's volumes ((int)ceil(volume * 100) / 5) and the shaking setting
+static void optionsFromSettings(void)
+{
+	float v[4];
+	audioGetVolumes(&v[0], &v[1], &v[2], &v[3]);
+	for (int k = 0; k < 4; k++)
+		gOptions[k] = (int)ceilf(v[k] * 100.0f) / 5;
+	gOptions[OPTION_SHAKING] = gShakingEnabled ? 0 : 1;
+}
+
+void frontendLoadSettings(void)
+{
+	FILE* f = fopen(SETTINGS_PATH, "r");
+	int v[OPTION_COUNT];
+	bool ok = f && fscanf(f, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) == OPTION_COUNT;
+	if (f)
+		fclose(f);
+	if (!ok) {
+		optionsFromSettings();
+		return;
+	}
+	for (int k = 0; k < OPTION_COUNT; k++) {
+		int max = k == OPTION_SHAKING ? 1 : 20;
+		gOptions[k] = v[k] < 0 ? 0 : v[k] > max ? max : v[k];
+	}
+	applyOptions();
+}
+
+static void saveSettings(void)
+{
+	FILE* f = fopen(SETTINGS_PATH, "w");
+	if (!f)
+		return;
+	fprintf(f, "%d %d %d %d %d\n", gOptions[0], gOptions[1], gOptions[2], gOptions[3], gOptions[4]);
+	fclose(f);
+}
+
+bool frontendShakingEnabled(void) { return gShakingEnabled; }
+
+// A glyph of the text's: a button for its action (the port's buttons: B jumps, Y attacks, A backflips, X the super
+// attack, L taunts, the d-pad moves) or an icon (Menu/Icons/<name>: menu/<name>)
+static const ButtonGlyph* inlineGlyph(const char* code, size_t n, bool icon)
+{
+	char name[24];
+	if (icon) {
+		size_t skip = 0;
+		for (size_t k = 0; k < n; k++)
+			if (code[k] == '/')
+				skip = k + 1;
+		snprintf(name, sizeof(name), "%.*s", (int)(n - skip), code + skip);
+	} else {
+		static const struct { const char* action; const char* glyph; } kActions[] = {
+			{ "PlayerJump", "ButtonB" }, { "PlayerAttack", "ButtonY" }, { "PlayerBackflip", "ButtonA" },
+			{ "PlayerSpecialAttack", "ButtonX" }, { "PlayerTaunt", "ButtonLB" }, { "PlayerCheerUpRevive", "ButtonLB" },
+			{ "PlayerMoveDigitalLeft", "ButtonArrowLeft" }, { "PlayerMoveDigitalRight", "ButtonArrowRight" },
+			{ "PlayerMoveDigitalUp", "ButtonArrowUp" }, { "PlayerMoveDigitalDown", "ButtonArrowDown" },
+		};
+		name[0] = 0;
+		for (unsigned k = 0; k < sizeof(kActions) / sizeof(kActions[0]); k++)
+			if (strlen(kActions[k].action) == n && !strncmp(code, kActions[k].action, n))
+				snprintf(name, sizeof(name), "%s", kActions[k].glyph);
+		if (!name[0])
+			return NULL;
+	}
+	for (int k = 0; k < MAX_INLINE; k++) {
+		if (gPause.inl[k].name[0] && !strcmp(gPause.inl[k].name, name))
+			return gPause.inl[k].g.ok ? &gPause.inl[k].g : NULL;
+		if (!gPause.inl[k].name[0]) {
+			snprintf(gPause.inl[k].name, sizeof(gPause.inl[k].name), "%s", name);
+			loadGlyph(&gPause.inl[k].g, name);
+			return gPause.inl[k].g.ok ? &gPause.inl[k].g : NULL;
+		}
+	}
+	return NULL;
+}
+
+// A part of a glyph's texture (sx, sy, sw, sh) drawn over (dx, dy, dw, dh)
+static void drawGlyphRect(const ButtonGlyph* g, float sx, float sy, float sw, float sh, float dx, float dy, float dw,
+                          float dh)
+{
+	if (!g->ok || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)sw, .height = (u16)sh,
+		.left = sx / g->tex.width, .right = (sx + sw) / g->tex.width,
+		.top = 1.0f - sy / g->tex.height, .bottom = 1.0f - (sy + sh) / g->tex.height,
+	};
+	C2D_Image img = { (C3D_Tex*)&g->tex, &sub };
+	C2D_DrawImageAt(img, dx, dy, DEPTH, NULL, dw / sw, dh / sh);
+}
+
+static void drawGlyph(const ButtonGlyph* g, float x, float y)
+{
+	drawGlyphRect(g, 0, 0, (float)g->w, (float)g->h, floorf(x), floorf(y), (float)g->w, (float)g->h);
+}
+
+// Whether the text at p starts one of GameFont's codes (FindActionCode, FindColorCode, FindIconCode: their lengths'
+// checks as theirs)
+static bool isCode(const char* p)
+{
+	size_t len = strlen(p);
+	if (p[0] != '[' || !strchr(p, ']'))
+		return false;
+	if (len > 8 && !strncasecmp(p + 1, "action=", 7))
+		return true;
+	if (len > 8 && !strncasecmp(p + 1, "color=#", 7))
+		return (len > 16 && p[16] == ']') || (len > 14 && p[14] == ']');
+	if (len > 8 && !strncasecmp(p + 1, "/color]", 7))
+		return true;
+	return len > 6 && !strncasecmp(p + 1, "icon=", 5);
+}
+
+// GameFont.Render with its codes: [action=X] (the action's button, centered on the 'A's height), [icon=X] (the
+// icon, the same a pixel higher), [color=#RRGGBB] (the text's color from there; [/color]: back to `color`)
+static void drawRichText(const GameFont* f, const char* text, float x, float y, u32 color, u32 outline)
+{
+	int ah = fontGlyphHeight(f, 'A');
+	u32 current = color;
+	char run[256];
+	size_t rn = 0;
+	for (const char* p = text;; p++) {
+		bool code = *p && isCode(p);
+		if (*p && !code) {
+			if (rn + 2 < sizeof(run))
+				run[rn++] = *p;
+			continue;
+		}
+		if (rn) { // (the text so far, and the spacing after its last letter as the text goes on)
+			run[rn] = 0;
+			fontDraw(f, run, x, y, 1, current, outline, DEPTH);
+			run[rn] = 'X';
+			run[rn + 1] = 0;
+			x += fontMeasureWidth(f, run) - fontMeasureWidth(f, "X");
+			rn = 0;
+		}
+		if (!*p)
+			break;
+		const char* end = strchr(p, ']');
+		if (!strncasecmp(p + 1, "action=", 7) || !strncasecmp(p + 1, "icon=", 5)) {
+			bool icon = !strncasecmp(p + 1, "icon=", 5);
+			const char* name = p + (icon ? 6 : 8);
+			const ButtonGlyph* g = inlineGlyph(name, (size_t)(end - name), icon);
+			if (g) {
+				drawGlyph(g, x, y - (float)g->h - (float)(int)((float)(ah - g->h) / 2.0f) - (icon ? 1 : 0));
+				x += (float)g->w;
+			}
+		} else if (!strncasecmp(p + 1, "/color]", 7)) {
+			current = color;
+		} else { // (#AARRGGBB or #RRGGBB)
+			bool argb = end - p == 16;
+			char hex[9];
+			snprintf(hex, sizeof(hex), "%.*s", argb ? 8 : 6, p + 8);
+			unsigned long v = strtoul(hex, NULL, 16);
+			current = C2D_Color32((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF, argb ? (u8)(v >> 24) : (u8)(current >> 24));
+		}
+		p = end;
+	}
+}
+
+// TextSelectionItem.Render (upper case, outlined black: BigAppleEmboss in TextSelected when selected, else
+// BigAppleOutline in TextDeselected)
+static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected)
+{
+	const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
+	if (!f)
+		return;
+	char buf[96];
+	snprintf(buf, sizeof(buf), "%s", text);
+	upper(buf);
+	menuDrawTextAligned(f, buf, x, y, alignment, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
+	                    C2D_Color32(0, 0, 0, 255));
+}
+
+// TimeSpan.FromSeconds (to the millisecond) formatted mm:ss.ff, or hh:mm:ss.ff from an hour
+static bool timeText(float seconds, char* out, size_t max)
+{
+	long long ms = (long long)((double)seconds * 1000.0 + 0.5);
+	int h = (int)(ms / 3600000), mi = (int)(ms / 60000 % 60), s = (int)(ms / 1000 % 60), ff = (int)(ms / 10 % 100);
+	if (h > 0)
+		snprintf(out, max, "%02d:%02d:%02d.%02d", h % 24, mi, s, ff);
+	else
+		snprintf(out, max, "%02d:%02d.%02d", mi, s, ff);
+	return h > 0;
+}
+
+// The menu's SelectionMenuControls, each as it renders
+static void drawPauseSelection(FeMenu* m, int i, float x, float y)
+{
+	if (i == gPause.pauseList) {
+		// PauseSelection (arcade: centered on the screen's width, the "Center" cursor (0, -6) from the selected item
+		// in GetMenuSelectionColor and the "Center" stripes (0, -7) from the others, items Offset (0, 24) apart).
+		// Out of focus (under the popup): no cursor, nothing selected.
+		bool focus = gPause.state == PAUSE_STATE_PAUSED;
+		float cx = x - m->menu.controls[i].x + (float)HUD_W / 2;
+		if (focus && gPause.cursorCenterSet >= 0)
+			animDrawFrameColored(&gSets[gPause.cursorCenterSet].view, 0, gPause.cursorCenter, floorf(cx),
+			                     floorf(y - 6 + 24.0f * (float)gPause.selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
+		for (int k = 0; k < PAUSE_ITEM_COUNT; k++) {
+			float iy = y + 24.0f * (float)k;
+			bool selected = k == gPause.selection;
+			if (!selected && gPause.stripesCenterSet >= 0)
+				animDrawFrame(&gSets[gPause.stripesCenterSet].view, 0, gPause.stripesCenter, floorf(cx), floorf(iy - 7),
+				              DEPTH, false);
+			drawMenuItem(k == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[k]), cx, iy, 1, selected && focus);
+		}
+	} else if (i == gPause.optionsList) {
+		// OptionsSelection: the "Left" cursor (-42, -6) and stripes (-42, -7), each option's value centered 340 px
+		// right of its name, the selected one's between its arrows (4 px clear of it, a pixel above the baseline)
+		if (gPause.cursorLeftSet >= 0)
+			animDrawFrameColored(&gSets[gPause.cursorLeftSet].view, 0, gPause.cursorLeft, floorf(x - 42),
+			                     floorf(y - 6 + 24.0f * (float)gPause.optionSelection), DEPTH, false, -1, MENU_TEXT_SELECTED);
+		for (int k = 0; k < OPTION_COUNT; k++) {
+			float iy = y + 24.0f * (float)k;
+			bool selected = k == gPause.optionSelection;
+			if (!selected && gPause.stripesLeftSet >= 0)
+				animDrawFrame(&gSets[gPause.stripesLeftSet].view, 0, gPause.stripesLeft, floorf(x - 42), floorf(iy - 7),
+				              DEPTH, false);
+			drawMenuItem(str(kOptionIds[k]), x, iy, 0, selected);
+			char value[16];
+			if (k == OPTION_SHAKING)
+				snprintf(value, sizeof(value), "%s", str(gOptions[k] == 0 ? "mnuOn" : "mnuOff"));
+			else
+				snprintf(value, sizeof(value), "%d", gOptions[k] * 5);
+			const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
+			if (!f)
+				continue;
+			float w = fontMeasureWidth(f, value);
+			menuDrawTextAligned(f, value, x + 340, iy, 1, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
+			                    C2D_Color32(0, 0, 0, 255));
+			if (selected && gPause.arrowLeft.ok && gPause.arrowRight.ok) {
+				float left = x + 340 - w / 2.0f;
+				drawGlyph(&gPause.arrowLeft, left - 4 - (float)gPause.arrowLeft.w, iy - (float)gPause.arrowLeft.h - 1);
+				drawGlyph(&gPause.arrowRight, left + w + 4, iy - (float)gPause.arrowRight.h - 1);
+			}
+		}
+	} else if (i == gPause.moveList) {
+		// MoveListSelection: no selection shown (the list scrolls a move at a time), the HowToPlay stripe (-40, -12)
+		// under each move shown, items Offset (0, 41) apart; MoveListSelectionItem: its name (NutshellNewsOutline,
+		// upper case), its extra info 4 px after it and its details 19 px under it (AverageJoe), all deselected
+		const GameFont* nameFont = font("NutshellNewsOutline");
+		const GameFont* infoFont = font("AverageJoe");
+		u32 white = MENU_TEXT_DESELECTED, black = C2D_Color32(0, 0, 0, 255);
+		for (int k = 0; k < MOVE_LIST_SHOWN && gPause.moveSelection + k < MOVE_COUNT; k++) {
+			float iy = y + 41.0f * (float)k;
+			if (gPause.stripeSet >= 0)
+				animDrawFrame(&gSets[gPause.stripeSet].view, 0, gPause.stripe, floorf(x - 40), floorf(iy - 12), DEPTH, false);
+			if (!nameFont || !infoFont)
+				continue;
+			const char* move = kMoves[gPause.moveSelection + k];
+			char id[48], name[64];
+			snprintf(id, sizeof(id), "mnuMove%sName", move);
+			snprintf(name, sizeof(name), "%s", str(id));
+			upper(name);
+			menuDrawTextAligned(nameFont, name, x, iy, 0, 1, white, black);
+			bool team = !strcmp(move, "HomerunSwing") || !strcmp(move, "TubularSpin") || !strcmp(move, "SandwichAttack");
+			snprintf(id, sizeof(id), "mnuMove%sExtraInfo", move);
+			const char* extra = team ? str("mnuMoveTeamAttackDetail") : str(id);
+			if (extra[0])
+				drawRichText(infoFont, extra, x + 4 + fontMeasureWidth(nameFont, name), iy, white, black);
+			snprintf(id, sizeof(id), "mnuMove%sDetails", move);
+			drawRichText(infoFont, str(id), x, iy + 19, white, black);
+		}
+	}
+}
+
+// The popup's NinePatch window (StretchMiddle, 6 px margins) at (x, y), w by h
+static void drawWindow(float x, float y, float w, float h)
+{
+	const ButtonGlyph* g = &gPause.window;
+	if (!g->ok)
+		return;
+	const float mg = 6;
+	float tw = (float)g->w - 2 * mg, th = (float)g->h - 2 * mg, cw = w - 2 * mg, ch = h - 2 * mg;
+	float sx[3] = { 0, mg, mg + tw }, sw[3] = { mg, tw, mg }, dx[3] = { x, x + mg, x + mg + cw }, dw[3] = { mg, cw, mg };
+	float sy[3] = { 0, mg, mg + th }, sh[3] = { mg, th, mg }, dy[3] = { y, y + mg, y + mg + ch }, dh[3] = { mg, ch, mg };
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			drawGlyphRect(g, sx[c], sy[r], sw[c], sh[r], dx[c], dy[r], dw[c], dh[r]);
+}
+
+static void showControl(int i, bool visible)
+{
+	if (i >= 0)
+		gPause.m->ctl[i].visible = visible;
+}
+
+// MainHUD's states' Constructors (and Options' Destructor: the settings saved if they changed)
+static void pauseChangeState(int state)
+{
+	if (gPause.state == PAUSE_STATE_OPTIONS && gPause.optionsChanged)
+		saveSettings();
+	gPause.optionsChanged = false;
+	gPause.state = state;
+	bool paused = state == PAUSE_STATE_PAUSED, popup = state == PAUSE_STATE_POPUP;
+	showControl(gPause.pauseTitle, paused || popup);
+	showControl(gPause.pauseList, paused || popup);
+	showControl(gPause.timer, paused || popup);
+	showControl(gPause.difficulty, paused);
+	showControl(gPause.optionsTitle, state == PAUSE_STATE_OPTIONS);
+	showControl(gPause.optionsList, state == PAUSE_STATE_OPTIONS);
+	showControl(gPause.moveListTitle, state == PAUSE_STATE_MOVE_LIST);
+	showControl(gPause.moveList, state == PAUSE_STATE_MOVE_LIST);
+	if (state == PAUSE_STATE_OPTIONS)
+		gPause.optionSelection = 0; // (OptionsSelection.Reset)
+	else if (state == PAUSE_STATE_MOVE_LIST)
+		gPause.moveSelection = 0; // (ResetSelection)
+	else if (popup && gPause.popup && gPause.popupDialog >= 0)
+		setDialogText(gPause.popup, gPause.popupDialog, str("mnuReturnToMainMenuWarning"));
+}
+
+bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo* info)
+{
+	pauseClose();
+	gFontSource = fontSource;
+	if (!loadFrontendData()) {
+		pauseClose();
+		return false;
+	}
+	if (gOptions[0] < 0)
+		optionsFromSettings();
+	gPause.info = *info;
+	// (not the parts the arcade's pause never shows: the story's, the custom game's, the power level)
+	FeMenu* m = gPause.m = menuOpenEx("Pause", NULL, "DifficultyStory,ChallengesOverview,PowerLevelBar,CustomGameOverview");
+	gMenus[0] = m;
+	if (!m) {
+		pauseClose();
+		return false;
+	}
+	FeMenu* p = gPause.popup = menuOpenEx("Popup", NULL, "TitleSection");
+	gMenus[1] = p;
+	FeCtl* c = m->ctl;
+	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
+	m->drawSelection = drawPauseSelection;
+	gPause.pauseList = find(m, "PauseSelection", -1);
+	gPause.optionsList = find(m, "OptionsSelection", -1);
+	gPause.moveList = find(m, "MoveListSelection", -1);
+	gPause.pauseTitle = find(m, "PauseTitle", -1);
+	gPause.optionsTitle = find(m, "OptionsTitle", -1);
+	gPause.moveListTitle = find(m, "MoveListTitle", -1);
+	gPause.timer = find(m, "Timer", -1);
+	gPause.timerText = find(m, "TimerText", -1);
+	gPause.timerTime = find(m, "TimerTime", -1);
+	gPause.difficulty = find(m, "DifficultyArcade", -1);
+	gPause.difficultyValue = find(m, "DifficultyValueArcade", -1);
+	gPause.popupDialog = p ? find(p, "DialogControl", -1) : -1;
+	gPause.popupWindow = p ? find(p, "Popup", -1) : -1;
+	gPause.popupBox = p ? find(p, "ColoredBoxControl", -1) : -1;
+	if (gPause.popupBox >= 0) // (the overlay: over the whole 3DS screen)
+		p->ctl[gPause.popupBox].visible = false;
+	gPause.cursorCenterSet = loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Center", &gPause.cursorCenter);
+	gPause.stripesCenterSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Center", &gPause.stripesCenter);
+	gPause.cursorLeftSet = loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Left", &gPause.cursorLeft);
+	gPause.stripesLeftSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Left", &gPause.stripesLeft);
+	gPause.stripeSet = loadListAnimNamed("anim/Menu/HowToPlay/HowToPlay.anm", "Stripe", &gPause.stripe);
+	loadGlyph(&gButtonA, "ButtonA");
+	loadGlyph(&gButtonB, "ButtonB");
+	loadGlyph(&gPause.window, "WindowNinePatch");
+	loadGlyph(&gPause.arrowLeft, "ArrowLeft");
+	loadGlyph(&gPause.arrowRight, "ArrowRight");
+	// (the corner pieces at the 3DS screen's corners, as the button prompts are: the header and what's on it at the
+	// top left, the timer at the top right, the move list's footer at the bottom right)
+	static const char* const kTopLeft[] = { "Header", "PauseTitle", "DifficultyArcade", "DifficultyValueArcade" };
+	for (unsigned k = 0; k < sizeof(kTopLeft) / sizeof(kTopLeft[0]); k++) {
+		int i = find(m, kTopLeft[k], -1);
+		if (i >= 0) {
+			c[i].dx = -ox;
+			c[i].dy = -oy;
+		}
+	}
+	int topRight[3] = { gPause.timer, gPause.timerText, gPause.timerTime };
+	for (int k = 0; k < 3; k++)
+		if (topRight[k] >= 0) {
+			c[topRight[k]].dx = ox;
+			c[topRight[k]].dy = -oy;
+		}
+	// (the options and the move list from the 3DS screen's top, as from the game screen's: their title on screen and
+	// their lists clear of the header's corner, the move list's last line still above the bottom)
+	for (int i = 0; i < m->count; i++) {
+		bool inOptions = gPause.optionsList >= 0 && (i == gPause.optionsList || menuIsInside(&m->menu, i, gPause.optionsList));
+		bool inMoveList = gPause.moveListTitle >= 0 && (i == gPause.moveListTitle || menuIsInside(&m->menu, i, gPause.moveListTitle));
+		if (inOptions || inMoveList || i == gPause.optionsTitle || i == gPause.moveList)
+			c[i].dy = -oy;
+	}
+	int footer = gPause.moveListTitle >= 0 ? find(m, "AnimatedObjectControl2", gPause.moveListTitle) : -1;
+	if (footer >= 0) {
+		c[footer].dx = ox;
+		c[footer].dy = oy;
+	}
+	// (the titles' strings; UpdateDifficulty: the difficulty's name 2 px after its label)
+	const struct { int i; const char* id; } kTexts[] = {
+		{ gPause.pauseTitle, "mnuPaused" }, { gPause.optionsTitle, "mnuOptions" }, { gPause.moveListTitle, "mnuMoveList" },
+		{ gPause.timerText, "pauseTime" }, { gPause.difficulty, "mnuFilterDifficulty" },
+	};
+	for (unsigned k = 0; k < sizeof(kTexts) / sizeof(kTexts[0]); k++)
+		if (kTexts[k].i >= 0)
+			snprintf(c[kTexts[k].i].text, sizeof(c[0].text), "%s", str(kTexts[k].id));
+	if (gPause.difficulty >= 0 && gPause.difficultyValue >= 0) {
+		int dv = info->difficulty < 0 ? 0 : info->difficulty > 2 ? 2 : info->difficulty;
+		snprintf(c[gPause.difficultyValue].text, sizeof(c[0].text), "%s", str(kDifficultyIds[dv]));
+		const GameFont* f = font(m->menu.controls[gPause.difficulty].font);
+		if (f)
+			c[gPause.difficultyValue].dx += m->menu.controls[gPause.difficulty].x +
+			                                fontMeasureWidth(f, c[gPause.difficulty].text) + 2 -
+			                                m->menu.controls[gPause.difficultyValue].x;
+	}
+	if (gPause.timerText >= 0)
+		gPause.timerTextX = c[gPause.timerText].dx;
+	gPause.selection = 0; // (PauseSelection.Reset)
+	pauseChangeState(PAUSE_STATE_PAUSED);
+	return true;
+}
+
+void pauseClose(void)
+{
+	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gPause.optionsChanged)
+		saveSettings();
+	gMenus[0] = gMenus[1] = NULL;
+	menuClose(gPause.m);
+	menuClose(gPause.popup);
+	for (int k = 0; k < MAX_INLINE; k++)
+		freeGlyph(&gPause.inl[k].g);
+	freeGlyph(&gPause.window);
+	freeGlyph(&gPause.arrowLeft);
+	freeGlyph(&gPause.arrowRight);
+	freeGlyph(&gButtonA);
+	freeGlyph(&gButtonB);
+	freeAllSets();
+	freeFrontendData();
+	gFontSource = NULL;
+	memset(&gPause, 0, sizeof(gPause));
+}
+
+// OptionSelectionItem.PressedLeft / PressedRight: the volumes held at their ends, the shaking wrapping
+static void changeOption(int k, int dir)
+{
+	int max = k == OPTION_SHAKING ? 1 : 20, v = gOptions[k] + dir;
+	if (v < 0 || v > max) {
+		if (k != OPTION_SHAKING)
+			return;
+		v = v < 0 ? max : 0;
+	}
+	gOptions[k] = v;
+	gPause.optionsChanged = true;
+	applyOptions();
+	if (k == OPTION_SOUND || k == OPTION_SHAKING) // (SoundVolumeChanged, ShakingChanged: MenuSounds.Select)
+		playSound("Menus\\MainMenu_Move");
+}
+
+int pauseUpdate(u32 down, const PauseInfo* info)
+{
+	if (!gPause.m)
+		return PAUSE_RESUME;
+	gPause.info = *info;
+	if (gPause.state == PAUSE_STATE_POPUP) { // (Popup, OkBack)
+		if (down & KEY_A)
+			return PAUSE_QUIT;
+		if (down & KEY_B)
+			pauseChangeState(PAUSE_STATE_PAUSED);
+	} else if (down & KEY_START) { // (MenuPause: unpaused, from any of them)
+		return PAUSE_RESUME;
+	} else if (gPause.state == PAUSE_STATE_PAUSED) {
+		if (down & KEY_UP) {
+			gPause.selection = (gPause.selection + PAUSE_ITEM_COUNT - 1) % PAUSE_ITEM_COUNT;
+		} else if (down & KEY_DOWN) {
+			gPause.selection = (gPause.selection + 1) % PAUSE_ITEM_COUNT;
+		} else if (down & KEY_B) {
+			return PAUSE_RESUME;
+		} else if (down & KEY_A) {
+			switch (gPause.selection) {
+			case PAUSE_ITEM_RESUME:    return PAUSE_RESUME;
+			case PAUSE_ITEM_OPTIONS:   pauseChangeState(PAUSE_STATE_OPTIONS); break;
+			case PAUSE_ITEM_MOVE_LIST: pauseChangeState(PAUSE_STATE_MOVE_LIST); break;
+			case PAUSE_ITEM_RETURN:    pauseChangeState(PAUSE_STATE_POPUP); break;
+			case PAUSE_ITEM_DEBUG:     return PAUSE_DEBUG;
+			}
+		}
+	} else if (gPause.state == PAUSE_STATE_OPTIONS) {
+		if (down & KEY_UP) {
+			gPause.optionSelection = (gPause.optionSelection + OPTION_COUNT - 1) % OPTION_COUNT;
+			playSound("Menus\\MainMenu_Move");
+		} else if (down & KEY_DOWN) {
+			gPause.optionSelection = (gPause.optionSelection + 1) % OPTION_COUNT;
+			playSound("Menus\\MainMenu_Move");
+		} else if (down & KEY_LEFT) {
+			changeOption(gPause.optionSelection, -1);
+		} else if (down & KEY_RIGHT) {
+			changeOption(gPause.optionSelection, 1);
+		} else if (down & KEY_A) { // (Accept: its ConfirmSound)
+			playSound("Menus\\MainMenu_Confirm");
+		} else if (down & KEY_B) {
+			pauseChangeState(PAUSE_STATE_PAUSED);
+		}
+	} else if (gPause.state == PAUSE_STATE_MOVE_LIST) {
+		// (no selection shown: the first move shown, wrapping from the last screenful to the first and back)
+		int last = MOVE_COUNT - MOVE_LIST_SHOWN;
+		if (down & KEY_UP)
+			gPause.moveSelection = gPause.moveSelection > 0 ? gPause.moveSelection - 1 : last;
+		else if (down & KEY_DOWN)
+			gPause.moveSelection = gPause.moveSelection < last ? gPause.moveSelection + 1 : 0;
+		else if (down & KEY_B)
+			pauseChangeState(PAUSE_STATE_PAUSED);
+	}
+	menuTick(gPause.m, FRAME_TIME);
+	return PAUSE_OPEN;
+}
+
+void pauseDraw(void)
+{
+	FeMenu* m = gPause.m;
+	if (!m)
+		return;
+	FeCtl* c = m->ctl;
+	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
+	// (UpdateTimerTime: the stage's time and the session's before it; from an hour, the label 20 px further left)
+	if (gPause.timerTime >= 0) {
+		float shift = timeText(gPause.info.time, c[gPause.timerTime].text, sizeof(c[0].text)) ? -20.0f : 0;
+		if (gPause.timerText >= 0)
+			c[gPause.timerText].dx = gPause.timerTextX + shift;
+		c[gPause.timerTime].dx = gPause.timerTextX + shift;
+	}
+	menuDraw(m, ox, oy);
+	FeMenu* p = gPause.popup;
+	if (gPause.state == PAUSE_STATE_POPUP && p) {
+		// Popup.Show: the overlay, then the window the text box's width (264) and its lines' height (12 each, 32
+		// more) centered on the screen, the text 8 px down in it
+		int d = gPause.popupDialog;
+		int lines = d >= 0 && p->ctl[d].dialog ? p->ctl[d].dialog->lineCount : 1;
+		float w = 264, h = (float)(lines * 12 + 32);
+		float wx = roundf(((float)HUD_W - w) / 2), wy = roundf(((float)HUD_H - h) / 2);
+		if (d >= 0) {
+			p->ctl[d].dx = wx - p->menu.controls[d].x;
+			p->ctl[d].dy = wy + 8 - p->menu.controls[d].y;
+		}
+		if (gPause.popupBox >= 0)
+			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(p->menu.controls[gPause.popupBox].boxColor));
+		drawWindow(ox + wx, oy + wy, w, h);
+		menuDraw(p, ox, oy);
+	}
+	// ButtonDisplay: Accept and Cancel (the move list: Cancel)
+	drawPrompts(gPause.state != PAUSE_STATE_MOVE_LIST, true);
 }

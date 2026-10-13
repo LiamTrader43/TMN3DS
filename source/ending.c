@@ -632,7 +632,35 @@ void holdToSkipTick(HoldToSkip* h, u32 held, float dt)
 
 bool holdToSkipTriggered(const HoldToSkip* h) { return h->heldTimer >= 1; }
 
-// HoldToSkipControl.Render: "HOLD [START] TO SKIP" at the screen's bottom right, its gauge under the button
+// The 3DS's START button (tools/pack_buttons.py ButtonStart3DS), loaded with the font
+static struct {
+	C3D_Tex tex;
+	int     w, h;
+	bool    ok;
+} gSkipButton;
+
+static void loadSkipButton(void)
+{
+	size_t size;
+	uint16_t* wh = dataReadFile("menu/ButtonStart3DS.btn", &size);
+	if (wh && size >= 4 && dataLoadTexture("menu/ButtonStart3DS.t3x", &gSkipButton.tex)) {
+		gSkipButton.w = wh[0];
+		gSkipButton.h = wh[1];
+		gSkipButton.ok = true;
+	}
+	free(wh);
+}
+
+static void upperAscii(char* s)
+{
+	for (; *s; s++)
+		if (*s >= 'a' && *s <= 'z')
+			*s = (char)(*s - 'a' + 'A');
+}
+
+// HoldToSkipControl.Render: "HOLD [START] TO SKIP" (upper case, white outlined blue) right-aligned at the screen's
+// bottom right, the button inline (GameFont.Render: centered on the 'A's height), its gauge 8 px under the text, 2 px
+// left of the button and 4 px wider
 void holdToSkipDraw(const HoldToSkip* h, const char* prompt)
 {
 	if (!(h->renderTimer > 0) || !prompt || !prompt[0])
@@ -640,39 +668,45 @@ void holdToSkipDraw(const HoldToSkip* h, const char* prompt)
 	if (!gSkipFontTried) {
 		gSkipFontTried = true;
 		fontLoad(&gSkipFont, "NutshellNewsOutline");
+		loadSkipButton();
 	}
 	if (!gSkipFont.ok)
 		return;
-	// (the button's code shown as its name: the 3DS's START)
-	char text[96], before[64] = "", after[64] = "";
-	const char* open = strrchr(prompt, '[');
-	const char* close = strrchr(prompt, ']');
-	const char* button = "START";
-	if (open && close && close > open) {
+	char before[64] = "", after[64] = "";
+	const char* open = strstr(prompt, "[");
+	const char* close = open ? strchr(open, ']') : NULL;
+	bool button = open && close && gSkipButton.ok;
+	if (button) {
 		snprintf(before, sizeof(before), "%.*s", (int)(open - prompt), prompt);
 		snprintf(after, sizeof(after), "%s", close + 1);
 	} else {
 		snprintf(before, sizeof(before), "%s", prompt);
-		button = "";
 	}
-	snprintf(text, sizeof(text), "%s%s%s", before, button, after);
-	for (char* p = text; *p; p++)
-		if (*p >= 'a' && *p <= 'z')
-			*p = (char)(*p - 'a' + 'A');
-	char upperAfter[64];
-	snprintf(upperAfter, sizeof(upperAfter), "%s", after);
-	for (char* p = upperAfter; *p; p++)
-		if (*p >= 'a' && *p <= 'z')
-			*p = (char)(*p - 'a' + 'A');
+	upperAscii(before);
+	upperAscii(after);
 	// (its place from the game screen's bottom right, here the 3DS screen's, as the HUD's prompts are)
 	float ox = (float)(SCREEN_W - HUD_W), oy = (float)(SCREEN_H - HUD_H);
 	float px = 452 + ox, py = 254 + oy;
-	float w = fontMeasureWidth(&gSkipFont, text);
-	fontDraw(&gSkipFont, text, roundf(px - w), roundf(py), 1, C2D_Color32(255, 255, 255, 255), C2D_Color32(0, 80, 208, 255), 1);
-	if (!button[0])
+	float bw = button ? (float)gSkipButton.w : 0;
+	float wBefore = fontMeasureWidth(&gSkipFont, before), wAfter = fontMeasureWidth(&gSkipFont, after);
+	float x = roundf(px - (wBefore + bw + wAfter)), y = roundf(py);
+	u32 white = C2D_Color32(255, 255, 255, 255), outline = C2D_Color32(0, 80, 208, 255);
+	fontDraw(&gSkipFont, before, x, y, 1, white, outline, 1);
+	if (button) {
+		int ah = fontGlyphHeight(&gSkipFont, 'A');
+		float top = y - (float)gSkipButton.h - (float)(int)((float)(ah - gSkipButton.h) / 2.0f);
+		Tex3DS_SubTexture sub = {
+			.width = (u16)gSkipButton.w, .height = (u16)gSkipButton.h,
+			.left = 0, .right = (float)gSkipButton.w / gSkipButton.tex.width,
+			.top = 1.0f, .bottom = 1.0f - (float)gSkipButton.h / gSkipButton.tex.height,
+		};
+		C2D_Image img = { &gSkipButton.tex, &sub };
+		C2D_DrawImageAt(img, floorf(x + wBefore), floorf(top), 1, NULL, 1.0f, 1.0f);
+	}
+	fontDraw(&gSkipFont, after, x + wBefore + bw, y, 1, white, outline, 1);
+	if (!button)
 		return;
-	float bw = fontMeasureWidth(&gSkipFont, button), aw = fontMeasureWidth(&gSkipFont, upperAfter);
-	float gx = floorf(px - aw - bw - 2), gy = floorf(py + 8);
+	float gx = floorf(px - wAfter - bw - 2), gy = floorf(py + 8);
 	float gw = floorf(bw) + 4;
 	C2D_DrawRectSolid(gx, gy, 1, gw, 5, C2D_Color32(0, 0, 0, 255));
 	C2D_DrawRectSolid(gx + 1, gy + 1, 1, gw - 2, 3, C2D_Color32(30, 42, 89, 255));

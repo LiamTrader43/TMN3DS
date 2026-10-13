@@ -40,7 +40,9 @@ import tempfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENCODER = os.path.join(HERE, "dspadpcm", "dspadpcm.exe")
+ENCODER = os.environ.get("DSPADPCM") or os.path.join(HERE, "dspadpcm", "dspadpcm.exe")
+# (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
+EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
 FFMPEG = os.environ.get("FFMPEG", r"C:\ffmpeg-7.1-full_build\bin\ffmpeg.exe")
 RATE = 32728
 BLOCK_FRAMES = 1024  # a music block: 14336 samples (0.44 s) per channel
@@ -56,6 +58,8 @@ CODE_SOUNDS = [
     "Boss_Dead",          # (Bebop's KO sound)
     "VO\\GoMessage",      # MainHUD.UpdateGoArrow
     "Object_GOSign",      # (the HUD's go arrow animation)
+    "Menus\\MainMenu_Move",     # (the pause menu's options: MenuSounds.Select, the options list's move sound)
+    "Menus\\MainMenu_Confirm",  # (the options list's confirm sound)
 ]
 
 
@@ -236,8 +240,7 @@ def main():
         sys.exit(__doc__)
     game_dir, romfs_dir, level_json = sys.argv[1:4]
     level_name = sys.argv[4] if len(sys.argv) > 4 else os.path.splitext(os.path.basename(level_json))[0]
-    root = os.path.dirname(HERE)
-    snd = json.load(open(os.path.join(root, "extracted", "audio", "sounds.json"), encoding="utf-8"))
+    snd = json.load(open(os.path.join(EXTRACTED, "audio", "sounds.json"), encoding="utf-8"))
     sounds, groups, channels = snd["sounds"], snd["groups"], snd["channels"]
     for i, s in enumerate(sounds):
         s["index"] = i
@@ -285,14 +288,14 @@ def main():
     import glob
     stage_prefix = level_name.replace("_", "")
     level["standaloneCutscenes"] = [json.load(open(p, encoding="utf-8")) for p in
-                                    sorted(glob.glob(os.path.join(root, "extracted", "cutscenes", stage_prefix + "_*.json")))]
+                                    sorted(glob.glob(os.path.join(EXTRACTED, "cutscenes", stage_prefix + "_*.json")))]
     # (EXTRA_CUTSCENES=A,B: other standalone cutscenes the level ends with, its bank preloading their sounds: the
     # last stage's story ending and pizza party)
     for n in filter(None, os.environ.get("EXTRA_CUTSCENES", "").split(",")):
-        level["standaloneCutscenes"].append(json.load(open(os.path.join(root, "extracted", "cutscenes", n + ".json"),
+        level["standaloneCutscenes"].append(json.load(open(os.path.join(EXTRACTED, "cutscenes", n + ".json"),
                                                            encoding="utf-8")))
     names = set(sounds_by) | set(groups_by)
-    banks = find_sound_names(level, os.path.join(root, "extracted", "anims"), names)
+    banks = find_sound_names(level, os.path.join(EXTRACTED, "anims"), names)
     # (a character's bank leaves out only what every level's bank has, the code's sounds: the same banks whichever
     # level was packed last)
     level_set = expand([n for n in CODE_SOUNDS if n.lower() in names], sounds_by, groups_by)
