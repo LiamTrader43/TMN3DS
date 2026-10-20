@@ -199,7 +199,7 @@ static const AnimSet* dataSet(const char* path)
 #define MAX_SET_ROWS 64
 typedef struct {
 	const AnimSet* data;
-	int            rows[8];
+	int            rows[48]; // (the Foot soldiers' set has 41 rows; Stage 15 draws it in 12)
 	int            count;
 } SetRows;
 static SetRows gSetRows[MAX_SET_ROWS];
@@ -233,6 +233,11 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 	for (int i = 0; i < gSheetSetCount; i++)
 		if (gSheetSets[i].data == data && gSheetSets[i].row == row)
 			return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
+	// (a set without palettes looks the same in every row: the one view of it, whichever row asked first)
+	if (!data->palettes)
+		for (int i = 0; i < gSheetSetCount; i++)
+			if (gSheetSets[i].data == data)
+				return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
 	if (gSheetSetCount >= MAX_SHEET_SETS)
 		return NULL;
 	SheetSet* v = &gSheetSets[gSheetSetCount++];
@@ -256,8 +261,62 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 		v->ok = animLoadSheetsShared(&v->view, data, row, e->rows, e->count, owner);
 	} else {
 		v->ok = animLoadSheets(&v->view, data, row);
+		if (e && !listed) { // (the playtest log: a set shared between rows, loaded in one more as a copy; who asked)
+			const char* name = "?";
+			for (int d = 0; d < gDataSetCount; d++)
+				if (data == &gDataSets[d].set)
+					name = gDataSets[d].path;
+			playlogNote("memory: COPY row %d of %s, a row the level didn't register (asked from %p)", row, name,
+			            __builtin_return_address(0));
+		}
 	}
 	return v->ok ? &v->view : NULL;
+}
+
+// The playtest log's memory report at a stage's start: graphics memory free, the tables' use, any set loaded in two
+// palette rows without sharing its sheets (a copy per row), and the sets holding the most
+static void playlogMemoryReport(void)
+{
+	size_t bytes[MAX_SHEET_SETS];
+	size_t total = 0;
+	for (int i = 0; i < gSheetSetCount; i++) {
+		bytes[i] = 0;
+		const AnimSet* v = &gSheetSets[i].view;
+		if (!gSheetSets[i].ok || v->sharesSheets || !v->sheets)
+			continue;
+		for (int k = 0; k < v->hdr->sheetCount; k++)
+			if (!v->sheetState || v->sheetState[k] == 1)
+				bytes[i] += ((const C3D_Tex*)v->sheets)[k].size;
+		total += bytes[i];
+	}
+	playlogNote("memory: %.1f MB graphics memory free; %d/%d sets, %d/%d data sets, %d/%d shared-row sets; the sets' "
+	            "sheets %.1f MB", linearSpaceFree() / 1048576.0f, gSheetSetCount, MAX_SHEET_SETS, gDataSetCount,
+	            MAX_DATA_SETS, gSetRowsCount, MAX_SET_ROWS, total / 1048576.0f);
+	const char* names[MAX_SHEET_SETS];
+	for (int i = 0; i < gSheetSetCount; i++) {
+		names[i] = "?";
+		for (int d = 0; d < gDataSetCount; d++)
+			if (gSheetSets[i].data == &gDataSets[d].set)
+				names[i] = gDataSets[d].path;
+	}
+	// (a set in two rows, neither sharing the other's sheets: a copy each)
+	for (int i = 0; i < gSheetSetCount; i++)
+		for (int j = i + 1; j < gSheetSetCount; j++)
+			if (gSheetSets[i].data == gSheetSets[j].data && bytes[i] && bytes[j])
+				playlogNote("memory: UNSHARED %s rows %d and %d (%.1f + %.1f MB)", names[i], gSheetSets[i].row,
+				            gSheetSets[j].row, bytes[i] / 1048576.0f, bytes[j] / 1048576.0f);
+	// (the biggest)
+	bool shown[MAX_SHEET_SETS] = { false };
+	for (int n = 0; n < 12; n++) {
+		int best = -1;
+		for (int i = 0; i < gSheetSetCount; i++)
+			if (!shown[i] && bytes[i] && (best < 0 || bytes[i] > bytes[best]))
+				best = i;
+		if (best < 0)
+			break;
+		shown[best] = true;
+		playlogNote("memory: %.1f MB %s row %d", bytes[best] / 1048576.0f, names[best], gSheetSets[best].row);
+	}
 }
 
 // Out of memory for a sheet: frees the effects' sheet drawn longest ago (not this frame or the last). Effects
@@ -1000,6 +1059,10 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// The enemies' sheets, up front (their weapons' too); a set in several palette rows shares one copy.
 	for (uint32_t i = 0; i < lh->enemyCount; i++)
 		useSetRow(L->enemies[i].c.anim.set, enemies[i].e.shaderPaletteIndex);
+	for (uint32_t i = 0; i < lh->projectileCount; i++) // (drawn in the objects' row; some use an enemy's set)
+		useSetRow(L->projectiles[i].c.anim.set, OBJECT_PALETTE);
+	for (uint32_t i = 0; i < lh->spawnerCount; i++) // (the same: the Foot soldiers' spawners play the Foot's set)
+		useSetRow(L->spawners[i].anim.set, OBJECT_PALETTE);
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Character* c = &L->enemies[i].c;
 		preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
@@ -3276,6 +3339,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						playlogNote("start: %s, difficulty %d, %d lives, %d sheets loaded after the title card",
 						            chars.chars[character].name, gDifficulty, pl->lifeCount, retried);
 						lateLogStage = true;
+						playlogMemoryReport();
 					}
 					consoleClear();
 				}
