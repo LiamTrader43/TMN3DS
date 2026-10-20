@@ -16,6 +16,7 @@
 # Build output
 /build/
 /build_release/
+/build_playtest/
 *.3dsx
 *.elf
 *.smdh

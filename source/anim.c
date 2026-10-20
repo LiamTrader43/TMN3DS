@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "data.h"
+#include "playlog.h"
 
 // Converts an L8 index texture into an RGBA5551 texture of the same size using one palette row.
 // Both formats use the same tiled pixel order, so this is a straight per-texel lookup.
@@ -220,6 +221,14 @@ void animSetLateLoads(int count, const char* last)
 	snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s", last ? last : "");
 }
 
+static bool gLateLogging;
+bool animSetLateLogging(bool on)
+{
+	bool was = gLateLogging;
+	gLateLogging = on;
+	return was;
+}
+
 int animLateLoads(const char** last)
 {
 	if (last)
@@ -244,10 +253,23 @@ static C3D_Tex* sheetTex(const AnimSet* set, int i)
 		if (ok) {
 			gLateLoads++;
 			snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s row %d", animString(set, set->sheetNames[i]), set->paletteRow);
+			if (gLateLogging)
+				playlogLateLoad(gLastLateLoad);
 		}
 	}
 	set->sheetUsed[i] = gFrameStamp;
 	return set->sheetState[i] == 1 ? t : NULL;
+}
+
+int animRetryFailedSheets(AnimSet* view)
+{
+	int n = 0;
+	for (int i = 0; view->sheetState && i < view->hdr->sheetCount; i++)
+		if (view->sheetState[i] == 2) {
+			view->sheetState[i] = 0;
+			n += sheetTex(view, i) != NULL;
+		}
+	return n;
 }
 
 bool animLoadAllSheets(AnimSet* view)

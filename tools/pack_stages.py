@@ -1,7 +1,7 @@
 """Pack exported stage scenes into .stg files plus their image sheets (see include/stage_format.h).
 
 Usage:
-    py tools/pack_stages.py <gameDir> <stageJsonDir> <romfsDir> [filter...]
+    py tools/pack_stages.py <gameDir> <stageJsonDir> <romfsDir> [filter...] [--shard i/N]
 
 Static images are cut at 1:1 from the game's textures (honoring crop rectangles) and packed per stage.
 Decorative animations play from per-stage copies of their animation sets holding only the animations
@@ -158,7 +158,19 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
     return len(sprites), len(anims), len(objects), len(sheet_files), atlas.pixels(), anim_sets
 
 
+def take_shard(argv):
+    """--shard i/N in argv (taken out): only every Nth of the sets, from the ith (several processes packing at once,
+    as tools/build_romfs.py runs them); (0, 1) without it"""
+    if "--shard" in argv:
+        k = argv.index("--shard")
+        i, n = (int(v) for v in argv[k + 1].split("/"))
+        del argv[k:k + 2]
+        return i, n
+    return 0, 1
+
+
 def main():
+    shard, shards = take_shard(sys.argv)
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     game_dir, json_dir, romfs_dir = sys.argv[1:4]
@@ -167,11 +179,15 @@ def main():
     anim_json_dir = os.path.join(os.path.dirname(os.path.abspath(json_dir)), "anims")
     intros = json.load(open(os.path.join(os.path.dirname(os.path.abspath(json_dir)), "intros.json"), encoding="utf8"))
     failures = []
+    count = 0
     for root, _, files in os.walk(json_dir):
         for name in sorted(files):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, json_dir).replace("\\", "/")
             if not name.endswith(".json") or (filters and not any(f in rel.lower() for f in filters)):
+                continue
+            count += 1
+            if (count - 1) % shards != shard:
                 continue
             doc = json.load(open(path, encoding="utf8"))
             out_rel = "stage/" + rel[:-5].replace("2d/Level/Scene2d/", "") + ".stg"

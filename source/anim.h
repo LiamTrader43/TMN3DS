@@ -32,8 +32,13 @@ void     animResetLateLoads(void);
 int      animLateLoads(const char** last);
 // Puts the count back (loads during a loading screen, such as an ending's own, aren't late)
 void     animSetLateLoads(int count, const char* last);
+// Each late load also goes to the playtest log (playlog.h) while this is on (a stage playing); returns what it was
+bool     animSetLateLogging(bool on);
 // Loads all of a view's sheets now; false if any failed.
 bool animLoadAllSheets(AnimSet* view);
+// The sheets that failed to load (out of memory: a preload with the title card still held) tried again now; how
+// many loaded
+int  animRetryFailedSheets(AnimSet* view);
 // Loads now the sheets an animation's frames use.
 void animLoadAnimSheets(AnimSet* view, int anim);
 void animFreeSheets(AnimSet* view);

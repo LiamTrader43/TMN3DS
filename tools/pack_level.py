@@ -8,6 +8,7 @@ import json
 import os
 import struct
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import level_format as lf
@@ -920,7 +921,25 @@ TITLE_CARD_LOCATIONS = ["ChannelSix", "Streets", "Broadway", "CentralPark", "Sew
 def write_title_cards(level, path):
     """menu/TitleCards.txt, the stages' title cards (tab separated): "format", the episode number's format and the
     location's title; then per stage its number, episode name, location and title card voice line (each level's
-    own, kept from the file for the others)."""
+    own, kept from the file for the others). Under a lock file: levels packed at once each add their own line."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lock = path + ".lock"
+    for _ in range(600):  # (up to a minute)
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            time.sleep(0.1)
+    else:
+        sys.exit("%s: still locked (%s)" % (path, lock))
+    try:
+        write_title_cards_locked(level, path)
+    finally:
+        os.close(fd)
+        os.remove(lock)
+
+
+def write_title_cards_locked(level, path):
     strings = level.get("strings", {})
     vos = {}
     if os.path.exists(path):
@@ -933,7 +952,6 @@ def write_title_cards(level, path):
     for n in range(1, 17):
         lines.append("\t".join([str(n), strings.get("lvlEpisodeName%02d" % n, ""),
                                 strings.get("lvlLocation" + TITLE_CARD_LOCATIONS[n - 1], ""), vos.get(n, "")]))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 

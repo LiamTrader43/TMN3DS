@@ -60,6 +60,14 @@ CFLAGS	+=	$(INCLUDE) -D__3DS__
 ifneq ($(BOSS_TEST),)
 CFLAGS	+=	-DBOSS_TEST=$(BOSS_TEST)
 endif
+# The playtest log (late sheets, slow frames: sdmc:/3ds/TMN3DS/playtest.log), on but in a release (RELEASE=1)
+ifeq ($(RELEASE),)
+CFLAGS	+=	-DPERF_LOG
+endif
+# PLAYTEST=1: the lives topped up (for a playthrough)
+ifneq ($(PLAYTEST),)
+CFLAGS	+=	-DPLAYTEST
+endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 

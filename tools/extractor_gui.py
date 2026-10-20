@@ -243,6 +243,10 @@ def main():
     # (--build: no window, tools/build_romfs.py's command line: "TMN3DS Data Builder.exe" --build <game> <out> --log f)
     if len(sys.argv) > 1 and sys.argv[1] == "--build":
         sys.exit(build_romfs.main(sys.argv[2:]))
+    # (--run-script <script> args: one of the build's jobs, a pack script, as its own process)
+    if len(sys.argv) > 1 and sys.argv[1] == "--run-script":
+        build_romfs.run_script(sys.argv[2:])
+        return
     root = tk.Tk()
     App(root)
     root.mainloop()

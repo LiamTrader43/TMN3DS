@@ -13,6 +13,9 @@ DSP-ADPCM encoded (tools/dspadpcm), mono when both channels are the same.
 Usage:
     py tools/pack_sounds.py <gameDir> <romfsDir> <level.json> [<levelName>]
 
+Environment: SOUND_CACHE=<dir> (the encodings kept there and reused), SKIP_CHARACTER_BANKS=1 (only the level's bank),
+STAGE_JSON (the stage's scene: its music), EXTRA_CUTSCENES=A,B (cutscenes the level ends with: their sounds too).
+
 sounds.bin (little endian): "TSND", u32 soundCount, groupCount, channelCount, stringsSize; then
   channels: u32 name, f32 volume, i32 maxSounds, i32 playOnlyIfFree
   sounds:   u32 id, f32 volume (0-1), i32 poolSize, i32 loopType (0 no, 1 loop, 2 loop no interrupt), i32 cutOff
@@ -29,6 +32,7 @@ sounds.bin (little endian): "TSND", u32 soundCount, groupCount, channelCount, st
       i16 loopHist[2][2] (each channel's history at the loop's start); then the intro's blocks, then the loop's: each
       block blockFrames ADPCM frames of L then of R (the last one padded). Both parts are whole frames long.
 """
+import hashlib
 import json
 import os
 import re
@@ -160,8 +164,48 @@ def resample(pcm16, tmp, channels=1):
     return out.reshape(-1, channels) if channels > 1 else out
 
 
+# SOUND_CACHE=<dir>: each sound's and song's encoding kept there, by what it's made from: packing another level (or
+# the same one again) reuses it instead of running ffmpeg and the encoder again (tools/build_romfs.py sets it)
+CACHE = os.environ.get("SOUND_CACHE")
+
+
+def write_file(path, data):
+    """The whole file at once, by a rename: another process packing at the same time never sees half of it"""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(data)
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # (another process replacing it this instant)
+            import time
+            time.sleep(0.05)
+    os.replace(tmp, path)
+
+
+def cached(key, make):
+    """make() -> bytes, kept in SOUND_CACHE under key (when it's set)"""
+    if not CACHE:
+        return make()
+    path = os.path.join(CACHE, key)
+    if os.path.exists(path):
+        return open(path, "rb").read()
+    data = make()
+    os.makedirs(CACHE, exist_ok=True)
+    write_file(path, data)
+    return data
+
+
 def encode_mono(pcm16, tmp, looping=False):
     """48 kHz mono int16 -> (samples at RATE, coefs + loop history + frames)."""
+    pcm16 = np.ascontiguousarray(pcm16, dtype="<i2")
+    key = "%s_%d.enc" % (hashlib.sha1(pcm16.tobytes()).hexdigest(), looping)
+    data = cached(key, lambda: b"".join(struct.pack("<I", n) + d for n, d in [encode_mono_uncached(pcm16, tmp, looping)]))
+    return struct.unpack_from("<I", data)[0], data[4:]
+
+
+def encode_mono_uncached(pcm16, tmp, looping):
     x = resample(pcm16, tmp)
     if looping:
         x = to_frames(x)
@@ -188,7 +232,7 @@ def write_bank(path, entries):
     for r in recs:
         out += r
     out += data
-    open(path, "wb").write(out)
+    write_file(path, bytes(out))
     return len(out)
 
 
@@ -201,6 +245,16 @@ def decode_ogg(ogg, tmp):
 
 def write_music(path, intro_ogg, loop_ogg, tmp):
     """A track (an optional intro, then its loop) as one stream: whole frames, one set of predictors per channel."""
+    srcs = [f for f in (intro_ogg, loop_ogg) if f]
+    key = "%s.mus" % hashlib.sha1("|".join("%s:%d" % (os.path.basename(f), os.path.getsize(f)) for f in srcs)
+                                   .encode()).hexdigest()
+    data = cached(key, lambda: make_music(intro_ogg, loop_ogg, tmp))
+    write_file(path, data)
+    n_intro, n_loop = struct.unpack_from("<II", data, 4)
+    return len(data), n_intro, n_loop
+
+
+def make_music(intro_ogg, loop_ogg, tmp):
     intro = decode_ogg(intro_ogg, tmp) if intro_ogg else None
     loop = decode_ogg(loop_ogg, tmp)
     parts, coefs, hists = [], [], []
@@ -231,8 +285,7 @@ def write_music(path, intro_ogg, loop_ogg, tmp):
             for c in range(2):
                 blk = chans[c][b * 8:(b + BLOCK_FRAMES) * 8]
                 body += blk + b"\0" * (BLOCK_FRAMES * 8 - len(blk))
-    open(path, "wb").write(head + body)
-    return len(head) + len(body), n_intro, n_loop
+    return bytes(head + body)
 
 
 def main():
@@ -280,7 +333,7 @@ def main():
     for m in members:
         out += struct.pack("<I", m)
     head = b"TSND" + struct.pack("<IIII", len(sounds), len(groups), len(channels), len(strtab))
-    open(os.path.join(romfs_dir, "sound", "sounds.bin"), "wb").write(head + out + strtab)
+    write_file(os.path.join(romfs_dir, "sound", "sounds.bin"), bytes(head + out + strtab))
 
     # Banks
     level = json.load(open(level_json, encoding="utf-8"))
@@ -322,6 +375,9 @@ def main():
             return cache[index]
 
         for bank, bnames in sorted(banks.items()):
+            # (SKIP_CHARACTER_BANKS=1: only the level's bank, the characters' packed with another level)
+            if bank != "level" and os.environ.get("SKIP_CHARACTER_BANKS"):
+                continue
             ids = expand(bnames, sounds_by, groups_by)
             if bank != "level":
                 ids -= level_set

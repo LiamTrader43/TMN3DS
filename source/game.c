@@ -38,6 +38,7 @@
 #include "particles.h"
 #include "font.h"
 #include "menu.h"
+#include "playlog.h"
 #include "pickup.h"
 #include "minigame.h"
 #include "exotic.h"
@@ -1740,6 +1741,7 @@ static void readStageEnd(int stage, const char* character)
 static Ending* nextEnding(void)
 {
 	// (its pictures load here, on the black screen: not late loads)
+	bool logging = animSetLateLogging(false);
 	const char* last;
 	int late = animLateLoads(&last);
 	char saved[96];
@@ -1748,6 +1750,7 @@ static Ending* nextEnding(void)
 	while (!e && gEndingNext < gEndingCount)
 		e = endingCreate(gEndings[gEndingNext++]);
 	animSetLateLoads(late, saved);
+	animSetLateLogging(logging);
 	return e;
 }
 
@@ -3061,9 +3064,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	PauseMenu menu = { 0 }; // (the debug menu: from the pause menu's Debug item, or START with no stage loaded)
 	bool paused = false;    // (MainHUD.Paused: the pause menu open, the game not ticking)
 	float quitFade = -1;    // (the pause menu's return to the main menu: SwitchToContext's second of black)
+	bool lateLogStage = false; // (the playtest log takes late sheet loads: a stage playing, from its title card's end)
 	float oldStickX = 0, oldStickY = 0;
 	float tickMs = 0, tickMsMax = 0, cpuMs = 0, gpuMs = 0, cpuMsMax = 0, gpuMsMax = 0;
 	int maxParticles = 0, maxFX = 0, frames = 0, slowFrames = 0;
+	float frameTickMs = 0; // (this frame's update time, for the playtest log)
+	u64 lastFrameEnd = svcGetSystemTick();
 	int statusTimer = 0;
 	// MainHUD's states for the level's end: 0 playing, 4 the completion screen, 5 the post-credit cutscene, 6 the
 	// stage ending (fading out), 7 ended, 8 the stage's ending cutscenes, 9 switching to the next stage, 10 loading it.
@@ -3073,6 +3079,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	while (!quit && aptMainLoop()) {
 		if (needLoad) {
 			needLoad = false;
+			// (the playtest log: the last stage's entries out while the screen's black, none from the loading)
+			lateLogStage = false;
+			animSetLateLogging(false);
+			playlogFlush();
 			hudState = 0;
 			gCalledGameOver = false;
 			gDelayGameOver = 0;
@@ -3249,8 +3259,24 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				if (loaded) {
 					// The stage's title card, then its music
 					titleCardOut(top, titleCardIn(top, card));
+					// (the preload's sheets that didn't fit beside the card's, loaded now it's gone: behind the
+					// black, not as the stage plays)
+					int retried = 0;
+					for (int i = 0; i < gSheetSetCount; i++)
+						if (gSheetSets[i].ok)
+							retried += animRetryFailedSheets(&gSheetSets[i].view);
 					scenePlayMusic(scene);
 					animResetLateLoads(); // (the card's own sheets aren't the level's)
+					{
+						char context[32];
+						const char* n = strstr(stagePaths[stageIndex], "Stage_");
+						snprintf(context, sizeof(context), "Stage_%02d", n ? atoi(n + 6) : 0);
+						playlogSetContext(context);
+						playlogNewStage();
+						playlogNote("start: %s, difficulty %d, %d lives, %d sheets loaded after the title card",
+						            chars.chars[character].name, gDifficulty, pl->lifeCount, retried);
+						lateLogStage = true;
+					}
 					consoleClear();
 				}
 				if (!loaded) {
@@ -3364,9 +3390,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
 			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
 			paused = pauseOpen(fontNamed, &info);
+			playlogFlush(); // (a quiet moment: the log out)
 		}
 		if (paused || menu.open || quitFade >= 0)
 			audioTick(FRAME_TIME);
+		// (not the pause menu's own sheets: only the stage's are late loads)
+		animSetLateLogging(lateLogStage && !paused && !menu.open && quitFade < 0);
 
 		if (!loaded) {
 			gspWaitForVBlank();
@@ -3380,6 +3409,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
 			                        stageIndex, stagePaths);
 			if (hudState == 13) { // (after the credits: the menu)
+				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
 				continue;
@@ -3409,6 +3439,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				continue;
 			}
 			if (hudState == 10) {
+				playlogNote("stage complete, %.1f s", scene->timeInStage);
 				// The next arcade stage (GameInfo.CurrentStageData = its successor): loaded like any, the player
 				// info kept
 				hudState = 7;
@@ -3465,6 +3496,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			audioTick(FRAME_TIME); // (AudioManager.Tick, after the stage's in the game's frame)
 			float ms = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
+			frameTickMs = ms;
 			tickMs = tickMs * 0.9f + ms * 0.1f;
 			if (ms > tickMsMax)
 				tickMsMax = ms;
@@ -3525,11 +3557,23 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					}
 				stageRoomsSwitch(from, scene, entrancePos);
 				viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
+				{
+					char context[32];
+					const char* n = strstr(stagePaths[stageIndex], "Stage_");
+					snprintf(context, sizeof(context), "Stage_%02d room %d", n ? atoi(n + 6) : 0, to + 1);
+					playlogSetContext(context);
+					playlogNote("room %d", to + 1);
+				}
 			}
 			viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
 			                        stageIndex, stagePaths);
+#ifdef PLAYTEST
+			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
+			if (pl->lifeCount < 3)
+				pl->lifeCount = 9;
+#endif
 			// MainHUD.ShouldGameOver (one player in arcade): KO with no lives left; 2 s on, OnGameOver
 			if (hudState == 0 && !gCalledGameOver && gPlayerIn && (pl->c.state == PLAYER_STATE_KO || pl->c.state == 63) &&
 			    pl->lifeCount <= 0) {
@@ -3540,6 +3584,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				gDelayGameOver -= FRAME_TIME;
 				if (gDelayGameOver <= 0 && hudState == 0) {
 					hudState = 14;
+					playlogNote("game over");
+					playlogFlush();
 					gEndStageFade = 0;
 					audioStopMusic(END_STAGE_FADE); // (SwitchToContext: fadeOutMusic)
 				}
@@ -3615,6 +3661,16 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		float cpu = C3D_GetProcessingTime(), gpu = C3D_GetDrawingTime();
 		cpuMs = cpuMs * 0.9f + cpu * 0.1f;
 		gpuMs = gpuMs * 0.9f + gpu * 0.1f;
+		// (the playtest log: this frame, if it was slow, with what the game was doing)
+		{
+			u64 now = svcGetSystemTick();
+			float frameMs = (now - lastFrameEnd) / (float)CPU_TICKS_PER_MSEC;
+			lastFrameEnd = now;
+			const char* doing = !loaded ? "no stage" : menu.open ? "debug menu" : paused ? "paused" : quitFade >= 0 ? "quitting"
+			                  : hudState >= 6 ? "stage end" : hudState != 0 ? "completion" : "play";
+			playlogFrame(frameTickMs, cpu, gpu, frameMs, doing, pl->c.obj.pos.x, pl->c.obj.pos.y);
+			frameTickMs = 0;
+		}
 		if (++frames > 180) {
 			if (cpu > cpuMsMax)
 				cpuMsMax = cpu;
@@ -3674,6 +3730,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (paused)
 		pauseClose();
+	animSetLateLogging(false);
+	playlogNote("left the game");
+	playlogFlush();
 	freeRooms();
 	if (loaded || stageLoaded) {
 		levelFree(&gLevel);

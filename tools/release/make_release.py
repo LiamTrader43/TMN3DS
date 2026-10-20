@@ -65,7 +65,7 @@ def build_3dsx(stage):
     # (ICON is relative to the repo: libctru's icon copied into the release's build folder)
     run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && "
          "mkdir -p build_release && cp $DEVKITPRO/libctru/default_icon.png build_release/default_icon.png && make "
-         "BUILD=build_release TARGET=TMN3DS_release ICON=build_release/default_icon.png" % REPO.replace("\\", "/")])
+         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1 ICON=build_release/default_icon.png" % REPO.replace("\\", "/")])
     shutil.copy2(os.path.join(REPO, "TMN3DS_release.3dsx"), os.path.join(stage, "TMN3DS.3dsx"))
 
 
