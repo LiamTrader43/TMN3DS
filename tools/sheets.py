@@ -161,6 +161,49 @@ class Skyline:
                 k += 1
 
 
+def _pack_greedy(items, w, h):
+    """Pack what fits of (key, h, w) items into one w x h sheet, in order: ({key: (x, y)}, the items left)."""
+    sky = Skyline(w - PAD, h - PAD)
+    out, rest = {}, []
+    for key, ih, iw in items:
+        spot = sky.find(iw + PAD, ih + PAD)
+        if spot is None:
+            rest.append((key, ih, iw))
+            continue
+        sky.place(spot, iw + PAD, ih + PAD)
+        out[key] = (spot[1] + PAD, spot[2] + PAD)
+    return out, rest
+
+
+SIZES = sorted(((1 << a, 1 << b) for a in range(3, 11) for b in range(3, 11)), key=lambda s: (s[0] * s[1], -s[0]))
+SPLIT_FILL = 0.8          # (a sheet less full than this is tried as two)
+SPLIT_MIN_SAVING = 65536  # (texels: worth a texture more)
+
+
+def _split_two(items, area):
+    """A sheet's (key, h, w) items as two smaller sheets, if that's at least SPLIT_MIN_SAVING texels smaller than
+    `area`: [(layout, w, h), (layout, w, h)], else None. The first is the biggest of the sizes under `area` it can
+    fill, the second the smallest that holds the rest."""
+    best = None
+    for aw, ah in SIZES:
+        if aw * ah >= area or aw * ah < area // 4:
+            continue
+        first, rest = _pack_greedy(items, aw, ah)
+        if not rest or not first:
+            continue
+        need = sum((w + PAD) * (h + PAD) for _, h, w in rest)
+        for bw, bh in SIZES:
+            if bw * bh < need:
+                continue
+            if aw * ah + bw * bh >= (best[0] if best else area - SPLIT_MIN_SAVING + 1):
+                break
+            second = _pack_run(rest, bw, bh)
+            if second:
+                best = (aw * ah + bw * bh, [(first, aw, ah), (second, bw, bh)])
+                break
+    return best[1] if best else None
+
+
 def _pack_run(items, w, h):
     """Pack (key, h, w) items into one w x h sheet: {key: (x, y)}, or None if they don't all fit."""
     sky = Skyline(w - PAD, h - PAD)
@@ -174,9 +217,10 @@ def _pack_run(items, w, h):
     return out
 
 
-def shelf_pack(images, sheet_per_group=False):
+def shelf_pack(images, sheet_per_group=False, split=True):
     """Place (key, h, w, group) images into sheets, a group's images together (tallest first within it);
-    sheet_per_group: each group on sheets of its own. Returns ({key: (sheet, x, y)}, [(w, h) per sheet]).
+    sheet_per_group: each group on sheets of its own; split: a mostly empty sheet may become two smaller ones (not
+    for a single-sheet user, as a font). Returns ({key: (sheet, x, y)}, [(w, h) per sheet]).
 
     Skyline packing, one transparent texel between images and at the sheet's left and top (and right and bottom
     of each image), then each sheet shrunk to the smallest power-of-two size its images fit. A set with several
@@ -203,7 +247,7 @@ def shelf_pack(images, sheet_per_group=False):
         target[0].place(spot, w + PAD, h + PAD)
         target[1].append((key, h, w, spot[1] + PAD, spot[2] + PAD))
     placed, sizes = {}, []
-    for si, (_, items) in enumerate(sheets):
+    for _, items in sheets:
         used_w = pow2(max(x + w + PAD for _, h, w, x, y in items))
         used_h = pow2(max(y + h + PAD for _, h, w, x, y in items))
         layout = {key: (x, y) for key, h, w, x, y in items}
@@ -219,8 +263,17 @@ def shelf_pack(images, sheet_per_group=False):
             if got:
                 layout, used_w, used_h = got, cw, ch
                 break
+        # Mostly empty (most often the last): as two smaller sheets, if that's smaller
+        if split and need < SPLIT_FILL * used_w * used_h:
+            two = _split_two([(key, h, w) for key, h, w, *_ in items], used_w * used_h)
+            if two:
+                for part, pw, ph in two:
+                    for key, xy in part.items():
+                        placed[key] = (len(sizes), *xy)
+                    sizes.append((pw, ph))
+                continue
         for key, xy in layout.items():
-            placed[key] = (si, *xy)
+            placed[key] = (len(sizes), *xy)
         sizes.append((used_w, used_h))
     return placed, sizes
 
@@ -231,9 +284,10 @@ class Atlas:
     indexed=True means images are HxW palette indices (0 = transparent) written as L8 sheets; otherwise
     they are RGBA, written as RGBA5551, or RGBA8 for images with partial alpha."""
 
-    def __init__(self, indexed=False, sheet_per_group=False):
+    def __init__(self, indexed=False, sheet_per_group=False, apart=()):
         self.indexed = indexed
         self.sheet_per_group = sheet_per_group
+        self.apart = set(apart)  # (groups packed on sheets of their own, after the others: rarely drawn ones)
         self.unique = {}   # content hash -> (pixels, translucent, group)
         self.layout = {}   # content hash -> (sheet, x, y)
         self.sheet_files = []
@@ -263,13 +317,24 @@ class Atlas:
             pieces.append((key, px, py))
         return pieces
 
+    def _pack(self, group):
+        """shelf_pack, the apart groups' images on sheets of their own after the others'"""
+        main = [t for t in group if t[3] not in self.apart]
+        rest = [t for t in group if t[3] in self.apart]
+        placed, sizes = shelf_pack(main, self.sheet_per_group) if main else ({}, [])
+        if rest:
+            p2, s2 = shelf_pack(rest, self.sheet_per_group)
+            placed.update({k: (s + len(sizes), x, y) for k, (s, x, y) in p2.items()})
+            sizes = sizes + s2
+        return placed, sizes
+
     def write(self, romfs_dir, rel_prefix):
         """Pack and convert sheets to <romfs_dir>/<rel_prefix>_<n>.t3x. Returns their romfs-relative paths."""
         for translucent in (False, True):
             group = [(k, img.shape[0], img.shape[1], g) for k, (img, tr, g) in self.unique.items() if tr == translucent]
             if not group:
                 continue
-            placed, sizes = shelf_pack(group, self.sheet_per_group)
+            placed, sizes = self._pack(group)
             first = len(self.sheet_files)
             channels = () if self.indexed else (4,)
             canvases = [np.zeros((h, w) + channels, np.uint8) for w, h in sizes]
@@ -300,7 +365,7 @@ class Atlas:
         for translucent in (False, True):
             group = [(k, img.shape[0], img.shape[1], g) for k, (img, tr, g) in self.unique.items() if tr == translucent]
             if group:
-                total += sum(w * h for w, h in shelf_pack(group, self.sheet_per_group)[1])
+                total += sum(w * h for w, h in self._pack(group)[1])
         return total
 
     def piece(self, key, off_x, off_y):

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "anim.h"
 #include "audio.h"
@@ -261,12 +262,15 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 		v->ok = animLoadSheetsShared(&v->view, data, row, e->rows, e->count, owner);
 	} else {
 		v->ok = animLoadSheets(&v->view, data, row);
-		if (e && !listed) { // (the playtest log: a set shared between rows, loaded in one more as a copy; who asked)
+		bool another = false; // (the playtest log: a paletted set loaded in a second row as a copy of it; who asked)
+		for (int i = 0; i < gSheetSetCount - 1 && !another; i++)
+			another = gSheetSets[i].data == data && gSheetSets[i].ok && !gSheetSets[i].view.sharesSheets;
+		if (data->palettes && another) {
 			const char* name = "?";
 			for (int d = 0; d < gDataSetCount; d++)
 				if (data == &gDataSets[d].set)
 					name = gDataSets[d].path;
-			playlogNote("memory: COPY row %d of %s, a row the level didn't register (asked from %p)", row, name,
+			playlogNote("memory: COPY row %d of %s, another row's copy of it (asked from %p)", row, name,
 			            __builtin_return_address(0));
 		}
 	}
@@ -339,10 +343,37 @@ static bool evictEffectSheet(void)
 	}
 	if (!bestSet)
 		return false;
+	playlogNote("memory: EVICTED %s row %d", animString(bestSet, bestSet->sheetNames[bestSheet]), bestSet->paletteRow);
 	C3D_TexDelete(&((C3D_Tex*)bestSet->sheets)[bestSheet]);
 	memset(&((C3D_Tex*)bestSet->sheets)[bestSheet], 0, sizeof(C3D_Tex));
 	bestSet->sheetState[bestSheet] = 0;
 	return true;
+}
+
+// The stage's lender (stageSetAnimSetLender): a stage's animated pieces drawn from the level's view of the same set
+// (the stage's own copy is a trimmed copy of it, stage/.../<stage>_decor/<set>.anm of anim/<set>.anm) when the level
+// holds that set in that palette row (or it has no palette rows: one view for them all). The pieces are the same
+// animations, frame for frame; the BG sets of Stages 10 and 12, both the stage's and the level's objects', were
+// two copies (8 and 12 MB).
+static bool lendStageSet(const char* path, int palette, AnimSet* out)
+{
+	const char* rest = strstr(path, "_decor/");
+	if (!rest)
+		return false;
+	char full[160];
+	snprintf(full, sizeof(full), "anim/%s", rest + 7);
+	for (int d = 0; d < gDataSetCount; d++) {
+		if (!gDataSets[d].ok || strcmp(gDataSets[d].path, full) != 0)
+			continue;
+		const AnimSet* data = &gDataSets[d].set;
+		for (int i = 0; i < gSheetSetCount; i++) // (as sheetSet finds a view: by the row asked for)
+			if (gSheetSets[i].data == data && gSheetSets[i].ok && (!data->palettes || gSheetSets[i].row == palette)) {
+				*out = gSheetSets[i].view;
+				return true;
+			}
+		return false;
+	}
+	return false;
 }
 
 // Loads a set's sheets up front: all of them, or (anims non-NULL) those of the named animations.
@@ -360,6 +391,38 @@ static void preloadSheets(const AnimSet* data, int row, const char* const* anims
 }
 
 static void preloadAllSheets(const AnimSet* data, int row) { preloadSheets(data, row, NULL, 0); }
+
+// A playable character's animation of a move the port doesn't play: Radical Mode, and the co-op ones (reviving, the
+// team attacks). tools/pack_anims.py's UNPORTED_PLAYER_ANIMS packs them on sheets of their own; the preload leaves
+// them out (drawn some day, they'd load then).
+static bool unportedPlayerAnim(const char* name)
+{
+	static const char* const kPrefixes[] = { "radicalmode", "revive", "sandwichattack", "tubularspin", "homerunswing" };
+	for (unsigned i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); i++)
+		if (!strncasecmp(name, kPrefixes[i], strlen(kPrefixes[i])))
+			return true;
+	return false;
+}
+
+// A playable character's set, all but those animations' sheets
+static void preloadPlayerSheets(const AnimSet* data, int row)
+{
+	if (!data)
+		return;
+	const char** names = malloc(sizeof(char*) * (data->hdr->animCount ? data->hdr->animCount : 1));
+	if (!names) {
+		preloadSheets(data, row, NULL, 0);
+		return;
+	}
+	int n = 0;
+	for (int i = 0; i < data->hdr->animCount; i++) {
+		const char* name = animString(data, data->anims[i].name);
+		if (!unportedPlayerAnim(name))
+			names[n++] = name;
+	}
+	preloadSheets(data, row, names, n);
+	free(names);
+}
 
 static void freeSets(void)
 {
@@ -554,6 +617,27 @@ static const LvlPlayerClass* levelPlayerClass(const Level* L, const char* name)
 	return NULL;
 }
 
+// A particle pattern's sheets: those of the animations its particles play (particles.c: the start one if it has
+// one, the idle one, the end one if it has one; the first for a name the set doesn't have)
+static void preloadPatternSheets(const Level* L, uint32_t pattern)
+{
+	AnimSet* v = (AnimSet*)sheetSet(L->patternSets[pattern], FX_PALETTE);
+	if (!v)
+		return;
+	const LvlParticlePattern* pp = &L->particles.particlePatterns[pattern];
+	const char* names[3];
+	int n = 0;
+	if (pp->startAnimationEnabled)
+		names[n++] = pp->startAnimation;
+	names[n++] = pp->idleAnimation;
+	if (pp->endAnimationEnabled && pp->idleAnimationLoopCount > 0)
+		names[n++] = pp->endAnimation;
+	for (int i = 0; i < n; i++) {
+		int a = names[i][0] ? animFind(v, names[i]) : -1;
+		animLoadAnimSheets(v, a < 0 ? 0 : a);
+	}
+}
+
 // Loads the sheets of a pool's effect up front (an FX's animation set, or only the named animations of it; or a
 // ParticleFX's particles').
 static void preloadFXAnims(const Level* L, Scene* s, const char* path, const char* const* anims, int animCount)
@@ -569,12 +653,45 @@ static void preloadFXAnims(const Level* L, Scene* s, const char* path, const cha
 		for (int i = 0; i < pfx->systemCount; i++) {
 			const LvlParticleProject* pr = pfx->systems[i].project;
 			for (int q = 0; q < pr->particlePatternCount; q++)
-				preloadSheets(L->patternSets[pr->firstParticlePattern + q], FX_PALETTE, NULL, 0);
+				preloadPatternSheets(L, pr->firstParticlePattern + q);
 		}
 	}
 }
 
 static void preloadFX(const Level* L, Scene* s, const char* path) { preloadFXAnims(L, s, path, NULL, 0); }
+
+// An effect's start animation (FX.Reset's: its data's StartAnimation, else the first)
+static void preloadFXObjectStart(const FX* fx)
+{
+	AnimSet* v = fx->anim.set ? (AnimSet*)sheetSet(fx->anim.set, FX_PALETTE) : NULL;
+	if (!v)
+		return;
+	int start = fx->data->startAnimation[0] ? animFind(v, fx->data->startAnimation) : -1;
+	animLoadAnimSheets(v, start >= 0 ? start : 0);
+}
+
+// ...of one spawned by its path alone (a death effect; a SpawnFX:<name> event): its start animation is all it plays
+static void preloadFXStart(const Level* L, Scene* s, const char* path)
+{
+	int pool = scenePoolIndex(s, path);
+	if (pool < 0 || s->pools[pool].count == 0)
+		return;
+	const SceneObject* o = s->pools[pool].objects[0];
+	if (o->kind != OBJ_FX) {
+		preloadFX(L, s, path);
+		return;
+	}
+	preloadFXObjectStart((const FX*)o);
+}
+
+// An effect set (anim/FX/...): packed per animation, so loading some of its animations loads only their sheets
+static bool isEffectSet(const AnimSet* data)
+{
+	for (int d = 0; data && d < gDataSetCount; d++)
+		if (data == &gDataSets[d].set)
+			return strncmp(gDataSets[d].path, "anim/FX/", 8) == 0;
+	return false;
+}
 
 // The sheets of the projectile an attack shoots (directly, or through its projectile attack).
 static void preloadAttackProjectile(const Level* L, Scene* s, const AttackStats* a)
@@ -584,17 +701,38 @@ static void preloadAttackProjectile(const Level* L, Scene* s, const AttackStats*
 			int pool = scenePoolIndex(s, a->projectilePath);
 			if (pool >= 0 && s->pools[pool].count > 0 && s->pools[pool].objects[0]->kind == OBJ_PROJECTILE) {
 				const Projectile* pr = (const Projectile*)s->pools[pool].objects[0];
-				preloadSheets(pr->c.anim.set, OBJECT_PALETTE, NULL, 0);
+				if (isEffectSet(pr->c.anim.set)) {
+					// (an effect set, packed per animation, its sheets loaded by them: only the animations the
+					// projectile's data names, and the first (with none named): the exploding blast, 2 of the
+					// explosions' 7 MB)
+					const LvlProjectile* d = pr->data;
+					const char* names[18] = {
+						d->activeAnimation, d->activeVerticalUpAnimation, d->activeVerticalDownAnimation,
+						d->activeDiagonalUpAnimation, d->activeDiagonalDownAnimation, d->preActiveAnimation,
+						d->preActiveVerticalUpAnimation, d->preActiveVerticalDownAnimation,
+						d->preActiveDiagonalUpAnimation, d->preActiveDiagonalDownAnimation, d->deathAnimation,
+						d->deathGroundAnimation, d->postDeathAnimation, d->idleAnimation, d->warningAnimation,
+						animString(pr->c.anim.set, pr->c.anim.set->anims[0].name),
+					};
+					const char* named[18];
+					int n = 0;
+					for (int q = 0; q < 16; q++)
+						if (names[q] && names[q][0])
+							named[n++] = names[q];
+					preloadSheets(pr->c.anim.set, OBJECT_PALETTE, named, n);
+				} else {
+					preloadSheets(pr->c.anim.set, OBJECT_PALETTE, NULL, 0);
+				}
 				// (and its death effects: Rocksteady's grenades' explosion)
 				if (pr->data->deathParticleFXPath[0])
-					preloadFX(L, s, pr->data->deathParticleFXPath);
+					preloadFXStart(L, s, pr->data->deathParticleFXPath);
 				if (pr->data->postDeathParticleFXPath[0])
-					preloadFX(L, s, pr->data->postDeathParticleFXPath);
+					preloadFXStart(L, s, pr->data->postDeathParticleFXPath);
 				// (and its trail's particles)
 				if (pr->hasTrail) {
 					const LvlParticleProject* tp = pr->trail.systems[0].project;
 					for (int q = 0; q < tp->particlePatternCount; q++)
-						preloadSheets(L->patternSets[tp->firstParticlePattern + q], FX_PALETTE, NULL, 0);
+						preloadPatternSheets(L, tp->firstParticlePattern + q);
 				}
 			}
 		}
@@ -616,7 +754,17 @@ static void preloadAnimEventFX(const Level* L, Scene* s, const AnimSet* set)
 		char path[80];
 		const char* end = strchr(ev + 8, ':');
 		snprintf(path, sizeof(path), "FX\\%.*s", end ? (int)(end - (ev + 8)) : (int)strlen(ev + 8), ev + 8);
-		preloadFX(L, s, path);
+		// (SpawnFX:Name:Animation: the effect plays that animation, its sheets all it needs)
+		char anim[48] = "";
+		if (end) {
+			const char* aend = strchr(end + 1, ':');
+			snprintf(anim, sizeof(anim), "%.*s", aend ? (int)(aend - (end + 1)) : (int)strlen(end + 1), end + 1);
+		}
+		const char* anims[] = { anim };
+		if (anim[0])
+			preloadFXAnims(L, s, path, anims, 1);
+		else
+			preloadFXStart(L, s, path);
 	}
 }
 
@@ -624,6 +772,7 @@ static void preloadAnimEventFX(const Level* L, Scene* s, const AnimSet* set)
 // order, and its pools. Returns false (with the path that failed) when an animation set can't be read.
 static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const AttackList* attacks, const char** failed)
 {
+	stageSetAnimSetLender(lendStageSet);
 	Scene* s = &scenes[0];
 	memset(L, 0, sizeof(*L));
 	L->blob = blob;
@@ -1000,6 +1149,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// The super dive kick's lines and impacts (the special's spark is the player's, loaded with it).
 	static const char* const diveKick[] = { "Speedlines", "Impact1", "Impact2" };
 	preloadFXAnims(L, s, gSettings.superDiveKickFX, diveKick, 3);
+	// The ice breaking off a frozen player (where the level has it: Baxter's freezing)
+	static const char* const frozenEnd[] = { "HitstunFrozenEndVfx" };
+	preloadFXAnims(L, s, gSettings.hitstunFrozenVFXPath, frozenEnd, 1);
 	const LvlPathList* lists[] = { &gSettings.particleHitLightVFXPath, &gSettings.particleHitHeavyVFXPath,
 	                               &gSettings.particleKOVFXPath, &gSettings.particleGroundKOVFXPath };
 	for (unsigned k = 0; k < sizeof(lists) / sizeof(lists[0]); k++)
@@ -1008,8 +1160,8 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// Throwables' breaking effects, and what the enemies' animation events spawn (their weapons' too).
 	for (uint32_t i = 0; i < lh->projectileCount; i++)
 		if (projData[i].isThrowable) {
-			preloadFX(L, s, projData[i].deathParticleFXPath);
-			preloadFX(L, s, projData[i].postDeathParticleFXPath);
+			preloadFXStart(L, s, projData[i].deathParticleFXPath);
+			preloadFXStart(L, s, projData[i].postDeathParticleFXPath);
 		}
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		preloadAnimEventFX(L, s, L->enemies[i].c.anim.set);
@@ -1067,9 +1219,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		const Character* c = &L->enemies[i].c;
 		preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
 		if (c->cls && c->cls->preDeathFXPath[0])
-			preloadFX(L, s, c->cls->preDeathFXPath);
+			preloadFXStart(L, s, c->cls->preDeathFXPath);
 		if (c->cls && c->cls->deathFXPath[0])
-			preloadFX(L, s, c->cls->deathFXPath);
+			preloadFXStart(L, s, c->cls->deathFXPath);
 		if (c->hasEquip)
 			preloadSheets(c->equip.set, OBJECT_PALETTE, NULL, 0);
 	}
@@ -1083,7 +1235,8 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		const Enemy* e = &L->enemies[i];
 		const AttackStats* used[] = { e->defaultAttack, e->attack2, e->attackFinisher, e->jumpKickAttack,
 		                              e->groundPoundAttack, e->counterPunchAttack, e->meleeAttack, e->throwAttack,
-		                              e->jumpStabAttack, e->jumpStabAttackStrategy };
+		                              e->jumpStabAttack, e->jumpStabAttackStrategy, e->kiteAttack, e->specialAttack2,
+		                              e->specialAttack3, e->specialAttack4 };
 		for (unsigned k = 0; k < sizeof(used) / sizeof(used[0]); k++)
 			preloadAttackProjectile(L, s, used[k]);
 	}
@@ -1093,9 +1246,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			preloadSheets(c->anim.set, OBJECT_PALETTE, NULL, 0);
 		// (and the effects it breaks with: the crates' splinters)
 		if (c->cls && c->cls->preDeathFXPath[0])
-			preloadFX(L, s, c->cls->preDeathFXPath);
+			preloadFXStart(L, s, c->cls->preDeathFXPath);
 		if (c->cls && c->cls->deathFXPath[0])
-			preloadFX(L, s, c->cls->deathFXPath);
+			preloadFXStart(L, s, c->cls->deathFXPath);
 		if (c->hasEquip && c->equip.set)
 			preloadSheets(c->equip.set, OBJECT_PALETTE, NULL, 0);
 		preloadAttackProjectile(L, s, L->breakables[i].attackOnDeath);
@@ -1112,7 +1265,16 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			continue;
 		preloadSheets(h->c.anim.set, OBJECT_PALETTE, NULL, 0);
 		if (h->data->deathFXPath[0])
-			preloadFX(L, s, h->data->deathFXPath);
+			preloadFXStart(L, s, h->data->deathFXPath);
+		preloadAttackProjectile(L, s, attackAt(s->attacks, h->data->openAttack)); // (the lava pits' spit)
+	}
+	// Baxter's cannons, and their overlays
+	for (uint32_t i = 0; i < lh->staticHazardCount; i++) {
+		const BaxterLaser* bl = L->baxterLasers[i];
+		if (bl && bl->c.anim.set)
+			preloadSheets(bl->c.anim.set, OBJECT_PALETTE, NULL, 0);
+		if (bl && bl->overlay.set)
+			preloadSheets(bl->overlay.set, OBJECT_PALETTE, NULL, 0);
 	}
 	// The monkeys, and what they throw.
 	for (uint32_t i = 0; i < lh->staticHazardCount; i++) {
@@ -1134,14 +1296,39 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Enemy* e = &L->enemies[i];
 		preloadAttackProjectile(L, s, e->specialAttack);
-		const AttackStats* boss[6];
-		int nb = enemyBossAttacks(e, boss);
+		const AttackStats* boss[ENEMY_MAX_BOSS_ATTACKS];
+		int nb = enemyBossAttacks(e, s->attacks, boss);
 		for (int k = 0; k < nb; k++)
 			preloadAttackProjectile(L, s, boss[k]);
 		warning |= e->warning.set != NULL;
 	}
 	if (warning)
 		preloadSheets(dataSet("anim/HUD/Warning/Warning.anm"), 0, NULL, 0);
+	// The effects placed in the stage (switched on by its camera blocks: the warnings in the board stages; the vacuum
+	// portals' explosions, whose particles draw a frame as the stage starts)
+	for (uint32_t i = 0; i < lh->fxCount; i++)
+		if (L->fxs[i].data && !L->fxs[i].obj.pooled)
+			preloadFXObjectStart(&L->fxs[i]);
+	for (uint32_t i = 0; i < lh->particleFXCount; i++) {
+		const ParticleFX* pfx = &L->particleFXs[i];
+		if (pfx->obj.pooled)
+			continue;
+		for (int k = 0; k < pfx->systemCount; k++) {
+			const LvlParticleProject* pr = pfx->systems[k].project;
+			for (int q = 0; pr && q < pr->particlePatternCount; q++)
+				preloadPatternSheets(L, pr->firstParticlePattern + q);
+		}
+	}
+	// The arenas' pieces (Leatherhead's traps and frog coaster, the vacuum portals, the Mouser factory, the fire links),
+	// in the objects' row they're drawn in
+	for (uint32_t i = 0; i < lh->exoticCount; i++) {
+		const AnimSet* sets[] = { L->traps[i].anim.set, L->portals[i].anim.set, L->fireLinks[i].anim.set,
+		                          L->coasters[i].c.anim.set, L->factories[i].gearLeft.set, L->factories[i].gearRight.set,
+		                          L->factories[i].conveyor.set, L->factories[i].hook.set };
+		for (unsigned k = 0; k < sizeof(sets) / sizeof(sets[0]); k++)
+			if (sets[k])
+				preloadSheets(sets[k], OBJECT_PALETTE, NULL, 0);
+	}
 	// The motorcycles' wheelie dust, and the Whirlwind pizza's spin (when the level has one)
 	for (uint32_t i = 0; i < lh->enemyCount; i++)
 		if (enemies[i].e.kind == ENEMY_FOOT_MOTORCYCLE && enemies[i].e.wheelieDustFXPath[0])
@@ -1179,6 +1366,28 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			preloadSheets(p->steam.set, p->data->shaderPaletteIndex, NULL, 0);
 	}
 	preloadFX(L, s, gSettings.healFXPath);
+	// What the cutscenes spawn from pools (SpawnGameObjectCutsceneAction: Stage 16's falling rubble), as it plays
+	// spawned (an effect its start animation, a particle effect its patterns; the other kinds' sets load above)
+	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++) {
+		const CutscenePlayer* cp = &L->cutscenePlayers[i];
+		if (!cp->data || !cp->cs || !cp->scene)
+			continue;
+		for (int a = 0; a < cp->cs->actionCount; a++) {
+			int pool = cp->actionData[a].pool;
+			if (cp->actionData[a].kind != CS_SPAWN_GAMEOBJECT || pool < 0 || pool >= cp->scene->poolCount ||
+			    cp->scene->pools[pool].count == 0)
+				continue;
+			const SceneObject* o = cp->scene->pools[pool].objects[0];
+			if (o->kind == OBJ_FX) {
+				preloadFXObjectStart((const FX*)o);
+			} else if (o->kind == OBJ_PARTICLEFX) {
+				const ParticleFX* pfx = (const ParticleFX*)o;
+				for (int k = 0; k < pfx->systemCount; k++)
+					for (int q = 0; pfx->systems[k].project && q < pfx->systems[k].project->particlePatternCount; q++)
+						preloadPatternSheets(L, pfx->systems[k].project->firstParticlePattern + q);
+			}
+		}
+	}
 	// What the overlay cutscenes show (the boss's name banner): the animations its casts start with and are told
 	// to play (a banner set holds every boss's).
 	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++) {
@@ -1980,25 +2189,34 @@ static void levelBankName(const char* levelPath, char* name, size_t max)
 	snprintf(name, max, "%.*s", (int)strcspn(base, "."), base);
 }
 
+// The level's sound bank and the character's (its animation folder, anim/Players/<Folder>/<Folder>.anm), the last
+// level's freed first. Done before anything else of the level loads: a bank is one block of several MB, which the
+// last one's hole (with the stage's sheets around it) may not hold.
+static void loadLevelBanks(const char* levelPath, const char* charAnimSet)
+{
+	char name[64];
+	levelBankName(levelPath, name, sizeof(name));
+	if (!audioBankLoaded(name))
+		audioFreeBanks();
+	audioLoadBank(name);
+	const char* p = strstr(charAnimSet, "Players/");
+	if (p) {
+		char folder[64];
+		p += 8;
+		snprintf(folder, sizeof(folder), "%.*s", (int)strcspn(p, "/"), p);
+		audioLoadBank(folder);
+	}
+}
+
 static void startLevelAudio(Scene* s, const char* levelPath, const char* charAnimSet)
 {
 	audioStopMusic(0);
 	char name[64];
 	levelBankName(levelPath, name, sizeof(name));
-	if (!audioBankLoaded(name))
-		audioFreeBanks();
 	audioResetAll();
 	AudioRandom r = { audioRandInt, audioRandFloat, s };
 	audioSetRandom(&r);
-	audioLoadBank(name);
-	// (the character's bank: its animation folder, anim/Players/<Folder>/<Folder>.anm)
-	char folder[64] = "";
-	const char* p = strstr(charAnimSet, "Players/");
-	if (p) {
-		p += 8;
-		snprintf(folder, sizeof(folder), "%.*s", (int)strcspn(p, "/"), p);
-		audioLoadBank(folder);
-	}
+	loadLevelBanks(levelPath, charAnimSet); // (loaded at the level's start: here only if they didn't fit then)
 	char txt[96];
 	snprintf(txt, sizeof(txt), "sound/%s.txt", name);
 	size_t size;
@@ -2233,7 +2451,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			ok = characterActor(&p->c, gPlayerPalette, true, a);
 			if (ok)
 				boardActor((Character*)&p->c, DEFAULT_PALETTE, a);
-			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, DEFAULT_PALETTE)))
+			// (OverlayComponent.Render: the player's texture, its palette row: Mondo's skateboard in his costume)
+			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, gPlayerPalette)))
 				a->underlayFrame = animatorFrame(&p->underlay);
 			// Character.Render: the special trail's afterimages.
 			if (ok) {
@@ -2245,7 +2464,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				a->ghostCount = ng;
 			}
 			// Player.Render: the VFX layer, at the player's animation position and palette.
-			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, DEFAULT_PALETTE)))
+			// (Player.Render: the VFX layer in the player's texture too)
+			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette)))
 				a->vfxFrame = animatorFrame(&p->vfxLayer);
 			break;
 		}
@@ -2880,6 +3100,36 @@ static StageRooms   gStageRooms;
 static Player     gPlayer;
 static Level      gLevel;
 static StageActor gActors[SCENE_MAX_OBJECTS];
+
+// The playtest log's memory report, the rest of graphics memory: the shared-row sets' masks, the stages' sheets, the
+// stages' own animated pieces' sets, the sound banks
+static void playlogOtherMemory(void)
+{
+	size_t masks = 0, sheets = 0, decor = 0;
+	for (int i = 0; i < gSheetSetCount; i++) {
+		const AnimSet* v = &gSheetSets[i].view;
+		if (gSheetSets[i].ok && v->masks && !v->sharesSheets)
+			for (int k = 0; k < v->maskCount * v->hdr->sheetCount; k++)
+				if (((const C3D_Tex*)v->masks)[k].data)
+					masks += ((const C3D_Tex*)v->masks)[k].size;
+	}
+	for (int r = 0; r < LEVEL_MAX_ROOMS; r++) {
+		const Stage* st = &gStages[r];
+		if (!st->hdr)
+			continue;
+		for (int k = 0; st->sheets && k < st->hdr->sheetCount; k++)
+			if (st->sheets[k].data)
+				sheets += st->sheets[k].size;
+		for (int i = 0; st->animSets && i < st->hdr->animSetCount; i++) {
+			const AnimSet* a = &st->animSets[i];
+			for (int k = 0; a->blob && !a->sharesSheets && a->sheets && k < a->hdr->sheetCount; k++) // (borrowed: counted)
+				if (((const C3D_Tex*)a->sheets)[k].data)
+					decor += ((const C3D_Tex*)a->sheets)[k].size;
+		}
+	}
+	playlogNote("memory: also masks %.1f MB, stage sheets %.1f MB, stage pieces' sets %.1f MB, sound banks %.1f MB",
+	            masks / 1048576.0f, sheets / 1048576.0f, decor / 1048576.0f, audioBankBytes() / 1048576.0f);
+}
 static bool       gPlayerIn; // the player has joined the scene (the intro brings it in)
 
 static int gRoomsLoaded; // the rooms with their stage's data loaded and their scene set up
@@ -3180,6 +3430,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				char levelPath[96];
 				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
+				loadLevelBanks(levelPath, chr->animSet);
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
 				TitleCard* card;
 				{
@@ -3277,7 +3528,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							cameraStart(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight);
 						}
 						viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
-						preloadSheets(playerSet, gPlayerPalette, NULL, 0);
+						preloadPlayerSheets(playerSet, gPlayerPalette);
 						if (pl->c.hasEquip && pl->c.equip.set) // (its equipment: Karai's chain)
 							preloadSheets(pl->c.equip.set, OBJECT_PALETTE, NULL, 0);
 						// The player's special spark (one animation of a big set of every character's).
@@ -3291,10 +3542,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						else if (!strcmp(chr->name, "Casey"))
 							preloadFX(&gLevel, scene, gSettings.superDiveKickImpactCaseyDunkFXPath);
 						// Its other layers, the effects its animations spawn, and its own effects set (if it has one).
-						if (pl->underlay.set)
-							preloadSheets(pl->underlay.set, DEFAULT_PALETTE, NULL, 0);
+						if (pl->underlay.set) // (the player's own set, in its row: no copy of it)
+							preloadPlayerSheets(pl->underlay.set, gPlayerPalette);
 						if (pl->vfxLayer.set)
-							preloadSheets(pl->vfxLayer.set, DEFAULT_PALETTE, NULL, 0);
+							preloadPlayerSheets(pl->vfxLayer.set, gPlayerPalette);
 						preloadAnimEventFX(&gLevel, scene, playerSet);
 						char ownFX[64];
 						snprintf(ownFX, sizeof(ownFX), "FX\\%sFX", pl->pf->internalName);
@@ -3340,6 +3591,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						            chars.chars[character].name, gDifficulty, pl->lifeCount, retried);
 						lateLogStage = true;
 						playlogMemoryReport();
+						playlogOtherMemory();
 					}
 					consoleClear();
 				}
@@ -3453,7 +3705,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
 			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
+			// (its sheets load as it opens: not late loads)
+			bool logging = animSetLateLogging(false);
+			const char* last;
+			int late = animLateLoads(&last);
+			char saved[96];
+			snprintf(saved, sizeof(saved), "%s", last);
 			paused = pauseOpen(fontNamed, &info);
+			animSetLateLoads(late, saved);
+			animSetLateLogging(logging);
 			playlogFlush(); // (a quiet moment: the log out)
 		}
 		if (paused || menu.open || quitFade >= 0)

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Replays every stage recording (extracted/scene/Stage_NN_<name>.scn/.rng, from TMNTExtract scene) through the port
+# and prints each one's result: "ok: N frames exact", or where it first differs. 8 at a time.
+#
+#   bash tools/scene_test/run_all.sh [filter]     (filter: a substring of the recordings' names, e.g. Stage_12)
+#
+# Each replay: the stage's first scene file (multi-room stages load the others), its level, Leo, and the knobs the
+# recording was made with: SCNLIVES=99 for the l99/d recordings, SCNSEED its seed (the number in its name: l99 3,
+# s5 5, np4 4, ...), SCNNP=1 for the np recordings, SCNDIFF for the difficulty ones (d0 easy, d2 hard).
+# Needs the CLion MinGW gcc on PATH (tools/scene_test/run.sh builds scene_test.exe).
+cd "$(dirname "$0")/../.."
+export PATH="/c/Program Files/JetBrains/CLion 2025.2.4/bin/mingw/bin:$PATH"
+[ -x tools/scene_test/scene_test.exe ] || bash tools/scene_test/run.sh > /dev/null || exit 1
+filter="${1:-}"
+jobs=$(mktemp)
+for scn in extracted/scene/Stage_*.scn; do
+	base=$(basename "$scn" .scn)
+	case "$base" in *"$filter"*) ;; *) continue ;; esac
+	[ -f "extracted/scene/$base.rng" ] || continue
+	stage=$(echo "$base" | sed -E 's/^(Stage_[0-9]+)_.*/\1/')
+	name=${base#${stage}_}
+	stg=$(ls romfs/stage/Stage/$stage/*.stg 2>/dev/null | sort | head -1)
+	[ -n "$stg" ] || continue
+	env=""
+	case "$name" in
+		l99*) env="SCNLIVES=99 SCNSEED=3" ;;
+		d0) env="SCNLIVES=99 SCNSEED=1 SCNDIFF=0" ;;
+		d2) env="SCNLIVES=99 SCNSEED=1 SCNDIFF=2" ;;
+		np*) env="SCNNP=1 SCNSEED=${name#np}" ;;
+		s5) env="SCNLIVES=99 SCNSEED=5" ;;
+		s3c) env="SCNSEED=3" ;;
+		s*) env="SCNSEED=${name#s}" ;;
+	esac
+	echo "$base|$env tools/scene_test/scene_test.exe romfs $stg romfs/level/$stage.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
+done
+xargs -P 8 -I{} sh -c 'line="{}"; name=${line%%|*}; cmd=${line#*|}; echo "$name: $(eval env $cmd 2>&1 | tail -1)"' < "$jobs"
+rm -f "$jobs"

@@ -218,8 +218,10 @@ struct LevelGroups;
 void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, const AttackList* attacks);
 // GameObject2d.Despawn (EnemySpawn's: inactive, and despawning)
 void enemyDespawn(Enemy* e, Scene* s);
-// A boss's attacks (up to 6, some NULL; 0 for other enemies): what it can shoot, for preloading.
-int enemyBossAttacks(const Enemy* e, const AttackStats** out);
+// A boss's attacks, every one its data names (up to ENEMY_MAX_BOSS_ATTACKS, some NULL; 0 for other enemies): what it
+// can shoot, for preloading.
+#define ENEMY_MAX_BOSS_ATTACKS 40
+int enemyBossAttacks(const Enemy* e, const AttackList* attacks, const AttackStats** out);
 // Message 25 to a projectile's owner: one of its projectiles hit (Rocksteady's grenades make it want to taunt).
 struct Projectile;
 void enemyOnProjectileHit(Enemy* e, const struct Projectile* p, const AttackResult* r);

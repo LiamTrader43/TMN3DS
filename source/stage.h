@@ -90,6 +90,10 @@ typedef struct {
 } StageActor;
 
 void stageLoadAnimSets(Stage* st);
+// Where the stage's animated pieces' sets can come from instead of the stage's own copies (packed with only the
+// animations its pieces play): borrow(path, palette row, out) fills *out with a view of the same set that someone else
+// holds (and frees) and returns true, or returns false (then the stage loads its own). NULL: always its own.
+void stageSetAnimSetLender(bool (*borrow)(const char* path, int palette, AnimSet* out));
 void stageUpdate(Stage* st, float dt);
 // Draws everything visible with the 400x240 view's top-left at (viewX, viewY). Parallax layers move
 // relative to (centerX, centerY), the center of the game camera's 480x270 frame.

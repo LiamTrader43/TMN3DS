@@ -147,7 +147,7 @@ void stageFreeGraphics(Stage* st)
 			}
 	if (st->animSets)
 		for (int i = 0; i < st->hdr->animSetCount; i++)
-			if (st->animSets[i].blob)
+			if (st->animSets[i].blob && !st->animSets[i].sharesSheets) // (a borrowed set is its owner's to free)
 				animFree(&st->animSets[i]);
 	// (its animated pieces start over when it's drawn again)
 	if (st->animSets)
@@ -178,6 +178,28 @@ int stageLoadedAnimSets(const Stage* st)
 	return n;
 }
 
+static bool (*gBorrow)(const char* path, int palette, AnimSet* out);
+
+void stageSetAnimSetLender(bool (*borrow)(const char* path, int palette, AnimSet* out)) { gBorrow = borrow; }
+
+// A set's loading: borrowed if the lender has it (then the sheets of every animation the stage's pieces play from it
+// load now, as the stage's own copy loads whole), else the stage's own copy
+static void loadAnimSet(Stage* st, int i, int palette)
+{
+	AnimSet* set = &st->animSets[i];
+	if (gBorrow && gBorrow(stageString(st, st->animSetNames[i]), palette, set)) {
+		set->sharesSheets = true;
+		for (uint32_t k = 0; k < st->hdr->animCount; k++)
+			if (st->anims[k].set == i) {
+				const char* name = stageString(st, st->anims[k].anim);
+				int a = *name ? animFind(set, name) : -1;
+				animLoadAnimSheets(set, a >= 0 ? a : 0);
+			}
+		return;
+	}
+	animLoad(set, stageString(st, st->animSetNames[i]), palette);
+}
+
 // Returns the anim's set, loading it on first use, and starts its animator once loaded.
 static AnimSet* animSetFor(Stage* st, int animIndex)
 {
@@ -185,7 +207,7 @@ static AnimSet* animSetFor(Stage* st, int animIndex)
 	AnimSet* set = &st->animSets[a->set];
 	if (!set->blob && !st->animSetTried[a->set]) {
 		st->animSetTried[a->set] = true;
-		animLoad(set, stageString(st, st->animSetNames[a->set]), a->palette);
+		loadAnimSet(st, a->set, a->palette);
 	}
 	if (!set->blob)
 		return NULL;
@@ -214,7 +236,7 @@ void stageLoadAnimSets(Stage* st)
 		for (uint32_t k = 0; k < st->hdr->animCount; k++)
 			if (st->anims[k].set == i && !(st->anims[k].flags & TSTG_START_OFF) && !st->animLive[k]) {
 				st->animSetTried[i] = true;
-				animLoad(&st->animSets[i], stageString(st, st->animSetNames[i]), st->anims[k].palette);
+				loadAnimSet(st, i, st->anims[k].palette);
 				break;
 			}
 	}

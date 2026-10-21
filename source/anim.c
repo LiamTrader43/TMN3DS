@@ -236,6 +236,22 @@ int animLateLoads(const char** last)
 	return gLateLoads;
 }
 
+// The frame being drawn (the playtest log names a late sheet's animation)
+static const TanmFrameImage* gDrawing;
+
+// The animation of the frame being drawn from `set` ("" if none is)
+static const char* drawingAnim(const AnimSet* set)
+{
+	uint32_t n = set->hdr->frameCount;
+	if (!gDrawing || !n || gDrawing < set->frameImages || gDrawing >= set->frameImages + (size_t)n * set->hdr->variantCount)
+		return "";
+	uint32_t f = (uint32_t)(gDrawing - set->frameImages) % n;
+	for (int a = 0; a < set->hdr->animCount; a++)
+		if (f >= set->anims[a].firstFrame && f < set->anims[a].firstFrame + set->anims[a].frameCount)
+			return animString(set, set->anims[a].name);
+	return "";
+}
+
 // A sheet ready to draw: a view's are loaded the first time they're asked for, making room if needed (NULL if
 // that failed; it's tried again a couple of seconds later).
 static C3D_Tex* sheetTex(const AnimSet* set, int i)
@@ -253,8 +269,12 @@ static C3D_Tex* sheetTex(const AnimSet* set, int i)
 		if (ok) {
 			gLateLoads++;
 			snprintf(gLastLateLoad, sizeof(gLastLateLoad), "%s row %d", animString(set, set->sheetNames[i]), set->paletteRow);
-			if (gLateLogging)
-				playlogLateLoad(gLastLateLoad);
+			if (gLateLogging) {
+				char line[160];
+				const char* anim = drawingAnim(set);
+				snprintf(line, sizeof(line), "%s%s%s", gLastLateLoad, anim[0] ? " drawing " : "", anim);
+				playlogLateLoad(line);
+			}
 		}
 	}
 	set->sheetUsed[i] = gFrameStamp;
@@ -559,6 +579,7 @@ static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_Im
 		return;
 	const TanmPiece* pieces = &set->pieces[fi->pieceFirst];
 	int count = fi->pieceCount;
+	gDrawing = fi;
 	// The sheets it uses, in first use order.
 	uint16_t sheets[32];
 	int sheetCount = 0;
@@ -585,6 +606,7 @@ static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_Im
 					flashPost(l);
 		}
 	}
+	gDrawing = NULL;
 }
 
 static const TanmFrameImage* frameImage(const AnimSet* set, int variant, uint32_t frame)

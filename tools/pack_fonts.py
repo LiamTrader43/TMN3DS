@@ -44,7 +44,7 @@ def pack_font(game_dir, json_dir, romfs_dir, name):
             ox, oy, ow, oh = g["outline"]
             images[("o", code)] = np.ascontiguousarray(page(g["outlineTex"])[oy:oy + oh, ox:ox + ow])
         glyphs.append((code, g, has_outline))
-    placed, sizes = shelf_pack([(k, img.shape[0], img.shape[1], 0) for k, img in images.items()])
+    placed, sizes = shelf_pack([(k, img.shape[0], img.shape[1], 0) for k, img in images.items()], split=False)
     assert len(sizes) == 1, f"{name}: more than one sheet"
     sw, sh = sizes[0]
     canvas = np.zeros((sh, sw, 4), np.uint8)

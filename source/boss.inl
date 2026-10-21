@@ -3312,14 +3312,25 @@ bool enemyIsBoss(const Enemy* e) { return e->boss != NULL; }
 bool enemyBossOverlayBehind(const Enemy* e) { return e->boss && e->boss->bx; } // (Character's overlay: just under it)
 
 
-int enemyBossAttacks(const Enemy* e, const AttackStats** out)
+int enemyBossAttacks(const Enemy* e, const AttackList* attacks, const AttackStats** out)
 {
 	const struct BossState* b = e->boss;
-	if (!b)
+	if (!b || !b->d)
 		return 0;
-	const AttackStats* a[] = { b->standardAttack, b->chargeAttack, b->blastAttack, b->laserFrenzyAttack, b->blastMidAttack,
-	                           b->blastLastAttack };
-	for (int i = 0; i < 6; i++)
-		out[i] = a[i];
-	return 6;
+	const LvlBoss* d = b->d;
+	const int32_t a[] = {
+		d->standardAttack, d->chargeAttack, d->blastAttack, d->laserFrenzyAttack, d->blastMidAttack,
+		d->blastLastAttack, d->bodyAttack, d->machineGunAttack, d->dynamiteAttack, d->rollOverAttack,
+		d->grabAnticAttack, d->grabSwingAroundAttack, d->ratKingThrowAttack, d->playerSlidingKickAttack,
+		d->mhPunchDiagonalAttack, d->mhPunchHorizontalAttack, d->mhMissileDudAttack, d->mhShieldAttack,
+		d->zxLaserBlastAttack, d->bxShootAttack, d->traagShootAttack, d->cdMissileLaunchAttack, d->cdPunchAttack,
+		d->slashShellDefenseAttack, d->slashBoulderThrowAttack, d->slashSpikeFallAttack, d->krangRocketPunchAttack,
+		d->shSlash2Attack, d->shSlash3Attack, d->shSavateAttack, d->shSavateReboundAttack, d->shThunderAttack,
+		d->stPoundWaveAttack, d->stTiaraLaserAttack, d->stMaraPalmsAttack, d->stBallisticScreamAttack,
+		d->ssBurstAttack, d->ssMutagenAttack, d->ssGrabAnticAttack, d->ssThrowAttack
+	};
+	_Static_assert(sizeof(a) / sizeof(a[0]) == ENEMY_MAX_BOSS_ATTACKS, "ENEMY_MAX_BOSS_ATTACKS");
+	for (int i = 0; i < ENEMY_MAX_BOSS_ATTACKS; i++)
+		out[i] = attackAt(attacks, a[i]);
+	return ENEMY_MAX_BOSS_ATTACKS;
 }

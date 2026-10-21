@@ -13,6 +13,7 @@ import glob
 import json
 import math
 import os
+import re
 import struct
 import sys
 
@@ -34,6 +35,10 @@ EFFECT_SUBSETS = {
 
 # Sets each of whose animations is used alone (one per character): every animation gets sheets of its own, so
 # loading one doesn't load the others'. The special attack's spark: one animation per character.
+# The playable characters' animations of moves the port doesn't play (keep in step with game.c's
+# unportedPlayerAnim): Radical Mode, and the co-op ones (reviving, the team attacks)
+UNPORTED_PLAYER_ANIMS = re.compile(r"^(radicalmode|revive|sandwichattack|tubularspin|homerunswing)", re.I)
+
 SHEET_PER_ANIM = {"2d/Animations/FX/Attack/Attack", "2d/Animations/Cutscene/BossBanners/BossBanners"}
 
 
@@ -83,20 +88,28 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
     own_sheets = os.path.splitext(doc["source"].replace("\\", "/"))[0] in SHEET_PER_ANIM
     by_anim = effects or own_sheets or "/FX/" in doc["source"].replace("\\", "/")
     frame_group = [i for i, anim in enumerate(doc["animations"]) for _ in anim["frames"]]
+    # A playable character's moves the port doesn't play (Radical Mode, the co-op ones: game.c's
+    # unportedPlayerAnim, which leaves them out of the preload): their own sheets, after the others
+    players = "/actor2d/player/" in doc["source"].replace("\\", "/").lower() or out_rel.startswith("anim/Players/")
+    rare = [players and bool(UNPORTED_PLAYER_ANIMS.match(anim["name"])) for anim in doc["animations"]
+            for _ in anim["frames"]]
+    # (the others' frames added first: a piece they share stays on the others' sheets)
+    order = sorted(range(len(frames)), key=lambda fi: rare[fi])
 
     def layout(cell):
-        atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets)
-        frame_pieces = []  # per (variant, frame): list of (key, offX, offY)
+        atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets, apart=(-1,))
+        frame_pieces = [None] * (variants * len(frames))  # per (variant, frame): list of (key, offX, offY)
         for v in range(variants):
-            for fi, fr in enumerate(frames):
+            for fi in order:
+                fr = frames[fi]
                 x, y, w, h = fr["rect"]
                 ti = v * base + fr["tex"]
                 tex = textures[ti] if ti < len(textures) else textures[0]
                 pieces = []
                 if w > 0 and h > 0 and tex is not None:
                     pieces = atlas.add(tex[y:y + h, x:x + w], round(fr["pos"][0]), round(fr["pos"][1]),
-                                       frame_group[fi] if by_anim else 0, cell)
-                frame_pieces.append(pieces)
+                                       -1 if rare[fi] else frame_group[fi] if by_anim else 0, cell)
+                frame_pieces[v * len(frames) + fi] = pieces
         return atlas, frame_pieces
 
     # Only a frame's visible 16-pixel cells are kept, as a few pieces per frame: effects are mostly empty space,
