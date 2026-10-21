@@ -32,3 +32,4 @@ obj/
 
 # Build logs
 *.log
+/tools/o3ds_memtest/out/
