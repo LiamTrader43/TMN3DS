@@ -383,7 +383,17 @@ static void preloadSheets(const AnimSet* data, int row, const char* const* anims
 	if (!v)
 		return;
 	if (!anims) {
-		animLoadAllSheets(v);
+		// (all but the animations packed apart, if it has any: rarely played, they load if they ever are)
+		bool apart = false;
+		for (int i = 0; i < v->hdr->animCount && !apart; i++)
+			apart = v->anims[i].flags & TANM_ANIM_APART;
+		if (!apart) {
+			animLoadAllSheets(v);
+			return;
+		}
+		for (int i = 0; i < v->hdr->animCount; i++)
+			if (!(v->anims[i].flags & TANM_ANIM_APART))
+				animLoadAnimSheets(v, i);
 		return;
 	}
 	for (int i = 0; i < animCount; i++)
@@ -737,6 +747,37 @@ static void preloadAttackProjectile(const Level* L, Scene* s, const AttackStats*
 			}
 		}
 		a = a->projectileAttack >= 0 ? attackAt(s->attacks, a->projectileAttack) : NULL;
+	}
+}
+
+// A stage decoration's (BasicAnimatedGameObject's) sheets: those of the animations it plays (fx.c basicAnim*: its
+// current one, its trigger one; the first for a name its set doesn't have) and any a cutscene plays on it
+// (PlayAnimationCutsceneAction on a cast that is it). Not all of its set: Stage 15's explosion cluster is one
+// animation of a 7 MB set.
+static void preloadBasicAnim(const Level* L, uint32_t b)
+{
+	const BasicAnim* ba = &L->basicAnims[b];
+	AnimSet* v = (AnimSet*)sheetSet(ba->anim.set, L->basicRows[b]);
+	if (!v || !ba->data)
+		return;
+	const char* names[2] = { ba->data->currentAnimation, ba->data->triggerAnimation };
+	for (int i = 0; i < 2; i++) {
+		int a = names[i][0] ? animFind(v, names[i]) : -1;
+		if (a >= 0 || i == 0)
+			animLoadAnimSheets(v, a >= 0 ? a : 0);
+	}
+	for (uint32_t i = 0; i < L->lh->cutscenePlayerCount; i++) {
+		const CutscenePlayer* cp = &L->cutscenePlayers[i];
+		if (!cp->data || !cp->cs || !cp->casts)
+			continue;
+		for (int k = 0; k < cp->cs->actionCount; k++) {
+			const LvlCutsceneAction* act = &cp->actionData[k];
+			if (act->kind != CS_PLAY_ANIMATION || act->cast < 0 || act->cast >= cp->cs->castCount ||
+			    cp->casts[act->cast].obj != &ba->obj || !act->anim[0])
+				continue;
+			int a = animFind(v, act->anim);
+			animLoadAnimSheets(v, a >= 0 ? a : 0);
+		}
 	}
 }
 
@@ -3511,7 +3552,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							linkStageAnims(&gLevel, &gStages[r], r);
 						for (uint32_t b = 0; hasLevel && b < gLevel.lh->basicAnimCount; b++)
 							if (gLevel.basicLayers[b])
-								preloadSheets(gLevel.basicAnims[b].anim.set, gLevel.basicRows[b], NULL, 0);
+								preloadBasicAnim(&gLevel, b);
 						// Most stages start with an intro cutscene that brings the players in; cutscenes aren't
 						// ported yet, so start where it leaves the first player. Other stages use the spawn
 						// point.

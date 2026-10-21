@@ -39,6 +39,18 @@ EFFECT_SUBSETS = {
 # unportedPlayerAnim): Radical Mode, and the co-op ones (reviving, the team attacks)
 UNPORTED_PLAYER_ANIMS = re.compile(r"^(radicalmode|revive|sandwichattack|tubularspin|homerunswing)", re.I)
 
+# Animations of a packed set that the only stage loading it whole never plays (the others load their own trimmed
+# copies): their own sheets, after the others, flagged TANM_ANIM_APART so the preload leaves them out. Krang's:
+# Stage 15 (its fight and cutscenes, both oracle recordings' plays, the level's and the stage's names) plays none
+# of these; they're other stages' cutscene poses.
+APART_ANIMS = {
+    "anim/Bosses/Krang/Krang.anm": {
+        "buzzercarry", "legscarry", "hoverdiscblabber", "hoverdiscteleport", "hoverdiscdiagonal", "unitglass",
+        "unitglasslaughloop", "awake", "falling", "fallinghead", "legs", "torsoidle", "torsorun", "torsosurprised",
+    },
+}
+TANM_ANIM_APART = 4
+
 SHEET_PER_ANIM = {"2d/Animations/FX/Attack/Attack", "2d/Animations/Cutscene/BossBanners/BossBanners"}
 
 
@@ -91,8 +103,10 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
     # A playable character's moves the port doesn't play (Radical Mode, the co-op ones: game.c's
     # unportedPlayerAnim, which leaves them out of the preload): their own sheets, after the others
     players = "/actor2d/player/" in doc["source"].replace("\\", "/").lower() or out_rel.startswith("anim/Players/")
-    rare = [players and bool(UNPORTED_PLAYER_ANIMS.match(anim["name"])) for anim in doc["animations"]
-            for _ in anim["frames"]]
+    apart = APART_ANIMS.get(out_rel, set())
+    rare_anim = [(players and bool(UNPORTED_PLAYER_ANIMS.match(anim["name"]))) or anim["name"].lower() in apart
+                 for anim in doc["animations"]]
+    rare = [rare_anim[i] for i, anim in enumerate(doc["animations"]) for _ in anim["frames"]]
     # (the others' frames added first: a piece they share stays on the others' sheets)
     order = sorted(range(len(frames)), key=lambda fi: rare[fi])
 
@@ -132,8 +146,9 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
         pieces += [atlas.piece(*p) for p in fp]
 
     anims, frame_recs, boxes, anchors, msgs = [], [], [], [], []
-    for anim in doc["animations"]:
+    for ai, anim in enumerate(doc["animations"]):
         flags = (1 if anim["cycleOnLastFrame"] else 0) | (2 if anim["freezeOnAllowedFrames"] else 0)
+        flags |= TANM_ANIM_APART if rare_anim[ai] else 0
         anims.append((strings.add(anim["name"]), len(frame_recs), len(anim["frames"]), flags))
         for fr in anim["frames"]:
             # Some frames hold degenerate boxes (e.g. width -2^31); they can never intersect, so drop them.

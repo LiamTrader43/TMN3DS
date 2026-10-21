@@ -10,6 +10,7 @@
 enum {
 	TANM_ANIM_CYCLE_ON_LAST_FRAME = 1 << 0,
 	TANM_ANIM_FREEZE_ON_ALLOWED   = 1 << 1,
+	TANM_ANIM_APART               = 1 << 2, // on sheets of its own, left out of a whole-set preload (pack_anims.py)
 };
 
 enum {
