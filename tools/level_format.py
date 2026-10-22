@@ -1114,6 +1114,7 @@ SPAWN_COORDINATOR_FIELDS = [
     ("postSpawnAnim", "PostSpawnAnim", "s32"), ("postSpawnOverlayAnim", "PostSpawnOverlayAnim", "s32"),
     ("offset", "Offset", "f3"), ("shakeIntensity", "ShakeIntensity", "f2"), ("shakeDuration", "ShakeDuration", "f"),
     ("freezeDuration", "FreezeDuration", "f"),
+    ("renderPriority", "@renderPriority", "s32"),  # (drawing) its render priority's layer ("": the default one)
 ]
 
 # Hazard (and Boulder): a stage danger hurting whoever comes within its radius

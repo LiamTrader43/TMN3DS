@@ -768,6 +768,7 @@ def main():
             kind, data = 15, len(coordinators)
             values = dict(p)
             values["@animSet"] = anim_path(p["AnimationSet"])
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
             coordinators.append(lf.pack(lf.SPAWN_COORDINATOR_FIELDS, values, attack_index))
         elif o["type"] == "FX":
             kind, data = 10, len(fxs)

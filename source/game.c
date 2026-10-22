@@ -2985,15 +2985,17 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// The scenery an enemy spawns through (a window, a bush); its overlay (the shards) just behind it.
 			const SpawnCoordinator* sc = (const SpawnCoordinator*)o;
 			const AnimSet* set = sc->anim.set && sc->anim.visible ? sheetSet(sc->anim.set, OBJECT_PALETTE) : NULL;
+			// (on its own layer: the grates the Mousers break through on Stage 5's wall, behind the characters)
+			const char* layer = sc->data->renderPriority[0] ? sc->data->renderPriority : NULL;
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&sc->anim), .x = o->pos.x, .y = o->pos.y,
-				                   .z = o->pos.z, .flipX = o->flipped };
+				                   .z = o->pos.z, .flipX = o->flipped, .layer = layer };
 			if (ok && sc->overlay.set && sc->overlay.visible && n + 1 < max) {
 				const AnimSet* os = sheetSet(sc->overlay.set, OBJECT_PALETTE);
 				if (os) {
 					n++;
 					out[n] = (StageActor){ .set = os, .frame = animatorFrame(&sc->overlay), .x = o->pos.x,
-					                       .y = o->pos.y - 0.001f, .z = o->pos.z, .flipX = o->flipped };
+					                       .y = o->pos.y - 0.001f, .z = o->pos.z, .flipX = o->flipped, .layer = layer };
 					a = &out[n];
 				}
 			}

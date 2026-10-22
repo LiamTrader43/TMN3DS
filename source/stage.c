@@ -400,9 +400,18 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 		if ((a->flags & TSTG_START_OFF) || st->animLive[i])
 			continue;
 		float x = a->x + (a->x - cx) * a->parallaxX, y = a->y + (a->y - cy) * a->parallaxY;
-		if (x < viewX - ANIM_MARGIN || x > viewX + SCREEN_W + ANIM_MARGIN ||
-		    y < viewY - ANIM_MARGIN || y > viewY + SCREEN_H + ANIM_MARGIN)
+		// Its frame's rectangle once its set is loaded (Stage 5's train behind the platform reaches a screen and more
+		// from its origin), until then anything near the view
+		const Animator* an = &st->animators[i];
+		const TanmFrame* fr = an->set ? &an->set->frames[animatorFrame(an)] : NULL;
+		if (fr && fr->rectW > 0 && fr->rectH > 0) {
+			float left = (a->flags & TSTG_FLIP_H) ? x - fr->rectX - fr->rectW : x + fr->rectX, top = y + fr->rectY;
+			if (left > viewX + SCREEN_W || left + fr->rectW < viewX || top > viewY + SCREEN_H || top + fr->rectH < viewY)
+				continue;
+		} else if (x < viewX - ANIM_MARGIN || x > viewX + SCREEN_W + ANIM_MARGIN ||
+		           y < viewY - ANIM_MARGIN || y > viewY + SCREEN_H + ANIM_MARGIN) {
 			continue;
+		}
 		if (!animSetFor(st, i))
 			continue;
 		items[n++] = (DrawItem){ sortKey(st, a->priority, a->y), 1, 0, i };

@@ -1697,8 +1697,9 @@ typedef struct {
 	float    shakeIntensity[2];
 	float    shakeDuration;
 	float    freezeDuration;
+	char     renderPriority[32];
 } LvlSpawnCoordinator;
-_Static_assert(sizeof(LvlSpawnCoordinator) == 260, "LvlSpawnCoordinator layout");
+_Static_assert(sizeof(LvlSpawnCoordinator) == 292, "LvlSpawnCoordinator layout");
 
 typedef struct {
 	char     animSet[96];
