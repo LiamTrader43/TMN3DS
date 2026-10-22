@@ -1985,13 +1985,12 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 // one, then the player's character's if it has them: stages.txt, tools/pack_stagelist.py); once they're over, the
 // context switch to the next arcade stage fades the music out over a second, the screen black, then that stage
 // loads (state 10). After the last stage its endings end with the pizza party, then the context switch goes to the
-// credits (state 11), and once they're over (a second's black, state 12) back to the menu (state 13: the arcade's
-// leaderboard isn't ported). Holding START a second skips the cutscenes left (CutsceneContext's HoldToSkipControl).
+// credits (state 11: the stage freed first, then the CreditsMenu loaded and played like a context of its own, then
+// back to the menu: the arcade's leaderboard isn't ported). Holding START a second skips the cutscenes left (CutsceneContext's HoldToSkipControl).
 #define END_STAGE_FADE 1.0f
 #define STORY_BANK "Story" // (the story intro's sounds, tools/pack_story_audio.py; the endings' are in their stage's bank)
 static float gEndStageFade;
 static Ending* gEnding;
-static Credits* gCredits;
 static HoldToSkip gSkip;
 static char gEndings[3][64]; // CutsceneContext.CutscenesToLoad
 static int gEndingCount, gEndingNext;
@@ -2144,24 +2143,8 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 	} else if (state == 9) {
 		gEndStageFade += FRAME_TIME;
 		if (gEndStageFade >= END_STAGE_FADE) {
-			state = gNextStage > 0 ? 10 : 7;
-			if (gLastLevel) { // (the CreditsMenu)
-				gCredits = creditsCreate();
-				state = gCredits ? 11 : 13;
-			}
+			state = gLastLevel ? 11 : gNextStage > 0 ? 10 : 7; // (11: the CreditsMenu)
 		}
-	} else if (state == 11) {
-		creditsTick(gCredits, FRAME_TIME, (held & KEY_A) != 0); // (MenuAccept held: fast)
-		if (creditsIsDone(gCredits)) {
-			creditsDestroy(gCredits);
-			gCredits = NULL;
-			gEndStageFade = 0;
-			state = 12;
-		}
-	} else if (state == 12) {
-		gEndStageFade += FRAME_TIME;
-		if (gEndStageFade >= END_STAGE_FADE)
-			state = 13;
 	} else if (state == 14) { // (OnGameOver: SwitchToContext(GameOverMenu, 1 s black))
 		gEndStageFade += FRAME_TIME;
 		if (gEndStageFade >= END_STAGE_FADE)
@@ -3096,6 +3079,31 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 	printf("\x1b[26;1HUp/Down choose   Left/Right change\nA select   B back   START resume");
 }
 
+// The CreditsMenu (after the last stage's endings, the stage freed): loaded behind the black, then played (MenuAccept
+// held: fast), then a second's black before the menu.
+static void playCredits(C3D_RenderTarget* top)
+{
+	Credits* c = creditsCreate();
+	while (c && !creditsIsDone(c) && aptMainLoop()) {
+		hidScanInput();
+		creditsTick(c, FRAME_TIME, (hidKeysHeld() & KEY_A) != 0);
+		audioTick(FRAME_TIME);
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		creditsDraw(c);
+		C3D_FrameEnd(0);
+	}
+	creditsDestroy(c);
+	for (float t = 0; t < END_STAGE_FADE && aptMainLoop(); t += FRAME_TIME) {
+		audioTick(FRAME_TIME);
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		C3D_FrameEnd(0);
+	}
+}
+
 // CharacterSelect.StartLevel: the story intro in the CutsceneContext (its sounds' bank loaded for it; holding START
 // a second skips it), then the switch to the stage (SwitchToContext: a second's black, the music fading out).
 static void playStoryIntro(C3D_RenderTarget* top)
@@ -3442,7 +3450,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	u64 lastFrameEnd = svcGetSystemTick();
 	int statusTimer = 0;
 	// MainHUD's states for the level's end: 0 playing, 4 the completion screen, 5 the post-credit cutscene, 6 the
-	// stage ending (fading out), 7 ended, 8 the stage's ending cutscenes, 9 switching to the next stage, 10 loading it.
+	// stage ending (fading out), 7 ended, 8 the stage's ending cutscenes, 9 switching to the next stage, 10 loading it,
+	// 11 the credits, 14-15 the game over.
 	int hudState = 0;
 	bool postCreditStarted = false;
 
@@ -3460,8 +3469,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			gEndStageFade = 0;
 			endingDestroy(gEnding);
 			gEnding = NULL;
-			creditsDestroy(gCredits);
-			gCredits = NULL;
 			memset(&gGo, 0, sizeof(gGo)); // (its set is freed with the others: set up again once the level is in)
 			completionReset(&completionHUD);
 			consoleClear();
@@ -3789,7 +3796,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			audioTick(FRAME_TIME);
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
 			                        stageIndex, stagePaths);
-			if (hudState == 13) { // (after the credits: the menu)
+			if (hudState == 11) {
+				gArcadeSessionTime += scene->timeInStage; // (ApplyLevelEndArcadeStats)
+				// The CreditsMenu, its own context: the stage gone first, then the credits loaded, then the menu
+				playlogNote("stage complete, %.1f s", scene->timeInStage);
+				audioStopAll();
+				audioStopMusic(0);
+				freeRooms();
+				levelFree(&gLevel);
+				freeSets();
+				loaded = stageLoaded = false;
+				audioFreeBanks();
+				playCredits(top);
 				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
@@ -4030,8 +4048,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			endingDraw(gEnding);
 			holdToSkipDraw(&gSkip, endingSkipPrompt(gEnding));
 		}
-		if (gCredits && hudState == 11)
-			creditsDraw(gCredits);
 		if (overlay)
 			drawCollision(st, drawX, drawY);
 		if (quitFade >= 0)
