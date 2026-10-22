@@ -1083,6 +1083,8 @@ SPAWNER_FIELDS = [
     ("spawnAnim", "SpawnAnim", "s48"), ("currentAnimation", "CurrentAnimation", "s48"),
     ("animSet", "AnimationSet", "s96"), ("startVisible", "StartVisible", "b"),
     ("horizontalFlip", "HorizontalFlip", "b"),
+    # (drawing) its animator's palette row, and its render priority's layer ("": the default one)
+    ("shaderPaletteIndex", "ShaderPaletteIndex", "i"), ("renderPriority", "@renderPriority", "s32"),
 ]
 
 # BasicAnimatedGameObject (stage decorations and cutscene puppets): an animation playing in place.

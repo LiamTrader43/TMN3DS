@@ -2151,8 +2151,10 @@ typedef struct {
 	char     animSet[96];
 	int32_t  startVisible;
 	int32_t  horizontalFlip;
+	int32_t  shaderPaletteIndex;
+	char     renderPriority[32];
 } LvlSpawner;
-_Static_assert(sizeof(LvlSpawner) == 224, "LvlSpawner layout");
+_Static_assert(sizeof(LvlSpawner) == 260, "LvlSpawner layout");
 
 typedef struct {
 	char     hitWallSound[48];

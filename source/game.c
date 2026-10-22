@@ -1257,7 +1257,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	for (uint32_t i = 0; i < lh->projectileCount; i++) // (drawn in the objects' row; some use an enemy's set)
 		useSetRow(L->projectiles[i].c.anim.set, OBJECT_PALETTE);
 	for (uint32_t i = 0; i < lh->spawnerCount; i++) // (the same: the Foot soldiers' spawners play the Foot's set)
-		useSetRow(L->spawners[i].anim.set, OBJECT_PALETTE);
+		useSetRow(L->spawners[i].anim.set, L->spawners[i].data->shaderPaletteIndex);
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Character* c = &L->enemies[i].c;
 		preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
@@ -1299,7 +1299,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	}
 	for (uint32_t i = 0; i < lh->spawnerCount; i++)
 		if (L->spawners[i].anim.set)
-			preloadSheets(L->spawners[i].anim.set, OBJECT_PALETTE, NULL, 0);
+			preloadSheets(L->spawners[i].anim.set, L->spawners[i].data->shaderPaletteIndex, NULL, 0);
 	// The hazards (the parked cars, the manholes) and their death effects, and the scenery enemies spawn through
 	// (and its shards).
 	for (uint32_t i = 0; i < lh->hazardCount; i++) {
@@ -3011,11 +3011,13 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			break;
 		}
 		case OBJ_SPAWNER: {
+			// (in its own palette row, on its own layer: the Foot jumping in over Stage 4's fence, behind it)
 			const AnimatedSpawner* sp = (const AnimatedSpawner*)o;
-			const AnimSet* set = sp->anim.visible ? sheetSet(sp->anim.set, OBJECT_PALETTE) : NULL;
+			const AnimSet* set = sp->anim.visible ? sheetSet(sp->anim.set, sp->data->shaderPaletteIndex) : NULL;
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&sp->anim), .x = o->pos.x, .y = o->pos.y,
-				                   .z = o->pos.z, .flipX = o->flipped };
+				                   .z = o->pos.z, .flipX = o->flipped,
+				                   .layer = sp->data->renderPriority[0] ? sp->data->renderPriority : NULL };
 			break;
 		}
 		default:

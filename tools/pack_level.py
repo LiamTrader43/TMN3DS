@@ -799,6 +799,8 @@ def main():
             kind, data = 6, len(spawners)
             values = dict(p)
             values["@pool"] = pool_index[p["SpawneePath"]]
+            # (its class's priority, BasicAnimatedGameObject, is no layer of the stage's: the default one)
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or ""
             values["AnimationSet"] = anim_path(p["AnimationSet"])
             spawners.append(lf.pack(lf.SPAWNER_FIELDS, values, attack_index))
         pos = p.get("InitialPosition") or p["Position"]
