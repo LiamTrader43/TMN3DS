@@ -9,6 +9,7 @@ import os
 import struct
 import sys
 import time
+from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import level_format as lf
@@ -205,6 +206,21 @@ def main():
     prop_copies = {s: "anim/" + copy + ".anm"
                    for s, (copy, _) in prop_subsets.subsets_for(rooms_raw, shared, anim_json_dir).items()
                    if os.path.exists(os.path.join(romfs_dir, "anim", copy + ".anm"))}
+    # Each room's stage file's anims by name (tools/TMNTExtract stages: where the stage file has each decoration)
+    decor = [defaultdict(list) for _ in level["rooms"]]
+    for r, rm in enumerate(level["rooms"]):
+        path = os.path.join(EXTRACTED, "stages", rm["scene"].replace("\\", "/") + ".json")
+        if os.path.exists(path):
+            for a in json.load(open(path, encoding="utf-8"))["anims"]:
+                if a["common"].get("name"):
+                    decor[r][a["common"]["name"]].append(a["common"]["pos"])
+
+    def decor_pos(o, p):
+        """A BasicAnim's decoration's place: where its stage file has it (its own place if it's there, or no other)"""
+        pos = p.get("InitialPosition") or p["Position"]
+        places = decor[o["room"]].get(p.get("Name") or "", [])
+        return places[0] if len(places) == 1 and pos not in places else pos
+
     group_names = list(level["groups"])
     group_index = {name: i for i, name in enumerate(group_names)}
 
@@ -661,6 +677,7 @@ def main():
             values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
             values["@isTriggerable"] = o["type"] == "TriggerableBasicAnim"
+            values["@decorPos"] = decor_pos(o, p)
             basic_anims.append(lf.pack(lf.BASICANIM_FIELDS, values, attack_index))
         elif o["type"] in lf.ENUMS["PickupKind"]:
             kind, data = 14, len(pickups)

@@ -3290,8 +3290,8 @@ static bool bossTestSetup(Level* L, Scene* s, float* x, float* y)
 }
 #endif
 
-// Each BasicAnim with its stage anim (same place and animation): the scene object draws it from then on, on the
-// anim's layer and palette.
+// Each BasicAnim with its stage anim (same place, where the stage file has it, and animation): the scene object draws
+// it from then on, on the anim's layer and palette.
 static void linkStageAnims(Level* L, Stage* st, int room)
 {
 	const LvlObject* objs = (const LvlObject*)((const uint8_t*)L->blob + L->lh->objectsOffset);
@@ -3304,8 +3304,8 @@ static void linkStageAnims(Level* L, Stage* st, int room)
 			continue;
 		for (uint32_t i = 0; i < st->hdr->animCount; i++) {
 			const TstgAnim* a = &st->anims[i];
-			if (st->animLive[i] || a->parallaxX != 0 || a->parallaxY != 0 || a->x != ba->obj.initialPos.x ||
-			    a->y != ba->obj.initialPos.y || a->z != ba->obj.initialPos.z ||
+			if (st->animLive[i] || a->parallaxX != 0 || a->parallaxY != 0 || a->x != ba->data->decorPos[0] ||
+			    a->y != ba->data->decorPos[1] || a->z != ba->data->decorPos[2] ||
 			    strcasecmp(stageString(st, a->anim), ba->data->currentAnimation) != 0)
 				continue;
 			st->animLive[i] = true;

@@ -1269,6 +1269,9 @@ BASICANIM_FIELDS = [
     # CutsceneTenderizer (Stage 3's intro: the Tenderizer driving in, a BasicShadowAnimatedGameObject): its dust once
     # it's on screen, and gone half a second after it's left
     ("cutsceneTenderizer", "@cutsceneTenderizer", "b"),
+    # where its stage file has it (its decoration's place, which game.c links it to): its level position, unless the
+    # stage moved it on load (Stage 8's camera blocks, each at the origin with its objects)
+    ("decorPos", "@decorPos", "f3"),
 ]
 
 # Cutscenes (Paris.Engine.Cutscenes.Cutscene): casts, then every chapter's actions in order.
