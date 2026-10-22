@@ -87,7 +87,7 @@ static class StageExport
                     translucent = Get<bool>(go, "Translucent"),
                 });
             }
-            else if (type is "BasicAnimatedGameObject" or "BasicShadowAnimatedGameObject" or "TriggerableBasicAnim")
+            else if (type is "BasicAnimatedGameObject" or "BasicShadowAnimatedGameObject" or "TriggerableBasicAnim" or "CutsceneTenderizer")
             {
                 anims.Add(new
                 {

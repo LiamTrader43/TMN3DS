@@ -179,6 +179,8 @@ static DataSet  gDataSets[MAX_DATA_SETS];
 static int      gDataSetCount;
 static SheetSet gSheetSets[MAX_SHEET_SETS];
 static int      gSheetSetCount;
+static const AnimSet* gWarningData; // (the HUD's warning icon: warningScreenX)
+static float          gViewX;       // (the 3DS view's left within the stage, this frame)
 
 static const AnimSet* dataSet(const char* path)
 {
@@ -841,7 +843,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	const LvlBasicAnim* basicData = (const LvlBasicAnim*)(lvl + lh->basicAnimsOffset);
 	enemySetBossGroups(&L->groups);
 	enemySetDizzySet(dataSet("anim/FX/Dizzy/Dizzy.anm"));
-	enemySetWarningSet(dataSet("anim/HUD/Warning/Warning.anm"));
+	enemySetWarningSet(gWarningData = dataSet("anim/HUD/Warning/Warning.anm"));
 	L->groups = (LevelGroups){ (const LvlGroup*)(lvl + lh->groupsOffset), (const int32_t*)(lvl + lh->groupMembersOffset),
 	                           (int)lh->groupCount };
 	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the scene's own
@@ -2477,6 +2479,15 @@ static int laserBeamActors(const Scene* s, const StaticHazard* h, const AnimSet*
 }
 
 // Everything in the scene to draw, in its list order.
+// The warning icons placed in a stage (WarningRightFX: the board stages' "something's coming"), pinned by the game
+// to its 480-wide camera frame's edge; the 3DS's 400-wide view of the frame (ScreenView, where it is this frame)
+// shows them as far from its own edge (drawing only)
+static float warningScreenX(const Scene* s, float x)
+{
+	float cx = s->camera->x;
+	return x > cx + CAMERA_FRAME_W / 2.0f ? x - (cx + CAMERA_FRAME_W) + (gViewX + 400.0f) : x - cx + gViewX;
+}
+
 static int sceneActors(const Scene* s, StageActor* out, int max)
 {
 	int n = 0;
@@ -2877,8 +2888,9 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			const FX* fx = (const FX*)o;
 			const AnimSet* set = fx->anim.visible ? sheetSet(fx->anim.set, FX_PALETTE) : NULL;
 			if ((ok = set != NULL))
-				*a = (StageActor){ .set = set, .frame = animatorFrame(&fx->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
-				                   .flipX = o->flipped, .alpha = fx->alpha };
+				*a = (StageActor){ .set = set, .frame = animatorFrame(&fx->anim),
+				                   .x = fx->anim.set == gWarningData && s->camera ? warningScreenX(s, o->pos.x) : o->pos.x,
+				                   .y = o->pos.y, .z = o->pos.z, .flipX = o->flipped, .alpha = fx->alpha };
 			break;
 		}
 		case OBJ_PARTICLEFX: {
@@ -3963,6 +3975,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		animSetSheetEvictor(evictEffectSheet);
 		animNextFrame();
 		u64 t0 = svcGetSystemTick();
+		gViewX = view.x;
 		int actorCount = sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		const uint8_t* bg = st->hdr->bgColor;

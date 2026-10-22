@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "camblock.h"
 #include "enemy.h"
 #include "particles.h"
 #include "settings.h"
@@ -367,10 +368,62 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 		int frames = b->anim.set->anims[b->anim.anim].frameCount;
 		animatorSetFrame(&b->anim, sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, frames - 1));
 	}
+	// CutsceneTenderizer.Reset
+	b->hasAppeared = false;
+	b->timeOutsideScreen = 0;
+	memset(b->dust, 0, sizeof(b->dust));
 }
 
 static void basicAnimVisibility(SceneObject* o, Scene* s) { sceneUpdateAnimVisibility(s, o, &((BasicAnim*)o)->anim); }
 
+
+void basicAnimOnSetActive(BasicAnim* b, bool active)
+{
+	if (active || !b->dust[0])
+		return;
+	for (int i = 0; i < 3; i++)
+		if (b->dust[i])
+			particleFXStopEmitters(b->dust[i]);
+	memset(b->dust, 0, sizeof(b->dust));
+}
+
+// CutsceneTenderizer.Tick (after BasicAnimatedGameObject's): once it's been on screen, gone half a second after it's
+// left it; and on screen, its dust (FX\TenderizerDust at its "Spawn1"-"Spawn3" anchors, following it)
+static void cutsceneTenderizerTick(BasicAnim* b, Scene* s, float dt)
+{
+	SceneObject* o = &b->obj;
+	if (o->visibleOnScreen) {
+		b->hasAppeared = true;
+	} else {
+		if (b->hasAppeared)
+			b->timeOutsideScreen += dt;
+		if (b->timeOutsideScreen >= 0.5f) {
+			sceneSetActive(s, o, false);
+			return;
+		}
+	}
+	if (!b->hasAppeared || b->dust[0])
+		return;
+	for (int i = 0; i < 3; i++) {
+		// GetSpawnFXPosition (its position), the anchor's offset To3D, InvertFacing(!flipped), a little in front
+		Vec3 v = { 0, 0, 0 };
+		char name[8];
+		snprintf(name, sizeof(name), "Spawn%d", i + 1);
+		float ax, ay;
+		if (b->anim.set && anchorByName(b->anim.set, animatorFrame(&b->anim), name, &ax, &ay))
+			v = (Vec3){ o->flipped ? -ax : ax, 0, -ay };
+		v.y += 0.1f;
+		SceneObject* d = sceneSpawnByPath(s, "FX\\TenderizerDust", (Vec3){ o->pos.x + v.x, o->pos.y + v.y, o->pos.z + v.z });
+		if (!d || d->kind != OBJ_PARTICLEFX)
+			continue;
+		ParticleFX* p = (ParticleFX*)d;
+		p->linkType = 0; // (GetSpawnFXLinkType: the object's position)
+		p->linkAttachmentOffset = v;
+		particleFXSetLink(p, o);
+		particleFXSetFlipped(p, false);
+		b->dust[i] = p;
+	}
+}
 
 static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 {
@@ -384,6 +437,8 @@ static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 		int anim = animFind(b->anim.set, b->data->currentAnimation);
 		animatorSetAnim(&b->anim, anim < 0 ? 0 : anim);
 	}
+	if (b->data->cutsceneTenderizer)
+		cutsceneTenderizerTick(b, s, dt);
 }
 
 // TriggerableBasicAnim.ProcessMessage: a wave starting with it (message 33) plays its trigger animation (the

@@ -31,9 +31,15 @@ typedef struct BasicAnim {
 	Scene*              scene;
 	Animator            anim;
 	float               alpha;  // Animator.AnimColor's alpha (cutscene fades; drawing only)
+	// CutsceneTenderizer (data->cutsceneTenderizer): it's been on screen, how long it's been off it since, its dust
+	bool                hasAppeared;
+	float               timeOutsideScreen;
+	struct ParticleFX*  dust[3]; // (NULL until it's spawned them, and once they're stopped)
 } BasicAnim;
 
 void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj, const AnimSet* set, Scene* s);
+// The Active setter (CutsceneTenderizer's): switched off, its dust stops
+void basicAnimOnSetActive(BasicAnim* b, bool active);
 
 // GameObjectPoolManager.SpawnObject(path, pos) for an FX pool: NULL if there's no such pool or it's used up.
 FX* fxSpawn(Scene* s, const char* path, Vec3 pos);

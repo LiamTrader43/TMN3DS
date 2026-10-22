@@ -643,12 +643,15 @@ def main():
             values["@pickupToDrop"] = name_index.get(drop[1:], -1) if drop else -1
             values["@hasPickupPath"] = bool(p.get("PickupPath"))
             breakables.append(lf.pack(lf.CHAR_FIELDS, values, attack_index) + lf.pack(lf.BREAKABLE_FIELDS, values, attack_index))
-        elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim"):
+        elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim",
+                           "CutsceneTenderizer"):
             kind, data = 12, len(basic_anims)
             values = dict(p)
             values["@animSet"] = (prop_copies.get(prop_subsets.set_rel(p.get("AnimationSet"))) or
                                   anim_or_empty(p.get("AnimationSet")))  # ("": none, an empty animator)
-            values["@hasShadow"] = o["type"] == "BasicShadowAnimatedGameObject" and p.get("ShadowEnabled", True)
+            values["@hasShadow"] = (o["type"] in ("BasicShadowAnimatedGameObject", "CutsceneTenderizer") and
+                                    p.get("ShadowEnabled", True))
+            values["@cutsceneTenderizer"] = o["type"] == "CutsceneTenderizer"
             values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
             values["@isTriggerable"] = o["type"] == "TriggerableBasicAnim"

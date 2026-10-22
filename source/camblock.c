@@ -15,6 +15,7 @@
 #include "cutscene.h"
 #include "spawncoord.h"
 #include "hazard.h"
+#include "fx.h"
 
 // WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty).
 static int currentDifficulty(const Scene* s)
@@ -37,6 +38,8 @@ void sceneSetActive(Scene* s, SceneObject* o, bool active)
 		extern void hazardOnSetActive(struct Hazard * h, bool active);
 		hazardOnSetActive((struct Hazard*)o, active);
 	}
+	if (o->kind == OBJ_BASICANIM)
+		basicAnimOnSetActive((BasicAnim*)o, active);
 }
 
 static void objReset(Scene* s, SceneObject* o)

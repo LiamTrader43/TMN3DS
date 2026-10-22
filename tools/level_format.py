@@ -1263,6 +1263,9 @@ BASICANIM_FIELDS = [
     # TriggerableBasicAnim: a wave's start (message 33) plays its trigger animation, which stays or returns to idle
     ("isTriggerable", "@isTriggerable", "b"), ("triggerAnimation", "TriggerAnimation", "s48"),
     ("stayTriggered", "StayTriggered", "b"),
+    # CutsceneTenderizer (Stage 3's intro: the Tenderizer driving in, a BasicShadowAnimatedGameObject): its dust once
+    # it's on screen, and gone half a second after it's left
+    ("cutsceneTenderizer", "@cutsceneTenderizer", "b"),
 ]
 
 # Cutscenes (Paris.Engine.Cutscenes.Cutscene): casts, then every chapter's actions in order.

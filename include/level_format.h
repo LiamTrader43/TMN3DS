@@ -989,8 +989,9 @@ typedef struct {
 	int32_t  isTriggerable;
 	char     triggerAnimation[48];
 	int32_t  stayTriggered;
+	int32_t  cutsceneTenderizer;
 } LvlBasicAnim;
-_Static_assert(sizeof(LvlBasicAnim) == 244, "LvlBasicAnim layout");
+_Static_assert(sizeof(LvlBasicAnim) == 248, "LvlBasicAnim layout");
 
 typedef struct {
 	int32_t  firstCast;

@@ -19,7 +19,7 @@ import os
 import re
 from collections import defaultdict
 
-PROP_TYPES = {"BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim"}
+PROP_TYPES = {"BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim", "CutsceneTenderizer"}
 ACTION_ANIM_KEYS = ("AnimationName", "Animation", "AnticAnim", "JumpAnim", "PeakAnim", "FallAnim", "LandAnim")
 SET_PREFIX = "2d/Animations/"
 
