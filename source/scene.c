@@ -38,6 +38,7 @@ void sceneAdd(Scene* s, SceneObject* o)
 {
 	if (s->objectCount >= SCENE_MAX_OBJECTS)
 		return;
+	s->staticBodies = NULL; // (the collision pass's list: out of date)
 	o->index = s->objectCount;
 	s->objects[s->objectCount++] = o;
 	if (!s->started)
@@ -51,6 +52,7 @@ void sceneAddTransient(Scene* s, SceneObject* o)
 	if (s->objectCount >= SCENE_MAX_OBJECTS)
 		return;
 	o->transient = true;
+	s->staticBodies = NULL;
 	o->index = s->objectCount;
 	s->objects[s->objectCount++] = o;
 }
@@ -61,6 +63,7 @@ void sceneRemoveObject(Scene* s, SceneObject* o)
 	if (i < 0 || i >= s->objectCount || s->objects[i] != o)
 		return;
 	o->active = false;
+	s->staticBodies = NULL;
 	memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
 	s->objectCount--;
 	for (; i < s->objectCount; i++)
@@ -239,6 +242,7 @@ void sceneReset(Scene* s)
 		o->disposed = o->pooled;
 		if (o->transient)
 			o->index = -1;
+		s->staticBodies = NULL;
 		memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
 		s->objectCount--;
 	}
@@ -333,6 +337,7 @@ static void processRemoval(Scene* s)
 		if (o->markForRemove || (o->pooled && !o->active && !o->keepFromPoolRemoval)) {
 			if (o->pooled)
 				o->disposed = true;
+			s->staticBodies = NULL;
 			memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
 			s->objectCount--;
 			removed = true;
@@ -729,6 +734,13 @@ void sceneTick(Scene* s, float dt)
 		else if (c->collisionMask != 0)
 			c->inBodyTest = true;
 	}
+	// (the static bodies every body collides with: listed once, in the tick list's place, which is done with)
+	int statics = 0;
+	for (int i = 0; i < s->objectCount; i++)
+		if (s->objects[i]->kind == OBJ_BUMPER || s->objects[i]->kind == OBJ_BREAKABLE)
+			toTick[statics++] = s->objects[i];
+	s->staticBodies = toTick;
+	s->staticBodyCount = statics;
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
 		if (sceneHasBody(o)) {
@@ -742,6 +754,7 @@ void sceneTick(Scene* s, float dt)
 			pickupMove((Pickup*)o, dt);
 		}
 	}
+	s->staticBodies = NULL;
 	doAttackBoxCollision(s);
 	playfieldPostTick(s, dt);
 }

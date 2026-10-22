@@ -476,10 +476,22 @@ static bool offScreen(float left, float top, float w, float h)
 	return left >= CULL_W || top >= CULL_H || left + w <= 0 || top + h <= 0;
 }
 
+// 1 / v for a power of two (the textures' sizes): built from its exponent, the same value as the division gives,
+// without one (the pieces' four were most of their placing's arithmetic).
+static float invPow2(unsigned v)
+{
+	union {
+		uint32_t i;
+		float    f;
+	} u = { (uint32_t)(127 - __builtin_ctz(v)) << 23 };
+	return u.f;
+}
+
 static Tex3DS_SubTexture pieceSub(const C3D_Tex* tex, const TanmPiece* pc, bool flipX, bool flipY)
 {
-	float u0 = (float)pc->x / tex->width, u1 = (float)(pc->x + pc->w) / tex->width;
-	float v0 = 1.0f - (float)pc->y / tex->height, v1 = 1.0f - (float)(pc->y + pc->h) / tex->height;
+	float iw = invPow2(tex->width), ih = invPow2(tex->height);
+	float u0 = (float)pc->x * iw, u1 = (float)(pc->x + pc->w) * iw;
+	float v0 = 1.0f - (float)pc->y * ih, v1 = 1.0f - (float)(pc->y + pc->h) * ih;
 	return (Tex3DS_SubTexture){
 		.width = pc->w, .height = pc->h,
 		.left = flipX ? u1 : u0, .right = flipX ? u0 : u1, .top = flipY ? v1 : v0, .bottom = flipY ? v0 : v1,

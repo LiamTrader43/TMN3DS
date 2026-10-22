@@ -4796,7 +4796,8 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 		e->pmGround.eventCtx = c->anim.eventCtx;
 		e->pmGround.audible = &c->obj.visibleOnScreen;
 	}
-	if (data->e.kind == ENEMY_ROADKILL_RODNEY) // (its LassoObject, from its own set)
+	// (its LassoObject, from its own set: RoadkillRodney.Init's, the Turbo's too)
+	if (data->e.kind == ENEMY_ROADKILL_RODNEY || data->e.kind == ENEMY_ROADKILL_RODNEY_TURBO)
 		animatorInit(&e->lasso, set);
 	if (data->e.kind == ENEMY_FOOT_MOTORCYCLE && enemyWarningSet()) // (its WarningIcon)
 		animatorInit(&e->warning, enemyWarningSet());

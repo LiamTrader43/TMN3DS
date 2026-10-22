@@ -247,12 +247,12 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 					else if (heading.y < 0) probe.y = boxTop;
 					else if (heading.y > 0) probe.y = boxBottom;
 
-					int ground = heightIndex(m, probe.x, probe.y);
-					float groundHeight = m->heights[ground];
-					bool comingDown = floor(start.z) >= (double)groundHeight && move.z < 0;
 					int cell = ty * m->width + tx;
 					if (!cellBlocks(m, tx, ty, prev.z, axis, amount))
 						continue;
+					int ground = heightIndex(m, probe.x, probe.y);
+					float groundHeight = m->heights[ground];
+					bool comingDown = floor(start.z) >= (double)groundHeight && move.z < 0;
 					do {
 						if (!(groundHeight > pos.z))
 							break;

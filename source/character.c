@@ -2807,6 +2807,31 @@ static bool depth2D(Vec3 a, BodyBox ra, Vec3 b, BodyBox rb, float* dx, float* dy
 	return true;
 }
 
+// One of the static PLAYFIELD bodies a body collides with (a bumper, or a breakable that's part of the playfield),
+// and its box and repulsion; false for anything else
+static bool staticBody(const Character* c, SceneObject* o, BodyBox* box, bool* repulseX, bool* repulseY)
+{
+	if (o->kind == OBJ_BUMPER) {
+		const Bumper* b = (const Bumper*)o;
+		if (!b->bodyEnabled || !o->active || !(c->collisionMask & COL_PLAYFIELD)) // (a PLAYFIELD body: in its mask?)
+			return false;
+		*box = b->box;
+		*repulseX = !b->disableRepulseOnX;
+		*repulseY = !b->disableRepulseOnY;
+		return true;
+	}
+	if (o->kind == OBJ_BREAKABLE && o != &c->obj) {
+		const Breakable* b = (const Breakable*)o;
+		if (!b->c.bodyEnabled || !o->active || !(b->c.collisionType & COL_PLAYFIELD & c->collisionMask))
+			return false;
+		*box = b->c.box;
+		*repulseX = !b->data->b.disableRepulseOnX;
+		*repulseY = !b->data->b.disableRepulseOnY;
+		return true;
+	}
+	return false;
+}
+
 // CollisionManager.TestBodyCollisions for one body against the static obstructions (bumpers): the move
 // from the previous position is redone along Y, then X, pushed out of whatever it runs into.
 static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
@@ -2815,33 +2840,34 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 	Vec3 offset = { current.x - previous.x, current.y - previous.y, current.z - previous.z };
 	Vec3 position = current;
 	int qx = (int)position.x >> 8, qy = (int)position.y >> 8;
+	// (The scene holds hundreds of objects, a few dozen of them static bodies: the Y pass goes through the scene's
+	// list of them (sceneTick's collision pass: the same objects in the same order), or the whole scene; the X pass
+	// through those the Y pass found, as nothing in it changes which they are. More than fit here: the X pass goes
+	// through the same as the Y pass.)
+	SceneObject* const* all = s->staticBodies ? s->staticBodies : s->objects;
+	int allCount = s->staticBodies ? s->staticBodyCount : s->objectCount;
+	SceneObject* found[128];
+	int foundCount = 0;
+	bool overflow = false;
 	for (int j = 0; j < 2; j++) {
 		bool vertical = j == 0;
 		if (vertical)
 			newPos.y += offset.y;
 		else
 			newPos.x += offset.x;
-		for (int i = 0; i < s->objectCount; i++) {
-			SceneObject* o = s->objects[i];
-			// (the static PLAYFIELD bodies: bumpers, and a breakable that's part of the playfield)
+		bool scan = vertical || overflow;
+		int count = scan ? allCount : foundCount;
+		for (int i = 0; i < count; i++) {
+			SceneObject* o = scan ? all[i] : found[i];
 			BodyBox obox;
 			bool repulseX, repulseY;
-			if (o->kind == OBJ_BUMPER) {
-				Bumper* b = (Bumper*)o;
-				if (!b->bodyEnabled || !o->active || !(c->collisionMask & COL_PLAYFIELD)) // (a PLAYFIELD body: in its mask?)
-					continue;
-				obox = b->box;
-				repulseX = !b->disableRepulseOnX;
-				repulseY = !b->disableRepulseOnY;
-			} else if (o->kind == OBJ_BREAKABLE && o != &c->obj) {
-				Breakable* b = (Breakable*)o;
-				if (!b->c.bodyEnabled || !o->active || !(b->c.collisionType & COL_PLAYFIELD & c->collisionMask))
-					continue;
-				obox = b->c.box;
-				repulseX = !b->data->b.disableRepulseOnX;
-				repulseY = !b->data->b.disableRepulseOnY;
-			} else {
+			if (!staticBody(c, o, &obox, &repulseX, &repulseY))
 				continue;
+			if (vertical) {
+				if (foundCount < (int)(sizeof(found) / sizeof(found[0])))
+					found[foundCount++] = o;
+				else
+					overflow = true;
 			}
 			int nx = ((c->box.w + obox.w) >> 8) + 1, ny = ((c->box.h + obox.h) >> 8) + 1;
 			int bx = (int)o->pos.x >> 8, by = (int)o->pos.y >> 8;
@@ -2927,8 +2953,13 @@ void charCollide(Character* c, Scene* s, float dt)
 		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, start, pos, bx, by, res));
 		Vec3 intermediate = pos;
 		pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, pos));
-		physicsSetBodySpeed(c->speed);
-		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, intermediate, pos, bx, by, res));
+		// (Not moved by the bodies, and no position setter of its own: the playfield again would be a move of
+		// nothing from where the first one left it, the same pit and the same boundaries. Most bodies stand still.)
+		if (pos.x != intermediate.x || pos.y != intermediate.y || pos.z != intermediate.z ||
+		    (c->cvt && c->cvt->adjustPosition)) {
+			physicsSetBodySpeed(c->speed);
+			pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, intermediate, pos, bx, by, res));
+		}
 		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
 		physicsSetIgnoreWalls(false);
 		if (res->hasPassiveSpeed) // (RigidBody.PlayfieldPassiveSpeed: next frame's push)

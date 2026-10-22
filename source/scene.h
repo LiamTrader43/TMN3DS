@@ -169,6 +169,10 @@ typedef struct ColorOverlay {
 struct Scene {
 	SceneObject*        objects[SCENE_MAX_OBJECTS]; // the scene's list, in tick order
 	int                 objectCount;
+	// During sceneTick's collision pass: the objects that are bumpers or breakables, in the scene's order (the static
+	// bodies every body collides with; sceneTick's scratch list). NULL otherwise, and once an object comes or goes.
+	SceneObject**       staticBodies;
+	int                 staticBodyCount;
 	// The level's own objects by their index in the level file (the scene's list as loaded, before anything
 	// spawns or leaves it).
 	SceneObject*        level[SCENE_MAX_OBJECTS];
