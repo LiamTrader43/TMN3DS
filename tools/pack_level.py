@@ -151,6 +151,12 @@ def merge_rooms(rooms):
     stage's. Group names are scoped to their room past the first."""
     level = rooms[0]
     level["rooms"] = []
+    # (the strings: every room's, as each scene's exports only those its own objects use: Stage 7's Bebop & Rocksteady,
+    # in its last room)
+    strings = {}
+    for room in rooms:
+        strings.update(room.get("strings", {}))
+    level["strings"] = strings
     objects, groups = [], {}
     for r, room in enumerate(rooms):
         level["rooms"].append({"scene": room["scene"], "first": len(objects), "count": len(room["objects"])})
