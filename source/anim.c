@@ -487,14 +487,16 @@ static float invPow2(unsigned v)
 	return u.f;
 }
 
-static Tex3DS_SubTexture pieceSub(const C3D_Tex* tex, const TanmPiece* pc, bool flipX, bool flipY)
+// (Mirrored vertically with a negative scale, not by swapping top and bottom: citro2d takes a subtexture whose top is
+// below its bottom for one turned a quarter, Tex3DS_SubTextureRotated.)
+static Tex3DS_SubTexture pieceSub(const C3D_Tex* tex, const TanmPiece* pc, bool flipX)
 {
 	float iw = invPow2(tex->width), ih = invPow2(tex->height);
 	float u0 = (float)pc->x * iw, u1 = (float)(pc->x + pc->w) * iw;
 	float v0 = 1.0f - (float)pc->y * ih, v1 = 1.0f - (float)(pc->y + pc->h) * ih;
 	return (Tex3DS_SubTexture){
 		.width = pc->w, .height = pc->h,
-		.left = flipX ? u1 : u0, .right = flipX ? u0 : u1, .top = flipY ? v1 : v0, .bottom = flipY ? v0 : v1,
+		.left = flipX ? u1 : u0, .right = flipX ? u0 : u1, .top = v0, .bottom = v1,
 	};
 }
 
@@ -508,9 +510,9 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		float top = floorf(p->flipY ? p->y - pc->offY - pc->h : p->y + pc->offY);
 		if (offScreen(left, top, pc->w, pc->h))
 			return false;
-		// Mirror by swapping texture coordinates rather than with a negative scale, so the piece always
-		// covers exactly [left, left + w) x [top, top + h).
-		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, p->flipY);
+		// Mirror horizontally by swapping texture coordinates, vertically with a negative scale from the
+		// piece's bottom: either way it covers exactly [left, left + w) x [top, top + h).
+		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX);
 		if (p->clipRect) { // (the piece's part within the rectangle)
 			float l = fmaxf(left, p->clipL), t = fmaxf(top, p->clipT);
 			float r = fminf(left + pc->w, p->clipR), b = fminf(top + pc->h, p->clipB);
@@ -521,7 +523,7 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 			part.y = (uint16_t)(pc->y + (int)(t - top));
 			part.w = (uint16_t)(r - l);
 			part.h = (uint16_t)(b - t);
-			sub = pieceSub(tex, &part, false, false);
+			sub = pieceSub(tex, &part, false);
 			C2D_Image img = { tex, &sub };
 			C2D_DrawImageAt(img, l, t, p->depth, tint, 1.0f, 1.0f);
 			return true;
@@ -532,10 +534,13 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 				return false;
 			TanmPiece part = *pc;
 			part.w = (uint16_t)w;
-			sub = pieceSub(tex, &part, false, p->flipY);
+			sub = pieceSub(tex, &part, false);
 		}
 		C2D_Image img = { tex, &sub };
-		C2D_DrawImageAt(img, left, top, p->depth, tint, 1.0f, 1.0f);
+		if (p->flipY)
+			C2D_DrawImageAt(img, left, top + pc->h, p->depth, tint, 1.0f, -1.0f);
+		else
+			C2D_DrawImageAt(img, left, top, p->depth, tint, 1.0f, 1.0f);
 		return true;
 	}
 	case PLACE_SCALED: {
@@ -543,7 +548,7 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		float top = p->y + pc->offY * p->scale;
 		if (offScreen(left, top, pc->w * p->scale, pc->h * p->scale))
 			return false;
-		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, false);
+		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX);
 		C2D_Image img = { tex, &sub };
 		C2D_DrawImageAt(img, left, top, p->depth, tint, p->scale, p->scale);
 		return true;
@@ -559,9 +564,9 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		float r = 0.5f * sqrtf((float)(pc->w * pc->w + pc->h * pc->h));
 		if (offScreen(px - r, py - r, 2 * r, 2 * r))
 			return false;
-		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, p->flipY);
+		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX);
 		C2D_Image img = { tex, &sub };
-		C2D_DrawImageAtRotated(img, px, py, p->depth, p->rotation, tint, 1.0f, 1.0f);
+		C2D_DrawImageAtRotated(img, px, py, p->depth, p->rotation, tint, 1.0f, p->flipY ? -1.0f : 1.0f);
 		return true;
 	}
 	case PLACE_SILHOUETTE: {
@@ -573,7 +578,7 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		float left = p->x + localX * p->kx, top = p->y + localY * p->ky;
 		if (offScreen(left, top, pc->w * p->kx, pc->h * p->ky))
 			return false;
-		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX, false);
+		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX);
 		C2D_Image img = { tex, &sub };
 		C2D_DrawImageAt(img, left, top, p->depth, tint, p->kx, p->ky);
 		return true;
@@ -721,17 +726,17 @@ void animDrawPieceTinted(C3D_Tex* tex, const TanmPiece* pc, float left, float to
 {
 	float u0 = (float)pc->x / tex->width, u1 = (float)(pc->x + pc->w) / tex->width;
 	float v0 = 1.0f - (float)pc->y / tex->height, v1 = 1.0f - (float)(pc->y + pc->h) / tex->height;
-	// Mirror by swapping texture coordinates rather than with a negative scale, so the piece always
-	// covers exactly [left, left + w) x [top, top + h).
+	// Mirror horizontally by swapping texture coordinates, vertically with a negative scale from the piece's bottom
+	// (pieceSub): either way it covers exactly [left, left + w) x [top, top + h).
 	Tex3DS_SubTexture sub = {
 		.width = pc->w,
 		.height = pc->h,
 		.left = flipX ? u1 : u0,
 		.right = flipX ? u0 : u1,
-		.top = flipY ? v1 : v0,
-		.bottom = flipY ? v0 : v1,
+		.top = v0,
+		.bottom = v1,
 	};
 	C2D_Image img = { tex, &sub };
 	// Pixel-perfect: snap to whole pixels.
-	C2D_DrawImageAt(img, floorf(left), floorf(top), depth, tint, 1.0f, 1.0f);
+	C2D_DrawImageAt(img, floorf(left), floorf(top) + (flipY ? pc->h : 0), depth, tint, 1.0f, flipY ? -1.0f : 1.0f);
 }
