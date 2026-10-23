@@ -713,6 +713,7 @@ def main():
                 values["@embersAnimSet"] = anim_path(p["EmbersOverlayAnimationSet"])
                 values["@openAttack"] = p.get("OpenAttackName") or ""
             values["@isBillboard"] = o["type"] == "Billboard"
+            values["@playWarningInAutoscroll"] = p.get("PlayWarningInAutoscroll", True)
             values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
             for k in ("WaitingAnimation", "ActiveAnimation", "DeathAnimation", "OffAnimation", "SpinOnAnimation",
                       "SpinOffAnimation"):

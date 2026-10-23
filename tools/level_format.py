@@ -1159,6 +1159,8 @@ HAZARD_FIELDS = [
     ("openAttack", "@openAttack", "attack"), ("projectileSpawnOffsetZ", "ProjectileSpawnOffsetZ", "f"),
     # ExpandableHazard: a row of the same (so many, so far apart), each attacking around it
     ("isExpandable", "@isExpandable", "b"), ("expandSize", "Size", "i"), ("expandSpacing", "Spacing", "i"),
+    # on an autoscroll stage: its warning at the screen's edge before it gets to the middle (WarningIcon)
+    ("playWarningInAutoscroll", "@playWarningInAutoscroll", "b"),
 ]
 
 # StaticHazard (and Thrower: the monkeys): an animated object attacking every so often while on screen

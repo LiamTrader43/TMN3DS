@@ -75,13 +75,67 @@ static void stateWaitingForTrigger(Hazard* h, int step)
 	}
 }
 
+static const AnimSet* gWarningSet;
+
+void hazardSetWarningSet(const AnimSet* set) { gWarningSet = set; }
+
+// WarningIcon.Reset: stopped (and so hidden)
+static void warningReset(Hazard* h)
+{
+	if (!h->warning.set)
+		return;
+	animatorReset(&h->warning);
+	h->warning.visible = false;
+	h->warning.paused = true;
+}
+
+// Hazard.TrySetupWarning: once it'll get to the camera's middle within the threshold (as its body goes, with the
+// scroll), its warning plays on its side. (CalculateTimeToReachPosition's steps, only as far as the threshold: the
+// same answer, and none of its endless loop for a body that never gets there.)
+static bool trySetupWarning(Hazard* h, Scene* s)
+{
+	Character* c = &h->c;
+	if (!c->obj.active || !s->camera)
+		return false;
+	float centerX = s->camera->x + CAMERA_FRAME_W / 2.0f;
+	const AutoScroll* a = sceneAutoScroll(s);
+	float accel = c->accel.x, speed = c->speed.x;
+	if (a && a->data->canApplyPassiveSpeed)
+		speed += autoScrollEffectiveSpeed(a, gSettings.autoScrollGroundHazardSpeedFactor).x; // (Hazard.AutoScrollSpeedFactor)
+	float maxSpeed = c->maxSpeed.x == 0 ? speed : c->maxSpeed.x;
+	const float step = 1.0f / 60.0f;
+	float pos = c->obj.pos.x, t = 0;
+	bool up = pos < centerX, reached = false;
+	while (!reached) {
+		t += step;
+		if (t > gSettings.autoScrollHazardWarningTimeThreshold)
+			return false;
+		speed = charUpdateSpeed(step, speed, accel, accel, maxSpeed);
+		pos += speed * step;
+		reached = up ? (pos >= centerX || maxSpeed < 0) : (pos <= centerX || maxSpeed > 0);
+	}
+	if (h->warning.set) { // (PlayRight / PlayLeft)
+		int i = animFind(h->warning.set, c->obj.pos.x > centerX ? "Right" : "Left");
+		if (i >= 0) {
+			animatorSetAnim(&h->warning, i);
+			animatorReplay(&h->warning);
+			h->warning.playSpeed = 1;
+		}
+		h->warning.visible = true;
+	}
+	return true;
+}
+
 static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 {
 	Character* c = &h->c;
 	const LvlHazard* d = D(h);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		// (No autoscroll warnings: no autoscrolling stages ported.)
+		if (d->playWarningInAutoscroll && h->isAutoScrollLevel) {
+			h->warning.visible = false;
+			h->warningWaitingForSetup = true;
+		}
 		c->localTimer = d->onTimer;
 		if (h->attack) {
 			c->currentAttackDamage = damageInfoGenerate(h->attack, &c->obj);
@@ -108,6 +162,17 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_TICK:
+		// (Hazard.StateIdle's: none of it until its warning's set up; Boulder's and ExpandableHazard's own after it)
+		if (h->warningWaitingForSetup) {
+			if (!trySetupWarning(h, s))
+				goto subclasses;
+			h->warningWaitingForSetup = false;
+		}
+		if (h->warning.set) {
+			animatorTick(&h->warning, dt);
+			if (!h->warningWaitingForSetup && h->warning.finished)
+				h->warning.visible = false;
+		}
 		h->timeAlive += dt;
 		if (h->timeAlive >= d->timeLimit && d->timeLimit > 0 && h->hitTargetDeathDelayTimer <= 0)
 			changeState(h, s, HAZARD_DEAD);
@@ -123,6 +188,7 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 		}
 		if (c->obj.visibleOnScreen && d->attackRadius > 0)
 			explode(h, s);
+	subclasses:
 		if (d->isExpandable && c->obj.visibleOnScreen && d->attackRadius > 0) { // (ExpandableHazard.StateIdle, after)
 			const SceneObject* exclude[HAZARD_MAX_RECENT_VICTIMS];
 			int ne = h->recentCount;
@@ -152,6 +218,7 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_DESTRUCTOR:
+		h->warning.visible = false;
 		c->currentAttackDamage.valid = false;
 		if (isBoulder(h))
 			charResetSpeed(c);
@@ -498,6 +565,8 @@ static void hzReset(SceneObject* o, Scene* s)
 	h->recentCount = 0;
 	h->timeAlive = 0;
 	h->hitTargetDeathDelayTimer = 0;
+	warningReset(h);
+	h->warningWaitingForSetup = false;
 	h->deathTimer = 0;
 	// (Boulder.InitialState: waiting to be triggered, except pooled or on an autoscroll stage: rolling at once;
 	// SelfTriggerHazard's: waiting for its trigger)
@@ -697,6 +766,8 @@ void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const An
 	c->obj.startActive = obj->startActive;
 	c->obj.initialPos = c->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	charInit(c, &hazardVT, &h->cls, set, s);
+	if (gWarningSet) // (Hazard.Init: its WarningIcon)
+		animatorInit(&h->warning, gWarningSet);
 	c->canPushbackBeMirrored = false;
 	c->canDoDamage = true;
 	c->visible = true;

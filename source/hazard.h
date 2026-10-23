@@ -45,7 +45,13 @@ typedef struct Hazard {
 		char  locId[64];
 	} bubbleMessages[SCENE_MAX_PLAYERS];
 	int                bubbleMessageCount;
+	// WarningIcon (an autoscroll stage's: at the screen's edge on its side once it's close to the middle)
+	Animator           warning;
+	bool               warningWaitingForSetup; // _warningWaitingForSetup
 } Hazard;
+
+// The warning icon's animation set (HUD\Warning\Warning)
+void hazardSetWarningSet(const AnimSet* set);
 
 void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const AnimSet* set, const AttackList* attacks,
                 Scene* s);

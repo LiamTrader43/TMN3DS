@@ -1768,8 +1768,9 @@ typedef struct {
 	int32_t  isExpandable;
 	int32_t  expandSize;
 	int32_t  expandSpacing;
+	int32_t  playWarningInAutoscroll;
 } LvlHazard;
-_Static_assert(sizeof(LvlHazard) == 1036, "LvlHazard layout");
+_Static_assert(sizeof(LvlHazard) == 1040, "LvlHazard layout");
 
 typedef struct {
 	char     name[32];

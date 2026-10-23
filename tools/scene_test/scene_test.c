@@ -753,7 +753,9 @@ int main(int argc, char** argv)
 	CollisionMap* mp = &gMaps[0];
 	(void)mp;
 	enemyResetWanderSpots();
-	enemySetWarningSet(loadSet(romfs, "anim/HUD/Warning/Warning.anm"));
+	const AnimSet* warningSet = loadSet(romfs, "anim/HUD/Warning/Warning.anm");
+	enemySetWarningSet(warningSet);
+	hazardSetWarningSet(warningSet);
 	gGrabEscapeMash = true; // (the oracle runs without settings: SettingsSaveGame.staticGrabEscapeType starts true)
 	const LvlSpawner* spawnerData = (const LvlSpawner*)(lvl + lh->spawnersOffset);
 	const LvlPool* poolData = (const LvlPool*)(lvl + lh->poolsOffset);

@@ -844,6 +844,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	enemySetBossGroups(&L->groups);
 	enemySetDizzySet(dataSet("anim/FX/Dizzy/Dizzy.anm"));
 	enemySetWarningSet(gWarningData = dataSet("anim/HUD/Warning/Warning.anm"));
+	hazardSetWarningSet(gWarningData);
 	L->groups = (LevelGroups){ (const LvlGroup*)(lvl + lh->groupsOffset), (const int32_t*)(lvl + lh->groupMembersOffset),
 	                           (int)lh->groupCount };
 	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the scene's own
@@ -1345,6 +1346,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			preloadAttackProjectile(L, s, boss[k]);
 		warning |= e->warning.set != NULL;
 	}
+	// (...and the hazards' on an autoscroll stage)
+	for (uint32_t i = 0; i < lh->hazardCount && lh->autoScrollCount > 0; i++)
+		warning |= L->hazards[i].data->playWarningInAutoscroll;
 	if (warning)
 		preloadSheets(dataSet("anim/HUD/Warning/Warning.anm"), 0, NULL, 0);
 	// The effects placed in the stage (switched on by its camera blocks: the warnings in the board stages; the vacuum
@@ -1924,22 +1928,20 @@ static void goArrowDraw(float ox, float oy)
 		animDrawFrame(set, 0, animatorFrame(&gGo.anim), ox + kGoArrowPos[0], oy + kGoArrowPos[1], 0.9f, false);
 }
 
-// FootMotorcycle.RenderHUD (WarningIcon.RenderHUD): its warning at the screen's edge on its side (the 3DS screen's
-// edges), at its height.
+// FootMotorcycle.RenderHUD and Hazard.RenderHUD (WarningIcon.RenderHUD): its warning at the screen's edge on its side
+// (the 3DS screen's edges), at its height.
 static void drawEnemyWarnings(const Scene* s, float drawX, float drawY)
 {
 	const float cx = s->camera->x + CAMERA_FRAME_W / 2.0f;
 	for (int i = 0; i < s->objectCount; i++) {
 		const SceneObject* o = s->objects[i];
-		if (o->kind != OBJ_ENEMY || !o->active)
+		const Animator* w = o->kind == OBJ_ENEMY ? &((const Enemy*)o)->warning
+		                    : o->kind == OBJ_HAZARD ? &((const Hazard*)o)->warning : NULL;
+		if (!w || !o->active || !w->set || !w->visible)
 			continue;
-		const Enemy* e = (const Enemy*)o;
-		if (!e->warning.set || !e->warning.visible)
-			continue;
-		const AnimSet* set = sheetSet(e->warning.set, 0);
+		const AnimSet* set = sheetSet(w->set, 0);
 		if (set)
-			animDrawFrame(set, 0, animatorFrame(&e->warning), o->pos.x < cx ? 0.0f : 400.0f, o->pos.y - o->pos.z - drawY, 0.9f,
-			              false);
+			animDrawFrame(set, 0, animatorFrame(w), o->pos.x < cx ? 0.0f : 400.0f, o->pos.y - o->pos.z - drawY, 0.9f, false);
 	}
 	(void)drawX;
 }
