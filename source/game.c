@@ -2291,12 +2291,21 @@ typedef struct {
 	float x, y;           // the view actually drawn, in whole pixels
 } ScreenView;
 
+// Character.Position's setter: its shadow's floor (and a rider's board's) the body's floor height, or with the body
+// off (a cutscene's player) the playfield's height where it is
+static float shadowFloorHeight(const Character* c)
+{
+	if (c->bodyEnabled || !c->scene || !c->scene->map)
+		return c->floorHeight;
+	return (float)physicsHeightAt(c->scene->map, c->obj.pos.x, c->obj.pos.y, NULL);
+}
+
 static void viewUpdate(ScreenView* v, const StageCamera* cam, const Stage* st, const Player* pl, bool snap)
 {
 	float wantX = cam->x + (CAMERA_FRAME_W - 400) / 2.0f, wantY = cam->y + (CAMERA_FRAME_H - 240) / 2.0f;
 	if (pl) { // (before the player's in: the camera frame's middle)
 		const Vec3 p = pl->c.obj.pos;
-		float x = p.x, feet = p.y - pl->c.floorHeight, head = p.y - p.z - VIEW_HEAD_ROOM;
+		float x = p.x, feet = p.y - shadowFloorHeight(&pl->c), head = p.y - p.z - VIEW_HEAD_ROOM;
 		if (x - VIEW_SIDE_ROOM < wantX) wantX = x - VIEW_SIDE_ROOM;
 		if (x + VIEW_SIDE_ROOM > wantX + 400) wantX = x + VIEW_SIDE_ROOM - 400;
 		if (feet + VIEW_FEET_ROOM > wantY + 240) wantY = feet + VIEW_FEET_ROOM - 240;
@@ -2342,7 +2351,7 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 		.layer = c->renderLayer,
 		.inPit = actorInsidePit(c),
 		.shadow = shadow && c->shadowVisible && !charHasFlyingVehicle(c), // (a hover board's rider: none)
-		.floorHeight = c->floorHeight,
+		.floorHeight = shadowFloorHeight(c),
 	};
 	if (c->hasEquip && c->equip.visible && (out->overlaySet = sheetSet(c->equip.set, OBJECT_PALETTE)))
 		out->overlayFrame = animatorFrame(&c->equip);
@@ -2374,7 +2383,7 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 // which is what places the board for the game too).
 static void boardActor(Character* c, int row, StageActor* a)
 {
-	float floor = charHasFlyingVehicle(c) ? 0 : fmaxf(c->floorHeight, 0); // (a hover board's shadow: floor height 0)
+	float floor = charHasFlyingVehicle(c) ? 0 : fmaxf(shadowFloorHeight(c), 0); // (a hover board's shadow: floor height 0)
 	if (!charVehicleRefreshForRender(c, c->obj.pos.x, c->obj.pos.y - floor))
 		return;
 	const CharVehicle* v = &c->vehicle;
