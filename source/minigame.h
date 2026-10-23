@@ -22,3 +22,8 @@ typedef struct BalloonCoordinator {
 } BalloonCoordinator;
 
 void balloonCoordinatorInit(BalloonCoordinator* b, const LvlObject* obj, Scene* s);
+// Whether the scene object is a coordinator
+bool balloonCoordinatorIs(const SceneObject* o);
+// MainHUD's minigame title (returned) and count down (shown or not, and its number: 0 for Start!), as the
+// coordinator's UpdateBalloonMiniGame messages leave them
+bool balloonCoordinatorHUD(const SceneObject* o, bool* countDownVisible, int* countDown);

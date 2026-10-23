@@ -95,7 +95,7 @@ MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "Tit
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
 MENU_PACKS = ["MainMenu:Background,Header,DifficultyGroup,Portrait,TitleScreen", "CharacterSelect",
-              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2",
+              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
               "SpecialAttackReminder"]

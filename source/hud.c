@@ -10,6 +10,7 @@
 #include "anim.h"
 #include "data.h"
 #include "enemy.h"
+#include "minigame.h"
 #include "player.h"
 #include "settings.h"
 
@@ -199,6 +200,9 @@ struct Hud {
 		const Enemy* boss;
 		float        sentRatio;
 	} boss[2];
+	// The balloon minigame's title and count down (BalloonMiniGameTitle: only loaded on a stage with the minigame)
+	int   balloonTitle, balloonCountDown;
+	bool  balloonLevel;
 	// Over the player
 	const AnimSet* spawnIDSet;
 	const AnimSet* oneUpSet;
@@ -280,6 +284,9 @@ static void initControls(Hud* h, CtlSet* s, HudCtl* c)
 		memset(t, 0, sizeof(*t));
 		t->gauge = -1;
 		t->scale = d->scale > 0 ? d->scale : 1;
+		if (s == &h->hud && !h->balloonLevel && h->balloonTitle >= 0 &&
+		    (i == h->balloonTitle || menuIsInside(&s->menu, i, h->balloonTitle)))
+			continue; // (no minigame: its sheets not loaded)
 		if (!strcmp(d->type, "AnimatedGaugeBar"))
 			gaugeInit(h, s, i);
 		else if (e && e->animPath[0])
@@ -706,6 +713,11 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	// (the sets were freed with the last level's: loaded again)
 	memset(h->ctls, 0, sizeof(h->ctls));
 	h->gaugeCount = 0;
+	h->balloonTitle = menuFind(&h->hud.menu, "BalloonMiniGameTitle", -1);
+	h->balloonCountDown = menuFind(&h->hud.menu, "BalloonMiniGameCountdown", h->balloonTitle);
+	h->balloonLevel = false;
+	for (int i = 0; s && i < s->objectCount; i++)
+		h->balloonLevel |= balloonCoordinatorIs(s->objects[i]);
 	initControls(h, &h->hud, h->ctls);
 	initControls(h, &h->reminder, h->ctls + MAX_CTL);
 	initControls(h, &h->grab, h->ctls + MAX_CTL + 8);
@@ -818,6 +830,7 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 		h->boss[b].shakeDirection = false;
 		h->boss[b].boss = NULL;
 	}
+	setVisible(h, h->balloonTitle, false); // (MainHUD.Init/Reset)
 	// (the character's panel, set up once the player is in: preloaded now)
 	if (pl && pl->pf) {
 		char path[96];
@@ -1312,6 +1325,22 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 		if (c->gauge >= 0)
 			gaugeTick(&h->gauges[c->gauge], dt);
 	}
+	// The balloon minigame (MainHUD on UpdateBalloonMiniGame)
+	for (int i = 0; h->balloonTitle >= 0 && i < s->objectCount; i++) {
+		if (!balloonCoordinatorIs(s->objects[i]))
+			continue;
+		bool countDownShown;
+		int count;
+		setVisible(h, h->balloonTitle, balloonCoordinatorHUD(s->objects[i], &countDownShown, &count));
+		setVisible(h, h->balloonCountDown, countDownShown);
+		if (h->balloonCountDown >= 0) { // (TitleOverride: the number, or none for its title, Start!)
+			HudCtl* c = &h->hud.c[h->balloonCountDown];
+			if (count > 0)
+				snprintf(c->text, sizeof(c->text), "%d", count);
+			else
+				snprintf(c->text, sizeof(c->text), "%s", data(&h->hud, h->balloonCountDown)->text);
+		}
+	}
 	// The boss bars
 	bossMessages(h, s);
 	for (int b = 0; b < 2; b++) {
@@ -1425,6 +1454,20 @@ static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy
 		drawTextControl(h, s, i, ox, oy);
 		return;
 	}
+	if (!strcmp(type, "MenuTitleHeader")) { // (DisplayedTitle: upper case)
+		const MenuControlData* d = data(s, i);
+		const GameFont* f = fontOf(h, s, i);
+		if (f && c->text[0]) {
+			char title[64];
+			snprintf(title, sizeof(title), "%s", c->text);
+			for (char* p = title; *p; p++)
+				*p = (char)(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
+			menuDrawTitle(f, title, ox + c->x + c->renderOffsetX, oy + c->y, d->alignment, c->scale, menuColor(d->textColor),
+			              menuColor(d->textColor2), menuColor(d->innerOutlineColor), menuColor(d->outerOutlineColor));
+		}
+		drawChildren(h, s, i, ox, oy);
+		return;
+	}
 	if (c->gauge >= 0) {
 		gaugeDraw(h, &h->gauges[c->gauge], s, ox + c->x + c->renderOffsetX, oy + c->y);
 	} else if (!strcmp(type, "TiledAnimatedObject")) {
@@ -1451,6 +1494,9 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 	for (int b = 0; b < 2; b++)
 		if (h->boss[b].name >= 0)
 			drawControl(h, hs, h->boss[b].name, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H));
+	// The balloon minigame's title and count down: the game screen's, centered
+	if (h->balloonTitle >= 0)
+		drawControl(h, hs, h->balloonTitle, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
 }
 
 // The score popups' colors (Player.SCORE_POPUP_COLORS)

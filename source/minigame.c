@@ -28,8 +28,8 @@ static void changeState(BalloonCoordinator* b, uint8_t st)
 	stateConstructor(b);
 }
 
-// ProcessMessage(UpdateBalloonMiniGame): the count down's end starts it; a winner (or none) ends it. (The HUD's
-// count down and title aren't drawn.)
+// ProcessMessage(UpdateBalloonMiniGame): the count down's end starts it; a winner (or none) ends it. (MainHUD's title
+// and count down: balloonCoordinatorHUD.)
 static void onUpdate(BalloonCoordinator* b, int value)
 {
 	if (value == 0 && b->state == MINIGAME_START)
@@ -92,6 +92,19 @@ static const ObjectVT coordinatorVT = {
 	.reset = bcReset,
 	.tick = bcTick,
 };
+
+bool balloonCoordinatorIs(const SceneObject* o) { return o->vt == &coordinatorVT; }
+
+// MainHUD on UpdateBalloonMiniGame (message 42), as the coordinator's messages leave it: the title from its wave's start
+// (4) until a winner (-1 or under); the count down under 4: 3, 2, 1 counting down, 0 (Start!) until a second into the
+// game (4 again).
+bool balloonCoordinatorHUD(const SceneObject* o, bool* countDownVisible, int* countDown)
+{
+	const BalloonCoordinator* b = (const BalloonCoordinator*)o;
+	*countDownVisible = (b->state == MINIGAME_START && b->countDown < 4) || (b->state == MINIGAME_PLAYING && b->localTimer > 0);
+	*countDown = b->state == MINIGAME_START ? b->countDown : 0;
+	return o->active && b->state != MINIGAME_END;
+}
 
 void balloonCoordinatorInit(BalloonCoordinator* b, const LvlObject* obj, Scene* s)
 {
