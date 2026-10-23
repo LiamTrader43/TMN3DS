@@ -22,6 +22,7 @@
 #define DELAY_CONTEXT_SWITCH 2.0f
 #define CREDIT_STOP_POS      147.0f
 #define MUSIC_DURATION       426.0f // (the credits' music's length, as CreditsMenu.Init has it)
+#define FIT_W                (SCREEN_W - 16) // (the widest a line may be on the 3DS's narrower screen)
 
 enum { FONT_LEGAL, FONT_SECTION, FONT_NAME, FONT_COUNT }; // AverageJoe, HamatoYoshiOutline, BigAppleOutline
 static const char* const kFonts[FONT_COUNT] = { "AverageJoe", "HamatoYoshiOutline", "BigAppleOutline" };
@@ -45,6 +46,7 @@ typedef struct {
 	u32   color;
 	float x, y;
 	char* text;
+	bool  fitted; // (broken to fit the screen, fitText: each of its lines centered)
 } CreditsLine;
 
 struct Credits {
@@ -160,7 +162,7 @@ static float measureWidth(const GameFont* f, const char* text)
 	return w;
 }
 
-static void addLine(Credits* c, int font, u32 color, float x, float y, const char* text, bool toUpper)
+static void addLine(Credits* c, int font, u32 color, float x, float y, const char* text, bool toUpper, bool fitted)
 {
 	if (c->lineCount >= c->lineCap) {
 		int cap = c->lineCap ? c->lineCap * 2 : 256;
@@ -178,7 +180,64 @@ static void addLine(Credits* c, int font, u32 color, float x, float y, const cha
 	l->color = color;
 	l->x = x;
 	l->y = y;
+	l->fitted = fitted;
 	c->lineCount++;
+}
+
+// (Not the game's: its screen is 480 wide, the 3DS's 400.) A line wider than the screen broken at the space that
+// leaves its widest part narrowest, again until every part fits; the line breaks it added.
+static int fitText(const GameFont* f, char* text, bool toUpper)
+{
+	char* shown = toUpper ? upper(text) : strdup(text); // (the same bytes' places: only letters change)
+	if (!shown)
+		return 0;
+	int added = 0;
+	for (;;) {
+		// The widest line still too wide
+		char* worst = NULL;
+		float worstW = FIT_W;
+		for (char* line = shown; *line;) {
+			size_t n = strcspn(line, "\n");
+			char save = line[n];
+			line[n] = 0;
+			float w = fontMeasureWidth(f, line);
+			line[n] = save;
+			if (w > worstW) {
+				worst = line;
+				worstW = w;
+			}
+			line += n;
+			if (*line)
+				line++;
+		}
+		if (!worst)
+			break;
+		// ...broken at its best space
+		char* best = NULL;
+		float bestW = worstW;
+		for (char* sp = worst; *sp && *sp != '\n'; sp++) {
+			if (*sp != ' ')
+				continue;
+			*sp = '\n';
+			size_t n = strcspn(sp + 1, "\n");
+			char save = sp[1 + n];
+			sp[1 + n] = 0;
+			float w = measureWidth(f, worst);
+			sp[1 + n] = save;
+			*sp = ' ';
+			if (w < bestW) {
+				best = sp;
+				bestW = w;
+			}
+		}
+		if (!best)
+			break; // (no space to break it at)
+		*best = '\n';
+		text[best - shown] = '\n';
+		added++;
+	}
+	free(shown);
+	return added;
 }
 
 typedef struct {
@@ -199,32 +258,38 @@ static void layout(Credits* c, Info* team, int n)
 		if (info->legal) {
 			py -= 24;
 			for (int k = 0; k < info->fieldCount; k++) {
-				addLine(c, FONT_LEGAL, white, px, py, info->fields[k], false);
-				py += 12;
+				int added = fitText(&c->fonts[FONT_LEGAL], info->fields[k], false);
+				addLine(c, FONT_LEGAL, white, px, py, info->fields[k], false, added > 0);
+				py += 12 * (1 + added);
 			}
 		} else {
 			float ty = py;
 			if (info->sectionStart) {
 				const Info* next = i < n - 1 ? &team[i + 1] : NULL;
 				ty += 64;
-				addLine(c, FONT_SECTION, white, px, ty, info->category, false);
+				int added = fitText(&c->fonts[FONT_SECTION], info->category, false);
+				addLine(c, FONT_SECTION, white, px, ty, info->category, false, added > 0);
+				py += (float)(added * fontGlyphHeight(&c->fonts[FONT_SECTION], 'A'));
 				if (!next || !next->sectionStart)
 					py += 80;
 			} else {
+				bool fitted = false;
 				if (i == n - 1) {
 					py += 270;
 					ty = py;
 				} else {
+					fitted = fitText(nameFont, info->category, true) > 0; // (its height measured with the breaks)
 					float h = measureHeight(nameFont, info->category);
 					py += h > 24 ? h + 2 : 18;
 				}
-				addLine(c, FONT_NAME, yellow, px, ty, info->category, true);
+				addLine(c, FONT_NAME, yellow, px, ty, info->category, true, fitted);
 			}
 		}
 		if (!info->legal && info->hasNames)
 			for (int k = 0; k < info->fieldCount; k++) {
-				addLine(c, FONT_NAME, white, px, py, info->fields[k], false);
-				py += 18;
+				int added = fitText(nameFont, info->fields[k], false);
+				addLine(c, FONT_NAME, white, px, py, info->fields[k], false, added > 0);
+				py += 18 * (1 + added);
 			}
 		if (i < n - 1)
 			py += 24;
@@ -373,6 +438,8 @@ void creditsDraw(const Credits* c)
 		for (const char* s = l->text; *s;) {
 			size_t n = strcspn(s, "\n");
 			snprintf(buf, sizeof(buf), "%.*s", (int)n, s);
+			if (l->fitted) // (a line the port broke: each part centered)
+				x = ox + l->x - ceilf(fontMeasureWidth(f, buf) * 0.5f);
 			fontDraw(f, buf, roundf(x), roundf(y), 1, l->color, black, 1);
 			y += lineH;
 			s += n;
