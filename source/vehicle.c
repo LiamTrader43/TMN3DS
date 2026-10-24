@@ -136,7 +136,7 @@ void charSetVehicleType(Character* c, uint8_t type)
 	v->anim.onEvent = NULL; // (EnableAnimationMessages off while it starts)
 	charPlayVehicleAnimation(c, v->animState, false, 1);
 	v->anim.onEvent = onEvent;
-	// (A hover board drops the shadow: no hover boards here.)
+	// (A hover board drops the shadow: game.c draws none for its rider.)
 }
 
 void charVehicleReset(Character* c)

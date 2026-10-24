@@ -28,6 +28,8 @@ struct Enemy;
 bool enemyCanBeGroundHitByDiveKick(const struct Enemy* e);
 // Enemy.CanBeVacuumTarget (and EnemySpawn's)
 bool enemyCanBeVacuumTarget(const struct Enemy* e);
+// Zorax.IsShieldActive / TriceratonEnforcer.IsShieldActive (false for anyone else)
+bool enemyIsShieldActive(const struct Enemy* e);
 
 // What the players' super flying kicks do to an enemy they catch.
 bool enemyIsInStateKO(const struct Enemy* e);
@@ -38,6 +40,7 @@ void enemyForceKnockdown(struct Enemy* e, Scene* s);
 void enemyPlayAnimation(struct Enemy* e, const char* anim);
 const char* enemyHitstunAnim(const struct Enemy* e);
 const char* enemyKnockdownAscendingAnim(const struct Enemy* e);
+const char* enemyIdleAnim(const struct Enemy* e); // Character.IdleAnim (the property: its class's, not GetIdleAnim)
 // Enemy.FakeHit / FakeHurt / FakeDizzy: counted as a hit by the player (combo, maybe ninja power) without damage;
 // FakeHurt and FakeDizzy also play the hit (or dizzy) animation and face the player.
 void enemyFakeHit(struct Enemy* e, struct Player* instigator, bool increaseNP);

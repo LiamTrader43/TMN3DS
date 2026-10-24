@@ -475,7 +475,7 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 				animDrawFrameTinted(ac->set, 0, ac->ghosts[g].frame, ac->ghosts[g].x - viewX, ac->ghosts[g].y - viewY, 0.5f,
 				                    ac->ghosts[g].flipX, &gt);
 			}
-			if (ac->underlaySet)
+			if (ac->underlaySet && !ac->underlayOver)
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
 				              ac->flipX);
 			C2D_ImageTint tint;
@@ -511,6 +511,9 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 				animEndFlash();
 			if (ac->vfxSet)
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
+			if (ac->underlaySet && ac->underlayOver) // (its priority just before the actor's: over its VFX layer too)
+				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
+				              ac->flipX);
 		} else if (items[k].kind == 4) {
 			const uint8_t* c = items[k].index ? st->foregroundColor : st->backgroundColor;
 			C2D_DrawRectSolid(0, 0, 0.5f, SCREEN_W, SCREEN_H, C2D_Color32(c[0], c[1], c[2], c[3]));

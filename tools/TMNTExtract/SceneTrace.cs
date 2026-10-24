@@ -285,7 +285,7 @@ static class SceneTrace
                     {
                         var pf = (Paris.System.FSM.FSM)typeof(Paris.Engine.Actor2d).GetField("_fsm", All).GetValue(pj);
                         var pd = pj.BodyComponent?.Displacement;
-                        Console.WriteLine($"  f{f} PROJ {pj.Name} st {pf.CurrentState} pos ({pj.Position.X:F3} {pj.Position.Y:F3} {pj.Position.Z:F3}) spd {pd?.Speed} max {pd?.MaxSpeed} acc {pd?.Acceleration} body {pj.BodyComponent?.Position} mask {pj.BodyComponent?.CollisionMask}");
+                        Console.WriteLine($"  f{f} PROJ {pj.Name} st {pf.CurrentState} pos ({pj.Position.X:F3} {pj.Position.Y:F3} {pj.Position.Z:F3}) spd {pd?.Speed} max {pd?.MaxSpeed} acc {pd?.Acceleration} body {pj.BodyComponent?.Position} mask {pj.BodyComponent?.CollisionMask} anim {pj.Animator?.CurrentAnimationName}:{pj.Animator?.CurrentFrameID}");
                     }
                 }
             }

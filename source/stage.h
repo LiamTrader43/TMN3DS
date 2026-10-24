@@ -60,6 +60,7 @@ typedef struct {
 	bool           flipX;
 	const AnimSet* underlaySet;   // drawn just beneath the actor (Mondo's skateboard), or NULL
 	uint32_t       underlayFrame;
+	bool           underlayOver;  // (drawn just over it instead)
 	const AnimSet* overlaySet;    // drawn just over the actor (an enemy's weapon), or NULL
 	uint32_t       overlayFrame;
 	bool           overlayBehind; // (EquipmentRenderInFront false: drawn just beneath it instead)

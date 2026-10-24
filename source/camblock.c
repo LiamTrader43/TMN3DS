@@ -134,7 +134,7 @@ static int getNextWaveIndex(const CamBlock* b)
 static const LvlWave* currentWave(const CamBlock* b)
 {
 	if (b->data->introWave >= 0 && !b->hasPlayedIntroWave)
-		return NULL; // (no intro waves on this stage)
+		return NULL; // (no level has intro waves: the packer checks)
 	if (b->currentWaveIndex < 0 || b->currentWaveIndex >= b->data->waveCount)
 		return NULL;
 	return &b->waves[b->currentWaveIndex];

@@ -388,6 +388,9 @@ Rect charAttackBox(const Character* c, int i);
 const char* charAttackBoxName(const Character* c, int i);
 int  charVulnBoxCount(const Character* c);
 Rect charVulnBox(const Character* c, int i, bool global);
+// Character.GetVulnerabilityBox(index) asked for directly (Player.Trigger3DActivatorHitbox): past its own animator's boxes,
+// its equipment animator's, shown or not (the collision passes count those only while it's shown and vulnerable)
+Rect charVulnBoxDirect(const Character* c, int i, bool global);
 const char* charVulnBoxName(const Character* c, int i);
 const DamageInfo* charAttackBoxDamage(const Character* c, int i);
 Range charAttackBoxDepth(const Character* c, int i);
@@ -508,4 +511,5 @@ void charStartSuplexed(Character* c, float dir, const DamageInfo* suplexDamage);
 bool charUpdateSuplexed(Character* c, Scene* s, float dt);
 void charStopSuplexed(Character* c);
 bool charDetectStep(const Character* c, const Scene* s, float* stepHeight);
+void charOnAttackBlock(Character* c, Scene* s, const AttackResult* r);
 void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r);

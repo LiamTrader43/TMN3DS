@@ -25,6 +25,15 @@ static void play(Projectile* p, const char* name)
 	animatorSetAnim(&p->c.anim, idx);
 }
 
+// Character.PlayAnimation where the game's projectile code calls it (Projectile has none of its own): the "flip" one
+// facing left, and the same animation again plays from its start (AnimatedGameObject.PlayAnimation: Replay)
+static void playAnimation(Projectile* p, const char* name)
+{
+	if (animFind(p->c.anim.set, name) < 0)
+		return;
+	charPlayAnimationBase(&p->c, name, false, 1);
+}
+
 void projectilePlay(Projectile* p, const char* name) { play(p, name); }
 
 // Throwable: its idle animation, or the "flip" one when facing left.
@@ -82,7 +91,7 @@ void projectileKillOrDespawn(Projectile* p, Scene* s, bool kill)
 // Projectile.SelectDirectionalAnimation (the directional variants by throw direction)
 static void selectDirectionalAnimation(Projectile* p, Vec3 dir, const char* diagonalUp, const char* diagonalDown,
                                        bool diagonalDownVFlip, const char* verticalUp, const char* verticalDown,
-                                       bool verticalDownVFlip, const char* defaultAnim, bool* verticalFlip)
+                                       bool verticalDownVFlip, const char* defaultAnim, bool reverseOnFlip, bool* verticalFlip)
 {
 	*verticalFlip = false;
 	Vec3 t = p->throwDirection;
@@ -123,7 +132,8 @@ static void selectDirectionalAnimation(Projectile* p, Vec3 dir, const char* diag
 		play(p, defaultAnim);
 	else
 		animatorSetAnim(&p->c.anim, 0);
-	// (PlayReversed for ReverseOnFlip: no projectile on this stage uses it.)
+	if (t.x < 0 && reverseOnFlip) // (thrown leftward)
+		animatorPlayReversed(&p->c.anim);
 }
 
 // GetChildAttachmentPoint for its trail: its first anchor point (as is, facing its way), just in front of it.
@@ -149,14 +159,14 @@ static void applyThrowDirection(Projectile* p, Vec3 dir)
 		selectDirectionalAnimation(p, dir, d->preActiveDiagonalUpAnimation, d->preActiveDiagonalDownAnimation,
 		                           d->preActiveDiagonalDownAnimationVerticalFlip, d->preActiveVerticalUpAnimation,
 		                           d->preActiveVerticalDownAnimation, d->preActiveVerticalDownAnimationVerticalFlip,
-		                           d->preActiveAnimation, &vflip);
+		                           d->preActiveAnimation, d->preActiveAnimationReverseOnFlip, &vflip);
 		p->playedPreActive = true;
 		p->preActiveTimer = animCurrentDuration(&p->c.anim);
 	} else {
 		selectDirectionalAnimation(p, dir, d->activeDiagonalUpAnimation, d->activeDiagonalDownAnimation,
 		                           d->activeDiagonalDownAnimationVerticalFlip, d->activeVerticalUpAnimation,
 		                           d->activeVerticalDownAnimation, d->activeVerticalDownAnimationVerticalFlip,
-		                           d->activeAnimation, &vflip);
+		                           d->activeAnimation, d->activeAnimationReverseOnFlip, &vflip);
 	}
 	bool hflip = false;
 	if (d->canFlipHorizontal)
@@ -233,6 +243,10 @@ void projectileThrow(Projectile* p, Scene* s, SceneObject* owner, const AttackSt
 		// SplinterSuperFlyingKick / KaraiSuperFlyingKick.Throw: remember where it starts (the owner's palette: drawing)
 		baseThrow(p, s, owner, attack, acceleration, speed, maxSpeed);
 		p->throwStart = p->c.obj.pos;
+		// (Splinter's: a player's special trail color for its motion trail)
+		if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK && owner && owner->kind == OBJ_PLAYER &&
+		    ((const Player*)owner)->pf)
+			memcpy(p->motionTrailColor, ((const Player*)owner)->pf->specialTrailColor, sizeof(p->motionTrailColor));
 		return;
 	}
 	if (isThrowable(p)) {
@@ -301,7 +315,7 @@ Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* att
 		m.z = gSettings.gravityMaxSpeed;
 	}
 	projectileThrow(p, s, owner, attack, a, v, m);
-	// (Userdata: the shooter's animation number, unused by this stage's projectiles.)
+	// (Userdata: the shooter's animation number; Karai's special plays it from her own.)
 	return p;
 }
 
@@ -321,7 +335,8 @@ void projectileSetAnim(Projectile* p, const char* name) { animatorSetAnim(&p->c.
 
 bool projectileIsBlockingWave(const Projectile* p)
 {
-	// CanBlockWaveCompletion: only on auto-scrolling stages.
+	// Throwable.CanBlockWaveCompletion: BlockWaveCompletion on an auto-scrolling stage (no throwable has it: the packer
+	// checks).
 	(void)p;
 	return false;
 }
@@ -389,7 +404,7 @@ static void onHitWall(Projectile* p, Scene* s, bool hasHitGround)
 		return;
 	}
 	if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK)
-		play(p, "SpecialflyingkickTeleportOut"); // (then Projectile's)
+		playAnimation(p, "SpecialflyingkickTeleportOut"); // (then Projectile's)
 	// Throwable: a heavy landing shakes the camera.
 	if (isThrowable(p) && p->data->canCameraShakeOnImpact && c->maxSpeed.z != 0)
 		sceneCameraShake(s, 2, 2, 1);
@@ -438,7 +453,7 @@ bool projectileCanBeDeflected(const Projectile* p)
 
 void projectileDeflect(Projectile* p, Scene* s, SceneObject* instigator)
 {
-	(void)instigator; // (Deflector: only the save stats use it)
+	p->deflector = instigator; // (never cleared, as the game has it)
 	Character* c = &p->c;
 	if (p->data->dieOnDeflect) {
 		scenePlaySound(s, p->data->hitWallSound);
@@ -541,12 +556,12 @@ static void stateIdle(Projectile* p, Scene* s, int step, float dt)
 				selectDirectionalAnimation(p, dir, d->activeDiagonalUpAnimation, d->activeDiagonalDownAnimation,
 				                           d->activeDiagonalDownAnimationVerticalFlip, d->activeVerticalUpAnimation,
 				                           d->activeVerticalDownAnimation, d->activeVerticalDownAnimationVerticalFlip,
-				                           d->activeAnimation, &vflip);
+				                           d->activeAnimation, d->activeAnimationReverseOnFlip, &vflip);
 			else
 				selectDirectionalAnimation(p, dir, d->preActiveDiagonalUpAnimation, d->preActiveDiagonalDownAnimation,
 				                           d->preActiveDiagonalDownAnimationVerticalFlip, d->preActiveVerticalUpAnimation,
 				                           d->preActiveVerticalDownAnimation, d->preActiveVerticalDownAnimationVerticalFlip,
-				                           d->preActiveAnimation, &vflip);
+				                           d->preActiveAnimation, d->preActiveAnimationReverseOnFlip, &vflip);
 			bool hflip = false;
 			if (d->canFlipHorizontal)
 				hflip = dir.x < 0;
@@ -571,11 +586,11 @@ static void stateIdleSubclass(Projectile* p, Scene* s, int step)
 	if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK) {
 		if (c->anim.finished) {
 			if (charAnimIs(c, "SpecialflyingkickTeleportIn"))
-				play(p, "SpecialflyingkickLoop");
+				playAnimation(p, "SpecialflyingkickLoop");
 			else if (charAnimIs(c, "SpecialflyingkickTeleportOut"))
 				changeState(p, s, PROJ_DEAD);
 		} else if (fabsf(c->obj.pos.x - p->throwStart.x) >= p->data->maxDistance && !charAnimIs(c, "SpecialflyingkickTeleportOut")) {
-			play(p, "SpecialflyingkickTeleportOut");
+			playAnimation(p, "SpecialflyingkickTeleportOut");
 		}
 	} else if (p->data->projClass == PROJ_CLASS_KARAI_SUPER_FLYING_KICK) {
 		if (c->anim.finished)
@@ -594,7 +609,8 @@ static void stateDeadSubclass(Projectile* p, Scene* s, int step, float dt)
 {
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		// (Splinter's stops its trail particles: none here.)
+		if (p->data->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK && p->hasTrail) // (Splinter's)
+			particleFXStopEmitters(&p->trail);
 		p->deathTimer = 0.5f;
 		break;
 	case STEP_TICK:
@@ -891,6 +907,10 @@ static void projReset(SceneObject* o, Scene* s)
 		p->trailLinkPrevious = trailChildPosition(p); // Link = this
 	}
 	p->trailStarted = false;
+	if (d->projClass == PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK) { // (SplinterSuperFlyingKick.Reset: _trailEffect.Reset)
+		p->motionTrailItemCount = p->motionTrailItemFirst = 0;
+		p->motionTrailIntervalTimer = 0;
+	}
 	p->owner = NULL;
 	p->throwDirection = (Vec3){ 0, 0, 0 };
 	charSetState(c, s, PROJ_IDLE);
@@ -944,6 +964,57 @@ static void boomerangTick(Projectile* p, Scene* s)
 static void missileTick(Projectile* p, Scene* s);
 static void cdMissileTick(Projectile* p, Scene* s);
 
+// SplinterSuperFlyingKick.Tick (after Projectile's and its Freezable): its MotionTrail follows it while idle; every
+// interval, a snapshot of the animator while following (an empty one otherwise, so the trail fades out).
+static void motionTrailTick(Projectile* p, float dt)
+{
+	if (p->data->projClass != PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK)
+		return;
+	if (p->motionTrailIntervalTimer <= 0) {
+		p->motionTrailIntervalTimer = 0.05f;
+		int cap = (int)(sizeof(p->motionTrailItems) / sizeof(p->motionTrailItems[0]));
+		int slot = p->motionTrailItemCount < cap ? (p->motionTrailItemFirst + p->motionTrailItemCount++) % cap
+		                                         : p->motionTrailItemFirst++ % cap;
+		p->motionTrailItemFirst %= cap;
+		memset(&p->motionTrailItems[slot], 0, sizeof(p->motionTrailItems[slot]));
+		const Character* c = &p->c;
+		if (c->state == PROJ_IDLE) { // (Following = _fsm.IsInState(0))
+			p->motionTrailItems[slot].visible = c->anim.visible;
+			p->motionTrailItems[slot].x = c->obj.pos.x + c->animOffset.x;
+			p->motionTrailItems[slot].y = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z);
+			p->motionTrailItems[slot].frame = animatorFrame(&c->anim);
+			p->motionTrailItems[slot].flipped = c->obj.flipped;
+		}
+	} else {
+		p->motionTrailIntervalTimer -= dt;
+	}
+}
+
+// Its trail's afterimages to draw (oldest first): IndexedTintedFlashMotionTrailFilter's colors, the thrower's special
+// trail color for the newest, 60% of it for the oldest
+int projectileMotionTrailGhosts(const Projectile* p, PlayerTrailGhost* out, int max)
+{
+	if (p->data->projClass != PROJ_CLASS_SPLINTER_SUPER_FLYING_KICK)
+		return 0;
+	int cap = (int)(sizeof(p->motionTrailItems) / sizeof(p->motionTrailItems[0]));
+	int count = 0, n = 0;
+	for (int i = 0; i < p->motionTrailItemCount; i++)
+		count += p->motionTrailItems[(p->motionTrailItemFirst + i) % cap].visible;
+	const uint8_t* c = p->motionTrailColor;
+	for (int i = 0, k = 0; i < p->motionTrailItemCount && n < max; i++) {
+		const __typeof__(p->motionTrailItems[0])* it = &p->motionTrailItems[(p->motionTrailItemFirst + i) % cap];
+		if (!it->visible)
+			continue;
+		int idx = (int)((float)k / (float)count * 2.0f);
+		idx = 1 - (idx < 0 ? 0 : idx > 1 ? 1 : idx);
+		float f = idx ? 0.6f : 1.0f;
+		out[n++] = (PlayerTrailGhost){ it->frame, it->x, it->y, it->flipped,
+		                               { (uint8_t)(c[0] * f), (uint8_t)(c[1] * f), (uint8_t)(c[2] * f), (uint8_t)(c[3] * f) } };
+		k++;
+	}
+	return n;
+}
+
 static void projTick(SceneObject* o, Scene* s, float dt)
 {
 	Projectile* p = P(o);
@@ -958,6 +1029,7 @@ static void projTick(SceneObject* o, Scene* s, float dt)
 	if (!o->active) {
 		if (p->data->projClass == PROJ_CLASS_BOOMERANG)
 			boomerangTick(p, s);
+		motionTrailTick(p, dt);
 		return;
 	}
 	// Projectile.Tick: off screen and moving away from the screen's centre for a moment, it's gone.
@@ -990,6 +1062,7 @@ static void projTick(SceneObject* o, Scene* s, float dt)
 		p->armingDelayTimer -= dt;
 	if (projectileClassIsFreezable(p->data->projClass))
 		charTickFreezable(c, dt); // (their Freezable, after Projectile's tick)
+	motionTrailTick(p, dt);
 	if (p->data->projClass == PROJ_CLASS_BOOMERANG)
 		boomerangTick(p, s);
 	if (isMissile(p))
@@ -1245,6 +1318,7 @@ void projectileInit(Projectile* p, const LvlProjectile* data, const LvlObject* o
 	memset(p, 0, sizeof(*p));
 	p->data = data;
 	p->mhScreenEdgeHeight = 3.4028235e38f;
+	memcpy(p->motionTrailColor, (uint8_t[4]){ 255, 0, 0, 255 }, sizeof(p->motionTrailColor)); // (the filter's Color.Red)
 	p->cls.collisionBox = (BodyBox){ data->collisionBox.x, data->collisionBox.y, data->collisionBox.w, data->collisionBox.h };
 	p->cls.vulnerabilityBoxDepth = data->vulnerabilityBoxDepth;
 	p->cls.maxHP = 1;

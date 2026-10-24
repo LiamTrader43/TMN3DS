@@ -22,6 +22,7 @@ enum {
 
 // Message types (the game's message ids) the port uses.
 enum {
+	MSG_TRIGGER = 10,
 	MSG_CUTSCENE_LOCK = 14,
 	MSG_PLAYER_SPAWNED = 16, // (param: the Player)
 	MSG_CUTSCENE_UNLOCK = 15,

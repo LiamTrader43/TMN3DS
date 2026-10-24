@@ -690,11 +690,13 @@ static void hzVisibility(SceneObject* o, Scene* s)
 
 static void hzMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
 {
-	(void)s;
 	(void)sender;
 	(void)param;
 	Hazard* h = H(o);
-	// Boulder.ProcessMessage: its wave starting sets it off (messages 9/10 come from other triggers than these)
+	// Boulder.ProcessMessage: a trigger (a breakable's death trigger) activates it; its wave starting sets it off.
+	// (InitTrigger, 9, sent at its trigger's Init: the exported StartActive already has it.)
+	if (isBoulder(h) && message == MSG_TRIGGER)
+		sceneSetActive(s, o, true);
 	if (isBoulder(h) && message == MSG_WAVE_START && h->c.state == BOULDER_WAITING_TO_SPAWN)
 		h->trigger = true;
 	// Manhole.ProcessMessage: closed until its wave starts (its cover taken off)

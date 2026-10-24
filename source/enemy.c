@@ -3322,17 +3322,21 @@ static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 	bool hurt = charHurt(c, s, d) || mutagen;
 	if (hurt) {
 		extern void playerIncreaseCombo(Player * p, bool increaseNP);
-		// NonPlayerCharacter.GetDamageOwner: the player, or the player behind a projectile (its owner; deflecting
-		// isn't ported) or behind an enemy thrown into this one.
+		// NonPlayerCharacter.GetDamageOwner: the player, or the player behind a projectile (whoever deflected it, else
+		// its owner) or behind an enemy thrown into this one.
 		Player* owner = NULL;
 		const SceneObject* o = d->owner;
-		if (o && o->kind == OBJ_PLAYER)
+		if (o && o->kind == OBJ_PLAYER) {
 			owner = (Player*)o;
-		else if (o && o->kind == OBJ_PROJECTILE && ((const Projectile*)o)->owner && ((const Projectile*)o)->owner->kind == OBJ_PLAYER)
-			owner = (Player*)((const Projectile*)o)->owner;
-		else if (o && o->kind == OBJ_ENEMY && ((const Character*)o)->syncedReactionInstigator &&
-		         ((const Character*)o)->syncedReactionInstigator->obj.kind == OBJ_PLAYER)
+		} else if (o && o->kind == OBJ_PROJECTILE) {
+			const Projectile* pr = (const Projectile*)o;
+			const SceneObject* by = pr->deflector && pr->deflector->kind == OBJ_PLAYER ? pr->deflector : pr->owner;
+			if (by && by->kind == OBJ_PLAYER)
+				owner = (Player*)by;
+		} else if (o && o->kind == OBJ_ENEMY && ((const Character*)o)->syncedReactionInstigator &&
+		           ((const Character*)o)->syncedReactionInstigator->obj.kind == OBJ_PLAYER) {
 			owner = (Player*)((const Character*)o)->syncedReactionInstigator;
+		}
 		bool increaseNP = true;
 		if (d->attack && d->attack->cls == ATTACK_CLASS_PLAYER)
 			increaseNP = !d->attack->isUsingNinjaPower;
@@ -3429,6 +3433,7 @@ void enemyForceKnockdown(Enemy* e, Scene* s) { changeState(e, s, ENEMY_KNOCKDOWN
 void enemyPlayAnimation(Enemy* e, const char* anim) { play(e, anim); }
 const char* enemyHitstunAnim(const Enemy* e) { return F(e)->hitstunAnim; }
 const char* enemyKnockdownAscendingAnim(const Enemy* e) { return F(e)->knockdownAscendingAnim; }
+const char* enemyIdleAnim(const Enemy* e) { return e->c.cls->idleAnim; }
 
 void enemyFakeHit(Enemy* e, Player* instigator, bool increaseNP)
 {
@@ -3547,7 +3552,7 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 		extern void superShredderAnimationEvent(Enemy* e, Scene* s, const char* event);
 		superShredderAnimationEvent((Enemy*)c, s, event);
 	}
-	// (Shoot, Slam, Suplex, SpawnDrop and DeathExplode belong to throws, projectiles and modes not ported yet.)
+	// (SpawnDrop and DeathExplode: survival and the custom game's exploding enemies only.)
 }
 
 static void runState(Character* c, Scene* s, uint8_t st, int step, float dt);

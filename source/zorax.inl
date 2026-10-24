@@ -84,6 +84,8 @@ static void zoraxAfterProcessAttackResult(Enemy* e, const AttackResult* r)
 	}
 }
 
+bool enemyIsShieldActive(const Enemy* e) { return (isZorax(e) || isEnforcer(e)) && shieldActive(e->shield); }
+
 // Zorax.OnAttackBlock (after Character's): its shield takes the blow; broken, a new one later
 static void zoraxOnAttackBlock(Enemy* e, Scene* s, const AttackResult* r)
 {

@@ -61,7 +61,10 @@ static void processPickup(Breakable* b, Scene* s, int event)
 			sceneInvalidate(s, p);
 		}
 	}
-	// (Death triggers and PickupPath spawns: none on this stage.)
+	// Its death trigger (DeathTriggerHandle) is set off. (No breakable has a PickupPath: the packer checks.)
+	SceneObject* t = sceneLevelObject(s, D(b)->deathTrigger);
+	if (t)
+		sceneSendTo(s, &b->c.obj, t, MSG_TRIGGER, NULL);
 }
 
 // The shooter of a breakable's projectile: whoever broke it, once broken.
@@ -727,7 +730,7 @@ static void processAttackResult(Character* c, Scene* s, const AttackResult* r, b
 	Breakable* b = B(c);
 	if (r->result == RESULT_HURT || r->result == RESULT_KNOCKDOWN || r->result == RESULT_JUGGLE) {
 		if (charIsDead(c)) {
-			// (Message 41 for a thrown enemy breaking it: no listener on this stage.)
+			// (Message 41, TossBreak, for a thrown enemy breaking it: only the story's challenges listen.)
 			c->currentHit = c->pendingHit;
 			changeState(b, s, BREAKABLE_PRE_DEATH);
 		} else {

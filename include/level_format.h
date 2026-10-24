@@ -657,6 +657,10 @@ typedef struct {
 	float    superDiveKickMoveAcceleration;
 	float    superDiveKickMoveSpeed;
 	int32_t  superDiveKickMoveSpeedOnlyOnInput;
+	float    diveKickJumpHorizontalSpeed;
+	float    diveKickJumpVerticalSpeed;
+	float    diveKickBounceMovementDelay;
+	float    jumpAfterDiveKickMoveSpeed;
 	float    superFlyingKickAttackButtonHoldDurationMax;
 	float    superFlyingKickClimbHeight;
 	float    superFlyingKickClimbHorizontalSpeed;
@@ -696,7 +700,7 @@ typedef struct {
 	float    superFlyingKickSmallHitShakeIntensity[2];
 	float    superFlyingKickStartupVerticalSpeed;
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 5960, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 5976, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -2292,6 +2296,7 @@ typedef struct {
 	int32_t  faceRightOnStart;
 	int32_t  pickupToDrop;
 	int32_t  hasPickupPath;
+	int32_t  deathTrigger;
 	int32_t  snapRewardToLocation;
 	float    snapRewardOffset[3];
 	int32_t  isBalloon;
@@ -2322,7 +2327,7 @@ typedef struct {
 	int32_t  deactivateCount;
 	LvlIndex deactivateTargets[4];
 } LvlBreakableFields;
-_Static_assert(sizeof(LvlBreakableFields) == 860, "LvlBreakableFields layout");
+_Static_assert(sizeof(LvlBreakableFields) == 864, "LvlBreakableFields layout");
 
 typedef struct {
 	LvlCharClass       cls;

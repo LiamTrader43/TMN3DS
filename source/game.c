@@ -1795,34 +1795,42 @@ static bool canShowCompletionHUD(const Player* pl)
 static const char kGoArrowSet[] = "anim/HUD/Go/Go.anm";
 static const float kGoArrowPos[2] = { 396, 73 }; // (the HUD's GoArrow control, on its 480x270 screen)
 
-static struct {
+// Each room's scene has its own MainHUD, so its own arrow.
+typedef struct {
 	Animator anim;
+	bool     canBeDisplayed; // _goArrowCanBeDisplayed: a camera path, no auto scroll (not survival)
 	bool     visible, foundPlayer, unlocked, hasCameraPos, playedVO, killedOneEnemy;
 	float    cameraX, cameraY;
 	float    initialNagTimer, repeatNagTimer;
 	int      repeatNagCount;
-} gGo;
+} GoArrow;
+static GoArrow gGo[LEVEL_MAX_ROOMS];
 
-static void goArrowReset(void)
+// MainHUD.Reset's, for each room's scene
+static void goArrowReset(const Scene* scenes, int roomCount)
 {
 	const AnimSet* set = dataSet(kGoArrowSet);
-	memset(&gGo, 0, sizeof(gGo));
-	if (set) {
-		animatorInit(&gGo.anim, set);
-		gGo.anim.visible = false; // (hidden: its sound isn't heard as it loads)
-		int a = animFind(set, "Go"); // (StartAnim)
-		if (a >= 0)
-			animatorSetAnim(&gGo.anim, a);
+	memset(gGo, 0, sizeof(gGo));
+	for (int r = 0; r < roomCount; r++) {
+		GoArrow* go = &gGo[r];
+		if (set) {
+			animatorInit(&go->anim, set);
+			go->anim.visible = false; // (hidden: its sound isn't heard as it loads)
+			int a = animFind(set, "Go"); // (StartAnim)
+			if (a >= 0)
+				animatorSetAnim(&go->anim, a);
+		}
+		go->unlocked = true;
+		go->initialNagTimer = 3.5f;
+		go->canBeDisplayed = !sceneAutoScroll(&scenes[r]) && scenes[r].camera->waypointCount > 0;
 	}
-	gGo.unlocked = true;
-	gGo.initialNagTimer = 3.5f;
 	if (set)
 		preloadSheets(set, 0, NULL, 0); // (preloaded with the level)
 }
 
 // The arrow's animation for the camera path where the screen is: up or down where it climbs or drops more than it
 // goes along, else across.
-static const char* goArrowAnim(const StageCamera* cam)
+static const char* goArrowAnim(const GoArrow* go, const StageCamera* cam)
 {
 	const char* anim = "Go";
 	int sx = (int)cam->x, sy = (int)cam->y; // GetScreenZone
@@ -1842,90 +1850,89 @@ static const char* goArrowAnim(const StageCamera* cam)
 			continue;
 		if (vy < 0)
 			anim = "Goup";
-		else if (gGo.anim.set && animFind(gGo.anim.set, "Godown") >= 0)
+		else if (go->anim.set && animFind(go->anim.set, "Godown") >= 0)
 			anim = "Godown";
 	}
 	return anim;
 }
 
-static void goArrowUpdate(Scene* s, const StageCamera* cam, bool hudBusy, float dt)
+static void goArrowUpdate(GoArrow* go, Scene* s, const StageCamera* cam, bool hudBusy, float dt)
 {
-	if (!gGo.anim.set)
+	if (!go->anim.set || !go->canBeDisplayed)
 		return;
-	// (_goArrowCanBeDisplayed: a camera path, no auto scroll, not survival: this stage's)
-	if (gGo.visible) // (the HUD's own tick of the arrow)
-		animatorTick(&gGo.anim, dt);
-	bool foundPlayerBefore = gGo.foundPlayer, unlockedBefore = gGo.unlocked;
-	bool hadCameraPos = gGo.hasCameraPos;
-	float cameraXBefore = gGo.cameraX, cameraYBefore = gGo.cameraY;
-	gGo.foundPlayer = false; // IsAnyPlayerInControl
+	if (go->visible) // (the HUD's own tick of the arrow)
+		animatorTick(&go->anim, dt);
+	bool foundPlayerBefore = go->foundPlayer, unlockedBefore = go->unlocked;
+	bool hadCameraPos = go->hasCameraPos;
+	float cameraXBefore = go->cameraX, cameraYBefore = go->cameraY;
+	go->foundPlayer = false; // IsAnyPlayerInControl
 	for (int i = 0; i < s->playerCount; i++) {
 		if (playerHasControl(s->players[i]))
-			gGo.foundPlayer = true;
+			go->foundPlayer = true;
 		if (s->players[i]->enemiesDefeated > 0)
-			gGo.killedOneEnemy = true;
+			go->killedOneEnemy = true;
 	}
-	gGo.unlocked = !cam->blocked;
-	gGo.cameraX = cam->x;
-	gGo.cameraY = cam->y;
-	gGo.hasCameraPos = true;
-	if (!foundPlayerBefore && gGo.foundPlayer && gGo.killedOneEnemy) {
-		cameraXBefore = gGo.cameraX;
-		cameraYBefore = gGo.cameraY;
+	go->unlocked = !cam->blocked;
+	go->cameraX = cam->x;
+	go->cameraY = cam->y;
+	go->hasCameraPos = true;
+	if (!foundPlayerBefore && go->foundPlayer && go->killedOneEnemy) {
+		cameraXBefore = go->cameraX;
+		cameraYBefore = go->cameraY;
 		hadCameraPos = true;
 	}
 	if (cutsceneDetectLock(s) || hudBusy) // (a cutscene, or the completion screen)
-		gGo.unlocked = false;
-	if (gGo.unlocked && gGo.foundPlayer && gGo.killedOneEnemy) {
+		go->unlocked = false;
+	if (go->unlocked && go->foundPlayer && go->killedOneEnemy) {
 		if (!unlockedBefore) {
-			gGo.initialNagTimer = 0.35f;
-			gGo.repeatNagTimer = 0;
-			gGo.playedVO = false;
+			go->initialNagTimer = 0.35f;
+			go->repeatNagTimer = 0;
+			go->playedVO = false;
 		}
-		if (hadCameraPos && (gGo.cameraX != cameraXBefore || gGo.cameraY != cameraYBefore)) {
-			gGo.initialNagTimer = 3.5f;
-			gGo.repeatNagTimer = 0;
-			gGo.repeatNagCount = 0;
+		if (hadCameraPos && (go->cameraX != cameraXBefore || go->cameraY != cameraYBefore)) {
+			go->initialNagTimer = 3.5f;
+			go->repeatNagTimer = 0;
+			go->repeatNagCount = 0;
 		} else {
-			gGo.initialNagTimer -= dt;
+			go->initialNagTimer -= dt;
 		}
-		if (gGo.initialNagTimer <= 0 && !gGo.visible) {
-			gGo.repeatNagTimer -= dt;
-			if (gGo.repeatNagTimer <= 0) {
-				if (!gGo.playedVO) {
+		if (go->initialNagTimer <= 0 && !go->visible) {
+			go->repeatNagTimer -= dt;
+			if (go->repeatNagTimer <= 0) {
+				if (!go->playedVO) {
 					audioPlayName("VO\\GoMessage");
-					gGo.playedVO = true;
+					go->playedVO = true;
 				}
-				gGo.visible = true;
-				gGo.anim.visible = true;
-				animatorReplay(&gGo.anim);
+				go->visible = true;
+				go->anim.visible = true;
+				animatorReplay(&go->anim);
 				// Play: only a different animation starts over
-				const char* anim = goArrowAnim(cam);
-				if (strcmp(animatorName(&gGo.anim), anim) != 0)
-					animatorSetAnim(&gGo.anim, animFind(gGo.anim.set, anim));
-				gGo.repeatNagTimer = 0.7f;
-				if (++gGo.repeatNagCount >= 3) {
-					gGo.repeatNagTimer = 3;
-					gGo.repeatNagCount = 0;
+				const char* anim = goArrowAnim(go, cam);
+				if (strcmp(animatorName(&go->anim), anim) != 0)
+					animatorSetAnim(&go->anim, animFind(go->anim.set, anim));
+				go->repeatNagTimer = 0.7f;
+				if (++go->repeatNagCount >= 3) {
+					go->repeatNagTimer = 3;
+					go->repeatNagCount = 0;
 				}
 			}
 		}
 	} else {
-		gGo.initialNagTimer = 3.5f;
-		gGo.repeatNagCount = 0;
-		gGo.visible = false;
+		go->initialNagTimer = 3.5f;
+		go->repeatNagCount = 0;
+		go->visible = false;
 	}
-	if (gGo.visible && gGo.anim.finished)
-		gGo.visible = false;
+	if (go->visible && go->anim.finished)
+		go->visible = false;
 }
 
-static void goArrowDraw(float ox, float oy)
+static void goArrowDraw(const GoArrow* go, float ox, float oy)
 {
-	if (!gGo.visible || !gGo.anim.set)
+	if (!go->visible || !go->anim.set)
 		return;
-	const AnimSet* set = sheetSet(gGo.anim.set, 0); // (its control's palette)
+	const AnimSet* set = sheetSet(go->anim.set, 0); // (its control's palette)
 	if (set)
-		animDrawFrame(set, 0, animatorFrame(&gGo.anim), ox + kGoArrowPos[0], oy + kGoArrowPos[1], 0.9f, false);
+		animDrawFrame(set, 0, animatorFrame(&go->anim), ox + kGoArrowPos[0], oy + kGoArrowPos[1], 0.9f, false);
 }
 
 // FootMotorcycle.RenderHUD and Hazard.RenderHUD (WarningIcon.RenderHUD): its warning at the screen's edge on its side
@@ -2498,8 +2505,10 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if (ok)
 				boardActor((Character*)&p->c, DEFAULT_PALETTE, a);
 			// (OverlayComponent.Render: the player's texture, its palette row: Mondo's skateboard in his costume)
-			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, gPlayerPalette)))
+			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, gPlayerPalette))) {
 				a->underlayFrame = animatorFrame(&p->underlay);
+				a->underlayOver = p->underlayOver;
+			}
 			// Character.Render: the special trail's afterimages.
 			if (ok) {
 				PlayerTrailGhost g[3];
@@ -2877,6 +2886,16 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 		}
 		case OBJ_PROJECTILE:
 			ok = characterActor((const Character*)o, OBJECT_PALETTE, ((const Projectile*)o)->data->isThrowable, a);
+			// SplinterSuperFlyingKick.Render: its motion trail's afterimages, under it
+			if (ok) {
+				extern int projectileMotionTrailGhosts(const Projectile* p, PlayerTrailGhost* out, int max);
+				PlayerTrailGhost g[3];
+				int ng = projectileMotionTrailGhosts((const Projectile*)o, g, 3);
+				for (int k = 0; k < ng; k++)
+					a->ghosts[k] = (__typeof__(a->ghosts[0])){ g[k].frame, g[k].x, g[k].y, g[k].flipped,
+					                                           C2D_Color32(g[k].color[0], g[k].color[1], g[k].color[2], g[k].color[3]) };
+				a->ghostCount = ng;
+			}
 			break;
 		case OBJ_FX: {
 			const FX* fx = (const FX*)o;
@@ -3480,7 +3499,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			gEndStageFade = 0;
 			endingDestroy(gEnding);
 			gEnding = NULL;
-			memset(&gGo, 0, sizeof(gGo)); // (its set is freed with the others: set up again once the level is in)
+			memset(gGo, 0, sizeof(gGo)); // (their set is freed with the others: set up again once the level is in)
 			completionReset(&completionHUD);
 			consoleClear();
 			freeRooms(); // (also those of a level that failed to load partway)
@@ -3630,7 +3649,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						// The stage's animated scenery.
 						stageLoadAnimSets(st);
 						startLevelAudio(scene, levelPath, chr->animSet);
-						goArrowReset();
+						goArrowReset(gScenes, gRoomsLoaded);
 						{
 							// (StageData.Index: the stage's number)
 							const char* n = strstr(stagePaths[stageIndex], "Stage_");
@@ -4000,7 +4019,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					audioStopMusic(END_STAGE_FADE); // (SwitchToContext: fadeOutMusic)
 				}
 			}
-			goArrowUpdate(scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
+			goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
 			hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0);
 			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
 		}
@@ -4046,7 +4065,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// 3DS view sits within the camera's frame).
 		// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
 		if (!paused) // (UnpausedGroup)
-			goArrowDraw(400.0f - CAMERA_FRAME_W, 0);
+			goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
 		completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
 		// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
 		if (completionIsIdle(&completionHUD))

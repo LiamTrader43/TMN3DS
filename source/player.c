@@ -337,6 +337,8 @@ static void playAnimation(Player* p, const char* name, bool keepFrame, float spe
 {
 	char buf[64];
 	const char* use = name;
+	if (isMondo(p)) // (Mondo.PlayAnimation: his skateboard back under him, before the new animation's messages)
+		p->underlayOver = false;
 	// Character.PlayAnimation: facing left, a "<name>flip" animation replaces the regular one.
 	if (p->c.obj.flipped && strlen(name) + 5 < sizeof(buf)) {
 		strcpy(buf, name);
@@ -921,8 +923,12 @@ static bool doSprintCheck(Ctx* c, bool checkInMovement)
 
 static bool shouldHandleMovementJump(const Player* p)
 {
-	if (isMondo(p) && p->hasWallJumped)
-		return p->wallJumpMovementDelayTimer <= 0;
+	if (isMondo(p)) {
+		if (p->isJumpAfterDiveKick) // (bounced off a dive kick's hit: his own steering, StateJump/StateFall)
+			return false;
+		if (p->hasWallJumped)
+			return p->wallJumpMovementDelayTimer <= 0;
+	}
 	return true;
 }
 
@@ -985,6 +991,26 @@ static void mondoAirDodgeCheck(Ctx* c)
 	if (!p->c.stateChanged && !onGround(p) && !p->hasAirDodged && shouldBackflip(p)) {
 		p->hasAirDodged = true;
 		changeState(c, PLAYER_STATE_BACKFLIP);
+	}
+}
+
+// Mondo.StateJump / StateFall after Player's: the air dodge, or else the jump a dive kick's hit bounced him into is his
+// to steer once its delay is over. (StateJump checks HasChanged first; StateFall only for the dodge.)
+static void mondoAirTail(Ctx* c, bool changedFirst)
+{
+	Player* p = c->p;
+	if (changedFirst && p->c.stateChanged)
+		return;
+	if (!p->c.stateChanged && !onGround(p) && !p->hasAirDodged && shouldBackflip(p)) {
+		p->hasAirDodged = true;
+		changeState(c, PLAYER_STATE_BACKFLIP);
+	} else if (p->isJumpAfterDiveKick && p->diveKickBounceMovementDelayTimer <= 0) {
+		Vec2 d = getDirection(c);
+		if (sqrtf(d.x * d.x + d.y * d.y) > 0) {
+			float k = p->pf->jumpAfterDiveKickMoveSpeed;
+			p->c.maxSpeed = (Vec3){ k * d.x, k * d.y, p->chr->gravityMaxSpeed };
+			p->c.obj.flipped = d.x < 0;
+		}
 	}
 }
 
@@ -1269,6 +1295,10 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 	// Mondo
 	if (isMondo(p) && !strcmp(event, "Landed") && p->c.state == PLAYER_STATE_BACKFLIP && !onGround(p))
 		p->c.accel.z = p->chr->gravityAcceleration;
+	else if (isMondo(p) && !strcmp(event, "OverlayStart")) // (his skateboard drawn over him)
+		p->underlayOver = true;
+	else if (isMondo(p) && !strcmp(event, "OverlayEnd"))
+		p->underlayOver = false;
 	superFlyingKickOnAnimationEvent(p, event);
 	if (!strcmp(event, "SpecialFlash")) {
 		// (Not in radical mode, which isn't ported.)
@@ -1281,7 +1311,7 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 	} else if (!strcmp(event, "Dunk")) {
 		handleSuperDiveKickDunk(p);
 	}
-	// Mona (after Player's): her charged heavy swing's second shot. (Her own slam isn't ported.)
+	// Mona (after Player's): her charged heavy swing's second shot. (FlingslamThrow: with her slam.)
 	if (isCharacter(p, "Mona") && !strcmp(event, "Shoot2") && p->c.currentAttack &&
 	    p->c.currentAttack == p->attackStats[TCHR_ATTACK_HEAVY_SWING_CHARGED] && p->c.currentAttack->projectileAttack >= 0)
 		shootProjectileAttack(p, attackAt(S(p)->attacks, p->c.currentAttack->projectileAttack), 0);
@@ -1620,8 +1650,10 @@ static void stateJump(Ctx* c, int step, float dt)
 				return;
 			}
 			p->wallJumpMovementDelayTimer -= dt;
+			p->diveKickBounceMovementDelayTimer -= dt;
 		} else if (step == STEP_DESTRUCTOR && p->c.nextState != PLAYER_STATE_FALL) {
 			p->wallJumpMovementDelayTimer = 0;
+			p->diveKickBounceMovementDelayTimer = 0;
 		}
 	}
 	// (Player.StateJump's destructor: the super jump flash ends unless it falls on.)
@@ -1701,7 +1733,11 @@ static void stateJump(Ctx* c, int step, float dt)
 			startSuperJumpAttack(c);
 		}
 		if (isMondo(p))
-			mondoAirDodgeCheck(c);
+			mondoAirTail(c, true);
+		break;
+	case STEP_DESTRUCTOR:
+		if (isMondo(p) && p->c.nextState != PLAYER_STATE_FALL)
+			p->isJumpAfterDiveKick = false;
 		break;
 	}
 }
@@ -1716,8 +1752,10 @@ static void stateFall(Ctx* c, int step, float dt)
 				return;
 			}
 			p->wallJumpMovementDelayTimer -= dt;
+			p->diveKickBounceMovementDelayTimer -= dt;
 		} else if (step == STEP_DESTRUCTOR) {
 			p->wallJumpMovementDelayTimer = 0;
+			p->diveKickBounceMovementDelayTimer = 0;
 		}
 	}
 	// (Player.StateFall's destructor: the super jump flash ends.)
@@ -1774,11 +1812,13 @@ static void stateFall(Ctx* c, int step, float dt)
 				setCollideWithCamera(p, true);
 		}
 		if (isMondo(p))
-			mondoAirDodgeCheck(c);
+			mondoAirTail(c, false);
 		break;
 	}
 	case STEP_DESTRUCTOR:
 		p->c.collideWithCameraTop = true;
+		if (isMondo(p))
+			p->isJumpAfterDiveKick = false;
 		break;
 	}
 }
@@ -2189,6 +2229,22 @@ static void stateHeavySwingSecond(Ctx* c, int step, float dt)
 		animatorStop(&p->c.equip);
 }
 
+// Mondo.StateDiveKick after Player's: a hit (OnAttackOutcome) bounces him back the way he came, up into a jump.
+static void mondoDiveKickTail(Ctx* c)
+{
+	Player* p = c->p;
+	if (!isMondo(p) || !p->wantsToJumpAfterDiveKick || charIsFrozen(&p->c) || p->c.stateChanged)
+		return;
+	const LvlPlayerFields* f = p->pf;
+	p->isJumpAfterDiveKick = true;
+	p->diveKickBounceMovementDelayTimer = f->diveKickBounceMovementDelay;
+	p->c.obj.flipped = !p->c.obj.flipped;
+	changeState(c, PLAYER_STATE_JUMP);
+	p->c.speed = (Vec3){ f->diveKickJumpHorizontalSpeed * (float)hValue(p), 0, f->diveKickJumpVerticalSpeed };
+	p->c.maxSpeed = (Vec3){ p->c.speed.x, p->c.speed.y, p->c.maxSpeed.z };
+	playAnimation(p, "JumpRoll", false, 1);
+}
+
 static void stateDiveKick(Ctx* c, int step, float dt)
 {
 	Player* p = c->p;
@@ -2215,15 +2271,23 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 			p->c.speed.x = 0;
 			p->c.maxSpeed.x = 0;
 		}
-		if (isOnGround(p) || p->c.localTimer <= 0)
+		if (isOnGround(p) || p->c.localTimer <= 0) {
+			mondoDiveKickTail(c);
 			break;
-		// (Bouncing off a hit needs something to hit.)
-		if (shouldAttack(p) && animIs(p, "JumpRoll")) {
+		}
+		// (No tubular spin partner: one player.) Bounced up off a hit: the hit's spent and it rolls (message 103,
+		// DiveBounce: JumpRoll); rolling, the attack button dives again.
+		if (p->c.speed.z > 0 && !charIsFrozen(&p->c) && !animIs(p, "JumpRoll") && p->c.currentAttackDamage.valid &&
+		    p->c.currentAttackDamage.hasHit) {
+			p->c.currentAttackDamage.hasHit = false;
+			playAnimation(p, "JumpRoll", false, 1);
+		} else if (shouldAttack(p) && animIs(p, "JumpRoll")) {
 			p->c.speed = (Vec3){ p->c.speed.x, 0, p->settings->diveKickInitialVerticalSpeed };
 			p->c.maxSpeed = (Vec3){ p->c.speed.x, p->c.speed.y, ch->gravityMaxSpeed };
 			p->c.accel.z = ch->diveKickGravity;
 			playAnimation(p, currentAttack(p)->animLoop, false, 1);
 		}
+		mondoDiveKickTail(c);
 		break;
 	case STEP_POSTTICK:
 		if (isOnGround(p) || hasCollidedWithPlayfieldOnZ(p) || p->c.localTimer <= 0) {
@@ -2245,6 +2309,7 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 		break;
 	case STEP_DESTRUCTOR:
 		stopAttack(p, false);
+		p->wantsToJumpAfterDiveKick = false; // (Mondo's)
 		break;
 	}
 }
@@ -2593,6 +2658,15 @@ static void stateCutscene(Ctx* c, int step, float dt)
 		} else {
 			p->c.localTimer = 0.1f;
 		}
+		// Mondo.StateCutscene: idling (an animation the cutscene left him in), his skateboard idles too
+		// (CurrentAnimationName's setter: shown, running, its first frame's messages)
+		if (isMondo(p) && animIs(p, "Idle") && p->underlay.set && strcmp(animatorName(&p->underlay), "IdleSkate") != 0) {
+			int k = animFind(p->underlay.set, "IdleSkate");
+			if (k >= 0) {
+				animatorSetAnim(&p->underlay, k);
+				p->underlayVisible = true;
+			}
+		}
 		break;
 	case STEP_DESTRUCTOR:
 		if (p->c.nextState != p->c.state) {
@@ -2674,7 +2748,7 @@ static void stateTaunt(Ctx* c, int step, float dt)
 static void startSpecialActivation(Player* p)
 {
 	Scene* s = S(p);
-	// (Message 31, the HUD's notice, has no listener here.)
+	// (Message 31, PlayerAction: only the story's challenges listen.)
 	if (s->freezeFrameDuration <= 0) {
 		Vec3 pos = p->c.obj.pos;
 		float ox = p->c.obj.flipped ? -p->pf->specialFlashOffset[0] : p->pf->specialFlashOffset[0];
@@ -2826,13 +2900,13 @@ static void stateSpecialAttack(Ctx* c, int step, float dt)
 		break;
 	case STEP_TICK:
 		updateSpecialAttackMovement(c);
-		// The vacuum: enemies around are pulled in (no bosses here).
+		// The vacuum: enemies around are pulled in (not bosses).
 		if (p->c.currentAttack && p->c.currentAttack->vacuumRadius > 0 && p->c.currentAttack->vacuumForce > 0) {
 			float r2 = p->c.currentAttack->vacuumRadius * p->c.currentAttack->vacuumRadius;
 			Scene* s = S(p);
 			for (int i = 0; i < s->objectCount; i++) {
 				SceneObject* o = s->objects[i];
-				if (o->kind != OBJ_ENEMY)
+				if (o->kind != OBJ_ENEMY || enemyIsBoss((Enemy*)o))
 					continue;
 				Enemy* e = (Enemy*)o;
 				float dx = p->c.obj.pos.x - o->pos.x, dy = p->c.obj.pos.y - o->pos.y, dz = p->c.obj.pos.z - o->pos.z;
@@ -2989,7 +3063,15 @@ static void doGroundImpact(Player* p, const float reach[2], float freezeDuration
 			if (dx * dx + dy * dy < rr && o->pos.z < p->c.obj.pos.z + gSettings.superDiveKickGroundImpactHeight &&
 			    ellipseCollide(p->c.obj.pos.x, p->c.obj.pos.y, reach[0], reach[1], o->pos.x, o->pos.y, 1.0, 1.0)) {
 				DamageInfo d = damageInfoGenerate(p->c.currentAttack, &p->c.obj);
-				// (Shield breakers against shielded bosses: none here.)
+				// A shield breaker on a Zorax's or Triceraton Enforcer's shield: the shield takes the blow first
+				if (p->c.currentAttack && p->c.currentAttack->isShieldBreaker && enemyIsShieldActive(e)) {
+					AttackResult res = { 0 };
+					res.valid = true;
+					res.victim = o;
+					res.damage = d;
+					res.result = RESULT_UNAFFECTED;
+					charOnAttackBlock(t, s, &res);
+				}
 				if (!charIsCurrentlyArmored(t) && enemyFaceInstigatorOnHit(e)) // (FaceInstigatorOnHit)
 					charFaceObject(t, &p->c.obj);
 				d.freezeDuration = freezeDuration;
@@ -3352,8 +3434,20 @@ static void stateSuperFlyingKickMondo(Ctx* c, int step, float dt)
 // ---- The catching super flying kicks: Michelangelo, April, Raphael, Donatello (and Usagi) ----
 
 static bool isEnemyObject(const SceneObject* o) { return o && o->kind == OBJ_ENEMY; }
-// (Every enemy on this stage is a FootBasic.)
-static bool isFootBasic(const Enemy* e) { (void)e; return true; }
+// FootBasic: every Foot soldier but the jetpack, motorcycle and blimp ones (EnemySpawns and an Enemy)
+static bool isFootBasic(const Enemy* e)
+{
+	switch (e->data->e.kind) {
+	case ENEMY_FOOT_SOLDIER: case ENEMY_FOOT_SHORT_MELEE: case ENEMY_FOOT_KATANA: case ENEMY_FOOT_THROWER:
+	case ENEMY_FOOT_BLOCKING: case ENEMY_FOOT_AXE: case ENEMY_FOOT_BOOMERANG: case ENEMY_FOOT_MOTORCYCLE_RIDER:
+	case ENEMY_FOOT_BOW: case ENEMY_FOOT_WHIP: case ENEMY_FOOT_KUNAI: case ENEMY_FOOT_BALL_AND_CHAIN: case ENEMY_FOOT_SPEAR:
+	case ENEMY_FOOT_LIEUTENANT: case ENEMY_FOOT_GUANDAO: case ENEMY_FOOT_ARBALEST: case ENEMY_FOOT_ELITE:
+	case ENEMY_FOOT_DYNAMITE:
+		return true;
+	default:
+		return false;
+	}
+}
 
 // The hit spark these kicks spawn on their victim, at a random point of: the player's attack box over the victim
 // (0) or, when they don't touch, the point between them; the same overlap, as is (1); the victim's box (2).
@@ -3453,12 +3547,22 @@ static void raphImpact(Player* p, Enemy* e)
 		p->sfkVictimBounceCount = 0;
 		p->sfkVictimHurtTimer = p->c.currentAttack->hurtDuration;
 		e->c.obj.pos.y = p->c.obj.pos.y;
-		// (Bosses share the damage over the bounces: no boss here.)
+		// A boss takes the hit's share for its bounce: the rest healed back, dealt over the bounces
+		int bounces = p->pf->superFlyingKickRollBounceCount;
+		if (enemyIsBoss(e) && bounces > 1 && p->c.currentAttackDamage.valid) {
+			int num = (int)charGetDamage(&p->c.currentAttackDamage, &e->c) / bounces;
+			p->superFlyingKickHitDamageAccumulated += num;
+			int heal = e->c.maxHP - num > 0 ? e->c.maxHP - num : 0;
+			heal = heal < num * (bounces - 1) ? heal : num * (bounces - 1);
+			int missing = e->c.maxHP - e->c.hp; // (DamageTaker.Heal)
+			e->c.hp += heal > missing ? missing : heal;
+		}
 	}
 	p->sfkVictimInFinisherFreeze = false;
 	if (p->sfkVictim) {
 		enemyPauseKnockdownHit(e);
 		e->c.canBeHurt = false;
+		e->c.canAutoScrollOverride = 0;
 		charResetSpeed(&p->c);
 		charResetSpeed(&e->c);
 		enemyPlayAnimation(e, enemyHitstunAnim(e));
@@ -3782,6 +3886,81 @@ static void stateSuperFlyingKickApril(Ctx* c, int step, float dt)
 	}
 }
 
+// Raphael.StateSuperFlyingKick's roll, kicking in again (SpecialflyingkickImpulse / Loop): the first time, or once
+// its attack box meets the enemy's again, a bounce off it (a hit, then the finisher on the last: a boss takes its share
+// of the hit each time); otherwise stopped short, the kick ends (true).
+static bool raphBounce(Player* p, Enemy* v, const TchrCharacter* ch)
+{
+	Scene* s = S(p);
+	const LvlPlayerFields* f = p->pf;
+	Rect ab = charAttackBox(&p->c, 0), vb = charVulnBox(&v->c, 0, true);
+	if (p->sfkVictimBounceCount == 0 || rectIntersects(ab, vb)) {
+		bool first = p->sfkVictimBounceCount == 0;
+		p->sfkVictimBounceCount++;
+		bool last = p->sfkVictimBounceCount >= f->superFlyingKickRollBounceCount;
+		if (!first) { // (a spark at a random point of the boxes' overlap)
+			Rect range = rectIntersect(ab, vb);
+			range.y = (int)v->c.obj.pos.y - range.y - range.h;
+			int rx = sceneRandomInt(s, "Raphael.StateSuperFlyingKick", range.x, range.x + range.w);
+			int ry = sceneRandomInt(s, "Raphael.StateSuperFlyingKick", range.y, range.y + range.h);
+			Vec3 pos = { (float)rx, v->c.obj.pos.y + 0.1f, (float)ry - 0.1f };
+			const char* path = last && charIsDead(&v->c) ? sceneSelectRandomizedFX(s, &gSettings.particleKOVFXPath)
+			                                             : sceneSelectRandomizedFX(s, &gSettings.particleHitHeavyVFXPath);
+			SceneObject* fx = sceneSpawnByPath(s, path, pos);
+			if (fx)
+				sceneSetObjectFlipped(fx, v->c.obj.flipped);
+		}
+		p->c.speed = (Vec3){ f->superFlyingKickRollBounceHorizontalImpulse.speed * (float)-hValue(p), 0,
+		                     f->superFlyingKickRollBounceVerticalImpulse.speed };
+		p->c.maxSpeed = (Vec3){ 0, 0, ch->gravityMaxSpeed };
+		p->c.accel = (Vec3){ f->superFlyingKickRollBounceHorizontalImpulse.deceleration, 0,
+		                     f->superFlyingKickRollBounceVerticalImpulse.deceleration };
+		const AttackStats* a = p->c.currentAttack;
+		const DamageInfo* dmg = p->c.currentAttackDamage.valid ? &p->c.currentAttackDamage : NULL;
+		if (last) {
+			enemyPlayAnimation(v, enemyKnockdownAscendingAnim(v));
+			v->c.customKnockdownHorizontal = f->superFlyingKickRollFinisherKnockdownHorizontalImpulse;
+			v->c.customKnockdownVertical = f->superFlyingKickRollFinisherKnockdownVerticalImpulse;
+			v->c.hasCustomKnockdownImpulses = true;
+			enemyResetKnockdownHit(v);
+			v->c.canBeHurt = true;
+			v->c.canAutoScrollOverride = -1;
+			charStartFreeze(&p->c, f->superFlyingKickRollFinisherFreezeDuration, false);
+			charStartFreeze(&v->c, f->superFlyingKickRollFinisherFreezeDuration, false);
+			p->superFlyingKickHitCount++;
+			enemyFakeHit(v, p, sfkCountsNP(p));
+			if (enemyIsBoss(v) && dmg) { // (the rest of the hit)
+				int num = (int)charGetDamage(dmg, &v->c);
+				if (num > p->superFlyingKickHitDamageAccumulated)
+					charHurtDirect(&v->c, num - p->superFlyingKickHitDamageAccumulated);
+			}
+			sfkShake(p, f->superFlyingKickRollFinisherShakeIntensity, f->superFlyingKickRollFinisherShakeDuration);
+		} else if (!first) {
+			enemyPlayAnimation(v, enemyHitstunAnim(v));
+			p->sfkVictimHurtTimer = a->hurtDuration;
+			charStartFreeze(&p->c, a->freezeDuration, false);
+			charStartFreeze(&v->c, a->freezeDuration, false);
+			p->superFlyingKickHitCount++;
+			enemyFakeHit(v, p, sfkCountsNP(p));
+			if (enemyIsBoss(v) && dmg) {
+				int num2 = (int)charGetDamage(dmg, &v->c) / f->superFlyingKickRollBounceCount;
+				p->superFlyingKickHitDamageAccumulated += num2;
+				charHurtDirect(&v->c, num2);
+			}
+			sceneCameraShake(s, a->cameraShakeIntensity[0], a->cameraShakeIntensity[1], a->cameraShakeDuration);
+		}
+		p->superFlyingRollWaitingForFreezeEnd = true;
+	} else if (p->c.col.camera.x != 0 || fabsf(p->c.speed.x) < 5) {
+		p->c.maxSpeed = (Vec3){ 0, 0, ch->gravityMaxSpeed };
+		p->c.accel = (Vec3){ 0, 0, ch->gravityAcceleration };
+		enemyResetKnockdownHit(v);
+		v->c.canBeHurt = true;
+		v->c.canAutoScrollOverride = -1;
+		return true;
+	}
+	return false;
+}
+
 // State 55 for Raphael: a Foot soldier caught is thrown down; anything else is bounced off a few times.
 static void stateSuperFlyingKickRaphael(Ctx* c, int step, float dt)
 {
@@ -3795,6 +3974,7 @@ static void stateSuperFlyingKickRaphael(Ctx* c, int step, float dt)
 		p->superFlyingKickHasHit = false;
 		p->superFlyingRollWaitingForFreezeEnd = false;
 		p->superFlyingKickHitCount = 0;
+		p->superFlyingKickHitDamageAccumulated = 0;
 		break;
 	case STEP_TICK: {
 		p->timeInAir += dt;
@@ -3831,8 +4011,12 @@ static void stateSuperFlyingKickRaphael(Ctx* c, int step, float dt)
 					enemyPlayAnimation(v, "SpecialflyingkickThrown");
 					playAnimation(p, "SpecialflyingkickThrow", false, 1);
 				}
+			} else if (enemyIsBoss(v) && !enemyIsInStateKnockdown(v) && !v->c.canBeHurt) {
+				// (a boss out of its knockdown: let go)
+				v->c.canBeHurt = true;
+				v->c.canAutoScrollOverride = -1;
+				finished = true;
 			} else if (!isFootBasic(v) && !charIsFrozen(&v->c) && !charIsFrozen(&p->c)) {
-				// (Only non-Foot enemies bounce: none on this stage; kept as the game has it.)
 				if (p->superFlyingRollWaitingForFreezeEnd && (animIs(p, "SpecialflyingkickImpulse") || animIs(p, "SpecialflyingkickLoop"))) {
 					playAnimation(p, "SpecialflyingkickRoll", false, 1);
 					p->superFlyingRollWaitingForFreezeEnd = false;
@@ -3855,8 +4039,15 @@ static void stateSuperFlyingKickRaphael(Ctx* c, int step, float dt)
 					playAnimation(p, "SpecialflyingkickImpulse", false, 1);
 				} else if (p->c.anim.finished && animIs(p, "SpecialflyingkickImpulse")) {
 					playAnimation(p, "SpecialflyingkickLoop", false, 1);
+				} else if (animIs(p, "SpecialflyingkickImpulse") || animIs(p, "SpecialflyingkickLoop")) {
+					if (raphBounce(p, v, ch))
+						finished = true;
 				}
-				// (The bounce hits themselves: not reachable on this stage.)
+				if (p->sfkVictimHurtTimer > 0) {
+					p->sfkVictimHurtTimer -= dt;
+					if (p->sfkVictimHurtTimer <= 0)
+						enemyPlayAnimation(v, enemyIdleAnim(v));
+				}
 			}
 		}
 		if (p->c.anim.finished && animIs(p, "SpecialflyingkickThrow")) {
@@ -4836,6 +5027,9 @@ static void cvtOnAttackOutcome(Character* ch, Scene* s, const AttackResult* r)
 		p->groundImpactVictims[p->groundImpactVictimCount++] = r->victim;
 	if (ch->currentAttackDamage.valid && ch->currentAttackDamage.hasHit && isInAerialAttack(p))
 		ch->speed.z = 0;
+	// Mondo.OnAttackOutcome: his dive kick's hit, a jump next tick
+	if (isMondo(p) && ch->currentAttackDamage.valid && ch->currentAttackDamage.hasHit && ch->state == PLAYER_STATE_DIVE_KICK)
+		p->wantsToJumpAfterDiveKick = true;
 	superFlyingKickOnAttackOutcome(p, r); // (each character's override, after Player's)
 }
 
@@ -4854,7 +5048,7 @@ static void cvtStopGrabReaction(Character* ch, Scene* s, int reason)
 	startGrabRecovery(p);
 }
 
-// Player.StartGrabReaction: held by an enemy. (Message 39 has no listener on this stage.)
+// Player.StartGrabReaction: held by an enemy. (Message 39, PlayerGrabbed: only the story's challenges listen.)
 static void cvtStartGrabReaction(Character* ch, Scene* s, Character* attacker)
 {
 	charStartGrabReaction(ch, s, attacker);
@@ -6089,7 +6283,7 @@ static void stateGrab(Ctx* c, int step, float dt)
 					enemyStartThrown(e, s, &p->c, (Vec3){ p->c.obj.pos.x, p->c.obj.pos.y - 0.1f, p->c.obj.pos.z }, dir,
 					                 a->knockdownHorizontalImpulse, a->knockdownVerticalImpulse, p->pf->impulseFactors,
 					                 (Impulse){ 0, 0 }, &dmg);
-					// (Message 28, CharacterThrown, has no listener on this stage.)
+					// (Message 28, CharacterThrown: only the story's challenges listen.)
 					changeState(c, PLAYER_STATE_THROW);
 				}
 				break;
@@ -7409,7 +7603,7 @@ static void playerTick(Player* p, float dt)
 	}
 	uint8_t st = p->c.state;
 	if (playerHasControl(p) && st != 65)
-		updateClimbOutPosition(&c, dt); // (and while reviving on a conveyor: no conveyors here)
+		updateClimbOutPosition(&c, dt); // (and in state 63 on a conveyor: one player, never)
 	// The camera holds the player on screen, except while down, in a cutscene, or falling into a pit.
 	setCollideWithCamera(p, !(st == PLAYER_STATE_KO || st == 64 || st == 65 ||
 	                          ((st == PLAYER_STATE_FALL || st == PLAYER_STATE_KNOCKDOWN_FALL) && p->c.obj.pos.z < 0 && p->c.speed.z < 0) ||

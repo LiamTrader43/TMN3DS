@@ -22,7 +22,8 @@ typedef struct Projectile {
 	const AttackStats*   triggeredAttack; // Throwable.TriggeredAttack
 	const AttackStats*   currentAttack;   // _currentAttack (the damage is c.currentAttackDamage)
 	SceneObject*         owner;
-	SceneObject*         ignore;          // Projectile.Spawn's objectsToIgnore (the thrower's slam victim), or NULL
+	SceneObject*         deflector;       // Deflector: whoever sent it back (credited with its hits on enemies)
+	SceneObject*         ignore;         // Projectile.Spawn's objectsToIgnore (the thrower's slam victim), or NULL
 	Vec3                 throwDirection;
 	bool                 verticalFlipped;
 	float                timeAlive, offscreenTimer, deathTimer, armingDelayTimer, preActiveTimer;
@@ -44,6 +45,17 @@ typedef struct Projectile {
 	ParticleFX           trail;
 	bool                 hasTrail, trailStarted;
 	Vec3                 trailLinkPrevious;
+	// SplinterSuperFlyingKick's motion trail (drawing only): MotionTrail(3, 0.05, 1) as the player's, in its
+	// IndexedTintedFlashMotionTrailFilter's color (its thrower's special trail color)
+	struct {
+		bool     visible;
+		float    x, y;                    // where the animator drew it (screen space: y less height)
+		uint32_t frame;
+		bool     flipped;
+	} motionTrailItems[3];                // MotionTrail.Items, oldest first (a circular list of 3)
+	int                  motionTrailItemCount, motionTrailItemFirst;
+	float                motionTrailIntervalTimer;
+	uint8_t              motionTrailColor[4];
 	// MetalheadMissile: where it comes down (and its target marker), from how high
 	bool                 mhHasTarget, mhHasStartedFalling, mhWasKilled;
 	float                mhScreenEdgeHeight, mhTarget[2];

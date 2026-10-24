@@ -634,6 +634,7 @@ def main():
             kind, data = 7, len(projectiles)
             values = dict(p)
             values["@isThrowable"] = o["type"] == "Throwable"
+            assert not p.get("BlockWaveCompletion"), "Throwable.BlockWaveCompletion isn't ported"
             values["@projClass"] = {"SplinterSuperFlyingKick": 1, "KaraiSuperFlyingKick": 2,
                                     "KaraiSpecialAttackProjectile": 3, "Boomerang": 4, "RahzarBurp": 5,
                                     "MetalheadMissile": 6, "ChromeDomeMissile": 7}.get(o["type"], 0)
@@ -664,6 +665,8 @@ def main():
             drop = p.get("PickupToDrop")
             values["@pickupToDrop"] = name_index.get(drop[1:], -1) if drop else -1
             values["@hasPickupPath"] = bool(p.get("PickupPath"))
+            assert not p.get("PickupPath"), "Breakable PickupPath isn't ported"
+            values["@deathTrigger"] = name_index.get(p.get("DeathTriggerHandle") or "", -1)
             breakables.append(lf.pack(lf.CHAR_FIELDS, values, attack_index) + lf.pack(lf.BREAKABLE_FIELDS, values, attack_index))
         elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim",
                            "CutsceneTenderizer"):

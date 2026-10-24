@@ -130,6 +130,7 @@ typedef struct Player {
 	const PlayerInput*   in;              // this frame's input (NULL outside a frame)
 	Animator             underlay;        // Mondo's skateboard, drawn under him
 	bool                 underlayVisible;
+	bool                 underlayOver;    // (IsRenderedOver: drawn over him instead, from OverlayStart to OverlayEnd)
 	Animator             vfxLayer;        // Player._vfxLayerAnimator: "<animation>Fx" (sword slashes), drawn over the player
 	CombatRing           ring;            // the enemies' positions around this player
 
@@ -213,6 +214,7 @@ typedef struct Player {
 	bool  superFlyingKickHasHit, superFlyingRollWaitingForFreezeEnd, isWaitingForCollisionUpdate;
 	float superFlyingKickStartingZ, superFlyingKickRollHeight;
 	int   superFlyingKickHitCount;
+	int   superFlyingKickHitDamageAccumulated; // Raphael's on a boss: the bounces' share of the hit so far
 	// Donatello's (and Usagi's): every enemy caught floats a while, then takes a few hits
 	struct { struct Enemy* victim; float timer; bool isFloating; int hitCount; } sfkVictims[16];
 	int   sfkVictimCount;
@@ -313,6 +315,9 @@ typedef struct Player {
 	// Mondo
 	bool  hasWallJumped, hasAirDodged;
 	float wallJumpMovementDelayTimer;
+	// Mondo's jump after a dive kick that hit (_wantsToJumpAfterDiveKick, _isJumpAfterDiveKick)
+	bool  wantsToJumpAfterDiveKick, isJumpAfterDiveKick;
+	float diveKickBounceMovementDelayTimer;
 
 	PlayerRandomFn random;
 	void*          randomCtx;

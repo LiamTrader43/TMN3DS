@@ -71,7 +71,7 @@ static void triggerTick(SceneObject* o, Scene* s, float dt)
 	for (int k = 0; k < s->playerCount; k++) {
 		const Character* c = &s->players[k]->c;
 		// Player.Trigger3DActivatorHitbox / Trigger3DActivatorDepth
-		Rect box = charVulnBox(c, 0, true);
+		Rect box = charVulnBoxDirect(c, 0, true);
 		box.y += (int)c->obj.pos.z;
 		Range boxDepth = { c->cls->vulnerabilityBoxDepth.min + c->obj.pos.y, c->cls->vulnerabilityBoxDepth.max + c->obj.pos.y };
 		if (intersectHitboxes(zone, o->pos.y, depth, box, c->obj.pos.y, boxDepth)) {

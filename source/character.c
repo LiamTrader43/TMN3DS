@@ -1215,8 +1215,8 @@ bool charApplyAttackDirect(Character* c, Scene* s, Vec3 origin, const DamageInfo
 	return false;
 }
 
-// Character.BlockIncomingAttack (OnAttackBlock / StartBlockedHit)
-void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r)
+// Character.OnAttackBlock (StartBlockedHit), and its overrides
+void charOnAttackBlock(Character* c, Scene* s, const AttackResult* r)
 {
 	charInitializePushback(c, r->damage.pushbackImpulse, r->normal);
 	charApplyPushback(c, asCharacter(attackResultInstigator(r)));
@@ -1225,6 +1225,12 @@ void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r)
 		scenePlaySound(s, c->cls->blockSound);
 	if (c->cvt->onAttackBlock)
 		c->cvt->onAttackBlock(c, s, r);
+}
+
+// Character.BlockIncomingAttack
+void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r)
+{
+	charOnAttackBlock(c, s, r);
 	r->result = RESULT_BLOCKED;
 	c->pendingHit = *r;
 	c->cvt->processAttackResult(c, s, r, true);
@@ -2412,6 +2418,20 @@ Rect charVulnBox(const Character* c, int i, bool global)
 		return r;
 	}
 	return vulnBoxAt(c, i, &set, &b) ? transformBox(c, b, global) : (Rect){ 0, 0, 0, 0 };
+}
+
+Rect charVulnBoxDirect(const Character* c, int i, bool global)
+{
+	const TanmFrame* f = curFrame(c);
+	if (i < (int)f->vulnCount)
+		return charVulnBox(c, i, global);
+	if (!c->hasEquip || !c->equip.set)
+		return (Rect){ 0, 0, 0, 0 };
+	const TanmFrame* e = equipFrame(c);
+	int k = i - (int)f->vulnCount;
+	if (k < 0 || k >= (int)e->vulnCount)
+		return (Rect){ 0, 0, 0, 0 };
+	return transformBox(c, &c->equip.set->boxes[e->boxFirst + e->attackCount + k], global);
 }
 
 const char* charVulnBoxName(const Character* c, int i)

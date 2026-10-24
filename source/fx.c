@@ -26,7 +26,7 @@ static void fxStop(FX* fx)
 {
 	fx->dead = true;
 	if (!fx->data->persistent)
-		fx->obj.active = false; // (HandleLinkedFXParticleCleanup: no linked FX here)
+		fx->obj.active = false; // (HandleLinkedFXParticleCleanup: nothing links to an FX, SpawnLinkFX being unused)
 }
 
 void fxStopFX(FX* fx) { fxStop(fx); }
@@ -273,7 +273,7 @@ SceneObject* fxSpawnFromMessage(Scene* s, const char* message, Vec3 spawnPos, co
 		return NULL;
 	if (anim && anim[0] && o->kind == OBJ_FX)
 		fxSetAnimation((FX*)o, anim);
-	// (SpawnLinkFX would attach it to the spawner; no ported animation uses it yet.)
+	// (SpawnLinkFX would attach it to the spawner; no animation of the game's uses it.)
 	bool flipped = flip == 1 ? !parentFlipped : flip == 2 ? true : flip == 3 ? false : parentFlipped;
 	sceneSetObjectFlipped(o, flipped);
 	return o;
@@ -430,7 +430,7 @@ static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 	BasicAnim* b = (BasicAnim*)o;
 	if (!b->anim.set)
 		return;
-	animatorTick(&b->anim, dt); // (fades aren't used here)
+	animatorTick(&b->anim, dt); // (UpdateFade, the camera blocks' triggered fade: not ported)
 	// TriggerableBasicAnim.Tick: its trigger animation over, back to its own (unless it stays triggered)
 	if (b->data->isTriggerable && !b->data->stayTriggered && b->anim.finished &&
 	    b->anim.anim == animFind(b->anim.set, b->data->triggerAnimation)) {

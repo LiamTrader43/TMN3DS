@@ -851,6 +851,7 @@ BREAKABLE_FIELDS = [
     ("faceRightOnStart", "FaceRightOnStart", "b"),
     ("pickupToDrop", "@pickupToDrop", "i"),  # level object index of the pickup it drops (-1 for none)
     ("hasPickupPath", "@hasPickupPath", "b"),
+    ("deathTrigger", "@deathTrigger", "i"),  # level object index of Character.DeathTriggerHandle's object (-1 for none)
     # Character.SnapRewardToLocation: the dropped pickup appears where this is (plus the offset)
     ("snapRewardToLocation", "SnapRewardToLocation", "b"), ("snapRewardOffset", "SnapRewardOffset", "f3"),
     # BalloonMiniGame: a pump (hurt only once its minigame has started) and the balloon it blows up
@@ -1017,6 +1018,11 @@ PLAYER_FIELDS = [
     ("superDiveKickMoveAcceleration", "SuperDiveKickMoveAcceleration", "f"),
     ("superDiveKickMoveSpeed", "SuperDiveKickMoveSpeed", "f"),
     ("superDiveKickMoveSpeedOnlyOnInput", "SuperDiveKickMoveSpeedOnlyOnInput", "b"),
+    # Mondo's dive kick: a hit bounces him up into a jump he steers after a moment
+    ("diveKickJumpHorizontalSpeed", "DiveKickJumpHorizontalSpeed", "f"),
+    ("diveKickJumpVerticalSpeed", "DiveKickJumpVerticalSpeed", "f"),
+    ("diveKickBounceMovementDelay", "DiveKickBounceMovementDelay", "f"),
+    ("jumpAfterDiveKickMoveSpeed", "JumpAfterDiveKickMoveSpeed", "f"),
     # Each character's super flying kick (its own class properties; 0 for the others)
     ("superFlyingKickAttackButtonHoldDurationMax", "SuperFlyingKickAttackButtonHoldDurationMax", "f"),
     ("superFlyingKickClimbHeight", "SuperFlyingKickClimbHeight", "f"),
