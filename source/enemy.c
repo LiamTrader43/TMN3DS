@@ -4219,6 +4219,11 @@ void enemyForceSpawn(Enemy* e, Scene* s)
 	C(e)->displacementEnabled = true;
 	if (e->spawnState == SPAWN_WAITING_TO_SPAWN)
 		spawnChangeState(e, s, SPAWN_SPAWNING);
+	if (isMouserFamily(e)) { // Mouser.ForceSpawn: off a factory's hook, on its own layer again, its shadow back
+		C(e)->renderLayer = NULL; // (InstanceRenderPriority cleared)
+		e->hasShadowOff = false;
+		C(e)->shadowVisible = true; // (HasShadow's setter: ToggleShadow)
+	}
 }
 
 static void spawnStateSpawning(Enemy* e, Scene* s, int step, float dt)
