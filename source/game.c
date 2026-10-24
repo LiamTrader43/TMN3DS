@@ -3085,13 +3085,16 @@ static bool loadAttacks(void** blob, AttackList* attacks)
 
 // ---- Pause menu ----
 
-enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_OVERLAY, MENU_QUIT, MENU_COUNT };
+enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_QUIT, MENU_COUNT };
 
 typedef struct {
 	bool open;
 	int  item;
-	int  stage, character; // the choices shown, applied with A
+	int  stage, character, difficulty; // the choices shown, applied with A (the stage loaded again)
 } PauseMenu;
+
+// The difficulties as the game names them (mnuEasy, mnuNormal, mnuHard)
+static const char* const kDebugDifficulty[3] = { "Chill (easy)", "Okay (normal)", "Gnarly (hard)" };
 
 static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stageCount, const Characters* chars,
                            bool overlay)
@@ -3104,6 +3107,7 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 		case MENU_RESUME:    printf("Resume"); break;
 		case MENU_STAGE:     printf("Stage      < %s >", stageCount ? stagePaths[m->stage] + 6 : "none"); break;
 		case MENU_CHARACTER: printf("Character  < %s >", chars->chars[m->character].name); break;
+		case MENU_DIFFICULTY: printf("Difficulty < %s >", kDebugDifficulty[m->difficulty]); break;
 		case MENU_OVERLAY:   printf("Collision overlay  %s", overlay ? "on" : "off"); break;
 		case MENU_QUIT:      printf("Quit to main menu"); break;
 		}
@@ -3725,6 +3729,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					menu.stage = (menu.stage + step + stageCount) % stageCount;
 				else if (menu.item == MENU_CHARACTER)
 					menu.character = (menu.character + step + chars.hdr->count) % chars.hdr->count;
+				else if (menu.item == MENU_DIFFICULTY)
+					menu.difficulty = (menu.difficulty + step + 3) % 3;
 				else if (menu.item == MENU_OVERLAY)
 					overlay = !overlay;
 				else
@@ -3740,6 +3746,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					break;
 				case MENU_STAGE:
 				case MENU_CHARACTER:
+				case MENU_DIFFICULTY:
+					if (gDifficulty != menu.difficulty) {
+						gDifficulty = menu.difficulty;
+						gContinuesLeft = -1; // (a new arcade game's: ArcadeStartingContinueCount for it, set at the load)
+					}
 					stageIndex = menu.stage;
 					if (character != menu.character)
 						gPlayerPalette = DEFAULT_PALETTE;
@@ -3793,11 +3804,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				quitFade = 0;
 				audioStopMusic(1);
 			} else if (r == PAUSE_DEBUG) {
-				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character };
+				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
+				                    .difficulty = gDifficulty };
 				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
 			}
 		} else if ((down & KEY_START) && !loaded) { // (no stage: the debug menu, to pick another)
-			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character };
+			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
+			                    .difficulty = gDifficulty };
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
