@@ -57,6 +57,7 @@ struct BossState {
 	bool         cleanupApplied, postDeathApplied;
 	bool         shouldPlayKOVO;
 	bool         hudStarted; // (StopIntro has sent the HUD its boss bar: drawing only)
+	bool         hudGaugeHidden; // (message 80, GaugeHide: Krang's bar gone after his KO; drawing only)
 	int          summonOptions[8], summonOptionCount, summonIndex;
 	float        summonHPRatio, summonCooldownTimer;
 	bool         summonOnceCompleted;
@@ -939,6 +940,7 @@ static void stopIntro(Enemy* e, Scene* s)
 }
 
 bool enemyBossHUDStarted(const Enemy* e) { return e->boss && e->boss->hudStarted; }
+bool enemyBossHUDGaugeHidden(const Enemy* e) { return e->boss && e->boss->hudGaugeHidden; }
 const char* enemyBossHUDName(const Enemy* e) { return e->boss ? e->boss->d->hudName : ""; }
 
 // ---- BossHenchman: patterns and reactions ----
@@ -2981,6 +2983,7 @@ static void bossReset(Enemy* e, Scene* s)
 	b->activeSummonCount = 0;
 	b->shouldPlayKOVO = false;
 	b->hudStarted = false;
+	b->hudGaugeHidden = false;
 	for (int i = 0; gBossGroups && i < d->summonCount; i++) {
 		int gi = summonGroup(d, i);
 		if (gi < 0 || gi >= gBossGroups->groupCount)

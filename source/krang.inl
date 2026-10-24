@@ -328,6 +328,8 @@ static bool krangRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 				sceneSetActive(s, &k->torso->c.obj, false);
 		} else if (step == STEP_TICK && k->hideGaugeTimer > 0) {
 			k->hideGaugeTimer -= dt;
+			if (k->hideGaugeTimer <= 0) // (message 80, GaugeHide)
+				B(e)->hudGaugeHidden = true;
 		}
 		return true;
 	case KRANG_ROCKET_PUNCH:          krangStateRocketPunch(e, s, step, dt); return true;

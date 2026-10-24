@@ -295,7 +295,7 @@ static class SceneTrace
                 var pl = Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Player>().FirstOrDefault() as Paris.Game.Actor.Player;
                 var b = pl?.BodyComponent;
                 if (b != null)
-                    Console.WriteLine($"  f{f} pos {pl.Position} body {b.Position} enabled {b.Enabled}/{b.Displacement.Enabled} spd {b.Displacement.Speed} max {b.Displacement.MaxSpeed} pf {b.PlayfieldCollision} cc {b.CameraCollision} mask {b.CollisionMask} tiles {b.CollideWithTiles} pftype {b.PlayfieldType} quad {b.Quadrant} prev {b.PreviousPosition} rect {b.CollisionRect} scene {(pl.Scene == Scene2d.Active)} active {pl.Active} paused {Scene2d.Active.Paused} freeze {Scene2d.Active.FreezeFrameDuration}");
+                    Console.WriteLine($"  f{f} pos {pl.Position} body {b.Position} enabled {b.Enabled}/{b.Displacement.Enabled} spd {b.Displacement.Speed} max {b.Displacement.MaxSpeed} pf {b.PlayfieldCollision} cc {b.CameraCollision} mask {b.CollisionMask} tiles {b.CollideWithTiles} pftype {b.PlayfieldType} quad {b.Quadrant} prev {b.PreviousPosition} rect {b.CollisionRect} scene {(pl.Scene == Scene2d.Active)} active {pl.Active} paused {Scene2d.Active.Paused} freeze {Scene2d.Active.FreezeFrameDuration} pit {b.IsInsidePit}/{pl.IsInsidePit}");
                 foreach (var g in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
                     if (g is Paris.Game.Bumper bu)
                         Console.WriteLine($"  f{f} BUMPER {bu.Name} active {bu.Active} body {bu.BodyComponent?.Enabled} type {bu.BodyComponent?.CollisionType} pftype {bu.BodyComponent?.PlayfieldType} pos {bu.BodyComponent?.Position} rect {bu.BodyComponent?.CollisionRect} quad {bu.BodyComponent?.Quadrant} pdisp {bu.BodyComponent?.PreviousDisplacement} scene {(bu.Scene == Scene2d.Active)}");
@@ -312,7 +312,9 @@ static class SceneTrace
                     var seek = typeof(Paris.Game.Actor.Enemy).GetField("_seekDestination", All)?.GetValue(en);
                     var turning = en.GetType().GetProperty("IsTurningAround", All)?.GetValue(en);
                     var canMove = en.GetType().GetProperty("CanMove", All)?.GetValue(en);
-                    Console.WriteLine($"  f{f} WATCH {en.Name} pos ({en.Position.X:R} {en.Position.Y:R} {en.Position.Z:R}) spd {d?.Speed} max {d?.MaxSpeed} acc {d?.Acceleration} seek {seek} turning {turning} canMove {canMove} flip {en.HorizontalFlipped}");
+                    var flashFx = typeof(Paris.Game.Actor.Character).GetField("_tintedFlashFX", All)?.GetValue(en);
+                    var flashActive = flashFx?.GetType().GetProperty("Active", All)?.GetValue(flashFx);
+                    Console.WriteLine($"  f{f} WATCH {en.Name} pos ({en.Position.X:R} {en.Position.Y:R} {en.Position.Z:R}) spd {d?.Speed} max {d?.MaxSpeed} acc {d?.Acceleration} seek {seek} turning {turning} canMove {canMove} flip {en.HorizontalFlipped} active {en.Active} hp {en.HP}/{en.MaxHP} flash {flashActive}");
                 }
             }
             if (int.TryParse(Environment.GetEnvironmentVariable("SCNRATS"), out int ratsFrom) && f >= ratsFrom && f < ratsFrom + 6)

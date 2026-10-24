@@ -239,6 +239,7 @@ bool enemyFaceInstigatorOnHit(const Enemy* e);
 bool enemyCanUseKOHitVFX(const struct Enemy* e);
 // The boss bar: whether the boss has started (its intro over: message 80's Started), and its name on the bar.
 bool enemyBossHUDStarted(const Enemy* e);
+bool enemyBossHUDGaugeHidden(const Enemy* e); // (Krang.StateKO, 2 s on: message 80, GaugeHide)
 const char* enemyBossHUDName(const Enemy* e);
 // Bebop's blast effect, drawn at his first anchor while it plays (NULL otherwise).
 const Animator* enemyBossOverlay(const Enemy* e);

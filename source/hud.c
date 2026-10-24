@@ -1229,6 +1229,15 @@ static void bossMessages(Hud* h, Scene* s)
 		float ratio = e->c.maxHP > 0 ? (float)e->c.hp / (float)e->c.maxHP : 0;
 		int b = h->boss[0].boss == e ? 0 : h->boss[1].boss == e ? 1 : -1;
 		const char* name = enemyBossHUDName(e);
+		if (enemyBossHUDGaugeHidden(e)) { // GaugeHide: its bar freed and hidden
+			if (b >= 0) {
+				setVisible(h, h->boss[b].name, false);
+				h->boss[b].hasText = false;
+				h->boss[b].text[0] = 0;
+				h->boss[b].boss = NULL;
+			}
+			continue;
+		}
 		if (b < 0) {
 			if (!enemyBossHUDStarted(e))
 				continue;
