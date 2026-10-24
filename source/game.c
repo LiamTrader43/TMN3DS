@@ -2864,11 +2864,14 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if (ok)
 				a->layer = h->data->renderPriority;
 			// ExpandableHazard.Render: its row, so many apart (its own Render: no shadow)
-			for (int k = 1; ok && h->data->isExpandable && k < h->data->expandSize && n + 1 < max; k++) {
-				n++;
-				out[n] = *a;
-				out[n].x += (float)(k * h->data->expandSpacing);
-				a = &out[n];
+			if (ok && h->data->isExpandable) {
+				const StageActor first = *a;
+				for (int k = 1; k < h->data->expandSize && n + 1 < max; k++) {
+					n++;
+					out[n] = first;
+					out[n].x = first.x + (float)(k * h->data->expandSpacing);
+					a = &out[n];
+				}
 			}
 			// LavaPit.Render: its cover, then its embers, just under it (where it last placed them)
 			const Animator* under[2] = { h->hasOverlay ? &h->overlay : NULL, h->hasEmbers ? &h->embers : NULL };
