@@ -26,6 +26,14 @@ static void printMenu(void)
 	printf("\n");
 }
 
+// The title screen and the game from it, over and over (the game over or the credits: the title screen again)
+static void play(C3D_RenderTarget* top)
+{
+	FrontendChoice choice;
+	while (frontendRun(top, &choice) && gameRun(top, choice.animProject, choice.palette, choice.difficulty))
+		;
+}
+
 int main(void)
 {
 	// New 3DS: run at 804 MHz with the L2 cache (homebrew otherwise gets the old model's 268 MHz). No effect on an
@@ -39,6 +47,7 @@ int main(void)
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
+	play(top); // (straight into the title screen; leaving it shows this menu)
 	printMenu();
 	while (aptMainLoop()) {
 		hidScanInput();
@@ -46,11 +55,8 @@ int main(void)
 		if (down & KEY_START)
 			break;
 		if (down & (KEY_A | KEY_B | KEY_X)) {
-			FrontendChoice choice;
-			if (down & KEY_A) {
-				while (frontendRun(top, &choice) && gameRun(top, choice.animProject, choice.palette, choice.difficulty))
-					; // (the game over or the credits: the title screen again)
-			}
+			if (down & KEY_A)
+				play(top);
 			else if (down & KEY_X)
 				stageViewerRun(top);
 			else
