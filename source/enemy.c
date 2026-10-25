@@ -3467,6 +3467,8 @@ void enemyFakeDizzy(Enemy* e, Player* instigator, float hurtDuration, bool incre
 bool enemyCanBeGroundHitByDiveKick(const Enemy* e)
 {
 	const Character* c = &e->c;
+	if (isBlimp(e))
+		return false; // (FootBlimp's: never)
 	bool enemy = c->obj.active && !c->isInvulnerable && c->canBeHurt && !isInSyncVictim(c) && !charIsDead(c) && c->bodyEnabled &&
 	             c->obj.visibleOnScreen && !isInStateKnockdown(c) && c->state != ENEMY_WALL_SPLAT &&
 	             c->state != ENEMY_SUCK_IN_PORTAL && c->state != ENEMY_TOSSED;

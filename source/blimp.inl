@@ -14,7 +14,12 @@ typedef struct BlimpState {
 
 static bool isBlimp(const Enemy* e) { return e->data->e.kind == ENEMY_FOOT_BLIMP; }
 
-static void blimpInit(Enemy* e) { e->blimp = calloc(1, sizeof(BlimpState)); }
+// FootBlimp.Init: never pushed back
+static void blimpInit(Enemy* e)
+{
+	e->blimp = calloc(1, sizeof(BlimpState));
+	e->c.canBePushedBack = false;
+}
 
 // Microsoft.Xna.Framework.Curve.Evaluate (as FNA has it): a cubic Hermite between the keys around the position;
 // outside them, the first or last value (Constant), or along the end tangent (Linear). (The cycling loops aren't
@@ -52,6 +57,7 @@ static void blimpReset(Enemy* e, Scene* s)
 	Character* c = C(e);
 	c->collisionType = 0; // (CollisionFlag.NONE)
 	c->collisionMask = 0;
+	c->collideWithNoTiles = true; // (CollideWithTiles NONE)
 	c->displacementEnabled = false;
 	charSetState(c, s, BLIMP_WAITING_TO_SPAWN);
 }
@@ -147,8 +153,10 @@ static bool blimpRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		if (step == STEP_CONSTRUCTOR) {
 			charSetBodyEnabled(c, s, true);
 			charResetSpeed(c);
-			c->visible = true;
-			c->shadowVisible = true; // ToggleShadow(HasShadow)
+			c->anim.visible = true; // (Visible: shown again, still stopped on its idle frame)
+			if (c->hasEquip)
+				c->equip.visible = !c->equip.paused;
+			c->shadowVisible = false; // ToggleShadow(HasShadow): false for every blimp
 			int width = blimpFrameWidth(e);
 			Vec3 initial = c->obj.initialPos;
 			c->obj.pos = (Vec3){ initial.x - (float)width, initial.y, initial.z + f->blimpInCurveZAxisSize };
@@ -232,6 +240,8 @@ static bool blimpRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			charStartPreDeath(c, s);
 		} else if (step == STEP_TICK) {
 			charUpdatePreDeath(c, dt);
+			if (!charIsFrozen(c) && !c->hasStartedHitReaction && c->currentHit.valid)
+				c->hasStartedHitReaction = true;
 			if (c->hasStartedHitReaction && !c->obj.visibleOnScreen)
 				changeState(e, s, KO_STATE);
 		} else if (step == STEP_DESTRUCTOR) {
