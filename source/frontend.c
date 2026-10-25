@@ -633,12 +633,6 @@ static void frameBegin(C3D_RenderTarget* top)
 
 static void frameEnd(const Fade* f)
 {
-	// (the bottom screen's graphics memory line, kept current: twice a second)
-	static int memoryTimer;
-	if (--memoryTimer <= 0) {
-		memoryTimer = 30;
-		dataPrintMemoryFree();
-	}
 	if (f->level > 0)
 		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(f->level, 1))));
 	C3D_FrameEnd(0);
@@ -1588,12 +1582,9 @@ Ending* frontendTakeIntro(void)
 
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 {
-	// (the bottom screen's "Loading..." line, under the memory line, while the menus load)
-	printf("\x1b[%d;1HLoading...\x1b[K", MEMORY_LINE_ROW + 2);
-	fflush(stdout);
+	consoleClear(); // (an empty bottom screen from here on)
 	if (!loadFrontendData()) {
 		freeFrontendData();
-		printf("\x1b[%d;1H\x1b[K", MEMORY_LINE_ROW + 2);
 		return aptMainLoop();
 	}
 	srand((unsigned)svcGetSystemTick()); // (the portraits' delays)
@@ -1602,8 +1593,6 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	preloadAll(top);
-	printf("\x1b[%d;1H\x1b[K", MEMORY_LINE_ROW + 2);
-	dataPrintMemoryFree();
 	bool ok = false;
 	out->difficulty = 1;
 	for (bool title = true;;) {

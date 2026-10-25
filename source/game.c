@@ -8,7 +8,8 @@
 //   Y                   attack (hold for a heavy swing; with jump for a rising kick)
 //   A                   dodge (backflip; toward where you face, a round-off)
 //   START               pause menu (the game's: options, move list, return to the title; its Debug item opens
-//                       the debug menu: stage and character choice, collision overlay, quit)
+//                       the debug menu: stage, character and difficulty choice, collision overlay, the bottom
+//                       screen's stats, quit)
 // (Special and taunt, the game's top face button and right shoulder, come with their moves.)
 #include <3ds.h>
 #include <citro2d.h>
@@ -3085,7 +3086,7 @@ static bool loadAttacks(void** blob, AttackList* attacks)
 
 // ---- Pause menu ----
 
-enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_QUIT, MENU_COUNT };
+enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_STATS, MENU_QUIT, MENU_COUNT };
 
 typedef struct {
 	bool open;
@@ -3097,7 +3098,7 @@ typedef struct {
 static const char* const kDebugDifficulty[3] = { "Chill (easy)", "Okay (normal)", "Gnarly (hard)" };
 
 static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stageCount, const Characters* chars,
-                           bool overlay)
+                           bool overlay, bool stats)
 {
 	consoleClear();
 	printf("TMN3DS  -  Paused\n\n");
@@ -3109,6 +3110,7 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 		case MENU_CHARACTER: printf("Character  < %s >", chars->chars[m->character].name); break;
 		case MENU_DIFFICULTY: printf("Difficulty < %s >", kDebugDifficulty[m->difficulty]); break;
 		case MENU_OVERLAY:   printf("Collision overlay  %s", overlay ? "on" : "off"); break;
+		case MENU_STATS:     printf("Debug stats        %s", stats ? "on" : "off"); break;
 		case MENU_QUIT:      printf("Quit to main menu"); break;
 		}
 		printf("\x1b[0m\n");
@@ -3475,6 +3477,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	Scene* scene = &gScenes[0];
 	StageCamera* cam = &gCams[0];
 	bool stageLoaded = false, loaded = false, overlay = false, needLoad = true, quit = false, hasLevel = false;
+	bool stats = false; // (the bottom screen's numbers: shown only when the debug menu turns them on)
 	ScreenView view = { 0 };
 	PauseMenu menu = { 0 }; // (the debug menu: from the pause menu's Debug item, or START with no stage loaded)
 	bool paused = false;    // (MainHUD.Paused: the pause menu open, the game not ticking)
@@ -3733,6 +3736,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					menu.difficulty = (menu.difficulty + step + 3) % 3;
 				else if (menu.item == MENU_OVERLAY)
 					overlay = !overlay;
+				else if (menu.item == MENU_STATS)
+					stats = !stats;
 				else
 					changed = false;
 			} else if (down & KEY_A) {
@@ -3761,6 +3766,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				case MENU_OVERLAY:
 					overlay = !overlay;
 					break;
+				case MENU_STATS:
+					stats = !stats;
+					break;
 				case MENU_QUIT:
 					quit = true;
 					break;
@@ -3772,7 +3780,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				consoleClear();
 				statusTimer = 0;
 			} else if (changed) {
-				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
+				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
 			}
 			if (needLoad || quit) {
 				if (paused) {
@@ -3806,12 +3814,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			} else if (r == PAUSE_DEBUG) {
 				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 				                    .difficulty = gDifficulty };
-				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
+				printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
 			}
 		} else if ((down & KEY_START) && !loaded) { // (no stage: the debug menu, to pick another)
 			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 			                    .difficulty = gDifficulty };
-			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay);
+			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
 			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
@@ -4126,7 +4134,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			tickMsMax = 0;
 		}
 
-		if (!menu.open && --statusTimer <= 0) {
+		if (!menu.open && --statusTimer <= 0 && !stats) {
+			statusTimer = 15;
+			consoleClear(); // (an empty bottom screen)
+		} else if (!menu.open && statusTimer <= 0) {
 			statusTimer = 15;
 			int enemies = 0;
 			for (int i = 0; i < scene->objectCount; i++)
