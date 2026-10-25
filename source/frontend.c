@@ -1432,7 +1432,8 @@ Ending* frontendTakeIntro(void)
 
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 {
-	consoleClear(); // (an empty bottom screen from here on)
+	consoleClear(); // (the bottom screen: a loading line while the menus load, as a stage's, then empty)
+	printf("Loading...\n");
 	out->exitGame = false;
 	if (!loadFrontendData()) {
 		freeFrontendData();
@@ -1444,6 +1445,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	preloadAll(top);
+	consoleClear();
 	bool ok = false;
 	out->difficulty = 1;
 	mainMenuReset();
