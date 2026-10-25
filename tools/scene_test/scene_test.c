@@ -351,6 +351,7 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		{ "Enemy.StopAttack", "Dirtbag.StateDigAttack" },
 		{ "Enemy.StopAttack", "Dirtbag.StateBlindingFlash" },
 		{ "Enemy.StopAttack", "BossHenchman.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Wingnut.StateStandardAttack" },
 		{ "Enemy.StopAttack", "FootWhip.StateWhipGrab" },
 		{ "Enemy.StopAttack", "RoadkillRodneyTurbo.StateGrenadeDrop" },
 		{ "Enemy.StopAttack", "FootKunai.StopAttack" },
@@ -404,6 +405,8 @@ static bool checkDrawCounts(int frame)
 		while (start + game < q->count && q->frames[start + game] == frame)
 			game++;
 		int port = q->next - start;
+		if (getenv("SCNSITEFRAME") && frame == atoi(getenv("SCNSITEFRAME")) && game > 0) // (and the game's, per site)
+			fprintf(stderr, "    game %s x%d\n", q->key, game);
 		if (q->used && game != port && !(gInCutscene && !strcmp(q->key, "FX.Reset"))) {
 			printf("  frame %d: %s drew %d time(s) in the game, %d in the port\n", frame, q->key, game, port);
 			ok = false;
@@ -655,6 +658,8 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 }
 
 static const AnimSet* loadSetForCutscene(const char* path);
+// (SCNACTIVE's sort: ordinal, as the oracle's)
+static int cmpNames(const void* a, const void* b) { return strcmp(*(const char* const*)a, *(const char* const*)b); }
 
 static const ObjectVT puppetVT = { 0 };
 static const ObjectVT* livePlayerVT;
@@ -873,6 +878,8 @@ int main(int argc, char** argv)
 				                  loadSet(romfs, hazardData[o->data].embersAnimSet));
 		} else if (o->kind == LVL_OBJ_AUTOSCROLL) {
 			autoScrollInit(&autoScrolls[o->data], (const LvlAutoScroll*)(lvl + lh->autoScrollsOffset) + o->data, o, sc);
+			if (getenv("SCNLAYERS")) // (the backdrop, drawing only: loaded just to compare it)
+				autoScrollLoadLayers(&autoScrolls[o->data], loadSetForCutscene);
 		} else if (o->kind == LVL_OBJ_SEQUENCER) {
 			sequencerInit(&sequencers[o->data], (const LvlSequencer*)(lvl + lh->sequencersOffset) + o->data, o, sc);
 		} else if (o->kind == LVL_OBJ_ARRANGEMENT) {
@@ -1111,6 +1118,44 @@ int main(int argc, char** argv)
 
 		// The frame's Render: what the game reads back from it (ChromeDome's fist on the camera)
 		enemyChromeDomeRender(sc);
+
+		// SCNLAYERS=<every n frames>: the autoscroll backdrop's layers and their active sprites (as the oracle prints them)
+		if (getenv("SCNLAYERS") && atoi(getenv("SCNLAYERS")) > 0 && f % atoi(getenv("SCNLAYERS")) == 0)
+			for (int k = 0; k < sc->objectCount; k++) {
+				const SceneObject* o = sc->objects[k];
+				if (o->kind != OBJ_AUTOSCROLL)
+					continue;
+				const AutoScroll* a = (const AutoScroll*)o;
+				for (int i = 0; i < a->layerCount; i++) {
+					const ScrollLayer* l = &a->layers[i];
+					int n = 0;
+					for (int j = 0; j < l->spriteCount; j++)
+						n += l->sprites[j].active;
+					printf("  f%d LAYER %s vis %s anim %s n %d", f, l->info->name, l->visible ? "True" : "False", l->animation, n);
+					for (int j = 0; j < l->spriteCount; j++) {
+						const ScrollSprite* sp = &l->sprites[j];
+						if (sp->active)
+							printf(" %s:%d@%.0f,%.0f", animatorName(&sp->anim), sp->anim.frame, floorf(sp->pos[0] - l->pos[0]),
+							       floorf(sp->pos[1] - l->pos[1]));
+					}
+					printf("\n");
+				}
+			}
+
+		// SCNACTIVE=<every n frames>: the names of all the active objects, sorted (as the oracle prints them)
+		if (getenv("SCNACTIVE") && atoi(getenv("SCNACTIVE")) > 0 && f % atoi(getenv("SCNACTIVE")) == 0) {
+			const char** names = malloc(sizeof(char*) * (sc->objectCount ? sc->objectCount : 1));
+			int n = 0;
+			for (int k = 0; k < sc->objectCount; k++)
+				if (sc->objects[k]->active && sc->objects[k]->name)
+					names[n++] = sc->objects[k]->name;
+			qsort(names, n, sizeof(char*), cmpNames);
+			printf("  f%d ACTIVE", f);
+			for (int k = 0; k < n; k++)
+				printf(" %s", names[k]);
+			printf("\n");
+			free(names);
+		}
 
 		// SCNPROJ=<frame>: the active projectiles for 30 frames from there (as the oracle's SCNFX prints them).
 		if (getenv("SCNPROJ") && f >= atoi(getenv("SCNPROJ")) && f < atoi(getenv("SCNPROJ")) + 30)

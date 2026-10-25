@@ -317,6 +317,20 @@ static class SceneTrace
                     Console.WriteLine($"  f{f} WATCH {en.Name} pos ({en.Position.X:R} {en.Position.Y:R} {en.Position.Z:R}) spd {d?.Speed} max {d?.MaxSpeed} acc {d?.Acceleration} seek {seek} turning {turning} canMove {canMove} flip {en.HorizontalFlipped} active {en.Active} hp {en.HP}/{en.MaxHP} flash {flashActive}");
                 }
             }
+            // SCNLAYERS=<every n frames>: the autoscroll backdrop's layers and their active sprites
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNLAYERS"), out int layersEvery) && layersEvery > 0 && f % layersEvery == 0)
+                foreach (var asc in Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Camera.AutoScrollController>())
+                    foreach (var layer in ((Paris.Game.Actor.Camera.AutoScrollController)asc).Layers)
+                    {
+                        var sprites = (IList)typeof(Paris.Game.Actor.Camera.AutoScrollLayer).GetField("_sprites", All).GetValue(layer);
+                        var parts = new List<string>();
+                        foreach (Paris.Game.Actor.Camera.AutoScrollSprite sp in sprites)
+                            if (sp.Active) parts.Add($"{sp.Animator.CurrentAnimationName}:{sp.Animator.CurrentFrameID}@{Math.Floor(sp.Position.X - layer.Position.X)},{Math.Floor(sp.Position.Y - layer.Position.Y)}");
+                        Console.WriteLine($"  f{f} LAYER {layer.LayerInfo.Name} vis {layer.Visible} anim {layer.Animation} n {parts.Count} {string.Join(" ", parts)}");
+                    }
+            // SCNACTIVE=<every n frames>: the names of all the active objects, sorted
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNACTIVE"), out int activeEvery) && activeEvery > 0 && f % activeEvery == 0)
+                Console.WriteLine($"  f{f} ACTIVE {string.Join(" ", Scene2d.Active.GameObject2dList.Select(g => g.GameObject).Where(g => g.Active && g.Name != null).Select(g => g.Name).OrderBy(n => n, StringComparer.Ordinal))}");
             if (int.TryParse(Environment.GetEnvironmentVariable("SCNRATS"), out int ratsFrom) && f >= ratsFrom && f < ratsFrom + 6)
             {
                 foreach (var g in Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Rat>())

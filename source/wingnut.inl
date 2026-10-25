@@ -455,7 +455,7 @@ static void wingnutStateDiveAttack(Enemy* e, Scene* s, int step, float dt)
 		int nl = 0;
 		for (int i = 0; i < s->playerCount; i++) {
 			Player* p = s->players[i];
-			if (p && p->c.obj.active && !p->c.cvt->isInStateKO(&p->c)) // (!IsKO)
+			if (p && p->c.obj.active && !charIsDead(&p->c)) // (!IsKO: dead)
 				list[nl++] = p;
 		}
 		if (nl > 0)
