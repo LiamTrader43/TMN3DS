@@ -1850,6 +1850,7 @@ static const char* const kMoves[] = {
 };
 #define MOVE_COUNT      ((int)(sizeof(kMoves) / sizeof(kMoves[0])))
 #define MOVE_LIST_SHOWN 4 // (MoveListSelection.MaxShownItems)
+#define PAUSE_LIST_MARGIN 20.0f // (the options' and the move list's left edge on the 3DS screen)
 #define MAX_INLINE      20
 #define SETTINGS_PATH   "sdmc:/3ds/TMN3DS/settings.cfg"
 
@@ -2266,6 +2267,12 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 		if (inOptions || inMoveList || i == gPause.optionsTitle || i == gPause.moveList)
 			c[i].dy = -oy;
 	}
+	// (the options' and the move list's lines a margin in from the 3DS screen's left: the game screen's place for
+	// them is cut by the 3DS's narrower one)
+	int lists[2] = { gPause.optionsList, gPause.moveList };
+	for (int k = 0; k < 2; k++)
+		if (lists[k] >= 0)
+			c[lists[k]].dx = PAUSE_LIST_MARGIN - (ox + m->menu.controls[lists[k]].x);
 	int footer = gPause.moveListTitle >= 0 ? find(m, "AnimatedObjectControl2", gPause.moveListTitle) : -1;
 	if (footer >= 0) {
 		c[footer].dx = ox;
