@@ -94,7 +94,7 @@ FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline"
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
-MENU_PACKS = ["MainMenu:Background,Header,DifficultyGroup,Portrait,TitleScreen", "CharacterSelect",
+MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait,TitleScreen", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
@@ -110,7 +110,8 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
 STRINGS = {
     "FrontendStrings": ["chr" + c for c in CHARACTERS] + [
         "mnuPressAnyButton", "mnuTitleLegal", "mnuSelectCharacter", "mnuPressToJoin", "mnuEasy", "mnuNormal", "mnuHard",
-        "mnuContinueTitle", "mnuGameOver", "mnuContinueContinue", "mnuContinueAbandon", "mnuContinueRemainingContinues"],
+        "mnuContinueTitle", "mnuGameOver", "mnuContinueContinue", "mnuContinueAbandon", "mnuContinueRemainingContinues",
+        "mnuArcadeMode", "mnuExit"],
     "PauseStrings": [
         "mnuPaused", "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu", "mnuReturnToMainMenuWarning",
         "pauseTime", "mnuFilterDifficulty", "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume", "mnuVoiceOverVolume",
@@ -394,6 +395,8 @@ def step_pack(b):
     jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=4,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(MENU_SOUNDS),
                                 "EXTRA_MUSIC": ",".join(MENU_MUSIC), "NO_CREDITS": "1"}))
+    # The opening video and its sound
+    jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
              b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *MENU_PACKS),
              b.pack_job("buttons", "pack_buttons.py", b.game, b.out, b.ext("fonts")),

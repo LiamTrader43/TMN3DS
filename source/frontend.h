@@ -14,10 +14,12 @@ typedef struct {
 	char animProject[24]; // the character's anim/Players/<folder> (its characters.bin entry's)
 	int  palette;         // the palette (texture row) picked
 	int  difficulty;      // the difficulty picked: 0 easy, 1 normal, 2 hard
+	bool exitGame;        // the main menu's Exit picked (frontendRun false): the app closes
 } FrontendChoice;
 
-// Runs the title screen, the difficulty select (cancelling it goes back to the title) and then the character select
-// (cancelling it goes back to the difficulty select) until the player picks a character; false if the app is closing.
+// Runs the title screen, the main menu (Arcade: the difficulty select; Options; Exit; cancelling it goes back to the
+// title) and then the character select (cancelling it goes back to the difficulty select) until the player picks a
+// character; false if the app is closing or Exit was picked.
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out);
 
 // The story intro frontendRun loaded with the menus (all its pictures in memory, NULL if there wasn't room for them
@@ -30,7 +32,7 @@ Ending* frontendTakeIntro(void);
 int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
 
 // The options' settings (the volumes, the shaking) from sdmc:/3ds/TMN3DS/settings.cfg, applied (none: the audio's
-// defaults kept); the pause menu's Options save them there.
+// defaults kept); the pause menu's and the main menu's Options save them there.
 void frontendLoadSettings(void);
 // SettingsSaveGame.StaticShakingEnabled (Scene2d.DisableCameraShake its opposite)
 bool frontendShakingEnabled(void);

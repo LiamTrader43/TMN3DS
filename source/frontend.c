@@ -917,169 +917,19 @@ static bool runTitle(C3D_RenderTarget* top)
 	return result;
 }
 
-// ---- The difficulty select (MainMenu.StateDifficulty, as Arcade's Start Game opens it: the main menu's sky,
-// corners and portraits with the Difficulty list; its MenuTitle is hidden from Init on, only its text changes) ----
+// ---- The main menu's colors and the difficulty names (the main menu itself: after the pause menu, with the
+// options it shares with it) ----
 
 #define MENU_TEXT_SELECTED   C2D_Color32(255, 251, 63, 255)  // GameColors.TextSelected (and GetMenuSelectionColor's)
 #define MENU_TEXT_DESELECTED C2D_Color32(255, 255, 255, 255) // GameColors.TextDeselected
 
 static const char* const kDifficultyIds[3] = { "mnuEasy", "mnuNormal", "mnuHard" }; // (DifficultyItems)
 
-static struct {
-	int      selection;
-	int      cursorSet, stripesSet;
-	uint32_t cursorFrame, stripesFrame;
-} gDifficultyList;
+// MainMenuStates the port has: the main menu, the difficulty select (Arcade's Start Game's) and the options
+enum { MAIN_MENU_MAIN, MAIN_MENU_DIFFICULTY, MAIN_MENU_OPTIONS };
 
-// The list's cursor or stripes ("Right" in its set)
-static int loadListAnim(const char* path, uint32_t* frame)
-{
-	int s = loadSet(path, 1);
-	int a = s >= 0 ? animFind(&gSets[s].data, "Right") : -1;
-	if (a < 0)
-		return -1;
-	*frame = gSets[s].data.anims[a].firstFrame;
-	animLoadAnimSheets(&gSets[s].view, a);
-	return s;
-}
-
-// SelectionMenuControl.Render (DifficultySelection: items Offset (0, 24) apart, the cursor CursorOffset (192, -6) from
-// the selected one and drawn first, the stripes OffCursorOffset (192, -7) from each other one, under its text), its
-// items TextSelectionItems (upper case, outlined black: BigAppleEmboss in TextSelected when selected, else
-// BigAppleOutline in TextDeselected)
-static void drawDifficultyList(FeMenu* m, int i, float x, float y)
-{
-	(void)m;
-	(void)i;
-	if (gDifficultyList.cursorSet >= 0) // (its CursorColor: GetMenuSelectionColor)
-		animDrawFrameColored(&gSets[gDifficultyList.cursorSet].view, 0, gDifficultyList.cursorFrame, floorf(x + 192),
-		                     floorf(y - 6 + 24.0f * (float)gDifficultyList.selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
-	for (int k = 0; k < 3; k++) {
-		float iy = y + 24.0f * (float)k;
-		bool selected = k == gDifficultyList.selection;
-		if (!selected && gDifficultyList.stripesSet >= 0)
-			animDrawFrame(&gSets[gDifficultyList.stripesSet].view, 0, gDifficultyList.stripesFrame, floorf(x + 192),
-			              floorf(iy - 7), DEPTH, false);
-		const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
-		if (!f)
-			continue;
-		char buf[64];
-		snprintf(buf, sizeof(buf), "%s", str(kDifficultyIds[k]));
-		upper(buf);
-		menuDrawTextAligned(f, buf, x, iy, 0, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
-		                    C2D_Color32(0, 0, 0, 255));
-	}
-}
-
-// Easing.Back.EaseOut
-static float easeOutBack(double p)
-{
-	float num = (float)(1.0 - p);
-	return (float)(1.0 - ((double)(num * num * num) - (double)num * sin((double)num * M_PI / 4.0)));
-}
-
-// 1: picked (*difficulty), 0: back to the title, -1: the app is closing. From the title (StateFadeToSection: the
-// portraits sliding in under a 0.5 s fade in, the music once it's done) or back from the character select (the
-// main menu's context again: a second's fade in, the music at once).
-static int runDifficulty(C3D_RenderTarget* top, int* difficulty, bool fromTitle)
-{
-	FeMenu* m = menuOpen("MainMenu", "Background,Header,DifficultyGroup,Portrait");
-	gMenus[0] = m;
-	if (!m)
-		return aptMainLoop() ? 0 : -1;
-	FeCtl* c = m->ctl;
-	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
-	m->drawSelection = drawDifficultyList;
-	gDifficultyList.selection = *difficulty;
-	gDifficultyList.cursorSet = loadListAnim("anim/Menu/Common/Cursor/Cursor.anm", &gDifficultyList.cursorFrame);
-	gDifficultyList.stripesSet = loadListAnim("anim/Menu/Common/Stripes/Stripes.anm", &gDifficultyList.stripesFrame);
-	// (the corner pieces at the 3DS screen's corners, as the button prompts are)
-	int header = find(m, "Header", -1), footer = find(m, "Footer", -1);
-	if (header >= 0) {
-		c[header].dx = -ox;
-		c[header].dy = -oy;
-	}
-	if (footer >= 0) {
-		c[footer].dx = ox; // (from the game screen's corner, 480 - 40, to the 3DS's, 400)
-		c[footer].dy = oy;
-	}
-	// (PortraitAnim: the portrait and the characters in it, each from -300 after its own 0.1 to 0.2 s)
-	struct { int ctl; float delay, timer; } slides[8];
-	int slideCount = 0;
-	int portrait = find(m, "Portrait", -1);
-	for (int i = 0; fromTitle && portrait >= 0 && i < m->count && slideCount < 8; i++) {
-		if (i != portrait && m->menu.controls[i].parent != portrait)
-			continue;
-		slides[slideCount].ctl = i;
-		slides[slideCount].delay = 0.1f + 0.1f * (float)rand() / (float)RAND_MAX;
-		slides[slideCount].timer = 0.2f;
-		c[i].dx = -300.0f - m->menu.controls[i].x;
-		slideCount++;
-	}
-	Fade fade = { 1, 0, fromTitle ? 2.0f : 1.0f };
-	bool music = false, leaving = false;
-	int result = -1, leaveResult = 0;
-	if (!fromTitle) {
-		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-		music = true;
-	}
-	while (aptMainLoop()) {
-		hidScanInput();
-		u32 down = leaving ? 0 : hidKeysDown();
-		if (!music && fade.level <= 0) { // (StateMainMenu: the menu's music)
-			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-			music = true;
-		}
-		if (!leaving && fade.level <= 0) {
-			if (down & KEY_UP) { // (SelectionMenuControl.MoveUp / MoveDown: wrapping)
-				gDifficultyList.selection = (gDifficultyList.selection + 2) % 3;
-				playSound("Menus\\MainMenu_Move");
-			} else if (down & KEY_DOWN) {
-				gDifficultyList.selection = (gDifficultyList.selection + 1) % 3;
-				playSound("Menus\\MainMenu_Move");
-			} else if (down & KEY_A) { // (DifficultySetting, then SwitchToContext(CharacterSelect, 1 s))
-				playSound("Menus\\MainMenu_Confirm");
-				*difficulty = gDifficultyList.selection;
-				leaving = true;
-				leaveResult = 1;
-				fadeTo(&fade, 1, 1);
-				audioStopMusic(1);
-			} else if (down & KEY_B) { // (Cancel: on to the title, as the main menu's does, StateFadeToSection)
-				playSound("Menus\\MainMenu_Back");
-				leaving = true;
-				leaveResult = 0;
-				fadeTo(&fade, 1, 0.5f);
-				audioStopMusic(0.5f);
-			}
-		}
-		// (MainMenu.Tick: the portraits sliding in, Easing.EaseOut(-300, 0, Back))
-		for (int k = 0; k < slideCount; k++) {
-			if (slides[k].delay > 0) {
-				slides[k].delay -= FRAME_TIME;
-				continue;
-			}
-			slides[k].timer = fmaxf(slides[k].timer - FRAME_TIME, 0);
-			float num = 1.0f - slides[k].timer / 0.2f;
-			float px = (float)(-300.0 + 300.0 * (double)easeOutBack(num));
-			c[slides[k].ctl].dx = px - m->menu.controls[slides[k].ctl].x;
-		}
-		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
-		frameBegin(top);
-		menuDraw(m, ox, oy);
-		drawButtonPrompts(true); // (ToggleMenuActions: Accept and Cancel)
-		frameEnd(&fade);
-		if (leaving && fade.level >= 1) {
-			result = leaveResult;
-			break;
-		}
-	}
-	gMenus[0] = NULL;
-	menuClose(m);
-	freeUnusedSets();
-	return result;
-}
+static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle);
+static void mainMenuReset(void);
 
 // ---- The character select (CharacterSelect, its panel 0: the player's CharacterSelectionPanel) ----
 
@@ -1530,7 +1380,7 @@ static void preloadAll(C3D_RenderTarget* top)
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 	C3D_FrameEnd(0);
 	static const char* const kMenus[][2] = {
-		{ "MainMenu", "TitleScreen,Background,Header,DifficultyGroup,Portrait" }, // (runTitle's and runDifficulty's)
+		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait" }, // (runTitle's and runMainMenu's)
 		{ "CharacterSelect", NULL },
 	};
 	for (unsigned k = 0; k < sizeof(kMenus) / sizeof(kMenus[0]); k++) {
@@ -1583,6 +1433,7 @@ Ending* frontendTakeIntro(void)
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 {
 	consoleClear(); // (an empty bottom screen from here on)
+	out->exitGame = false;
 	if (!loadFrontendData()) {
 		freeFrontendData();
 		return aptMainLoop();
@@ -1595,19 +1446,24 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	preloadAll(top);
 	bool ok = false;
 	out->difficulty = 1;
+	mainMenuReset();
 	for (bool title = true;;) {
 		if (title) {
 			if (!runTitle(top))
 				break;
 			out->difficulty = 1; // (Arcade, Start Game: Normal selected)
 		}
-		int r = runDifficulty(top, &out->difficulty, title);
+		int r = runMainMenu(top, &out->difficulty, title ? MAIN_MENU_MAIN : MAIN_MENU_DIFFICULTY, title);
 		if (r < 0)
 			break;
+		if (r == 2) { // (Exit: the app closes)
+			out->exitGame = true;
+			break;
+		}
 		title = r == 0;
 		if (title)
 			continue;
-		// (the character select's cancel: back to the main menu, here its difficulty list)
+		// (the character select's cancel: back to the main menu's context, its difficulty list)
 		r = runCharacterSelect(top, out);
 		if (r < 0)
 			break;
@@ -1857,13 +1713,13 @@ static const char* const kMoves[] = {
 // The options' values (the volumes 0 to 20 in 5% steps; the shaking 0 on, 1 off), as the settings file keeps them
 static int  gOptions[OPTION_COUNT] = { -1 };
 static bool gShakingEnabled = true; // (SettingsSaveGame.StaticShakingEnabled)
+static bool gOptionsChanged;        // (Options.HaveChanged: saved on leaving the options)
 
 static struct {
 	FeMenu*     m;
 	FeMenu*     popup;
 	int         state;
 	int         selection, optionSelection, moveSelection;
-	bool        optionsChanged;
 	int         pauseList, optionsList, moveList;
 	int         cursorCenterSet, stripesCenterSet, cursorLeftSet, stripesLeftSet, stripeSet;
 	uint32_t    cursorCenter, stripesCenter, cursorLeft, stripesLeft, stripe;
@@ -2069,6 +1925,40 @@ static bool timeText(float seconds, char* out, size_t max)
 	return h > 0;
 }
 
+// OptionsSelection (the pause menu's and the main menu's): the "Left" cursor (-42, -6) and stripes (-42, -7), each
+// option's value centered 340 px right of its name, the selected one's between its arrows (4 px clear of it, a pixel
+// above the baseline)
+static void drawOptionsRows(float x, float y, int selection, int cursorSet, uint32_t cursor, int stripesSet,
+                            uint32_t stripes, const ButtonGlyph* arrowLeft, const ButtonGlyph* arrowRight)
+{
+	if (cursorSet >= 0)
+		animDrawFrameColored(&gSets[cursorSet].view, 0, cursor, floorf(x - 42), floorf(y - 6 + 24.0f * (float)selection),
+		                     DEPTH, false, -1, MENU_TEXT_SELECTED);
+	for (int k = 0; k < OPTION_COUNT; k++) {
+		float iy = y + 24.0f * (float)k;
+		bool selected = k == selection;
+		if (!selected && stripesSet >= 0)
+			animDrawFrame(&gSets[stripesSet].view, 0, stripes, floorf(x - 42), floorf(iy - 7), DEPTH, false);
+		drawMenuItem(str(kOptionIds[k]), x, iy, 0, selected);
+		char value[16];
+		if (k == OPTION_SHAKING)
+			snprintf(value, sizeof(value), "%s", str(gOptions[k] == 0 ? "mnuOn" : "mnuOff"));
+		else
+			snprintf(value, sizeof(value), "%d", gOptions[k] * 5);
+		const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
+		if (!f)
+			continue;
+		float w = fontMeasureWidth(f, value);
+		menuDrawTextAligned(f, value, x + 340, iy, 1, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
+		                    C2D_Color32(0, 0, 0, 255));
+		if (selected && arrowLeft->ok && arrowRight->ok) {
+			float left = x + 340 - w / 2.0f;
+			drawGlyph(arrowLeft, left - 4 - (float)arrowLeft->w, iy - (float)arrowLeft->h - 1);
+			drawGlyph(arrowRight, left + w + 4, iy - (float)arrowRight->h - 1);
+		}
+	}
+}
+
 // The menu's SelectionMenuControls, each as it renders
 static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 {
@@ -2090,35 +1980,8 @@ static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 			drawMenuItem(k == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[k]), cx, iy, 1, selected && focus);
 		}
 	} else if (i == gPause.optionsList) {
-		// OptionsSelection: the "Left" cursor (-42, -6) and stripes (-42, -7), each option's value centered 340 px
-		// right of its name, the selected one's between its arrows (4 px clear of it, a pixel above the baseline)
-		if (gPause.cursorLeftSet >= 0)
-			animDrawFrameColored(&gSets[gPause.cursorLeftSet].view, 0, gPause.cursorLeft, floorf(x - 42),
-			                     floorf(y - 6 + 24.0f * (float)gPause.optionSelection), DEPTH, false, -1, MENU_TEXT_SELECTED);
-		for (int k = 0; k < OPTION_COUNT; k++) {
-			float iy = y + 24.0f * (float)k;
-			bool selected = k == gPause.optionSelection;
-			if (!selected && gPause.stripesLeftSet >= 0)
-				animDrawFrame(&gSets[gPause.stripesLeftSet].view, 0, gPause.stripesLeft, floorf(x - 42), floorf(iy - 7),
-				              DEPTH, false);
-			drawMenuItem(str(kOptionIds[k]), x, iy, 0, selected);
-			char value[16];
-			if (k == OPTION_SHAKING)
-				snprintf(value, sizeof(value), "%s", str(gOptions[k] == 0 ? "mnuOn" : "mnuOff"));
-			else
-				snprintf(value, sizeof(value), "%d", gOptions[k] * 5);
-			const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
-			if (!f)
-				continue;
-			float w = fontMeasureWidth(f, value);
-			menuDrawTextAligned(f, value, x + 340, iy, 1, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
-			                    C2D_Color32(0, 0, 0, 255));
-			if (selected && gPause.arrowLeft.ok && gPause.arrowRight.ok) {
-				float left = x + 340 - w / 2.0f;
-				drawGlyph(&gPause.arrowLeft, left - 4 - (float)gPause.arrowLeft.w, iy - (float)gPause.arrowLeft.h - 1);
-				drawGlyph(&gPause.arrowRight, left + w + 4, iy - (float)gPause.arrowRight.h - 1);
-			}
-		}
+		drawOptionsRows(x, y, gPause.optionSelection, gPause.cursorLeftSet, gPause.cursorLeft, gPause.stripesLeftSet,
+		                gPause.stripesLeft, &gPause.arrowLeft, &gPause.arrowRight);
 	} else if (i == gPause.moveList) {
 		// MoveListSelection: no selection shown (the list scrolls a move at a time), the HowToPlay stripe (-40, -12)
 		// under each move shown, items Offset (0, 41) apart; MoveListSelectionItem: its name (NutshellNewsOutline,
@@ -2173,9 +2036,9 @@ static void showControl(int i, bool visible)
 // MainHUD's states' Constructors (and Options' Destructor: the settings saved if they changed)
 static void pauseChangeState(int state)
 {
-	if (gPause.state == PAUSE_STATE_OPTIONS && gPause.optionsChanged)
+	if (gPause.state == PAUSE_STATE_OPTIONS && gOptionsChanged)
 		saveSettings();
-	gPause.optionsChanged = false;
+	gOptionsChanged = false;
 	gPause.state = state;
 	bool paused = state == PAUSE_STATE_PAUSED, popup = state == PAUSE_STATE_POPUP;
 	showControl(gPause.pauseTitle, paused || popup);
@@ -2304,7 +2167,7 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 
 void pauseClose(void)
 {
-	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gPause.optionsChanged)
+	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gOptionsChanged)
 		saveSettings();
 	gMenus[0] = gMenus[1] = NULL;
 	menuClose(gPause.m);
@@ -2332,7 +2195,7 @@ static void changeOption(int k, int dir)
 		v = v < 0 ? max : 0;
 	}
 	gOptions[k] = v;
-	gPause.optionsChanged = true;
+	gOptionsChanged = true;
 	applyOptions();
 	if (k == OPTION_SOUND || k == OPTION_SHAKING) // (SoundVolumeChanged, ShakingChanged: MenuSounds.Select)
 		playSound("Menus\\MainMenu_Move");
@@ -2430,4 +2293,238 @@ void pauseDraw(void)
 	}
 	// ButtonDisplay: Accept and Cancel (the move list: Cancel)
 	drawPrompts(gPause.state != PAUSE_STATE_MOVE_LIST, true);
+}
+
+// ---- The main menu (MainMenu after the title: StateMainMenu with the port's items of it, StateDifficulty as Arcade's
+// Start Game opens it, StateOptions; the main menu's sky, corners and portraits under them. Its MenuTitle is hidden
+// from Init on, only its text changes) ----
+
+// MainMenuItems the port has: Arcade, Options and Exit (not Story, Survival, How To Play or Achievements)
+enum { MAIN_ITEM_ARCADE, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT, MAIN_ITEM_COUNT };
+static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuArcadeMode", "mnuOptions", "mnuExit" };
+
+static struct {
+	int         state;
+	int         mainSelection, difficultySelection, optionSelection;
+	int         mainList, difficultyList, optionsList;
+	int         cursorSet, stripesSet, cursorLeftSet, stripesLeftSet;
+	uint32_t    cursorFrame, stripesFrame, cursorLeft, stripesLeft;
+	ButtonGlyph arrowLeft, arrowRight;
+} gMainMenu;
+
+// MainMenu.Init: a new context, its main menu's selection on the first item
+static void mainMenuReset(void) { gMainMenu.mainSelection = 0; }
+
+// The list's cursor or stripes ("Right" in its set)
+static int loadListAnim(const char* path, uint32_t* frame) { return loadListAnimNamed(path, "Right", frame); }
+
+// SelectionMenuControl.Render (MainMenuSelection, DifficultySelection: items Offset (0, 24) apart, the cursor
+// CursorOffset (192, -6) from the selected one and drawn first, the stripes OffCursorOffset (192, -7) from each other
+// one, under its text), its items TextSelectionItems (upper case, outlined black: BigAppleEmboss in TextSelected when
+// selected, else BigAppleOutline in TextDeselected)
+static void drawRightList(float x, float y, const char* const* ids, int count, int selection)
+{
+	if (gMainMenu.cursorSet >= 0) // (its CursorColor: GetMenuSelectionColor)
+		animDrawFrameColored(&gSets[gMainMenu.cursorSet].view, 0, gMainMenu.cursorFrame, floorf(x + 192),
+		                     floorf(y - 6 + 24.0f * (float)selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
+	for (int k = 0; k < count; k++) {
+		float iy = y + 24.0f * (float)k;
+		bool selected = k == selection;
+		if (!selected && gMainMenu.stripesSet >= 0)
+			animDrawFrame(&gSets[gMainMenu.stripesSet].view, 0, gMainMenu.stripesFrame, floorf(x + 192), floorf(iy - 7),
+			              DEPTH, false);
+		drawMenuItem(str(ids[k]), x, iy, 0, selected);
+	}
+}
+
+static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
+{
+	(void)m;
+	if (i == gMainMenu.mainList)
+		drawRightList(x, y, kMainItemIds, MAIN_ITEM_COUNT, gMainMenu.mainSelection);
+	else if (i == gMainMenu.difficultyList)
+		drawRightList(x, y, kDifficultyIds, 3, gMainMenu.difficultySelection);
+	else if (i == gMainMenu.optionsList)
+		drawOptionsRows(x, y, gMainMenu.optionSelection, gMainMenu.cursorLeftSet, gMainMenu.cursorLeft,
+		                gMainMenu.stripesLeftSet, gMainMenu.stripesLeft, &gMainMenu.arrowLeft, &gMainMenu.arrowRight);
+}
+
+// FSM.ChangeState: the states' constructors and destructors (their lists shown; the options: the portraits hidden,
+// the selection reset, saved on leaving them if they changed)
+static void mainMenuChangeState(FeMenu* m, int state)
+{
+	if (gMainMenu.state == MAIN_MENU_OPTIONS && state != MAIN_MENU_OPTIONS && gOptionsChanged) { // (SaveOptionChanges)
+		saveSettings();
+		gOptionsChanged = false;
+	}
+	gMainMenu.state = state;
+	const char* const groups[3] = { "MainMenuGroup", "DifficultyGroup", "OptionsGroup" };
+	for (int k = 0; k < 3; k++) {
+		int g = find(m, groups[k], -1);
+		if (g >= 0)
+			m->ctl[g].visible = k == state;
+	}
+	int portrait = find(m, "Portrait", -1);
+	if (portrait >= 0)
+		m->ctl[portrait].visible = state != MAIN_MENU_OPTIONS;
+	if (state == MAIN_MENU_OPTIONS) {
+		gMainMenu.optionSelection = 0;
+		gOptionsChanged = false;
+	}
+}
+
+// Easing.Back.EaseOut
+static float easeOutBack(double p)
+{
+	float num = (float)(1.0 - p);
+	return (float)(1.0 - ((double)(num * num * num) - (double)num * sin((double)num * M_PI / 4.0)));
+}
+
+// 1: picked (*difficulty), 0: back to the title, 2: Exit (ContextManager.Exit), -1: the app is closing. From the title
+// (StateFadeToSection: the portraits sliding in under a 0.5 s fade in, the music once it's done) or back from the
+// character select (the main menu's context again: a second's fade in, the music at once).
+static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle)
+{
+	FeMenu* m = menuOpen("MainMenu", "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait");
+	gMenus[0] = m;
+	if (!m)
+		return aptMainLoop() ? 0 : -1;
+	FeCtl* c = m->ctl;
+	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
+	m->drawSelection = drawMainMenuSelection;
+	gMainMenu.mainList = find(m, "MainMenuSelection", -1);
+	gMainMenu.difficultyList = find(m, "DifficultySelection", -1);
+	gMainMenu.optionsList = find(m, "OptionsSelection", -1);
+	gMainMenu.difficultySelection = *difficulty;
+	gMainMenu.cursorSet = loadListAnim("anim/Menu/Common/Cursor/Cursor.anm", &gMainMenu.cursorFrame);
+	gMainMenu.stripesSet = loadListAnim("anim/Menu/Common/Stripes/Stripes.anm", &gMainMenu.stripesFrame);
+	gMainMenu.cursorLeftSet = loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Left", &gMainMenu.cursorLeft);
+	gMainMenu.stripesLeftSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Left", &gMainMenu.stripesLeft);
+	loadGlyph(&gMainMenu.arrowLeft, "ArrowLeft");
+	loadGlyph(&gMainMenu.arrowRight, "ArrowRight");
+	if (gOptions[0] < 0)
+		optionsFromSettings();
+	// (the corner pieces at the 3DS screen's corners, as the button prompts are)
+	int header = find(m, "Header", -1), footer = find(m, "Footer", -1);
+	if (header >= 0) {
+		c[header].dx = -ox;
+		c[header].dy = -oy;
+	}
+	if (footer >= 0) {
+		c[footer].dx = ox; // (from the game screen's corner, 480 - 40, to the 3DS's, 400)
+		c[footer].dy = oy;
+	}
+	// (the options' lines a margin in from the 3DS screen's left, as the pause menu's; their title's text)
+	if (gMainMenu.optionsList >= 0)
+		c[gMainMenu.optionsList].dx = PAUSE_LIST_MARGIN - (ox + m->menu.controls[gMainMenu.optionsList].x);
+	int optionsTitle = find(m, "MenuTitleHeader", -1);
+	if (optionsTitle >= 0)
+		snprintf(c[optionsTitle].text, sizeof(c[0].text), "%s", str("mnuOptions"));
+	// (PortraitAnim: the portrait and the characters in it, each from -300 after its own 0.1 to 0.2 s)
+	struct { int ctl; float delay, timer; } slides[8];
+	int slideCount = 0;
+	int portrait = find(m, "Portrait", -1);
+	for (int i = 0; fromTitle && portrait >= 0 && i < m->count && slideCount < 8; i++) {
+		if (i != portrait && m->menu.controls[i].parent != portrait)
+			continue;
+		slides[slideCount].ctl = i;
+		slides[slideCount].delay = 0.1f + 0.1f * (float)rand() / (float)RAND_MAX;
+		slides[slideCount].timer = 0.2f;
+		c[i].dx = -300.0f - m->menu.controls[i].x;
+		slideCount++;
+	}
+	gMainMenu.state = -1;
+	mainMenuChangeState(m, state);
+	Fade fade = { 1, 0, fromTitle ? 2.0f : 1.0f };
+	bool music = false, leaving = false;
+	int result = -1, leaveResult = 0;
+	if (!fromTitle) {
+		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
+		music = true;
+	}
+	while (aptMainLoop()) {
+		hidScanInput();
+		u32 down = leaving ? 0 : hidKeysDown();
+		if (!music && fade.level <= 0) { // (StateMainMenu: the menu's music)
+			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
+			music = true;
+		}
+		if (!leaving && fade.level <= 0) {
+			// (SelectionMenuControl.MoveUp / MoveDown: wrapping, its MoveSound; Accept: its ConfirmSound; Cancel: the
+			// menu's CancelSound)
+			int* sel = gMainMenu.state == MAIN_MENU_MAIN ? &gMainMenu.mainSelection
+			         : gMainMenu.state == MAIN_MENU_DIFFICULTY ? &gMainMenu.difficultySelection : &gMainMenu.optionSelection;
+			int count = gMainMenu.state == MAIN_MENU_MAIN ? MAIN_ITEM_COUNT : gMainMenu.state == MAIN_MENU_DIFFICULTY ? 3
+			                                                                                                       : OPTION_COUNT;
+			if (down & KEY_UP) {
+				*sel = (*sel + count - 1) % count;
+				playSound("Menus\\MainMenu_Move");
+			} else if (down & KEY_DOWN) {
+				*sel = (*sel + 1) % count;
+				playSound("Menus\\MainMenu_Move");
+			} else if (gMainMenu.state == MAIN_MENU_OPTIONS && (down & (KEY_LEFT | KEY_RIGHT))) {
+				changeOption(gMainMenu.optionSelection, (down & KEY_RIGHT) ? 1 : -1);
+			} else if (down & KEY_A) {
+				playSound("Menus\\MainMenu_Confirm");
+				if (gMainMenu.state == MAIN_MENU_MAIN) {
+					if (gMainMenu.mainSelection == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
+						gMainMenu.difficultySelection = 1;
+						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+					} else if (gMainMenu.mainSelection == MAIN_ITEM_OPTIONS) {
+						mainMenuChangeState(m, MAIN_MENU_OPTIONS);
+					} else { // (ContextManager.Exit(1 s, black))
+						leaving = true;
+						leaveResult = 2;
+						fadeTo(&fade, 1, 1);
+						audioStopMusic(1);
+					}
+				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY) { // (DifficultySetting, SwitchToContext(CharacterSelect, 1 s))
+					*difficulty = gMainMenu.difficultySelection;
+					leaving = true;
+					leaveResult = 1;
+					fadeTo(&fade, 1, 1);
+					audioStopMusic(1);
+				}
+			} else if (down & KEY_B) {
+				playSound("Menus\\MainMenu_Back");
+				if (gMainMenu.state == MAIN_MENU_MAIN) { // (to the title, StateFadeToSection)
+					leaving = true;
+					leaveResult = 0;
+					fadeTo(&fade, 1, 0.5f);
+					audioStopMusic(0.5f);
+				} else { // (the options, the difficulty select (Arcade's menu, here the main menu): the main menu)
+					mainMenuChangeState(m, MAIN_MENU_MAIN);
+				}
+			}
+		}
+		// (MainMenu.Tick: the portraits sliding in, Easing.EaseOut(-300, 0, Back))
+		for (int k = 0; k < slideCount; k++) {
+			if (slides[k].delay > 0) {
+				slides[k].delay -= FRAME_TIME;
+				continue;
+			}
+			slides[k].timer = fmaxf(slides[k].timer - FRAME_TIME, 0);
+			float num = 1.0f - slides[k].timer / 0.2f;
+			float px = (float)(-300.0 + 300.0 * (double)easeOutBack(num));
+			c[slides[k].ctl].dx = px - m->menu.controls[slides[k].ctl].x;
+		}
+		fadeTick(&fade, FRAME_TIME);
+		menuTick(m, FRAME_TIME);
+		audioTick(FRAME_TIME);
+		frameBegin(top);
+		menuDraw(m, ox, oy);
+		drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
+		frameEnd(&fade);
+		if (leaving && fade.level >= 1) {
+			result = leaveResult;
+			break;
+		}
+	}
+	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
+	freeGlyph(&gMainMenu.arrowLeft);
+	freeGlyph(&gMainMenu.arrowRight);
+	gMenus[0] = NULL;
+	menuClose(m);
+	freeUnusedSets();
+	return result;
 }

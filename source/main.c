@@ -6,6 +6,7 @@
 
 #include "data.h"
 #include "frontend.h"
+#include "video.h"
 #include "viewers.h"
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
@@ -26,12 +27,14 @@ static void printMenu(void)
 	printf("\n");
 }
 
-// The title screen and the game from it, over and over (the game over or the credits: the title screen again)
-static void play(C3D_RenderTarget* top)
+// The title screen and the game from it, over and over (the game over or the credits: the title screen again); false
+// when the main menu's Exit was picked (the app closes)
+static bool play(C3D_RenderTarget* top)
 {
 	FrontendChoice choice;
 	while (frontendRun(top, &choice) && gameRun(top, choice.animProject, choice.palette, choice.difficulty))
 		;
+	return !choice.exitGame;
 }
 
 int main(void)
@@ -47,17 +50,20 @@ int main(void)
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
-	play(top); // (straight into the title screen; leaving it shows this menu)
-	printMenu();
-	while (aptMainLoop()) {
+	// (the opening video, then straight into the title screen; leaving it shows this menu)
+	bool closing = videoPlayIntro(top) && !play(top);
+	if (!closing)
+		printMenu();
+	while (!closing && aptMainLoop()) {
 		hidScanInput();
 		u32 down = hidKeysDown();
 		if (down & KEY_START)
 			break;
 		if (down & (KEY_A | KEY_B | KEY_X)) {
-			if (down & KEY_A)
-				play(top);
-			else if (down & KEY_X)
+			if (down & KEY_A) {
+				if (!play(top))
+					break;
+			} else if (down & KEY_X)
 				stageViewerRun(top);
 			else
 				animViewerRun(top);
