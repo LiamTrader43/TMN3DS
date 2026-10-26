@@ -11,6 +11,16 @@ void dataPrintMemoryFree(void)
 	fflush(stdout);
 }
 
+bool dataIsNew3DS(void)
+{
+	static int known = -1;
+	if (known < 0) {
+		bool isNew = false;
+		known = R_SUCCEEDED(APT_CheckNew3DS(&isNew)) && isNew;
+	}
+	return known != 0;
+}
+
 void* dataReadFile(const char* rel, size_t* size)
 {
 	char path[256];

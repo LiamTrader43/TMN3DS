@@ -6,5 +6,5 @@
 #include <stdbool.h>
 
 // Plays the opening video to its end, or until A or START skips it (a 0.5 s fade to black, its sound fading with
-// it). Nothing when its file isn't there. False if the app is closing.
+// it). Nothing when its file isn't there, or on an Old 3DS. False if the app is closing.
 bool videoPlayIntro(C3D_RenderTarget* top);

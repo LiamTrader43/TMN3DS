@@ -12,6 +12,10 @@
 #define MEMORY_LINE_ROW 11
 void dataPrintMemoryFree(void);
 
+// The system's model (APT_CheckNew3DS, asked once): an Old 3DS gets the port's memory cuts (main.c's heap, no opening
+// video).
+bool dataIsNew3DS(void);
+
 // Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory.
 void* dataReadFile(const char* rel, size_t* size);
 // Loads a .t3x (path relative to TMN_DATA_ROOT) with nearest filtering for pixel-perfect drawing.

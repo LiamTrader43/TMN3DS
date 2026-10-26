@@ -13,6 +13,7 @@
 // (Special and taunt, the game's top face button and right shoulder, come with their moves.)
 #include <3ds.h>
 #include <citro2d.h>
+#include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -3086,7 +3087,8 @@ static bool loadAttacks(void** blob, AttackList* attacks)
 
 // ---- Pause menu ----
 
-enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_STATS, MENU_QUIT, MENU_COUNT };
+enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_STATS, MENU_SWEEP, MENU_QUIT,
+       MENU_COUNT };
 
 typedef struct {
 	bool open;
@@ -3111,6 +3113,7 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 		case MENU_DIFFICULTY: printf("Difficulty < %s >", kDebugDifficulty[m->difficulty]); break;
 		case MENU_OVERLAY:   printf("Collision overlay  %s", overlay ? "on" : "off"); break;
 		case MENU_STATS:     printf("Debug stats        %s", stats ? "on" : "off"); break;
+		case MENU_SWEEP:     printf("Memory sweep (every stage)"); break;
 		case MENU_QUIT:      printf("Quit to main menu"); break;
 		}
 		printf("\x1b[0m\n");
@@ -3243,6 +3246,10 @@ static void playlogOtherMemory(void)
 	}
 	playlogNote("memory: also masks %.1f MB, stage sheets %.1f MB, stage pieces' sets %.1f MB, sound banks %.1f MB",
 	            masks / 1048576.0f, sheets / 1048576.0f, decor / 1048576.0f, audioBankBytes() / 1048576.0f);
+	// (the heap: what's in use now, the most it's held (main.c: never trimmed in a playtest build), its size)
+	struct mallinfo mi = mallinfo();
+	playlogNote("memory: heap %.1f MB in use, %.1f MB at most, of %.1f MB (%s)", mi.uordblks / 1048576.0f,
+	            mi.arena / 1048576.0f, envGetHeapSize() / 1048576.0f, dataIsNew3DS() ? "New 3DS" : "Old 3DS");
 }
 static bool       gPlayerIn; // the player has joined the scene (the intro brings it in)
 
@@ -3434,6 +3441,62 @@ static void titleCardOut(C3D_RenderTarget* top, TitleCard* tc)
 	titleCardDestroy(tc);
 }
 
+// ---- The debug menu's memory sweep: every stage entry loaded in turn and played a few seconds, then a table of each
+// one's graphics memory free and heap (in use, the most it's held: main.c's playtest builds never trim it), on the
+// bottom screen and in the playtest log. For the Old 3DS's heap size (main.c's SMALL_HEAP_SIZE). ----
+
+#define SWEEP_SECONDS 3.0f
+#define SWEEP_MAX     32
+
+typedef struct {
+	char  name[16];
+	float freeMB, heapMB, heapPeakMB; // (freeMB < 0: it didn't load)
+} SweepRow;
+
+// "Stage/Stage_07/Level_07_part2_complete.stg" -> "Level_07_part2"
+static void sweepName(const char* path, char* out, size_t max)
+{
+	const char* base = strrchr(path, '/');
+	base = base ? base + 1 : path;
+	size_t n = strcspn(base, ".");
+	const char* c = strstr(base, "_complete");
+	if (c && (size_t)(c - base) < n)
+		n = (size_t)(c - base);
+	snprintf(out, max, "%.*s", (int)n, base);
+}
+
+static void sweepRecord(SweepRow* row, const char* path, bool loaded)
+{
+	struct mallinfo mi = mallinfo();
+	sweepName(path, row->name, sizeof(row->name));
+	row->freeMB = loaded ? linearSpaceFree() / 1048576.0f : -1;
+	row->heapMB = mi.uordblks / 1048576.0f;
+	row->heapPeakMB = mi.arena / 1048576.0f;
+	playlogNote("sweep: %s %s, graphics free %.1f MB, heap %.1f MB in use, %.1f MB at most, of %.1f MB", row->name,
+	            loaded ? "loaded" : "FAILED to load", loaded ? row->freeMB : 0.0f, row->heapMB, row->heapPeakMB,
+	            envGetHeapSize() / 1048576.0f);
+}
+
+static void sweepPrint(const SweepRow* rows, int count)
+{
+	consoleClear();
+	printf("Memory sweep (%s, heap %.0f MB)\n", dataIsNew3DS() ? "New 3DS" : "Old 3DS", envGetHeapSize() / 1048576.0f);
+	printf("%-15s %6s %6s %6s\n", "stage", "free", "heap", "peak");
+	float peak = 0, leastFree = 1e9f;
+	for (int i = 0; i < count; i++) {
+		if (rows[i].freeMB < 0)
+			printf("%-15s \x1b[31mfailed\x1b[0m %6.1f %6.1f\n", rows[i].name, rows[i].heapMB, rows[i].heapPeakMB);
+		else
+			printf("%-15s %6.1f %6.1f %6.1f\n", rows[i].name, rows[i].freeMB, rows[i].heapMB, rows[i].heapPeakMB);
+		peak = rows[i].heapPeakMB > peak ? rows[i].heapPeakMB : peak;
+		if (rows[i].freeMB >= 0 && rows[i].freeMB < leastFree)
+			leastFree = rows[i].freeMB;
+	}
+	printf("heap peak %.1f MB, least free %.1f MB\nSTART: the menu", peak, leastFree);
+	playlogNote("sweep: done, heap peak %.1f MB, least graphics free %.1f MB", peak, leastFree);
+	playlogFlush();
+}
+
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty)
 {
 	consoleClear();
@@ -3490,6 +3553,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	StageCamera* cam = &gCams[0];
 	bool stageLoaded = false, loaded = false, overlay = false, needLoad = true, quit = false, hasLevel = false;
 	bool stats = false; // (the bottom screen's numbers: shown only when the debug menu turns them on)
+	int sweep = -1;           // (the memory sweep: the stage entry it's on; -1: none)
+	float sweepTime = 0;
+	bool sweepShown = false;  // (its table on the bottom screen, kept there)
+	static SweepRow sweepRows[SWEEP_MAX];
 	ScreenView view = { 0 };
 	PauseMenu menu = { 0 }; // (the debug menu: from the pause menu's Debug item, or START with no stage loaded)
 	bool paused = false;    // (MainHUD.Paused: the pause menu open, the game not ticking)
@@ -3712,7 +3779,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					}
 					consoleClear();
 				}
-				if (!loaded) {
+				if (!loaded && sweep >= 0) { // (the sweep: noted, on to the next)
+					titleCardDestroy(card);
+					sweepRecord(&sweepRows[sweep], stagePaths[stageIndex], false);
+				} else if (!loaded) {
 					titleCardDestroy(card);
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the stage");
 					printf("Graphics memory free: %.1f MB\n", linearSpaceFree() / 1048576.0f);
@@ -3781,6 +3851,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					break;
 				case MENU_STATS:
 					stats = !stats;
+					break;
+				case MENU_SWEEP: // (from the first stage entry on)
+					if (stageCount > 0) {
+						sweep = 0;
+						sweepTime = 0;
+						stageIndex = 0;
+						needLoad = true;
+						menu.open = false;
+					}
 					break;
 				case MENU_QUIT:
 					quit = true;
@@ -3851,6 +3930,21 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			audioTick(FRAME_TIME);
 		// (not the pause menu's own sheets: only the stage's are late loads)
 		animSetLateLogging(lateLogStage && !paused && !menu.open && quitFade < 0);
+
+		// The memory sweep: the next stage entry once this one's played a few seconds (or failed to load)
+		if (sweep >= 0 && !menu.open && !paused && (!loaded || (sweepTime += FRAME_TIME) >= SWEEP_SECONDS)) {
+			if (loaded)
+				sweepRecord(&sweepRows[sweep], stagePaths[stageIndex], true);
+			sweepTime = 0;
+			if (++sweep < stageCount && sweep < SWEEP_MAX) {
+				stageIndex = sweep;
+				needLoad = true;
+			} else {
+				sweepPrint(sweepRows, sweep);
+				sweep = -1;
+				sweepShown = true;
+			}
+		}
 
 		if (!loaded) {
 			gspWaitForVBlank();
@@ -4156,7 +4250,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			tickMsMax = 0;
 		}
 
-		if (!menu.open && --statusTimer <= 0 && !stats) {
+		if (menu.open || needLoad)
+			sweepShown = false;
+		if (sweepShown) {
+			// (the sweep's table stays)
+		} else if (!menu.open && --statusTimer <= 0 && !stats) {
 			statusTimer = 15;
 			consoleClear(); // (an empty bottom screen)
 		} else if (!menu.open && statusTimer <= 0) {

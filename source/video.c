@@ -90,6 +90,8 @@ static void transfer(uint8_t* pixels, C3D_Tex* tex)
 
 bool videoPlayIntro(C3D_RenderTarget* top)
 {
+	if (!dataIsNew3DS()) // (the port's Old 3DS cut: its CPU can't decode it in time)
+		return aptMainLoop();
 	plm_buffer_t* buffer = plm_buffer_create_with_filename(INTRO_VIDEO);
 	if (!buffer)
 		return aptMainLoop();

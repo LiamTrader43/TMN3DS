@@ -2,6 +2,7 @@
 // For now the app is a menu of a movement test and debug viewers for the converted game data.
 #include <3ds.h>
 #include <citro2d.h>
+#include <malloc.h>
 #include <stdio.h>
 
 #include "data.h"
@@ -12,8 +13,44 @@
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
 // stage's sheets plus a character's. Fixing the regular heap's size instead hands everything else to the
-// linear heap. The regular heap holds file data (the largest stage file is under 6 MB).
-u32 __ctru_heap_size = 16 * 1024 * 1024;
+// linear heap. The regular heap holds file data (the largest stage file is under 6 MB) and the animation sets' data.
+// An app given less memory (an Old 3DS: 80 MB at most, a New 3DS 124) gets SMALL_HEAP_SIZE (the port's memory cut).
+#define HEAP_SIZE       (16 * 1024 * 1024)
+// (the debug menu's memory sweep on an Old 3DS, 2026-10-26: the heap held 12.8 MB at most, every stage and room loaded
+// in turn; 1.2 MB over that for what the sweep doesn't load, the endings and the credits)
+#define SMALL_HEAP_SIZE (14 * 1024 * 1024)
+#define BIG_MEMORY      (100 * 1024 * 1024)
+
+extern char* fake_heap_start;
+extern char* fake_heap_end;
+extern u32   __ctru_heap, __ctru_heap_size, __ctru_linear_heap, __ctru_linear_heap_size;
+
+// libctru 2.7's __system_allocateHeaps (its weak one replaced), the heap's size chosen by the memory there is
+void __system_allocateHeaps(void)
+{
+	Handle reslimit = 0;
+	if (R_FAILED(svcGetResourceLimit(&reslimit, CUR_PROCESS_HANDLE)))
+		svcBreak(USERBREAK_PANIC);
+	ResourceLimitType type = RESLIMIT_COMMIT;
+	s64 maxCommit = 0, currentCommit = 0;
+	svcGetResourceLimitLimitValues(&maxCommit, reslimit, &type, 1);
+	svcGetResourceLimitCurrentValues(&currentCommit, reslimit, &type, 1);
+	svcCloseHandle(reslimit);
+	u32 remaining = (u32)(maxCommit - currentCommit) & ~0xFFF;
+	__ctru_heap_size = remaining > BIG_MEMORY ? HEAP_SIZE : SMALL_HEAP_SIZE;
+	if (__ctru_heap_size > remaining)
+		svcBreak(USERBREAK_PANIC);
+	__ctru_linear_heap_size = remaining - __ctru_heap_size;
+	if (R_FAILED(svcControlMemory(&__ctru_heap, OS_HEAP_AREA_BEGIN, 0, __ctru_heap_size, MEMOP_ALLOC,
+	                              MEMPERM_READ | MEMPERM_WRITE)))
+		svcBreak(USERBREAK_PANIC);
+	if (R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR,
+	                              MEMPERM_READ | MEMPERM_WRITE)))
+		svcBreak(USERBREAK_PANIC);
+	mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
+	fake_heap_start = (char*)__ctru_heap;
+	fake_heap_end = fake_heap_start + __ctru_heap_size;
+}
 
 static void printMenu(void)
 {
@@ -43,6 +80,9 @@ int main(void)
 	// New 3DS: run at 804 MHz with the L2 cache (homebrew otherwise gets the old model's 268 MHz). No effect on an
 	// old 3DS.
 	osSetSpeedupEnable(true);
+#ifdef PERF_LOG
+	mallopt(M_TRIM_THRESHOLD, 0x7FFFFFFF); // (the heap never given back: the playtest log's report shows its peak)
+#endif
 	gfxInitDefault();
 	// (with the stereoscopic 3D built in, twice the defaults: a stage's frame in 3D is drawn once for each eye, in one
 	// frame)
