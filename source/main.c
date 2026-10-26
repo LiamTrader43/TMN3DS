@@ -6,6 +6,7 @@
 
 #include "data.h"
 #include "frontend.h"
+#include "stage.h"
 #include "video.h"
 #include "viewers.h"
 
@@ -43,8 +44,10 @@ int main(void)
 	// old 3DS.
 	osSetSpeedupEnable(true);
 	gfxInitDefault();
-	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-	C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+	// (with the stereoscopic 3D built in, twice the defaults: a stage's frame in 3D is drawn once for each eye, in one
+	// frame)
+	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * (STEREO_3D_ON ? 2 : 1));
+	C2D_Init(C2D_DEFAULT_MAX_OBJECTS * (STEREO_3D_ON ? 2 : 1));
 	C2D_Prepare();
 	consoleInit(GFX_BOTTOM, NULL);
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);

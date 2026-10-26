@@ -252,7 +252,7 @@ void stageUpdate(Stage* st, float dt)
 typedef struct {
 	float    key;
 	uint16_t kind; // 0 sprite, 1 anim
-	uint16_t pad;
+	uint16_t priority; // (its layer: its depth in 3D)
 	uint32_t index;
 	uint32_t seq;  // insertion order: ties keep the stage's own order (qsort isn't stable)
 } DrawItem;
@@ -367,10 +367,42 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	                   C2D_Color32f(0, 0, 0, SHADOW_OPACITY));
 }
 
-void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY, const StageActor* actors,
+// ---- The port's stereoscopic 3D: each layer at a depth (the eyes' views moved apart by it) ----
+
+#define STEREO_FAR_PX  6.0f // (each eye's shift for the furthest background, the slider all the way up)
+#define STEREO_NEAR_PX 2.0f // (the foreground's, in front of the screen)
+#define MAX_PRIORITIES 64
+
+static float gStereoEye; // the eye's side times the 3D slider: -1 to 1 (0: not in 3D)
+
+void stageSetStereo(float eye) { gStereoEye = eye; }
+
+// Each priority's shift for the eye (added to what's drawn on it): the backgrounds from the furthest (STEREO_FAR_PX)
+// to the main ground (none); the ground, the playfield's layers and the actors' at the screen; the foreground just in
+// front of it; the HUD's at the screen.
+static void stereoShifts(const Stage* st, float* out, int count)
+{
+	int ground = findPriority(st, "BG/Main Ground");
+	for (int p = 0; p < count; p++) {
+		float depth = 0;
+		const char* name = stageString(st, st->priorities[p].name);
+		if (ground > 0 && p < ground)
+			depth = (float)(ground - p) / (float)ground;
+		else if (!strncmp(name, "Foreground", 10) || !strncmp(name, "AboveForeground", 15))
+			depth = -STEREO_NEAR_PX / STEREO_FAR_PX;
+		out[p] = gStereoEye * STEREO_FAR_PX * depth;
+	}
+}
+
+void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float centerY, const StageActor* actors,
                int actorCount)
 {
 	const TstgHeader* h = st->hdr;
+	float viewX = viewX0; // (the eye's, per layer, when drawn)
+	float shift[MAX_PRIORITIES] = { 0 };
+	int shiftCount = h->priorityCount < MAX_PRIORITIES ? h->priorityCount : MAX_PRIORITIES;
+	if (gStereoEye != 0)
+		stereoShifts(st, shift, shiftCount);
 	float cx = centerX, cy = centerY;
 	static DrawItem* items;
 	static uint32_t capacity;
@@ -393,7 +425,7 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 		float top = s->y - s->originY + (s->y + s->originY - cy) * s->parallaxY;
 		if (left > viewX + SCREEN_W || top > viewY + SCREEN_H || left + img->w < viewX || top + img->h < viewY)
 			continue;
-		items[n++] = (DrawItem){ sortKey(st, s->priority, s->y), 0, 0, i };
+		items[n++] = (DrawItem){ sortKey(st, s->priority, s->y), 0, s->priority, i };
 	}
 	for (uint32_t i = 0; i < h->animCount; i++) {
 		const TstgAnim* a = &st->anims[i];
@@ -414,16 +446,18 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 		}
 		if (!animSetFor(st, i))
 			continue;
-		items[n++] = (DrawItem){ sortKey(st, a->priority, a->y), 1, 0, i };
+		items[n++] = (DrawItem){ sortKey(st, a->priority, a->y), 1, a->priority, i };
 	}
 	// The color overlays (ColorOverlayGameObject.Render): the background's over everything behind its layer, the
 	// foreground's over everything up to its own.
 	int dimPriority = findPriority(st, "BackgroundFlash");
 	if (st->backgroundColor[3] > 0 && dimPriority >= 0 && n < capacity)
-		items[n++] = (DrawItem){ dimPriority * 100000.0f + 99999.0f, 4, 0, 0 };
+		items[n++] = (DrawItem){ dimPriority * 100000.0f + 99999.0f, 4, (uint16_t)dimPriority, 0 };
 	int fgPriority = findPriority(st, "AboveForegroundVFX");
+	if (fgPriority < 0)
+		fgPriority = st->hdr->priorityCount - 1;
 	if (st->foregroundColor[3] > 0 && n < capacity)
-		items[n++] = (DrawItem){ (fgPriority >= 0 ? fgPriority : st->hdr->priorityCount - 1) * 100000.0f + 99999.0f, 4, 0, 1 };
+		items[n++] = (DrawItem){ fgPriority * 100000.0f + 99999.0f, 4, (uint16_t)fgPriority, 1 };
 	int actorPriority = findPriority(st, "Default");
 	if (actorPriority < 0)
 		actorPriority = 0;
@@ -443,19 +477,21 @@ void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY
 		// Inside a pit: behind the ground over it (its PitObjects layer), from a layer in front of that
 		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
 			priority = pitPriority;
-		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, 0, i };
+		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, (uint16_t)priority, i };
 		float flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
+		uint16_t flatPriority = (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority);
 		if (actors[i].shadow)
-			items[n++] = (DrawItem){ flatKey, 3, 0, i };
+			items[n++] = (DrawItem){ flatKey, 3, flatPriority, i };
 		// (Its board: drawn flat right after its shadow.)
 		if (actors[i].boardSet)
-			items[n++] = (DrawItem){ flatKey, 5, 0, i };
+			items[n++] = (DrawItem){ flatKey, 5, flatPriority, i };
 	}
 	for (uint32_t k = 0; k < n; k++)
 		items[k].seq = k;
 	qsort(items, n, sizeof(DrawItem), compareDrawItems);
 
 	for (uint32_t k = 0; k < n; k++) {
+		viewX = viewX0 - (items[k].priority < shiftCount ? shift[items[k].priority] : 0);
 		if (items[k].kind == 0) {
 			const TstgSprite* s = &st->sprites[items[k].index];
 			float left = s->x - s->originX + (s->x + s->originX - cx) * s->parallaxX;

@@ -625,6 +625,7 @@ static void fadeTick(Fade* f, float dt)
 static void frameBegin(C3D_RenderTarget* top)
 {
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	gfxSet3D(false); // (the menus are flat: the game over's, in a game, after its 3D stage frames)
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 	C2D_SceneBegin(top);
 	C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 255));

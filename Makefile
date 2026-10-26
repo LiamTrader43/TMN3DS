@@ -68,6 +68,10 @@ endif
 ifneq ($(PLAYTEST),)
 CFLAGS	+=	-DPLAYTEST
 endif
+# STEREO3D=1: the port's stereoscopic 3D in the stages (off: not built in, its buffers not taken)
+ifneq ($(STEREO3D),)
+CFLAGS	+=	-DSTEREO_3D
+endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 

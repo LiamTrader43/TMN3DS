@@ -100,3 +100,12 @@ void stageUpdate(Stage* st, float dt);
 // relative to (centerX, centerY), the center of the game camera's 480x270 frame.
 void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY, const StageActor* actors,
                int actorCount);
+// The port's stereoscopic 3D: the eye stageDraw draws for, its side times the 3D slider (-1 to 1: the left eye's
+// negative), each layer moved by its depth; 0: the plain picture.
+void stageSetStereo(float eye);
+// Whether it's built in (make STEREO3D=1; off by default)
+#ifdef STEREO_3D
+#define STEREO_3D_ON 1
+#else
+#define STEREO_3D_ON 0
+#endif

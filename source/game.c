@@ -3120,6 +3120,16 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 
 // The CreditsMenu (after the last stage's endings, the stage freed): loaded behind the black, then played (MenuAccept
 // held: fast), then a second's black before the menu.
+// The port's stereoscopic 3D: the top screen's right eye (the stage's frames, while the 3D slider is up); the other
+// frames are the plain picture (frameBegin2D: 3D off for them)
+static C3D_RenderTarget* gTopRight;
+
+static void frameBegin2D(void)
+{
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	gfxSet3D(false);
+}
+
 static void playCredits(C3D_RenderTarget* top)
 {
 	Credits* c = creditsCreate();
@@ -3127,7 +3137,7 @@ static void playCredits(C3D_RenderTarget* top)
 		hidScanInput();
 		creditsTick(c, FRAME_TIME, (hidKeysHeld() & KEY_A) != 0);
 		audioTick(FRAME_TIME);
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		creditsDraw(c);
@@ -3136,7 +3146,7 @@ static void playCredits(C3D_RenderTarget* top)
 	creditsDestroy(c);
 	for (float t = 0; t < END_STAGE_FADE && aptMainLoop(); t += FRAME_TIME) {
 		audioTick(FRAME_TIME);
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		C3D_FrameEnd(0);
@@ -3165,7 +3175,7 @@ static void playStoryIntro(C3D_RenderTarget* top)
 		holdToSkipTick(&skip, held, FRAME_TIME);
 		audioTick(FRAME_TIME);
 		bool end = endingIsDone(e) || holdToSkipTriggered(&skip);
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		endingDraw(e);
@@ -3178,7 +3188,7 @@ static void playStoryIntro(C3D_RenderTarget* top)
 	audioStopMusic(END_STAGE_FADE);
 	for (float t = 0; t < END_STAGE_FADE && aptMainLoop(); t += FRAME_TIME) {
 		audioTick(FRAME_TIME);
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		C3D_FrameEnd(0);
@@ -3363,7 +3373,7 @@ static void linkStageAnims(Level* L, Stage* st, int room)
 static void drawTitleCardFrame(C3D_RenderTarget* top, const TitleCard* tc, float fade)
 {
 	animNextFrame();
-	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	frameBegin2D();
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 	C2D_SceneBegin(top);
 	titleCardDraw(tc, fade);
@@ -3427,6 +3437,8 @@ static void titleCardOut(C3D_RenderTarget* top, TitleCard* tc)
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty)
 {
 	consoleClear();
+	if (STEREO_3D_ON) // (else none: never in 3D)
+		gTopRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
 	Characters chars;
 	void* attackBlob;
 	AttackList attacks;
@@ -3526,7 +3538,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			} else {
 				const TchrCharacter* chr = &chars.chars[character];
 				// (black while it loads: the title card comes after)
-				C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+				frameBegin2D();
 				C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 				C2D_SceneBegin(top);
 				C3D_FrameEnd(0);
@@ -4054,59 +4066,68 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		u64 t0 = svcGetSystemTick();
 		gViewX = view.x;
 		int actorCount = sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+		// The port's stereoscopic 3D (the slider up): the picture an eye at a time, the stage's layers at their depths
+		float slider = osGet3DSliderState();
+		bool stereo = slider > 0 && gTopRight;
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-		const uint8_t* bg = st->hdr->bgColor;
-		C2D_TargetClear(top, C2D_Color32(bg[0], bg[1], bg[2], 255));
-		C2D_SceneBegin(top);
-		// The camera shake moves the whole picture (the renderer's offset).
-		float drawX = view.x - scene->shakeOffsetX, drawY = view.y - scene->shakeOffsetY;
-		// (the color overlays: the specials' dim, a cutscene's ambient colors, an arrangement's flash)
-		memcpy(st->backgroundColor, scene->backgroundOverlay.output, 4);
-		memcpy(st->foregroundColor, scene->foregroundOverlay.output, 4);
-		stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
-		drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
-		drawEnemyWarnings(scene, drawX, drawY);
-		drawSpeechBubbles(scene, drawX, drawY);
-		drawChromeDomeViews(scene, drawX, drawY);
-		// Player.RenderOverlay, then MainHUD's screen
-		if (gPlayerIn)
-			hudDrawOverlay(hud, scene, pl, drawX, drawY);
-		if (loaded)
-			hudDraw(hud, scene, pl);
-		if (paused)
-			pauseDraw();
-		// The camera's fader (ColorFadeFX.Render: over the HUD, under what it draws over the drapes)
-		if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
-			const uint8_t* fc = scene->faderColor;
-			int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
-			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
+		gfxSet3D(stereo);
+		for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
+			C3D_RenderTarget* target = eye ? gTopRight : top;
+			stageSetStereo(stereo ? (eye ? slider : -slider) : 0);
+			const uint8_t* bg = st->hdr->bgColor;
+			C2D_TargetClear(target, C2D_Color32(bg[0], bg[1], bg[2], 255));
+			C2D_SceneBegin(target);
+			// The camera shake moves the whole picture (the renderer's offset).
+			float drawX = view.x - scene->shakeOffsetX, drawY = view.y - scene->shakeOffsetY;
+			// (the color overlays: the specials' dim, a cutscene's ambient colors, an arrangement's flash)
+			memcpy(st->backgroundColor, scene->backgroundOverlay.output, 4);
+			memcpy(st->foregroundColor, scene->foregroundOverlay.output, 4);
+			stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
+			drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
+			drawEnemyWarnings(scene, drawX, drawY);
+			drawSpeechBubbles(scene, drawX, drawY);
+			drawChromeDomeViews(scene, drawX, drawY);
+			// Player.RenderOverlay, then MainHUD's screen
+			if (gPlayerIn)
+				hudDrawOverlay(hud, scene, pl, drawX, drawY);
+			if (loaded)
+				hudDraw(hud, scene, pl);
+			if (paused)
+				pauseDraw();
+			// The camera's fader (ColorFadeFX.Render: over the HUD, under what it draws over the drapes)
+			if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
+				const uint8_t* fc = scene->faderColor;
+				int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
+			}
+			// ContextManager's fade (over the game and its HUD; faded out, the game isn't drawn at all: all its color)
+			if (gContextFade.state != FADER_FADED_IN) {
+				const uint8_t* cc = gContextFade.color;
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
+			}
+			// The HUD is the screen's, not the stage's: the game's 480x270 screen centered on the top screen (wherever the
+			// 3DS view sits within the camera's frame).
+			// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
+			if (!paused) // (UnpausedGroup)
+				goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
+			completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
+			// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
+			if (completionIsIdle(&completionHUD))
+				drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
+			if (hudState >= 6 && !gEnding) {
+				float a = hudState == 6 || hudState == 14 ? gEndStageFade / END_STAGE_FADE : 1; // (black from then on)
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (a > 1 ? 1 : a))));
+			}
+			if (gEnding) {
+				endingDraw(gEnding);
+				holdToSkipDraw(&gSkip, endingSkipPrompt(gEnding));
+			}
+			if (overlay)
+				drawCollision(st, drawX, drawY);
+			if (quitFade >= 0)
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (quitFade > 1 ? 1 : quitFade))));
 		}
-		// ContextManager's fade (over the game and its HUD; faded out, the game isn't drawn at all: all its color)
-		if (gContextFade.state != FADER_FADED_IN) {
-			const uint8_t* cc = gContextFade.color;
-			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
-		}
-		// The HUD is the screen's, not the stage's: the game's 480x270 screen centered on the top screen (wherever the
-		// 3DS view sits within the camera's frame).
-		// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
-		if (!paused) // (UnpausedGroup)
-			goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
-		completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
-		// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
-		if (completionIsIdle(&completionHUD))
-			drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
-		if (hudState >= 6 && !gEnding) {
-			float a = hudState == 6 || hudState == 14 ? gEndStageFade / END_STAGE_FADE : 1; // (black from then on)
-			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (a > 1 ? 1 : a))));
-		}
-		if (gEnding) {
-			endingDraw(gEnding);
-			holdToSkipDraw(&gSkip, endingSkipPrompt(gEnding));
-		}
-		if (overlay)
-			drawCollision(st, drawX, drawY);
-		if (quitFade >= 0)
-			C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (quitFade > 1 ? 1 : quitFade))));
+		stageSetStereo(0);
 		C3D_FrameEnd(0);
 		(void)t0;
 		// citro3d's measures of the last frame: CPU time building it, GPU time drawing it. Maxima start after
@@ -4206,5 +4227,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	audioExit();
 	free(attackBlob);
 	free(chars.blob);
+	gfxSet3D(false);
+	if (gTopRight) {
+		C3D_FrameSync(); // (the last frame's done with it)
+		C3D_RenderTargetDelete(gTopRight);
+		gTopRight = NULL;
+	}
 	return toTitle;
 }
