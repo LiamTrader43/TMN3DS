@@ -41,7 +41,11 @@ bool audioIsLooped(int id); // (a sound's own; a group's is never)
 void audioStopAll(void);
 void audioPauseAll(bool paused);
 // AudioManager.Tick: queued plays, cooldowns, looping sounds kept only while played each frame, channels, music.
+// (And the port's own: the voice line when the system wakes up.)
 void audioTick(float dt);
+// The port's own: whose character select line (VO\<name>\Selected, a characters.bin name) plays when the system wakes
+// up (its lid opened); NULL: a random character's (the menus)
+void audioSetWakeVoice(const char* character);
 
 // AudioManager.PlayMusic / StopMusic (music/<song>.mus; the intro is in the same file).
 void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume);

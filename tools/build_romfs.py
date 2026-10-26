@@ -395,6 +395,10 @@ def step_pack(b):
     jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=4,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(MENU_SOUNDS),
                                 "EXTRA_MUSIC": ",".join(MENU_MUSIC), "NO_CREDITS": "1"}))
+    # The port's wake-up voice lines (the characters' character select lines: audio.c's WAKE_BANK)
+    jobs.append(b.pack_job("sounds Wake", "pack_story_audio.py", b.game, b.out, "Wake", cost=2,
+                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join("VO\\%s\\Selected" % c for c in CHARACTERS),
+                                "NO_CREDITS": "1"}))
     # The opening video and its sound
     jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),

@@ -17,6 +17,7 @@
 #define MAX_POOL      2
 #define MAX_USERS     16
 #define MUSIC_BUFS    4
+#define MAX_BANKS     6
 
 // ---- Definitions (sound/sounds.bin) ----
 
@@ -108,9 +109,9 @@ static struct {
 	Group*            groups;
 	Channel*          channels;
 	Audio*            audio;      // per sound (channels 0: none loaded)
-	void*             banks[4];
-	uint32_t          bankSizes[4];
-	char              bankNames[4][32];
+	void*             banks[MAX_BANKS];
+	uint32_t          bankSizes[MAX_BANKS];
+	char              bankNames[MAX_BANKS][32];
 	int               bankCount;
 	bool              dsp, ok, paused;
 	double            time;       // game time (seconds)
@@ -565,6 +566,45 @@ void audioGetVolumes(float* master, float* music, float* sound, float* voice)
 	*voice = gVoiceOption;
 }
 
+// ---- The port's own: a voice line when the system wakes up (its lid opened) ----
+
+// The playable characters' VO folders (CHARACTERS: characters.bin's names)
+static const char* const kWakeCharacters[] = { "Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter",
+                                               "Casey", "Usagi", "Karai", "Mondo", "Mona" };
+#define WAKE_BANK "Wake" // (their character select lines, for when no loaded bank has the one wanted)
+
+static char          gWakeCharacter[16]; // (empty: a random one)
+static volatile bool gWoke;
+static aptHookCookie gWakeHook;
+
+static void wakeHook(APT_HookType hook, void* param)
+{
+	(void)param;
+	if (hook == APTHOOK_ONWAKEUP && A.ok)
+		gWoke = true;
+}
+
+void audioSetWakeVoice(const char* character)
+{
+	snprintf(gWakeCharacter, sizeof(gWakeCharacter), "%s", character ? character : "");
+}
+
+// The character's character select line (VO\<name>\Selected), its bank loaded for it if it isn't (and left loaded:
+// freed with the others)
+static void wakePlay(void)
+{
+	const char* who = gWakeCharacter[0] ? gWakeCharacter
+	                                    : kWakeCharacters[rand() % (sizeof(kWakeCharacters) / sizeof(kWakeCharacters[0]))];
+	char name[48];
+	snprintf(name, sizeof(name), "VO\\%s\\Selected", who);
+	int id = audioFind(name);
+	if (id < 0 || id >= A.soundCount)
+		return;
+	if (!A.sfx[id].audio)
+		audioLoadBank(WAKE_BANK);
+	audioPlay(id, -1);
+}
+
 bool audioInit(void)
 {
 	if (A.ok) // (the menus' audio, with what they preloaded for the game, goes on into it)
@@ -614,6 +654,11 @@ bool audioInit(void)
 		ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 		ndspSetOutputCount(1);
 		ndspSetMasterVol(1.0f);
+	}
+	static bool hooked;
+	if (!hooked) { // (for good; a wake-up while the audio's down goes by)
+		aptHook(&gWakeHook, wakeHook, NULL);
+		hooked = true;
 	}
 	return true;
 }
@@ -691,7 +736,7 @@ bool audioLoadBank(const char* name)
 {
 	if (audioBankLoaded(name))
 		return true;
-	if (!A.ok || A.bankCount >= 4)
+	if (!A.ok || A.bankCount >= MAX_BANKS)
 		return false;
 	char path[256];
 	snprintf(path, sizeof(path), TMN_DATA_ROOT "sound/%s.bnk", name);
@@ -1122,6 +1167,10 @@ void audioTick(float dt)
 	if (!A.ok)
 		return;
 	A.ticks++;
+	if (gWoke) { // (the lid opened: played here, the DSP back up by now)
+		gWoke = false;
+		wakePlay();
+	}
 	if (!A.paused) {
 		A.time += dt;
 		for (int i = 0; i < A.soundCount; i++)

@@ -3659,6 +3659,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						// The stage's animated scenery.
 						stageLoadAnimSets(st);
 						startLevelAudio(scene, levelPath, chr->animSet);
+						audioSetWakeVoice(chr->name); // (the lid opened: the player's character select line)
 						goArrowReset(gScenes, gRoomsLoaded);
 						{
 							// (StageData.Index: the stage's number)
@@ -4186,6 +4187,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	if (paused)
 		pauseClose();
 	animSetLateLogging(false);
+	audioSetWakeVoice(NULL); // (the menus: a random character's)
 	playlogNote("left the game");
 	playlogFlush();
 	freeRooms();
