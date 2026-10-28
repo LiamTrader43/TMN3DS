@@ -75,19 +75,14 @@ int main(int argc, char** argv)
 		fprintf(stderr, "%s: not a v%d stage\n", argv[1], TSTG_VERSION);
 		return 2;
 	}
-	uint8_t* p = stg + sizeof(*h);
-	p += h->sheetCount * 4 + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
+	const uint8_t* p = stg + sizeof(*h);
+	p += tstgSheetTables(h) + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
 	p += h->imageCount * sizeof(TstgImage) + h->pieceCount * sizeof(TanmPiece);
 	p += h->spriteCount * sizeof(TstgSprite) + h->animCount * sizeof(TstgAnim);
 	const TstgObject* objects = (const TstgObject*)p;
 	p += h->objectCount * sizeof(TstgObject);
-	size_t cells = (size_t)h->hmWidth * h->hmHeight;
-	CollisionMap map = { .width = h->hmWidth, .height = h->hmHeight, .tileSize = h->hmTileSize };
-	map.heights = (const int16_t*)p;          p += cells * 2;
-	map.flags = (const uint16_t*)p;           p += cells * 2;
-	map.pitHeights = (const int16_t*)p;       p += cells * 2;
-	map.tileMasks = (const uint16_t*)p;       p += cells * 2;
-	map.tileMasksFlipped = (const uint16_t*)p; p += cells * 2;
+	CollisionMap map;
+	p = physicsReadMap(&map, h->hmWidth, h->hmHeight, h->hmTileSize, p);
 	const float* path = (const float*)p;
 	const char* strings = (const char*)(p + h->pathCount * 8);
 	float camX = 0, camY = 0;

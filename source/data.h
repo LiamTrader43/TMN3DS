@@ -12,10 +12,15 @@
 #define MEMORY_LINE_ROW 11
 void dataPrintMemoryFree(void);
 
-// The system's model (APT_CheckNew3DS, asked once): an Old 3DS gets the port's memory cuts (main.c's heap, no opening
-// video).
+// The system's model (APT_CheckNew3DS, asked once): an Old 3DS gets a smaller heap (main.c), a stage's textures in
+// video memory while there's room (dataLoadTexture) and no opening video (its CPU can't decode it in time).
 bool dataIsNew3DS(void);
+// While on (a stage's own textures loading and playing, not the title card's or the menus' that come and go), an Old
+// 3DS loads textures into video memory while there's room
+void dataUseVideoMemory(bool on);
 
+// A file's full path (rel: relative to TMN_DATA_ROOT)
+void dataPath(const char* rel, char* out, size_t size);
 // Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory.
 void* dataReadFile(const char* rel, size_t* size);
 // Loads a .t3x (path relative to TMN_DATA_ROOT) with nearest filtering for pixel-perfect drawing.

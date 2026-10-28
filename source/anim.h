@@ -10,18 +10,16 @@
 // paletteRow is ignored for direct-color sets.
 bool animLoad(AnimSet* set, const char* path, int paletteRow);
 void animFree(AnimSet* set);
-// Re-applies a different palette row to an indexed set's sheets.
+// Draws an indexed set in another of its palette rows (false if it has no such row).
 bool animSetPalette(AnimSet* set, int paletteRow);
 // Makes `view` a drawable copy of the data-only set `data` (sharing its parsed data, which must outlive it)
 // with its own sheets in palette row paletteRow (clamped to the set's rows). Free with animFreeSheets.
 // Its sheets load one at a time, the first time something drawn needs one (or with the calls below):
 // big sets of which only a few animations play don't use up the memory.
 bool animLoadSheets(AnimSet* view, const AnimSet* data, int paletteRow);
-// The same in one of several palette rows a level draws a set in (`rows`): the first such view (owner NULL)
-// holds the sheets, and the others (owner: that one) share them; only the colors that differ between the rows
-// are per view (see AnimSet.masks). Falls back to animLoadSheets when the rows differ in too many colors.
-bool animLoadSheetsShared(AnimSet* view, const AnimSet* data, int paletteRow, const int* rows, int rowCount,
-                          const AnimSet* owner);
+// The same in another palette row, sharing the sheets of `owner` (a view of the same set; NULL: as animLoadSheets).
+// An index sheet is drawn through the row's palette, so every row draws from one copy.
+bool animLoadSheetsShared(AnimSet* view, const AnimSet* data, int paletteRow, const AnimSet* owner);
 // When a sheet doesn't fit in memory, `evict` is asked to free another (one not used lately) and the load is
 // retried while it does. animNextFrame advances the use stamps.
 void     animSetSheetEvictor(bool (*evict)(void));
@@ -73,7 +71,9 @@ void animDrawFrameEx(const AnimSet* set, uint32_t frame, float x, float y, float
 // w x h, as one flat color with the sprite's shape (the game's character shadows).
 void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool flipX, float left, float top, float w,
                         float h, float depth, u32 color);
-// Draws one sheet piece covering [left, left + w) x [top, top + h), optionally mirrored in place.
-void animDrawPiece(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY);
+// Draws one sheet piece covering [left, left + w) x [top, top + h), optionally mirrored in place (palette: an index
+// sheet's, 256 RGBA8; NULL for a direct color sheet).
+void animDrawPiece(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY,
+                   const uint8_t* palette);
 void animDrawPieceTinted(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY,
-                         const C2D_ImageTint* tint);
+                         const uint8_t* palette, const C2D_ImageTint* tint);

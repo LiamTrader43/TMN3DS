@@ -76,7 +76,10 @@ endif
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
 ASFLAGS	:=	-g $(ARCH)
-LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+# (citro2d's draw functions wrapped: pal.c ends its index sheet draws before any other)
+LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) \
+			-Wl,--wrap=C2D_DrawImage,--wrap=C2D_DrawTriangle,--wrap=C2D_DrawLine,--wrap=C2D_DrawRectangle \
+			-Wl,--wrap=C2D_DrawEllipse,--wrap=C2D_DrawText
 
 LIBS	:= -lcitro2d -lcitro3d -lctru -lm
 

@@ -106,6 +106,9 @@ static struct {
 	const char*       strings;
 	int               soundCount, groupCount, channelCount;
 	Sfx*              sfx;
+	// A bit per sound: it has something for its tick to do (a cooldown, a play requested or kept, an instance playing).
+	// The others' ticks would do nothing, so audioTick goes by them.
+	uint32_t*         awake;
 	Group*            groups;
 	Channel*          channels;
 	Audio*            audio;      // per sound (channels 0: none loaded)
@@ -125,6 +128,12 @@ static struct {
 } A;
 
 static const char* str(uint32_t off) { return A.strings + off; }
+
+static void wake(const Sfx* s)
+{
+	int i = (int)(s - A.sfx);
+	A.awake[i >> 5] |= 1u << (i & 31);
+}
 
 // ParisMath.GetRandom(int, int) inclusive, and GetRandom(float, float), from the shared generator.
 static int drawInt(const char* site, int lo, int hi)
@@ -251,6 +260,7 @@ static void instPlay(Sfx* s, Instance* in)
 	if (in->state == INST_PLAYING)
 		return;
 	in->state = INST_PLAYING;
+	wake(s);
 	in->start = A.time;
 	bool loop = s->def->loopType != LOOP_NONE;
 	in->end = loop ? -1 : A.time + (double)s->def->samples48k / 48000.0 / pow(2.0, in->pitch);
@@ -392,6 +402,7 @@ static void markAsPlayed(Sfx* s)
 {
 	s->cooldownTimer = s->def->cooldown;
 	s->lastPlayed = A.time + (A.playSeq += 1e-9);
+	wake(s);
 }
 
 static void playInternal(Sfx* s)
@@ -418,6 +429,7 @@ static void sfxPlay(Sfx* s, bool forcePlay, int playerID)
 		if (!channelAllows(ch))
 			return;
 	s->keepPlaying = true;
+	wake(s);
 	for (int num = s->count - 1; num >= 0; num--) {
 		Instance* in = s->order[num];
 		if (instState(in) == INST_STOPPED) {
@@ -441,6 +453,7 @@ static void sfxPlay(Sfx* s, bool forcePlay, int playerID)
 		s->playerIdRequest = playerID;
 		instStop(s->order[s->count - 1]);
 		s->requestPlay = true;
+		wake(s);
 		playInternal(s);
 	}
 }
@@ -636,6 +649,7 @@ bool audioInit(void)
 	A.strings = (const char*)p;
 	A.blob = b;
 	A.sfx = calloc((size_t)A.soundCount, sizeof(Sfx));
+	A.awake = calloc((size_t)(A.soundCount + 31) / 32 + 1, sizeof(uint32_t));
 	A.groups = calloc((size_t)(A.groupCount ? A.groupCount : 1), sizeof(Group));
 	A.channels = calloc((size_t)(A.channelCount ? A.channelCount : 1), sizeof(Channel));
 	A.audio = calloc((size_t)A.soundCount, sizeof(Audio));
@@ -673,6 +687,7 @@ void audioExit(void)
 	if (A.dsp)
 		ndspExit();
 	free(A.sfx);
+	free(A.awake);
 	free(A.groups);
 	free(A.channels);
 	free(A.audio);
@@ -698,6 +713,7 @@ void audioResetAll(void)
 		if (A.dsp && c >= FIRST_SFX_CH)
 			ndspChnWaveBufClear(c);
 	memset(A.voiceUsed, 0, sizeof(A.voiceUsed));
+	memset(A.awake, 0, (size_t)(A.soundCount + 31) / 32 * sizeof(uint32_t));
 	for (int i = 0; i < A.soundCount; i++) {
 		Sfx* s = &A.sfx[i];
 		const SoundDef* d = s->def;
@@ -738,8 +754,9 @@ bool audioLoadBank(const char* name)
 		return true;
 	if (!A.ok || A.bankCount >= MAX_BANKS)
 		return false;
-	char path[256];
-	snprintf(path, sizeof(path), TMN_DATA_ROOT "sound/%s.bnk", name);
+	char rel[96], path[256];
+	snprintf(rel, sizeof(rel), "sound/%s.bnk", name);
+	dataPath(rel, path, sizeof(path)); // (an Old 3DS's in mono: tools/o3ds_variants.py)
 	FILE* f = fopen(path, "rb");
 	if (!f)
 		return false;
@@ -881,6 +898,7 @@ void audioPauseAll(bool paused)
 				in->pausedLeft = in->end >= 0 ? in->end - A.time : -1;
 			} else if (!paused && in->state == INST_PAUSED) {
 				in->state = INST_PLAYING;
+				wake(s);
 				if (in->end >= 0)
 					in->end = A.time + in->pausedLeft;
 			}
@@ -1173,8 +1191,20 @@ void audioTick(float dt)
 	}
 	if (!A.paused) {
 		A.time += dt;
-		for (int i = 0; i < A.soundCount; i++)
-			sfxTick(&A.sfx[i], dt);
+		// (in order, as every sound's tick; a bit set meanwhile, one ahead still has its tick)
+		for (int i = 0; i < A.soundCount;) {
+			uint32_t bits = A.awake[i >> 5] >> (i & 31);
+			if (!bits) {
+				i = (i | 31) + 1;
+				continue;
+			}
+			i += __builtin_ctz(bits);
+			Sfx* s = &A.sfx[i];
+			sfxTick(s, dt);
+			if (!(s->cooldownTimer > 0) && !s->requestPlay && !s->keepPlaying && !sfxIsPlaying(s))
+				A.awake[i >> 5] &= ~(1u << (i & 31));
+			i++;
+		}
 		for (int i = 0; i < A.groupCount; i++)
 			if (A.groups[i].cooldownTimer > 0)
 				A.groups[i].cooldownTimer -= dt;

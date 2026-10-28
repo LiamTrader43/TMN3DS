@@ -53,6 +53,7 @@
 #include "hazard.h"
 #include "statichazard.h"
 #include "trigger.h"
+#include "pal.h"
 #include "stage.h"
 #include "roomexit.h"
 #include "stageroom.h"
@@ -184,6 +185,52 @@ static int      gSheetSetCount;
 static const AnimSet* gWarningData; // (the HUD's warning icon: warningScreenX)
 static float          gViewX;       // (the 3DS view's left within the stage, this frame)
 
+// The level's own copies of shared sets it draws only a few animations of (tools/pack_level_subsets.py: the same set,
+// its animations' sheets first): anim/level/<Stage_NN>/sets.txt lists the sets, each read from
+// anim/level/<Stage_NN>/<the set's path under anim/> in its place
+static char  gLevelCopies[16]; // (the level's file's name, Stage_NN; "" when none)
+static char* gLevelCopyList;   // (its sets.txt)
+
+static void setLevelCopies(const char* levelPath)
+{
+	free(gLevelCopyList);
+	gLevelCopyList = NULL;
+	gLevelCopies[0] = 0;
+	const char* name = strrchr(levelPath, '/');
+	const char* dot = strrchr(levelPath, '.');
+	if (!name || !dot || dot <= name + 1 || dot - name - 1 >= (int)sizeof(gLevelCopies))
+		return;
+	snprintf(gLevelCopies, sizeof(gLevelCopies), "%.*s", (int)(dot - name - 1), name + 1);
+	char rel[64];
+	snprintf(rel, sizeof(rel), "anim/level/%s/sets.txt", gLevelCopies);
+	size_t size;
+	char* text = dataReadFile(rel, &size);
+	if (text) {
+		char* t = realloc(text, size + 1);
+		if (t) {
+			t[size] = 0;
+			gLevelCopyList = t;
+		} else
+			free(text);
+	}
+}
+
+// Where a set is read from: the level's copy of it, if it has one
+static void setFilePath(const char* path, char* out, size_t size)
+{
+	size_t n = strlen(path);
+	for (const char* s = gLevelCopyList; s && *s;) {
+		const char* end = strchr(s, '\n');
+		size_t len = end ? (size_t)(end - s) : strlen(s);
+		if (len == n && !strncmp(s, path, n) && !strncmp(path, "anim/", 5)) {
+			snprintf(out, size, "anim/level/%s/%s", gLevelCopies, path + 5);
+			return;
+		}
+		s = end ? end + 1 : s + len;
+	}
+	snprintf(out, size, "%s", path);
+}
+
 static const AnimSet* dataSet(const char* path)
 {
 	for (int i = 0; i < gDataSetCount; i++)
@@ -193,42 +240,12 @@ static const AnimSet* dataSet(const char* path)
 		return NULL;
 	DataSet* d = &gDataSets[gDataSetCount++];
 	snprintf(d->path, sizeof(d->path), "%s", path);
+	char file[160];
+	setFilePath(path, file, sizeof(file));
 	size_t size;
-	void* blob = dataReadFile(path, &size);
+	void* blob = dataReadFile(file, &size);
 	d->ok = blob && animDataParse(&d->set, blob, size); // (a failed parse frees the blob)
 	return d->ok ? &d->set : NULL;
-}
-
-// The palette rows the level draws each paletted set in (its enemies' ShaderPaletteIndex): a set drawn in
-// several shares one copy of its sheets between them (animLoadSheetsShared).
-#define MAX_SET_ROWS 64
-typedef struct {
-	const AnimSet* data;
-	int            rows[48]; // (the Foot soldiers' set has 41 rows; Stage 15 draws it in 12)
-	int            count;
-} SetRows;
-static SetRows gSetRows[MAX_SET_ROWS];
-static int     gSetRowsCount;
-
-static void useSetRow(const AnimSet* data, int row)
-{
-	if (!data || !data->palettes)
-		return;
-	SetRows* e = NULL;
-	for (int i = 0; i < gSetRowsCount && !e; i++)
-		if (gSetRows[i].data == data)
-			e = &gSetRows[i];
-	if (!e) {
-		if (gSetRowsCount >= MAX_SET_ROWS)
-			return;
-		e = &gSetRows[gSetRowsCount++];
-		*e = (SetRows){ .data = data };
-	}
-	for (int i = 0; i < e->count; i++)
-		if (e->rows[i] == row)
-			return;
-	if (e->count < (int)(sizeof(e->rows) / sizeof(e->rows[0])))
-		e->rows[e->count++] = row;
 }
 
 static const AnimSet* sheetSet(const AnimSet* data, int row)
@@ -238,8 +255,8 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 	for (int i = 0; i < gSheetSetCount; i++)
 		if (gSheetSets[i].data == data && gSheetSets[i].row == row)
 			return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
-	// (a set without palettes looks the same in every row: the one view of it, whichever row asked first)
-	if (!data->palettes)
+	// (a set without palette rows looks the same in every row: the one view of it, whichever row asked first)
+	if (!data->hdr->paletteRows)
 		for (int i = 0; i < gSheetSetCount; i++)
 			if (gSheetSets[i].data == data)
 				return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
@@ -248,43 +265,20 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 	SheetSet* v = &gSheetSets[gSheetSetCount++];
 	v->data = data;
 	v->row = row;
-	const SetRows* e = NULL;
-	for (int i = 0; i < gSetRowsCount && !e; i++)
-		if (gSetRows[i].data == data)
-			e = &gSetRows[i];
-	bool listed = false;
-	for (int i = 0; e && i < e->count; i++)
-		listed |= e->rows[i] == row;
-	if (listed && e->count > 1) {
-		// Another of its rows already loaded: share its sheets.
-		const AnimSet* owner = NULL;
-		for (int i = 0; i < gSheetSetCount - 1 && !owner; i++)
-			if (gSheetSets[i].data == data && gSheetSets[i].ok && !gSheetSets[i].view.sharesSheets)
-				for (int k = 0; k < e->count; k++)
-					if (e->rows[k] == gSheetSets[i].row)
-						owner = &gSheetSets[i].view;
-		v->ok = animLoadSheetsShared(&v->view, data, row, e->rows, e->count, owner);
-	} else {
-		v->ok = animLoadSheets(&v->view, data, row);
-		bool another = false; // (the playtest log: a paletted set loaded in a second row as a copy of it; who asked)
-		for (int i = 0; i < gSheetSetCount - 1 && !another; i++)
-			another = gSheetSets[i].data == data && gSheetSets[i].ok && !gSheetSets[i].view.sharesSheets;
-		if (data->palettes && another) {
-			const char* name = "?";
-			for (int d = 0; d < gDataSetCount; d++)
-				if (data == &gDataSets[d].set)
-					name = gDataSets[d].path;
-			playlogNote("memory: COPY row %d of %s, another row's copy of it (asked from %p)", row, name,
-			            __builtin_return_address(0));
-		}
-	}
+	// (another of its rows already has its sheets: the same index sheets, drawn through this row's palette)
+	const AnimSet* owner = NULL;
+	for (int i = 0; i < gSheetSetCount - 1 && !owner; i++)
+		if (gSheetSets[i].data == data && gSheetSets[i].ok && !gSheetSets[i].view.sharesSheets)
+			owner = &gSheetSets[i].view;
+	v->ok = animLoadSheetsShared(&v->view, data, row, owner);
 	return v->ok ? &v->view : NULL;
 }
 
-// The playtest log's memory report at a stage's start: graphics memory free, the tables' use, any set loaded in two
-// palette rows without sharing its sheets (a copy per row), and the sets holding the most
+// The playtest log's memory report at a stage's start: graphics memory free, the tables' use, and the sets holding the
+// most
 static void playlogMemoryReport(void)
 {
+	playlogNote("%s", palSummary());
 	size_t bytes[MAX_SHEET_SETS];
 	size_t total = 0;
 	for (int i = 0; i < gSheetSetCount; i++) {
@@ -297,9 +291,9 @@ static void playlogMemoryReport(void)
 				bytes[i] += ((const C3D_Tex*)v->sheets)[k].size;
 		total += bytes[i];
 	}
-	playlogNote("memory: %.1f MB graphics memory free; %d/%d sets, %d/%d data sets, %d/%d shared-row sets; the sets' "
-	            "sheets %.1f MB", linearSpaceFree() / 1048576.0f, gSheetSetCount, MAX_SHEET_SETS, gDataSetCount,
-	            MAX_DATA_SETS, gSetRowsCount, MAX_SET_ROWS, total / 1048576.0f);
+	playlogNote("memory: %.1f MB graphics memory free, %.1f MB video memory; %d/%d sets, %d/%d data sets; the sets' "
+	            "sheets %.1f MB", linearSpaceFree() / 1048576.0f, vramSpaceFree() / 1048576.0f, gSheetSetCount,
+	            MAX_SHEET_SETS, gDataSetCount, MAX_DATA_SETS, total / 1048576.0f);
 	const char* names[MAX_SHEET_SETS];
 	for (int i = 0; i < gSheetSetCount; i++) {
 		names[i] = "?";
@@ -307,12 +301,6 @@ static void playlogMemoryReport(void)
 			if (gSheetSets[i].data == &gDataSets[d].set)
 				names[i] = gDataSets[d].path;
 	}
-	// (a set in two rows, neither sharing the other's sheets: a copy each)
-	for (int i = 0; i < gSheetSetCount; i++)
-		for (int j = i + 1; j < gSheetSetCount; j++)
-			if (gSheetSets[i].data == gSheetSets[j].data && bytes[i] && bytes[j])
-				playlogNote("memory: UNSHARED %s rows %d and %d (%.1f + %.1f MB)", names[i], gSheetSets[i].row,
-				            gSheetSets[j].row, bytes[i] / 1048576.0f, bytes[j] / 1048576.0f);
 	// (the biggest)
 	bool shown[MAX_SHEET_SETS] = { false };
 	for (int n = 0; n < 12; n++) {
@@ -336,7 +324,7 @@ static bool evictEffectSheet(void)
 	int bestSheet = -1;
 	for (int i = 0; i < gSheetSetCount; i++) {
 		AnimSet* v = &gSheetSets[i].view;
-		if (!gSheetSets[i].ok || gSheetSets[i].row != FX_PALETTE || !v->sheetState || v->masks || v->sharesSheets)
+		if (!gSheetSets[i].ok || gSheetSets[i].row != FX_PALETTE || !v->sheetState || v->sharesSheets)
 			continue;
 		for (int k = 0; k < v->hdr->sheetCount; k++)
 			if (v->sheetState[k] == 1 && v->sheetUsed[k] + 1 < now && v->sheetUsed[k] < best) {
@@ -371,7 +359,7 @@ static bool lendStageSet(const char* path, int palette, AnimSet* out)
 			continue;
 		const AnimSet* data = &gDataSets[d].set;
 		for (int i = 0; i < gSheetSetCount; i++) // (as sheetSet finds a view: by the row asked for)
-			if (gSheetSets[i].data == data && gSheetSets[i].ok && (!data->palettes || gSheetSets[i].row == palette)) {
+			if (gSheetSets[i].data == data && gSheetSets[i].ok && (!data->hdr->paletteRows || gSheetSets[i].row == palette)) {
 				*out = gSheetSets[i].view;
 				return true;
 			}
@@ -447,7 +435,6 @@ static void freeSets(void)
 		if (gDataSets[i].ok)
 			animDataFree(&gDataSets[i].set);
 	gSheetSetCount = gDataSetCount = 0;
-	gSetRowsCount = 0;
 }
 
 // ---- Level ----
@@ -1243,9 +1230,6 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		}
 		for (uint32_t i = 0; rides && i < lh->enemyCount; i++)
 			if (rides[i])
-				useSetRow(footBoard, enemies[i].e.shaderPaletteIndex);
-		for (uint32_t i = 0; rides && i < lh->enemyCount; i++)
-			if (rides[i])
 				preloadAllSheets(footBoard, enemies[i].e.shaderPaletteIndex);
 		free(rides);
 		const char* boardFX[] = { "FX\\CheapskateParticlesEnemy", "FX\\CheapskateParticles", gSettings.footboardFXPath,
@@ -1255,12 +1239,6 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 				preloadFX(L, s, boardFX[k]);
 	}
 	// The enemies' sheets, up front (their weapons' too); a set in several palette rows shares one copy.
-	for (uint32_t i = 0; i < lh->enemyCount; i++)
-		useSetRow(L->enemies[i].c.anim.set, enemies[i].e.shaderPaletteIndex);
-	for (uint32_t i = 0; i < lh->projectileCount; i++) // (drawn in the objects' row; some use an enemy's set)
-		useSetRow(L->projectiles[i].c.anim.set, OBJECT_PALETTE);
-	for (uint32_t i = 0; i < lh->spawnerCount; i++) // (the same: the Foot soldiers' spawners play the Foot's set)
-		useSetRow(L->spawners[i].anim.set, L->spawners[i].data->shaderPaletteIndex);
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Character* c = &L->enemies[i].c;
 		preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
@@ -1398,13 +1376,6 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		preloadSheets(dataSet("anim/Menu/Common/Icons/Icons.anm"), OBJECT_PALETTE, ok, 1);
 	}
 	// The pickups (in their palette and their flashing one; an opened box's steam) and the heal's effect.
-	for (uint32_t i = 0; i < lh->pickupCount; i++) {
-		const Pickup* p = &L->pickups[i];
-		if (!p->data)
-			continue;
-		useSetRow(p->anim.set, p->data->shaderPaletteIndex);
-		useSetRow(p->anim.set, p->data->flashPalette);
-	}
 	for (uint32_t i = 0; i < lh->pickupCount; i++) {
 		const Pickup* p = &L->pickups[i];
 		if (!p->data)
@@ -3218,18 +3189,11 @@ static Player     gPlayer;
 static Level      gLevel;
 static StageActor gActors[SCENE_MAX_OBJECTS];
 
-// The playtest log's memory report, the rest of graphics memory: the shared-row sets' masks, the stages' sheets, the
-// stages' own animated pieces' sets, the sound banks
+// The playtest log's memory report, the rest of graphics memory: the stages' sheets, the stages' own animated pieces'
+// sets, the sound banks
 static void playlogOtherMemory(void)
 {
-	size_t masks = 0, sheets = 0, decor = 0;
-	for (int i = 0; i < gSheetSetCount; i++) {
-		const AnimSet* v = &gSheetSets[i].view;
-		if (gSheetSets[i].ok && v->masks && !v->sharesSheets)
-			for (int k = 0; k < v->maskCount * v->hdr->sheetCount; k++)
-				if (((const C3D_Tex*)v->masks)[k].data)
-					masks += ((const C3D_Tex*)v->masks)[k].size;
-	}
+	size_t sheets = 0, decor = 0;
 	for (int r = 0; r < LEVEL_MAX_ROOMS; r++) {
 		const Stage* st = &gStages[r];
 		if (!st->hdr)
@@ -3244,8 +3208,8 @@ static void playlogOtherMemory(void)
 					decor += ((const C3D_Tex*)a->sheets)[k].size;
 		}
 	}
-	playlogNote("memory: also masks %.1f MB, stage sheets %.1f MB, stage pieces' sets %.1f MB, sound banks %.1f MB",
-	            masks / 1048576.0f, sheets / 1048576.0f, decor / 1048576.0f, audioBankBytes() / 1048576.0f);
+	playlogNote("memory: also stage sheets %.1f MB, stage pieces' sets %.1f MB, sound banks %.1f MB",
+	            sheets / 1048576.0f, decor / 1048576.0f, audioBankBytes() / 1048576.0f);
 	// (the heap: what's in use now, the most it's held (main.c: never trimmed in a playtest build), its size)
 	struct mallinfo mi = mallinfo();
 	playlogNote("memory: heap %.1f MB in use, %.1f MB at most, of %.1f MB (%s)", mi.uordblks / 1048576.0f,
@@ -3480,7 +3444,11 @@ static void sweepRecord(SweepRow* row, const char* path, bool loaded)
 static void sweepPrint(const SweepRow* rows, int count)
 {
 	consoleClear();
-	printf("Memory sweep (%s, heap %.0f MB)\n", dataIsNew3DS() ? "New 3DS" : "Old 3DS", envGetHeapSize() / 1048576.0f);
+	// (the graphics memory there is in all: what a stage's free memory is out of)
+	printf("%s: heap %.0f MB, graphics %.1f MB\n", dataIsNew3DS() ? "New 3DS" : "Old 3DS",
+	       envGetHeapSize() / 1048576.0f, envGetLinearHeapSize() / 1048576.0f);
+	playlogNote("sweep: %s, heap %.1f MB, graphics %.1f MB in all", dataIsNew3DS() ? "New 3DS" : "Old 3DS",
+	            envGetHeapSize() / 1048576.0f, envGetLinearHeapSize() / 1048576.0f);
 	printf("%-15s %6s %6s %6s\n", "stage", "free", "heap", "peak");
 	float peak = 0, leastFree = 1e9f;
 	for (int i = 0; i < count; i++) {
@@ -3613,12 +3581,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				char levelPath[96];
 				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
+				setLevelCopies(levelPath); // (before any of its sets is read)
 				loadLevelBanks(levelPath, chr->animSet);
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
 				TitleCard* card;
 				{
 					const char* n = strstr(stagePaths[stageIndex], "Stage_");
+					dataUseVideoMemory(false); // (the card's pictures go when it does)
 					card = titleCardCreate(n ? atoi(n + 6) : 0, fontNamed);
+					dataUseVideoMemory(true); // (the stage's, from here on)
 				}
 				void* blob = readLevel(levelPath);
 				hasLevel = blob != NULL;
@@ -4331,5 +4302,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		C3D_RenderTargetDelete(gTopRight);
 		gTopRight = NULL;
 	}
+	dataUseVideoMemory(false);
 	return toTitle;
 }

@@ -46,16 +46,11 @@ static CollisionMap loadMap(const char* path)
 		exit(2);
 	}
 	p += sizeof(*h);
-	p += h->sheetCount * 4 + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
+	p += tstgSheetTables(h) + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
 	p += h->imageCount * sizeof(TstgImage) + h->pieceCount * sizeof(TanmPiece);
 	p += h->spriteCount * sizeof(TstgSprite) + h->animCount * sizeof(TstgAnim) + h->objectCount * sizeof(TstgObject);
-	size_t cells = (size_t)h->hmWidth * h->hmHeight;
-	CollisionMap m = { .width = h->hmWidth, .height = h->hmHeight, .tileSize = h->hmTileSize };
-	m.heights = (const int16_t*)p;           p += cells * 2;
-	m.flags = (const uint16_t*)p;            p += cells * 2;
-	m.pitHeights = (const int16_t*)p;        p += cells * 2;
-	m.tileMasks = (const uint16_t*)p;        p += cells * 2;
-	m.tileMasksFlipped = (const uint16_t*)p;
+	CollisionMap m;
+	physicsReadMap(&m, h->hmWidth, h->hmHeight, h->hmTileSize, p);
 	return m;
 }
 

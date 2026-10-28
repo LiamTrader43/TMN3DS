@@ -15,15 +15,12 @@ typedef struct {
 	const TstgSprite*   sprites;
 	const TstgAnim*     anims;
 	const TstgObject*   objects;
-	const int16_t*      heights;      // heightmap, hmWidth * hmHeight
-	const uint16_t*     hmFlags;
-	const int16_t*      pitHeights;
-	const uint16_t*     tileMasks;        // collision tile flags
-	const uint16_t*     tileMasksFlipped; // ...with the tile's horizontal flip applied
-	const uint8_t*      tileIds;          // the collision tiles' ids (NULL: a version 3 stage, none)
+	CollisionMap        map;          // the heightmap (its arrays in the blob)
 	const float*        path;         // camera path, pathCount (x, y) pairs
 	const char*         strings;
 	C3D_Tex*            sheets;
+	const uint8_t*      palettes;     // the sheets' palettes, 256 RGBA8 each (NULL: none)
+	const uint8_t*      sheetGroups;  // each sheet's palette (TANM_DIRECT: a direct color sheet)
 	AnimSet*            animSets;     // loaded lazily, the first time one of their anims is on screen
 	bool*               animSetTried; // load attempted (failed loads aren't retried)
 	Animator*           animators;    // one per TstgAnim

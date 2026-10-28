@@ -768,6 +768,7 @@ void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const An
 	c->obj.startActive = obj->startActive;
 	c->obj.initialPos = c->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	charInit(c, &hazardVT, &h->cls, set, s);
+	c->still = &h->still;
 	if (gWarningSet) // (Hazard.Init: its WarningIcon)
 		animatorInit(&h->warning, gWarningSet);
 	c->canPushbackBeMirrored = false;

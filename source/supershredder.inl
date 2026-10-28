@@ -122,7 +122,7 @@ static void ssCalculateArena(Enemy* e, Scene* s)
 	if (!m || !m->tileMasks)
 		return;
 	for (int row = m->height - 1; row >= 0; row--)
-		if (m->tileMasks[row * m->width + m->width / 2] & 0x0080) { // (WALL)
+		if (mapTileMask(m, row * m->width + m->width / 2) & 0x0080) { // (WALL)
 			Rect* z = &SS(e)->battleZone;
 			z->x = 0;
 			z->w = m->width * m->tileSize;

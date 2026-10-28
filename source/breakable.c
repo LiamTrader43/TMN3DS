@@ -968,6 +968,7 @@ void breakableInit(Breakable* b, const LvlBreakable* data, const LvlObject* obj,
 	c->obj.startActive = obj->startActive;
 	c->obj.initialPos = c->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	charInit(c, &breakableVT, &b->cls, set, s);
+	c->still = &b->still;
 	c->canBePushedBack = false; // Breakable.Init
 	c->faceRightOnStart = data->b.faceRightOnStart;
 	b->attackOnDeath = attackAt(attacks, data->b.attackOnDeath);

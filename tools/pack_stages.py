@@ -8,6 +8,8 @@ Decorative animations play from per-stage copies of their animation sets holding
 the stage uses (a prop often uses one animation of a large set), packed like pack_anims.py does from
 the exported animation JSON next to the stage JSON (<stageJsonDir>/../anims).
 
+The stage's sheets are index sheets with palettes of their own colors (sheets.py's Atlas palettize).
+
 Where the stage's intro cutscene leaves the first player (TMNTExtract intros, <stageJsonDir>/../intros.json)
 is added as an object of type "IntroPlayerStart"; see stage_format.h.
 """
@@ -15,6 +17,8 @@ import json
 import os
 import struct
 import sys
+
+import numpy as np
 
 import xnb
 from pack_anims import pack_set
@@ -46,13 +50,30 @@ def pack_decor_sets(used, anim_json_dir, content_dir, romfs_dir):
         pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache)
 
 
+def strip_array(values, dtype):
+    """A heightmap array as stage_format.h stores it: its distinct strips of 32 cells (none for an empty array)"""
+    arr = np.array(values, dtype=dtype)
+    if not arr.size:
+        return struct.pack("<I", 0)
+    n = -(-arr.size // 32)
+    pad = np.zeros(n * 32, dtype)
+    pad[:arr.size] = arr
+    strips, place = np.unique(pad.reshape(n, 32), axis=0, return_inverse=True)
+    if len(strips) > 0xFFFF:
+        raise ValueError("heightmap: too many distinct strips")
+    out = struct.pack("<I", len(strips)) + place.reshape(-1).astype("<u2").tobytes()
+    out += bytes(-len(out) % 4)
+    data = strips.astype(np.dtype(dtype).newbyteorder("<")).tobytes()
+    return out + data + bytes(-len(data) % 4)
+
+
 def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
     priorities = doc["priorities"]
     prio_index = {p["name"]: i for i, p in enumerate(priorities)}
     default_prio = prio_index["Default"]
     prio = lambda name: prio_index.get(name, default_prio)
 
-    atlas = Atlas()
+    atlas = Atlas(palettize=True)
     textures = {}
     image_index = {}   # (texture, crop) -> image number
     image_pieces = []  # per image: (list of (key, x, y), w, h)
@@ -119,15 +140,22 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
     hm = doc.get("heightmap") or {"width": 0, "height": 0, "tileSize": 8, "heights": [], "flags": []}
     path = doc.get("cameraPath") or []
     w, h = (int(v) for v in doc["playfieldSize"])
-    # Tile ids only matter for the speed-modifier (conveyor) tiles: without any, version 3 (no ids, no memory)
-    ids = bytes(hm.get("tileIds", [0] * len(hm["heights"])))
+    # Tile ids only matter for the speed-modifier (conveyor) tiles: without any, none (no memory)
+    ids = list(hm.get("tileIds", [0] * len(hm["heights"])))
     has_ids = any(i in SPEED_MODIFIER_TILES for i in ids)
-    out = bytearray(struct.pack("<IHHHHIIIIIIHH4BIIHHHH", 0x47545354, 4 if has_ids else 3, len(sheet_files), len(prio_recs),
+    out = bytearray(struct.pack("<IHHHHIIIIIIHH4BIIHHHHHH", 0x47545354, 5, len(sheet_files), len(prio_recs),
                                 len(anim_sets), len(images), len(pieces), len(sprites), len(anims), len(objects),
                                 len(strings.blob), w, h, *doc["backgroundColor"], music, music_intro,
-                                hm["width"], hm["height"], hm["tileSize"], len(path)))
+                                hm["width"], hm["height"], hm["tileSize"], len(path), len(atlas.palettes), 0))
     for off in sheet_offs:
         out += struct.pack("<I", off)
+    if atlas.palettes:
+        for colors in atlas.palettes:
+            table = np.zeros((256, 4), np.uint8)
+            table[1:1 + len(colors)] = colors
+            out += table.tobytes()
+        groups = bytes(atlas.sheet_groups)
+        out += groups + bytes(-len(groups) % 4)
     for p in prio_recs:
         out += struct.pack("<IB3x", *p)
     for off in anim_set_offs:
@@ -142,16 +170,17 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
         out += struct.pack("<HHIfffffBBBB4B", *a)
     for o in objects:
         out += struct.pack("<IIfffBBH", *o)
-    out += struct.pack(f"<{len(hm['heights'])}h", *hm["heights"])
-    out += struct.pack(f"<{len(hm['flags'])}H", *hm["flags"])
-    out += struct.pack(f"<{len(hm['heights'])}h", *hm.get("pitHeights", [0] * len(hm["heights"])))
-    out += struct.pack(f"<{len(hm['heights'])}H", *hm.get("tileMasks", [0] * len(hm["heights"])))
-    out += struct.pack(f"<{len(hm['heights'])}H", *hm.get("tileMasksFlipped", [0] * len(hm["heights"])))
-    if has_ids:
-        out += ids + bytes(-len(ids) % 4)
+    cells = len(hm["heights"])
+    out += strip_array(hm["heights"], np.int16)
+    out += strip_array(hm["flags"], np.uint16)
+    out += strip_array(hm.get("pitHeights", [0] * cells), np.int16)
+    out += strip_array(hm.get("tileMasks", [0] * cells), np.uint16)
+    out += strip_array(hm.get("tileMasksFlipped", [0] * cells), np.uint16)
+    out += strip_array(ids if has_ids else [], np.uint8)
     for x, y in path:
         out += struct.pack("<ff", x, y)
     out += strings.blob
+    os.makedirs(os.path.dirname(os.path.join(romfs_dir, out_rel)), exist_ok=True)
     with open(os.path.join(romfs_dir, out_rel), "wb") as f:
         f.write(out)
     pack_decor_sets(used, anim_json_dir, content_dir, romfs_dir)

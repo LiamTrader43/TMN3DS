@@ -78,9 +78,29 @@ def strings(o, out):
         out.add(o)
 
 
+def unused_pools(level):
+    """The pools no one in the level can use: every level's pools hold every boss's projectiles and clones, and only
+    the boss that fires them (its animation folder named by something outside the pools) uses them."""
+    outside = set()
+    for key, value in level.items():
+        if key != "pools":
+            strings(value, outside)
+    outside = "\n".join(outside).replace("\\", "/")
+    unused = []
+    for p in level["pools"]:
+        ss = set()
+        strings(p, ss)
+        bosses = {m.group(1) for s in ss for m in [re.match(r"2d/Animations/Bosses/([^/]+)/", s.replace("\\", "/"))] if m}
+        if bosses and not any("Animations/Bosses/" + b + "/" in outside for b in bosses):
+            unused.append(p)
+    return unused
+
+
 def find_sound_names(level, anim_dir, sound_names):
     """{bank: set of sound or group names} (bank: the level, or a character's animation folder)."""
     banks = {"level": set()}
+    unused = unused_pools(level)
+    level = dict(level, pools=[p for p in level["pools"] if not any(p is u for u in unused)])
 
     def add(bank, ss):
         banks.setdefault(bank, set()).update(s for s in ss if s.lower() in sound_names)

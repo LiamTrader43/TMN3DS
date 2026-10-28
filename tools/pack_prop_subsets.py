@@ -17,6 +17,7 @@ from collections import defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_anims  # noqa: E402
 import prop_subsets  # noqa: E402
+from level_subsets import LEVEL_ANIMS  # noqa: E402
 
 # (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
 EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
@@ -42,7 +43,10 @@ def main():
             sub = dict(doc, animations=[a for a in doc["animations"] if a["name"].lower() in wanted])
             out_rel = "anim/" + copy + ".anm"
             os.makedirs(os.path.dirname(os.path.join(romfs_dir, out_rel)), exist_ok=True)
-            frames, uniq, sheets, px = pack_anims.pack_set(sub, content_dir, romfs_dir, out_rel, tex_cache)
+            # (the animations the level draws of them first, as its copies of whole sets: tools/level_subsets.py)
+            keep = LEVEL_ANIMS.get(out_rel, {}).get(key)
+            frames, uniq, sheets, px = pack_anims.pack_set(sub, content_dir, romfs_dir, out_rel, tex_cache,
+                                                           keep=set(keep) if keep else None)
             print(f"{out_rel}: {len(sub['animations'])}/{len(doc['animations'])} animations, {frames} frames, "
                   f"{sheets} sheets, {px / 1e6:.2f} Mpx", flush=True)
 

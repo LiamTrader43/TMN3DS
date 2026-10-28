@@ -18,8 +18,9 @@ bool animDataParse(AnimSet* set, void* blob, size_t size)
 	}
 	p += sizeof(*h);
 	set->sheetNames = (const uint32_t*)p;        p += h->sheetCount * sizeof(uint32_t);
-	if (h->paletteRows) {
-		set->palettes = p;                       p += h->paletteRows * 256 * 4;
+	if (h->paletteGroups) {
+		set->palettes = p;                       p += (size_t)(h->paletteRows ? h->paletteRows : 1) * h->paletteGroups * 1024;
+		set->sheetGroups = p;                    p += (h->sheetCount + 3) & ~3;
 	}
 	set->frameImages = (const TanmFrameImage*)p; p += (size_t)h->variantCount * h->frameCount * sizeof(TanmFrameImage);
 	set->anims = (const TanmAnim*)p;             p += h->animCount * sizeof(TanmAnim);

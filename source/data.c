@@ -21,10 +21,12 @@ bool dataIsNew3DS(void)
 	return known != 0;
 }
 
+void dataPath(const char* rel, char* out, size_t size) { snprintf(out, size, TMN_DATA_ROOT "%s", rel); }
+
 void* dataReadFile(const char* rel, size_t* size)
 {
 	char path[256];
-	snprintf(path, sizeof(path), TMN_DATA_ROOT "%s", rel);
+	dataPath(rel, path, sizeof(path));
 	FILE* f = fopen(path, "rb");
 	if (!f)
 		return NULL;
@@ -42,14 +44,24 @@ void* dataReadFile(const char* rel, size_t* size)
 	return data;
 }
 
+static bool gVideoMemory;
+void dataUseVideoMemory(bool on) { gVideoMemory = on; }
+
 bool dataLoadTexture(const char* rel, C3D_Tex* tex)
 {
 	char path[256];
-	snprintf(path, sizeof(path), TMN_DATA_ROOT "%s", rel);
+	dataPath(rel, path, sizeof(path));
 	FILE* f = fopen(path, "rb");
 	if (!f)
 		return false;
-	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, tex, NULL, false);
+	// (an Old 3DS: a stage's in video memory while there's room, beyond what a screen's render target takes, as the
+	// stereoscopic 3D's second one would; else, and on a New 3DS, in the linear heap)
+	bool vram = gVideoMemory && !dataIsNew3DS() && vramSpaceFree() > 768 * 1024;
+	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, tex, NULL, vram);
+	if (!t3x && vram) {
+		fseek(f, 0, SEEK_SET);
+		t3x = Tex3DS_TextureImportStdio(f, tex, NULL, false);
+	}
 	fclose(f);
 	if (!t3x)
 		return false;

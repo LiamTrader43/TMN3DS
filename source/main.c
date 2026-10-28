@@ -7,18 +7,18 @@
 
 #include "data.h"
 #include "frontend.h"
+#include "pal.h"
 #include "stage.h"
 #include "video.h"
 #include "viewers.h"
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
 // stage's sheets plus a character's. Fixing the regular heap's size instead hands everything else to the
-// linear heap. The regular heap holds file data (the largest stage file is under 6 MB) and the animation sets' data.
-// An app given less memory (an Old 3DS: 80 MB at most, a New 3DS 124) gets SMALL_HEAP_SIZE (the port's memory cut).
+// linear heap. The regular heap holds file data (the stage files, their heightmaps kept as strips: well under 1 MB) and
+// the animation sets' data. An app given less memory (an Old 3DS: 80 MB at most, a New 3DS 124) gets SMALL_HEAP_SIZE.
 #define HEAP_SIZE       (16 * 1024 * 1024)
-// (the debug menu's memory sweep on an Old 3DS, 2026-10-26: the heap held 12.8 MB at most, every stage and room loaded
-// in turn; 1.2 MB over that for what the sweep doesn't load, the endings and the credits)
-#define SMALL_HEAP_SIZE (14 * 1024 * 1024)
+// (every stage of every character loaded in turn, 2026-10-27: 8.8 MB in use at most, the heap 11.1 MB at its biggest)
+#define SMALL_HEAP_SIZE (12 * 1024 * 1024)
 #define BIG_MEMORY      (100 * 1024 * 1024)
 
 extern char* fake_heap_start;
@@ -89,6 +89,7 @@ int main(void)
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * (STEREO_3D_ON ? 2 : 1));
 	C2D_Init(C2D_DEFAULT_MAX_OBJECTS * (STEREO_3D_ON ? 2 : 1));
 	C2D_Prepare();
+	palInit(); // (the index sheets' palettes: measured on this GPU)
 	consoleInit(GFX_BOTTOM, NULL);
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 

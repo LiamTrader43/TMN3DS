@@ -174,6 +174,7 @@ struct Scene {
 	// bodies every body collides with; sceneTick's scratch list). NULL otherwise, and once an object comes or goes.
 	SceneObject**       staticBodies;
 	int                 staticBodyCount;
+	uint32_t            staticEpoch; // goes up whenever the static bodies change (StillCollision: what was is stale)
 	// The level's own objects by their index in the level file (the scene's list as loaded, before anything
 	// spawns or leaves it).
 	SceneObject*        level[SCENE_MAX_OBJECTS];

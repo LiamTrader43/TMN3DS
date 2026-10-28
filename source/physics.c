@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 // Flag values shared with the stage format (the original game's playfield flags).
 enum {
@@ -41,9 +42,9 @@ static int heightIndex(const CollisionMap* m, float x, float y)
 	int tx, ty;
 	heightCell(m, x, y, &tx, &ty);
 	int i = ty * m->width + tx;
-	if (ty < m->height - 1 && (m->flags[i] & FLAG_DIAGONALS)) {
+	if (ty < m->height - 1 && (mapFlags(m, i) & FLAG_DIAGONALS)) {
 		float cx = (float)(tx * m->tileSize), cy = (float)(ty * m->tileSize), ts = (float)m->tileSize;
-		bool ownSide = (m->flags[i] & FLAG_DIAG_TLBR) ? (y - cy) / ts * ts + cx < x
+		bool ownSide = (mapFlags(m, i) & FLAG_DIAG_TLBR) ? (y - cy) / ts * ts + cx < x
 		                                              : (y - (cy + ts)) / -ts * ts + cx > x;
 		if (!ownSide)
 			i += m->width;
@@ -60,15 +61,15 @@ int16_t physicsHeightAt(const CollisionMap* m, float x, float y, uint16_t* flags
 	}
 	int i = heightIndex(m, x, y);
 	if (flags)
-		*flags = m->flags[i];
-	return m->heights[i];
+		*flags = mapFlags(m, i);
+	return mapHeight(m, i);
 }
 
 int16_t physicsPitHeightAt(const CollisionMap* m, float x, float y)
 {
 	if (!m->width || !m->height)
 		return 0;
-	return m->pitHeights[heightIndex(m, x, y)];
+	return mapPitHeight(m, heightIndex(m, x, y));
 }
 
 int16_t physicsFloorHeight(const CollisionMap* m, BodyBox box, float x, float y)
@@ -85,7 +86,7 @@ int16_t physicsFloorHeight(const CollisionMap* m, BodyBox box, float x, float y)
 		{ box.x + box.w - 1 + x, box.y + box.h - 1 + y },
 	};
 	for (int i = haveCenter ? 0 : 1; i < 5; i++) {
-		int16_t hgt = m->heights[heightIndex(m, pts[i][0], pts[i][1])];
+		int16_t hgt = mapHeight(m, heightIndex(m, pts[i][0], pts[i][1]));
 		if (hgt > best)
 			best = hgt;
 	}
@@ -121,7 +122,7 @@ static bool cellBlocks(const CollisionMap* m, int tx, int ty, float z, int axis,
 	int fx = tx - (axis == AXIS_X ? sign(move) : 0), fy = ty - (axis == AXIS_Y ? sign(move) : 0);
 	if (fx < 0 || fx >= m->width || fy < 0 || fy >= m->height || tx < 0 || tx >= m->width || ty < 0 || ty >= m->height)
 		return true;
-	int16_t to = m->heights[ty * m->width + tx], from = m->heights[fy * m->width + fx];
+	int16_t to = mapHeight(m, ty * m->width + tx), from = mapHeight(m, fy * m->width + fx);
 	if (to <= from)
 		return false;
 	return !(z >= to && z >= from);
@@ -161,17 +162,17 @@ static Vec2 boxOverlap(Vec2 pos, BodyBox box, float left, float top, float right
 
 // Push-out depth for a body overlapping cell `cell`. Diagonal cells push back only to their diagonal,
 // so a body moving into one slides along it. When moving horizontally, the diagonal direction comes
-// from the heightmap cell describing the ground there (`groundFlags`), if given.
+// from the heightmap cell describing the ground there (its flags: `groundFlags`).
 static Vec2 cellOverlap(const CollisionMap* m, int cell, Vec2 pos, BodyBox box, Vec2 move, int tileX, int tileY,
-                        const uint16_t* groundFlags)
+                        uint16_t groundFlags)
 {
-	uint16_t mask = m->tileMasksFlipped[cell];
+	uint16_t mask = mapTileMaskFlipped(m, cell);
 	float ts = (float)m->tileSize;
 	float left = tileX * ts, top = tileY * ts, right = left + ts, bottom = top + ts;
 	Vec2 at;
 	Vec2 depth = boxOverlap(pos, box, left, top, right, bottom, move, &at);
-	if (groundFlags && move.x != 0)
-		mask = (mask & ~FLAG_DIAGONALS) | (*groundFlags & FLAG_DIAGONALS);
+	if (move.x != 0)
+		mask = (mask & ~FLAG_DIAGONALS) | (groundFlags & FLAG_DIAGONALS);
 	if (depth.x == 0 && depth.y == 0)
 		return depth;
 	if (mask & (FLAG_DIAG_TLBR | FLAG_DIAG_TRBL)) {
@@ -251,19 +252,19 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 					if (!cellBlocks(m, tx, ty, prev.z, axis, amount))
 						continue;
 					int ground = heightIndex(m, probe.x, probe.y);
-					float groundHeight = m->heights[ground];
+					float groundHeight = mapHeight(m, ground);
 					bool comingDown = floor(start.z) >= (double)groundHeight && move.z < 0;
 					do {
 						if (!(groundHeight > pos.z))
 							break;
 
 						Vec3 push = { 0, 0, 0 };
-						if (pos.z < groundHeight && axis == AXIS_Z && !(m->tileMasks[cell] & FLAG_PIT))
+						if (pos.z < groundHeight && axis == AXIS_Z && !(mapTileMask(m, cell) & FLAG_PIT))
 							push.z = pos.z - groundHeight;
 						if (pos.z < groundHeight && !comingDown) {
 							Vec2 along = axis != AXIS_Z ? (Vec2){ axis == AXIS_X ? amount : 0, axis == AXIS_Y ? amount : 0 }
 							                            : (Vec2){ move.x, move.y };
-							Vec2 d = cellOverlap(m, cell, (Vec2){ pos.x, pos.y }, box, along, tx, ty, &m->flags[ground]);
+							Vec2 d = cellOverlap(m, cell, (Vec2){ pos.x, pos.y }, box, along, tx, ty, mapFlags(m, ground));
 							push = (Vec3){ d.x, d.y, 0 };
 							if (fabsf(getAxis(push, axis)) > fabsf(amount))
 								*axisOf(&push, axis) = -amount;
@@ -298,9 +299,9 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 								int hx, hy;
 								heightCell(m, moved.x, moved.y, &hx, &hy);
 								int neighbor = ny * m->width + nx;
-								if (m->tileMasks[neighbor] & FLAG_DIAGONALS) {
+								if (mapTileMask(m, neighbor) & FLAG_DIAGONALS) {
 									Vec2 d2 = cellOverlap(m, neighbor, moved, box, (Vec2){ move.x, move.y }, hx, hy,
-									                      &m->flags[ground]);
+									                      mapFlags(m, ground));
 									if (d2.x * d2.x + d2.y * d2.y != 0) {
 										*axisOf(&pos, axis) = getAxis(start, axis);
 										*axisOf(&move, axis) += p;
@@ -315,8 +316,8 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 					} while (0);
 					// Landed coming down on a speed modifying tile (a conveyor): its push, the way the body goes
 					if (comingDown && axis == AXIS_Z && pos.z == groundHeight && gBodySpeed.z < 0 && m->tileIds &&
-					    (m->tileMasks[cell] & FLAG_MODIFY_SPEED) == FLAG_MODIFY_SPEED) {
-						const float* add = speedModifier(m->tileIds[cell]);
+					    (mapTileMask(m, cell) & FLAG_MODIFY_SPEED) == FLAG_MODIFY_SPEED) {
+						const float* add = speedModifier(mapTileId(m, cell));
 						res->hasPassiveSpeed = true;
 						res->passiveSpeed = (Vec3){ gBodySpeed.x < 0 ? add[2] : add[3], gBodySpeed.y < 0 ? add[0] : add[1], 0 };
 					}
@@ -331,7 +332,7 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 	int under = heightIndex(m, centerX, centerY);
 	int px = clampi((int)(centerX + ts / 2) / ts, 0, m->width - 1);
 	int py = (int)clampf((centerY - fmaxf(pos.z, 0) + ts / 2) / ts, 0, (float)(m->height - 1));
-	if ((m->tileMasks[py * m->width + px] & FLAG_PIT) && (int)pos.z < m->pitHeights[under])
+	if ((mapTileMask(m, py * m->width + px) & FLAG_PIT) && (int)pos.z < mapPitHeight(m, under))
 		res->insidePit = true;
 
 	// Keep the box inside the map.
@@ -440,4 +441,30 @@ int16_t physicsFindFloor(const CollisionMap* m, BodyBox b, float x, float y, uin
 		}
 	}
 	return height;
+}
+
+const uint8_t* physicsReadMap(CollisionMap* m, int width, int height, int tileSize, const uint8_t* p)
+{
+	*m = (CollisionMap){ .width = width, .height = height, .tileSize = tileSize };
+	size_t strips = ((size_t)width * height + 31) / 32;
+	const void* data[6];
+	for (int k = 0; k < 6; k++) {
+		uint32_t count;
+		memcpy(&count, p, 4);
+		p += 4;
+		data[k] = NULL;
+		if (!count) // (an array the stage doesn't have)
+			continue;
+		m->strips[k] = (const uint16_t*)p;
+		p += (strips * 2 + 3) & ~(size_t)3;
+		data[k] = p;
+		p += ((size_t)count * 32 * (k == MAP_TILE_IDS ? 1 : 2) + 3) & ~(size_t)3;
+	}
+	m->heights = data[MAP_HEIGHTS];
+	m->flags = data[MAP_FLAGS];
+	m->pitHeights = data[MAP_PIT_HEIGHTS];
+	m->tileMasks = data[MAP_TILE_MASKS];
+	m->tileMasksFlipped = data[MAP_TILE_MASKS_FLIPPED];
+	m->tileIds = data[MAP_TILE_IDS];
+	return p;
 }

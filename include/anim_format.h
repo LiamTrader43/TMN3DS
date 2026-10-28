@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define TANM_MAGIC   0x4D4E4154u /* "TANM" */
-#define TANM_VERSION 2
+#define TANM_VERSION 3
 #define TANM_NONE    0xFFFFFFFFu
 
 enum {
@@ -22,13 +22,18 @@ enum {
 	TANM_MSG_SOUND = 1, // data is a sound id
 };
 
+#define TANM_DIRECT 0xFF // (a sheet's palette group: none, it's a direct color sheet)
+
 typedef struct {
 	uint32_t magic;
 	uint16_t version;
 	uint16_t sheetCount;    // u32 string offsets: .t3x paths relative to romfs:/
-	uint16_t paletteRows;   // 0: sheets are direct color. Otherwise sheets are L8 palette indices and
-	                        // paletteRows * 256 RGBA8 colors follow the sheet table.
-	uint16_t reserved;
+	uint16_t paletteRows;   // the game's palette rows (a character's colors: the row it's drawn in picks), or 0
+	uint16_t paletteGroups; // 0: sheets are direct color. Otherwise sheets are palette indices (L8 or L4, index 0
+	                        // clear) and max(paletteRows, 1) * paletteGroups * 256 RGBA8 colors (as drawn) follow the
+	                        // sheet table, then each sheet's group (u8, TANM_DIRECT: a direct color sheet), padded to 4
+	                        // bytes: a sheet is drawn through its group's palette in the row drawn (without rows, the
+	                        // set's own colors: the same in every row)
 	uint16_t variantCount;  // texture variants (alternate texture sets selected at runtime)
 	uint16_t animCount;     // TanmAnim[]
 	uint32_t frameCount;    // TanmFrame[]
@@ -37,7 +42,7 @@ typedef struct {
 	uint32_t anchorCount;   // TanmAnchor[]
 	uint32_t msgCount;      // TanmMsg[]
 	uint32_t stringBytes;   // NUL-terminated string blob; offsets index into it
-	// After the sheet table (and palette, if any) comes TanmFrameImage[variantCount * frameCount], indexed [variant * frameCount + frame].
+	// After the sheet table (and palettes, if any) comes TanmFrameImage[variantCount * frameCount], indexed [variant * frameCount + frame].
 } TanmHeader;
 
 typedef struct {

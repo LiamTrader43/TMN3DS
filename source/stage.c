@@ -73,11 +73,16 @@ bool stageLoadData(Stage* st, const char* path)
 		return false;
 	st->blob = p;
 	const TstgHeader* h = st->hdr = (const TstgHeader*)p;
-	if (size < sizeof(*h) || h->magic != TSTG_MAGIC || (h->version != TSTG_VERSION && h->version != 3))
+	if (size < sizeof(*h) || h->magic != TSTG_MAGIC || h->version != TSTG_VERSION)
 		goto fail;
 
 	p += sizeof(*h);
-	st->sheetNames = (const uint32_t*)p;       p += h->sheetCount * sizeof(uint32_t);
+	st->sheetNames = (const uint32_t*)p;
+	if (h->paletteGroups) {
+		st->palettes = p + h->sheetCount * 4;
+		st->sheetGroups = st->palettes + h->paletteGroups * 1024;
+	}
+	p += tstgSheetTables(h);
 	st->priorities = (const TstgPriority*)p;   p += h->priorityCount * sizeof(TstgPriority);
 	st->animSetNames = (const uint32_t*)p;     p += h->animSetCount * sizeof(uint32_t);
 	st->images = (const TstgImage*)p;          p += h->imageCount * sizeof(TstgImage);
@@ -85,16 +90,7 @@ bool stageLoadData(Stage* st, const char* path)
 	st->sprites = (const TstgSprite*)p;        p += h->spriteCount * sizeof(TstgSprite);
 	st->anims = (const TstgAnim*)p;            p += h->animCount * sizeof(TstgAnim);
 	st->objects = (const TstgObject*)p;        p += h->objectCount * sizeof(TstgObject);
-	st->heights = (const int16_t*)p;           p += (size_t)h->hmWidth * h->hmHeight * sizeof(int16_t);
-	st->hmFlags = (const uint16_t*)p;          p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
-	st->pitHeights = (const int16_t*)p;        p += (size_t)h->hmWidth * h->hmHeight * sizeof(int16_t);
-	st->tileMasks = (const uint16_t*)p;        p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
-	st->tileMasksFlipped = (const uint16_t*)p; p += (size_t)h->hmWidth * h->hmHeight * sizeof(uint16_t);
-	st->tileIds = NULL;
-	if (h->version >= 4) {
-		st->tileIds = (const uint8_t*)p;
-		p += ((size_t)h->hmWidth * h->hmHeight + 3) & ~(size_t)3;
-	}
+	p = (uint8_t*)physicsReadMap(&st->map, h->hmWidth, h->hmHeight, h->hmTileSize, p);
 	st->path = (const float*)p;                p += h->pathCount * 2 * sizeof(float);
 	st->strings = (const char*)p;              p += h->stringBytes;
 	if ((size_t)(p - (uint8_t*)st->blob) != size)
@@ -273,6 +269,14 @@ static float sortKey(const Stage* st, int priority, float y)
 
 // An image's pieces a sheet at a time (citro2d starts a draw call whenever the texture changes; an image's pieces
 // never overlap, so the order doesn't change what's drawn), skipping those off the screen.
+// The palette stage sheet `sheet` is drawn through (NULL: a direct color sheet)
+static const uint8_t* stageSheetPalette(const Stage* st, int sheet)
+{
+	if (!st->palettes || st->sheetGroups[sheet] == TANM_DIRECT)
+		return NULL;
+	return st->palettes + st->sheetGroups[sheet] * 1024;
+}
+
 static void drawImage(const Stage* st, const TstgImage* img, float left, float top, uint8_t flags)
 {
 	const TanmPiece* pieces = &st->pieces[img->pieceFirst];
@@ -296,28 +300,20 @@ static void drawImage(const Stage* st, const TstgImage* img, float left, float t
 			float y = floorf(fv ? top + img->h - pc->offY - pc->h : top + pc->offY);
 			if (x >= SCREEN_W || y >= SCREEN_H || x + pc->w <= 0 || y + pc->h <= 0)
 				continue;
-			animDrawPiece(&st->sheets[pc->sheet], pc, x, y, 0.5f, fh, fv);
+			animDrawPiece(&st->sheets[pc->sheet], pc, x, y, 0.5f, fh, fv, stageSheetPalette(st, pc->sheet));
 		}
 }
 
-CollisionMap stageCollisionMap(const Stage* st)
-{
-	const TstgHeader* h = st->hdr;
-	return (CollisionMap){
-		.width = h->hmWidth, .height = h->hmHeight, .tileSize = h->hmTileSize,
-		.heights = st->heights, .flags = st->hmFlags, .pitHeights = st->pitHeights,
-		.tileMasks = st->tileMasks, .tileMasksFlipped = st->tileMasksFlipped, .tileIds = st->tileIds,
-	};
-}
+CollisionMap stageCollisionMap(const Stage* st) { return st->map; }
 
 bool stageCell(const Stage* st, int tx, int ty, int16_t* height, uint16_t* flags)
 {
 	const TstgHeader* h = st->hdr;
 	if (tx < 0 || ty < 0 || tx >= h->hmWidth || ty >= h->hmHeight)
 		return false;
-	*height = st->heights[ty * h->hmWidth + tx];
+	*height = mapHeight(&st->map, ty * h->hmWidth + tx);
 	if (flags)
-		*flags = st->hmFlags[ty * h->hmWidth + tx];
+		*flags = mapFlags(&st->map, ty * h->hmWidth + tx);
 	return true;
 }
 

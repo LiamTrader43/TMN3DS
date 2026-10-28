@@ -687,6 +687,77 @@ void sceneSpawnSpeechBubble(Scene* s, float x, float y, const char* locId, bool 
 	}
 }
 
+// The static bodies as the last collision pass left them (what a body's collision with them depends on): any change,
+// and what still bodies found then (StillCollision) is stale.
+typedef struct {
+	const SceneObject* o;
+	int                kind;
+	Vec3               pos;
+	BodyBox            box;
+	uint16_t           type;
+	bool               active, enabled, repulseX, repulseY;
+} StaticBodyState;
+#define MAX_STATIC_STATES 64
+static StaticBodyState gStaticStates[MAX_STATIC_STATES];
+static int             gStaticStateCount;
+static const Scene*    gStaticStateScene;
+
+static void staticBodyState(const SceneObject* o, StaticBodyState* st)
+{
+	memset(st, 0, sizeof(*st)); // (compared whole, padding too)
+	st->o = o;
+	st->kind = o->kind;
+	st->pos = o->pos;
+	st->active = o->active;
+	if (o->kind == OBJ_BUMPER) {
+		const Bumper* b = (const Bumper*)o;
+		st->box = b->box;
+		st->enabled = b->bodyEnabled;
+		st->repulseX = !b->disableRepulseOnX;
+		st->repulseY = !b->disableRepulseOnY;
+	} else {
+		const Breakable* b = (const Breakable*)o;
+		st->box = b->c.box;
+		st->enabled = b->c.bodyEnabled;
+		st->type = b->c.collisionType;
+		st->repulseX = !b->data->b.disableRepulseOnX;
+		st->repulseY = !b->data->b.disableRepulseOnY;
+	}
+}
+
+// At the pass's start (and after anything in it that could change them): the list against the last one's
+static void checkStaticBodies(Scene* s, SceneObject* const* list, int count)
+{
+	bool same = gStaticStateScene == s && gStaticStateCount == count && count <= MAX_STATIC_STATES;
+	for (int i = 0; i < count && i < MAX_STATIC_STATES; i++) {
+		StaticBodyState st;
+		staticBodyState(list[i], &st);
+		if (same && memcmp(&st, &gStaticStates[i], sizeof(st)) != 0)
+			same = false;
+		memcpy(&gStaticStates[i], &st, sizeof(st));
+	}
+	gStaticStateScene = s;
+	gStaticStateCount = count;
+	if (!same)
+		s->staticEpoch++;
+}
+
+// One of them after its own collision (it may have moved)
+static void recheckStaticBody(Scene* s, const SceneObject* o)
+{
+	for (int i = 0; gStaticStateScene == s && i < gStaticStateCount && i < MAX_STATIC_STATES; i++)
+		if (gStaticStates[i].o == o) {
+			StaticBodyState st;
+			staticBodyState(o, &st);
+			if (memcmp(&st, &gStaticStates[i], sizeof(st)) != 0) {
+				memcpy(&gStaticStates[i], &st, sizeof(st));
+				s->staticEpoch++;
+			}
+			return;
+		}
+	s->staticEpoch++; // (not among them: more than are kept)
+}
+
 void sceneTick(Scene* s, float dt)
 {
 	// GameInfo.Tick (the frame before's, after its stage tick): GroupAttackDelayManager's timers
@@ -741,15 +812,22 @@ void sceneTick(Scene* s, float dt)
 			toTick[statics++] = s->objects[i];
 	s->staticBodies = toTick;
 	s->staticBodyCount = statics;
+	checkStaticBodies(s, toTick, statics);
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
 		if (sceneHasBody(o)) {
 			charCollide((Character*)o, s, dt);
 			// (a player's body, moved, touches the room exits' triggers: where it is now)
-			if (o->kind == OBJ_PLAYER)
+			if (o->kind == OBJ_PLAYER) {
 				for (int k = 0; k < s->objectCount; k++)
 					if (s->objects[k]->kind == OBJ_ROOM_EXIT)
 						roomExitCollide((RoomExit*)s->objects[k], s, (struct Player*)o);
+				if (s->staticBodies)
+					checkStaticBodies(s, s->staticBodies, s->staticBodyCount);
+			}
+			// (a body's collision moves only itself: a static one may have)
+			if (o->kind == OBJ_BREAKABLE && s->staticBodies)
+				recheckStaticBody(s, o);
 		} else if (o->kind == OBJ_PICKUP && o->active) {
 			pickupMove((Pickup*)o, dt);
 		}
@@ -1111,7 +1189,7 @@ static bool rectCollides(const Scene* s, Rect r, uint16_t mask, bool ignoreFallT
 	y1 = y1 < my ? y1 : my;
 	for (int i = y0; i <= y1; i++)
 		for (int j = x0; j <= x1; j++) {
-			uint16_t t = m->tileMasks[i * m->width + j];
+			uint16_t t = mapTileMask(m, i * m->width + j);
 			if (!(t & mask) || (t & 0x0040) || (t & 0x0010) || (ignoreFallThru && (t & 0x0008))) // (QUICKSAND, MODIFY_SPEED, FALLTHRU)
 				continue;
 			if (spansOverlap((float)r.x, (float)r.w, (float)(j * ts), (float)ts) &&

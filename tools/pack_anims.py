@@ -7,7 +7,8 @@ Each animation set gets its own sheets so the runtime can load and unload it as 
 from the game's atlases at 1:1 scale, then trimmed, deduplicated, split and packed (see sheets.py).
 
 Sets with a shader palette (characters) store the atlas red channel, which is a palette index, in L8
-sheets plus the palette rows; the runtime applies a palette at load time. Other sets are direct color.
+sheets plus the palette rows. Other sets' sheets become index sheets too, with palettes of their own colors (see
+sheets.py's Atlas palettize). The runtime draws an index sheet through its palette (pal.c).
 """
 import glob
 import json
@@ -79,7 +80,10 @@ def load_palette(src_dir, doc, textures):
     return palette, [None if t is None else remap[t[..., 0]] for t in textures]
 
 
-def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
+def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False, keep=None):
+    """Packs a set to romfs_dir/out_rel and its sheets.
+    keep: the animations (lowercase names) a level's copy of a set is for: the others' frames go on sheets after
+    theirs, flagged TANM_ANIM_APART (loaded only if they're ever drawn)."""
     src_dir = os.path.dirname(os.path.join(content_dir, doc["source"]))
     textures = []
     for name in doc["textures"]:
@@ -105,13 +109,13 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
     players = "/actor2d/player/" in doc["source"].replace("\\", "/").lower() or out_rel.startswith("anim/Players/")
     apart = APART_ANIMS.get(out_rel, set())
     rare_anim = [(players and bool(UNPORTED_PLAYER_ANIMS.match(anim["name"]))) or anim["name"].lower() in apart
-                 for anim in doc["animations"]]
+                 or (keep is not None and anim["name"].lower() not in keep) for anim in doc["animations"]]
     rare = [rare_anim[i] for i, anim in enumerate(doc["animations"]) for _ in anim["frames"]]
     # (the others' frames added first: a piece they share stays on the others' sheets)
     order = sorted(range(len(frames)), key=lambda fi: rare[fi])
 
     def layout(cell):
-        atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets, apart=(-1,))
+        atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets, apart=(-1,), palettize=True)
         frame_pieces = [None] * (variants * len(frames))  # per (variant, frame): list of (key, offX, offY)
         for v in range(variants):
             for fi in order:
@@ -169,14 +173,31 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
                                1 if fr["freezable"] else 0,
                                math.trunc(fr["pos"][0]), math.trunc(fr["pos"][1]), rw, rh))
 
-    palette_rows = 0 if palette is None else palette.shape[0]
-    out = bytearray(struct.pack("<IHHHHHHIIIIII", 0x4D4E4154, 2, len(sheet_files), palette_rows, 0, variants,
-                                len(anims), len(frame_recs), len(pieces), len(boxes), len(anchors), len(msgs),
+    # The palettes as drawn: a character's rows (its sheets RGBA5551 once: each channel's top 5 bits, widened as the
+    # GPU does; alpha on or off), else the set's own colors (sheets.py), index 0 clear
+    if palette is not None:
+        rows = np.ascontiguousarray(palette[:, :256]).astype(np.uint8)
+        table = np.zeros((rows.shape[0], 1, 256, 4), np.uint8)
+        c5 = rows[..., :3] >> 3
+        table[:, 0, :, :3] = c5 << 3 | c5 >> 2
+        table[:, 0, :, 3] = np.where(rows[..., 3] > 0, 255, 0)
+    elif atlas.palettes:
+        table = np.zeros((1, len(atlas.palettes), 256, 4), np.uint8)
+        for g, colors in enumerate(atlas.palettes):
+            table[0, g, 1:1 + len(colors)] = colors
+    else:
+        table = None
+    palette_groups = 0 if table is None else table.shape[1]
+    palette_rows = 0 if palette is None else table.shape[0]  # (the set's own colors: the same in every row)
+    out = bytearray(struct.pack("<IHHHHHHIIIIII", 0x4D4E4154, 3, len(sheet_files), palette_rows, palette_groups,
+                                variants, len(anims), len(frame_recs), len(pieces), len(boxes), len(anchors), len(msgs),
                                 len(strings.blob)))
     for off in sheet_offs:
         out += struct.pack("<I", off)
-    if palette is not None:
-        out += np.ascontiguousarray(palette[:, :256]).tobytes()
+    if table is not None:
+        out += table.tobytes()
+        groups = bytes(atlas.sheet_groups)
+        out += groups + bytes(-len(groups) % 4)
     for fi in frame_images:
         out += struct.pack("<IHH", fi[0], fi[1], 0)
     for a in anims:
@@ -192,6 +213,7 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False):
     for m in msgs:
         out += struct.pack("<II", *m)
     out += strings.blob
+    os.makedirs(os.path.dirname(os.path.join(romfs_dir, out_rel)), exist_ok=True)
     with open(os.path.join(romfs_dir, out_rel), "wb") as f:
         f.write(out)
     return len(frames), len(atlas.unique), len(sheet_files), atlas.pixels()

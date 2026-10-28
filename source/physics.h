@@ -13,15 +13,36 @@ typedef struct {
 	int x, y, w, h;
 } BodyBox;
 
+// A value per cell in each array, kept in strips of 32 cells (a stage's are mostly the same strips over and over: each
+// is kept once): cell i's is at the array's [(strips[i >> 5] << 5) | (i & 31)], its strips in `strips` (the map*
+// functions below read them).
 typedef struct {
 	int             width, height, tileSize;
-	const int16_t*  heights;          // ground height per cell
-	const uint16_t* flags;            // heightmap flags per cell (TSTG_HM_*)
-	const int16_t*  pitHeights;       // pit detection height per cell
-	const uint16_t* tileMasks;        // collision tile flags per cell
+	const int16_t*  heights;          // ground height
+	const uint16_t* flags;            // heightmap flags (TSTG_HM_*)
+	const int16_t*  pitHeights;       // pit detection height
+	const uint16_t* tileMasks;        // collision tile flags
 	const uint16_t* tileMasksFlipped; // ...with the tile's horizontal flip applied
 	const uint8_t*  tileIds;          // the collision tiles' ids (Tile.TileID; NULL: none known)
+	const uint16_t* strips[6];        // each array's, in that order
 } CollisionMap;
+
+enum { MAP_HEIGHTS, MAP_FLAGS, MAP_PIT_HEIGHTS, MAP_TILE_MASKS, MAP_TILE_MASKS_FLIPPED, MAP_TILE_IDS };
+
+static inline int mapCell(const CollisionMap* m, int array, int i) { return (int)m->strips[array][i >> 5] << 5 | (i & 31); }
+static inline int16_t mapHeight(const CollisionMap* m, int i) { return m->heights[mapCell(m, MAP_HEIGHTS, i)]; }
+static inline uint16_t mapFlags(const CollisionMap* m, int i) { return m->flags[mapCell(m, MAP_FLAGS, i)]; }
+static inline int16_t mapPitHeight(const CollisionMap* m, int i) { return m->pitHeights[mapCell(m, MAP_PIT_HEIGHTS, i)]; }
+static inline uint16_t mapTileMask(const CollisionMap* m, int i) { return m->tileMasks[mapCell(m, MAP_TILE_MASKS, i)]; }
+static inline uint16_t mapTileMaskFlipped(const CollisionMap* m, int i)
+{
+	return m->tileMasksFlipped[mapCell(m, MAP_TILE_MASKS_FLIPPED, i)];
+}
+static inline uint8_t mapTileId(const CollisionMap* m, int i) { return m->tileIds[mapCell(m, MAP_TILE_IDS, i)]; }
+
+// A stage file's heightmap (stage_format.h: each array's strips) at p, width x height cells of tileSize pixels, into
+// *m (its arrays point into it); returns where it ends
+const uint8_t* physicsReadMap(CollisionMap* m, int width, int height, int tileSize, const uint8_t* p);
 
 // What a body ran into this frame, as the game's RigidBody records it.
 typedef struct {

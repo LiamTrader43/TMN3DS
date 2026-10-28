@@ -62,6 +62,24 @@ typedef struct {
 
 typedef struct Character Character;
 
+// A body's last playfield collision while it stood still (charCollide, during the scene's collision pass): the same
+// start, box and settings give the same outcome as long as the scene's static bodies are as they were (the playfield
+// never changes), so it's reused instead of being worked out again. Hazards and breakables have one.
+typedef struct StillCollision {
+	bool            valid;
+	const Scene*    scene;
+	uint32_t        staticEpoch; // (Scene.staticEpoch)
+	Vec3            start;
+	BodyBox         box;
+	uint16_t        mask;
+	bool            ignoreWalls, boundaryX, boundaryY;
+	// its outcome
+	Vec3            pos;
+	float           floorHeight;
+	CollisionResult col;
+	SceneObject*    pushedAgainst;
+} StillCollision;
+
 // Character.StopGrabReason
 enum {
 	STOP_GRAB_VICTIM_NORMAL_REACTION, STOP_GRAB_VICTIM_INTERRUPTED, STOP_GRAB_ATTACKER_INTERRUPTED,
@@ -191,6 +209,7 @@ struct Character {
 	int             cameraMarginOverrideX; // Actor2d.CollisionCameraBoundsOffsetHorizontal when set (-1: the class's)
 	Vec3            passiveSpeed;          // RigidBody.PlayfieldPassiveSpeed: moves the body once, then clears
 	SceneObject*    pushedAgainst;    // the body this one was pushed out of in the last collision step
+	StillCollision* still;            // its own, for a body that mostly stands still; or NULL
 
 	// Actor2d
 	uint8_t state, previousState, nextState;

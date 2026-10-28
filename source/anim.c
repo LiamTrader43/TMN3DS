@@ -6,45 +6,15 @@
 #include <string.h>
 
 #include "data.h"
+#include "pal.h"
 #include "playlog.h"
-
-// Converts an L8 index texture into an RGBA5551 texture of the same size using one palette row.
-// Both formats use the same tiled pixel order, so this is a straight per-texel lookup.
-static bool applyPalette(C3D_Tex* out, const C3D_Tex* indices, const uint8_t* row)
-{
-	uint16_t lut[256];
-	for (int i = 0; i < 256; i++) {
-		const uint8_t* c = row + i * 4;
-		lut[i] = (c[0] >> 3) << 11 | (c[1] >> 3) << 6 | (c[2] >> 3) << 1 | (c[3] ? 1 : 0);
-	}
-	if (!out->data && !C3D_TexInit(out, indices->width, indices->height, GPU_RGBA5551))
-		return false;
-	const uint8_t* src = indices->data;
-	uint16_t* dst = out->data;
-	size_t count = (size_t)indices->width * indices->height;
-	for (size_t i = 0; i < count; i++)
-		dst[i] = lut[src[i]];
-	C3D_TexFlush(out);
-	C3D_TexSetFilter(out, GPU_NEAREST, GPU_NEAREST);
-	return true;
-}
 
 bool animSetPalette(AnimSet* set, int paletteRow)
 {
-	if (!set->palettes)
+	if (!set->hdr->paletteRows)
 		return true;
 	if (paletteRow < 0 || paletteRow >= set->hdr->paletteRows)
 		return false;
-	C3D_Tex* sheets = set->sheets;
-	for (int i = 0; i < set->hdr->sheetCount; i++) {
-		C3D_Tex indices;
-		if (!dataLoadTexture(animString(set, set->sheetNames[i]), &indices))
-			return false;
-		bool ok = applyPalette(&sheets[i], &indices, set->palettes + paletteRow * 256 * 4);
-		C3D_TexDelete(&indices);
-		if (!ok)
-			return false;
-	}
 	set->paletteRow = paletteRow;
 	return true;
 }
@@ -57,16 +27,11 @@ bool animLoad(AnimSet* set, const char* path, int paletteRow)
 		return false;
 	C3D_Tex* sheets = calloc(set->hdr->sheetCount, sizeof(C3D_Tex));
 	set->sheets = sheets;
-	if (!sheets)
+	if (!sheets || !animSetPalette(set, paletteRow))
 		goto fail;
-	if (set->palettes) {
-		if (!animSetPalette(set, paletteRow))
+	for (int i = 0; i < set->hdr->sheetCount; i++)
+		if (!dataLoadTexture(animString(set, set->sheetNames[i]), &sheets[i]))
 			goto fail;
-	} else {
-		for (int i = 0; i < set->hdr->sheetCount; i++)
-			if (!dataLoadTexture(animString(set, set->sheetNames[i]), &sheets[i]))
-				goto fail;
-	}
 	return true;
 
 fail:
@@ -74,52 +39,20 @@ fail:
 	return false;
 }
 
-bool animLoadSheetsShared(AnimSet* view, const AnimSet* data, int paletteRow, const int* rows, int rowCount,
-                          const AnimSet* owner)
+bool animLoadSheetsShared(AnimSet* view, const AnimSet* data, int paletteRow, const AnimSet* owner)
 {
-	if (owner) {
-		*view = *owner;
-		view->sharesSheets = true;
-		view->paletteRow = paletteRow < 0 ? 0 : paletteRow >= data->hdr->paletteRows ? data->hdr->paletteRows - 1 : paletteRow;
-		return true;
-	}
-	if (!data->palettes || rowCount < 2)
+	if (!owner)
 		return animLoadSheets(view, data, paletteRow);
-	// The palette indices whose color isn't the same in all of these rows.
-	uint8_t idx[8];
-	int n = 0;
-	for (int i = 1; i < 256; i++) {
-		bool same = true;
-		for (int r = 1; r < rowCount && same; r++) {
-			int a = rows[0] < data->hdr->paletteRows ? rows[0] : data->hdr->paletteRows - 1;
-			int b = rows[r] < data->hdr->paletteRows ? rows[r] : data->hdr->paletteRows - 1;
-			same = !memcmp(data->palettes + (a * 256 + i) * 4, data->palettes + (b * 256 + i) * 4, 4);
-		}
-		if (!same) {
-			if (n == (int)sizeof(idx))
-				return animLoadSheets(view, data, paletteRow); // (too many: one copy per row after all)
-			idx[n++] = (uint8_t)i;
-		}
-	}
-	if (!animLoadSheets(view, data, paletteRow))
-		return false;
-	if (n) {
-		view->masks = calloc((size_t)n * data->hdr->sheetCount, sizeof(C3D_Tex));
-		if (!view->masks) {
-			animFreeSheets(view);
-			return false;
-		}
-		memcpy(view->maskIndex, idx, (size_t)n);
-		view->maskCount = (uint8_t)n;
-	}
+	*view = *owner;
+	view->sharesSheets = true;
+	int rows = data->hdr->paletteRows;
+	view->paletteRow = !rows ? paletteRow : paletteRow < 0 ? 0 : paletteRow >= rows ? rows - 1 : paletteRow;
 	return true;
 }
 
 bool animLoadSheets(AnimSet* view, const AnimSet* data, int paletteRow)
 {
 	*view = *data;
-	view->masks = NULL;
-	view->maskCount = 0;
 	view->sharesSheets = false;
 	int n = data->hdr->sheetCount ? data->hdr->sheetCount : 1;
 	view->sheets = calloc(n, sizeof(C3D_Tex));
@@ -129,7 +62,7 @@ bool animLoadSheets(AnimSet* view, const AnimSet* data, int paletteRow)
 		animFreeSheets(view);
 		return false;
 	}
-	if (view->palettes) {
+	if (view->hdr->paletteRows) {
 		if (paletteRow >= view->hdr->paletteRows)
 			paletteRow = view->hdr->paletteRows - 1;
 		if (paletteRow < 0)
@@ -139,6 +72,17 @@ bool animLoadSheets(AnimSet* view, const AnimSet* data, int paletteRow)
 	return true;
 }
 
+// The palette sheet `sheet` of `set` is drawn through, in the set's row (NULL: a direct color sheet)
+static const uint8_t* sheetPalette(const AnimSet* set, int sheet)
+{
+	if (!set->palettes || set->sheetGroups[sheet] == TANM_DIRECT)
+		return NULL;
+	int rows = set->hdr->paletteRows, row = 0;
+	if (rows)
+		row = set->paletteRow < 0 ? 0 : set->paletteRow >= rows ? rows - 1 : set->paletteRow;
+	return set->palettes + ((size_t)row * set->hdr->paletteGroups + set->sheetGroups[sheet]) * 1024;
+}
+
 static bool (*gEvict)(void);
 static uint32_t gFrameStamp = 1;
 
@@ -146,63 +90,8 @@ void animSetSheetEvictor(bool (*evict)(void)) { gEvict = evict; }
 void animNextFrame(void) { gFrameStamp++; }
 uint32_t animFrameStamp(void) { return gFrameStamp; }
 
-// A4 masks: one texel per index texel (same tiled order), two to a byte, the first in the low nibble.
-static bool buildMask(C3D_Tex* out, const C3D_Tex* indices, uint8_t index)
-{
-	if (!C3D_TexInit(out, indices->width, indices->height, GPU_A4))
-		return false;
-	const uint8_t* src = indices->data;
-	uint8_t* dst = out->data;
-	size_t count = (size_t)indices->width * indices->height;
-	for (size_t i = 0; i < count; i += 2)
-		dst[i / 2] = (uint8_t)((src[i] == index ? 0x0F : 0) | (src[i + 1] == index ? 0xF0 : 0));
-	C3D_TexFlush(out);
-	C3D_TexSetFilter(out, GPU_NEAREST, GPU_NEAREST);
-	return true;
-}
-
-static C3D_Tex* maskTex(const AnimSet* set, int k, int sheet) { return &((C3D_Tex*)set->masks)[k * set->hdr->sheetCount + sheet]; }
-
 static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
 {
-	if (set->palettes && set->maskCount) {
-		// The shared sheet (the masked colors left out) and its masks.
-		C3D_Tex indices;
-		if (!dataLoadTexture(animString(set, set->sheetNames[i]), &indices))
-			return false;
-		uint8_t row[256 * 4];
-		memcpy(row, set->palettes + set->paletteRow * 256 * 4, sizeof(row));
-		for (int k = 0; k < set->maskCount; k++)
-			memset(row + set->maskIndex[k] * 4, 0, 4);
-		bool ok = applyPalette(t, &indices, row);
-		for (int k = 0; ok && k < set->maskCount; k++)
-			ok = buildMask(maskTex(set, k, i), &indices, set->maskIndex[k]);
-		C3D_TexDelete(&indices);
-		if (!ok) {
-			if (t->data)
-				C3D_TexDelete(t);
-			memset(t, 0, sizeof(*t));
-			for (int k = 0; k < set->maskCount; k++) {
-				C3D_Tex* m = maskTex(set, k, i);
-				if (m->data)
-					C3D_TexDelete(m);
-				memset(m, 0, sizeof(*m));
-			}
-		}
-		return ok;
-	}
-	if (set->palettes) {
-		C3D_Tex indices;
-		if (!dataLoadTexture(animString(set, set->sheetNames[i]), &indices))
-			return false;
-		bool ok = applyPalette(t, &indices, set->palettes + set->paletteRow * 256 * 4);
-		C3D_TexDelete(&indices);
-		if (!ok && t->data)
-			C3D_TexDelete(t);
-		if (!ok)
-			memset(t, 0, sizeof(*t));
-		return ok;
-	}
 	return dataLoadTexture(animString(set, set->sheetNames[i]), t);
 }
 
@@ -320,15 +209,7 @@ void animFreeSheets(AnimSet* view)
 		view->sheets = NULL;
 		view->sheetState = NULL;
 		view->sheetUsed = NULL;
-		view->masks = NULL;
 		return;
-	}
-	if (view->masks) {
-		for (int i = 0; i < view->maskCount * view->hdr->sheetCount; i++)
-			if (((C3D_Tex*)view->masks)[i].data)
-				C3D_TexDelete(&((C3D_Tex*)view->masks)[i]);
-		free(view->masks);
-		view->masks = NULL;
 	}
 	C3D_Tex* sheets = view->sheets;
 	if (sheets) {
@@ -356,22 +237,17 @@ void animFree(AnimSet* set)
 	animDataFree(set);
 }
 
-// The layers of a piece of `sheet`: the sheet itself with `tint`, then each mask, in this view's color for it
-// (as the sheet's 5-bit colors are) put through the same tint. Returns how many (0 if the sheet isn't loaded).
 // The game's Flash tint mode (TintedFlashMode.Flash): each pixel goes toward min(its lightness + the flash color, 1) by
 // the flash's alpha. citro2d's Luma tint computes a pixel's luminance on the GPU (as the stand-in for lightness) and
-// multiplies it by the tint; while a flash is on, its third combiner stage adds the tint instead. Mask layers (shared
-// palette rows) are one flat color each, so theirs is worked out here.
+// multiplies it by the tint; while a flash is on, its third combiner stage adds the tint instead.
 static bool  gFlash;
 static bool  gFlashLuma;   // citro2d is in its Luma tint mode
-static u32   gFlashColor;
-static float gFlashBlend;
 
 void animBeginFlash(u32 color, float blend)
 {
+	(void)color;
+	(void)blend;
 	gFlash = true;
-	gFlashColor = color;
-	gFlashBlend = blend;
 }
 
 void animEndFlash(void)
@@ -382,71 +258,19 @@ void animEndFlash(void)
 	gFlash = false;
 }
 
-// Around each draw of a piece's layer (0: the sheet itself, then its mask layers).
-static void flashPre(int layer)
+// Before a frame's pieces are drawn, and after each piece
+static void flashPre(void)
 {
-	if (!gFlash)
-		return;
-	bool luma = layer == 0;
-	if (luma != gFlashLuma) {
-		C2D_SetTintMode(luma ? C2D_TintLuma : C2D_TintSolid);
-		gFlashLuma = luma;
+	if (gFlash && !gFlashLuma) {
+		C2D_SetTintMode(C2D_TintLuma);
+		gFlashLuma = true;
 	}
 }
 
-static void flashPost(int layer)
+static void flashPost(void)
 {
-	if (gFlash && layer == 0)
+	if (gFlash)
 		C3D_TexEnvFunc(C3D_GetTexEnv(2), C3D_RGB, GPU_ADD); // (luminance + flash color, saturating at 1)
-}
-
-// A frame's layers: 0 the sheet itself, then a mask layer per masked palette color (drawn in that color). The
-// colors are the same for every sheet, so they're worked out once per frame. maskOf[l]: layer l's mask.
-static bool gMultiply; // (animDrawFrameColored: the tint multiplies, as Animator.AnimColor does)
-
-static int frameLayers(const AnimSet* set, const C2D_ImageTint* tint, C2D_ImageTint tints[9],
-                       const C2D_ImageTint* layerTint[9], int maskOf[9])
-{
-	layerTint[0] = tint;
-	maskOf[0] = -1;
-	int n = 1;
-	for (int k = 0; k < set->maskCount; k++) {
-		const uint8_t* c = set->palettes + (set->paletteRow * 256 + set->maskIndex[k]) * 4;
-		if (c[3] == 0)
-			continue;
-		float rgb[3];
-		for (int j = 0; j < 3; j++) {
-			int v5 = c[j] >> 3;
-			rgb[j] = (float)((v5 << 3) | (v5 >> 2)) / 255.0f;
-		}
-		float a = 1.0f;
-		if (gFlash) {
-			// lerp(color, min(lightness + flash, 1), alpha), with the GPU's luminance weights
-			float lum = rgb[0] * 0.299f + rgb[1] * 0.587f + rgb[2] * 0.114f;
-			for (int j = 0; j < 3; j++) {
-				float t = lum + (float)((gFlashColor >> (8 * j)) & 0xFF) / 255.0f;
-				t = t > 1 ? 1 : t;
-				rgb[j] = rgb[j] + (t - rgb[j]) * gFlashBlend;
-			}
-		} else if (tint && gMultiply) {
-			u32 tc = tint->corners[0].color;
-			for (int j = 0; j < 3; j++)
-				rgb[j] *= (float)((tc >> (8 * j)) & 0xFF) / 255.0f;
-			a = (float)(tc >> 24) / 255.0f;
-		} else if (tint) {
-			// lerp(color, tint, blend), and the tint's alpha
-			u32 tc = tint->corners[0].color;
-			float b = tint->corners[0].blend;
-			for (int j = 0; j < 3; j++)
-				rgb[j] = rgb[j] + ((float)((tc >> (8 * j)) & 0xFF) / 255.0f - rgb[j]) * b;
-			a = (float)(tc >> 24) / 255.0f;
-		}
-		C2D_PlainImageTint(&tints[n], C2D_Color32f(rgb[0], rgb[1], rgb[2], a), 1.0f);
-		layerTint[n] = &tints[n];
-		maskOf[n] = k;
-		n++;
-	}
-	return n;
 }
 
 // How a frame's pieces are placed (one of the draw functions below).
@@ -587,9 +411,9 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 	return false;
 }
 
-// A frame's pieces, a layer at a time and within it a sheet at a time: citro2d starts a new draw call whenever
-// the texture changes, and piece by piece (each piece's sheet then its masks) that was every piece. A frame's
-// pieces never overlap, so the order doesn't change what's drawn.
+// A frame's pieces a sheet at a time: citro2d starts a new draw call whenever the texture changes, and piece by piece
+// that was every piece. A frame's pieces never overlap, so the order doesn't change what's drawn. An index sheet's
+// pieces are drawn through its palette in the set's row (pal.c).
 static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_ImageTint* tint, const Placement* p)
 {
 	if (fi->pieceFirst == TANM_NONE)
@@ -607,21 +431,19 @@ static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_Im
 		if (k == sheetCount && sheetCount < 32)
 			sheets[sheetCount++] = pieces[i].sheet;
 	}
-	C2D_ImageTint tints[9];
-	const C2D_ImageTint* layerTint[9];
-	int maskOf[9];
-	int layers = frameLayers(set, tint, tints, layerTint, maskOf);
-	for (int l = 0; l < layers; l++) {
-		flashPre(l);
-		for (int k = 0; k < sheetCount; k++) {
-			C3D_Tex* sheet = sheetTex(set, sheets[k]);
-			if (!sheet)
-				continue;
-			C3D_Tex* tex = l == 0 ? sheet : maskTex(set, maskOf[l], sheets[k]);
-			for (int i = 0; i < count; i++)
-				if (pieces[i].sheet == sheets[k] && drawPlaced(p, tex, &pieces[i], layerTint[l]))
-					flashPost(l);
-		}
+	flashPre();
+	for (int k = 0; k < sheetCount; k++) {
+		C3D_Tex* tex = sheetTex(set, sheets[k]);
+		if (!tex)
+			continue;
+		const uint8_t* palette = sheetPalette(set, sheets[k]);
+		if (palette)
+			palBegin(palette, set->hdr->paletteRows ? 256 : 0, tex);
+		for (int i = 0; i < count; i++)
+			if (pieces[i].sheet == sheets[k] && drawPlaced(p, tex, &pieces[i], tint))
+				flashPost();
+		if (palette)
+			palDone();
 	}
 	gDrawing = NULL;
 }
@@ -651,17 +473,13 @@ void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float
 	C2D_ImageTint tint;
 	C2D_PlainImageTint(&tint, color, 1.0f);
 	bool white = color == 0xFFFFFFFF;
-	if (!white) {
+	if (!white)
 		C2D_SetTintMode(C2D_TintMult);
-		gMultiply = true;
-	}
 	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .flipX = flipX, .clip = clipWidth >= 0,
 	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
 	drawFrame(set, frameImage(set, variant, frame), white ? NULL : &tint, &p);
-	if (!white) {
-		gMultiply = false;
+	if (!white)
 		C2D_SetTintMode(C2D_TintSolid);
-	}
 }
 
 void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth,
@@ -716,13 +534,14 @@ void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool fl
 	drawFrame(set, frameImage(set, variant, frame), &tint, &p);
 }
 
-void animDrawPiece(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY)
+void animDrawPiece(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY,
+                   const uint8_t* palette)
 {
-	animDrawPieceTinted(tex, pc, left, top, depth, flipX, flipY, NULL);
+	animDrawPieceTinted(tex, pc, left, top, depth, flipX, flipY, palette, NULL);
 }
 
 void animDrawPieceTinted(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY,
-                         const C2D_ImageTint* tint)
+                         const uint8_t* palette, const C2D_ImageTint* tint)
 {
 	float u0 = (float)pc->x / tex->width, u1 = (float)(pc->x + pc->w) / tex->width;
 	float v0 = 1.0f - (float)pc->y / tex->height, v1 = 1.0f - (float)(pc->y + pc->h) / tex->height;
@@ -737,6 +556,10 @@ void animDrawPieceTinted(C3D_Tex* tex, const TanmPiece* pc, float left, float to
 		.bottom = v1,
 	};
 	C2D_Image img = { tex, &sub };
+	if (palette)
+		palBegin(palette, 0, tex);
 	// Pixel-perfect: snap to whole pixels.
 	C2D_DrawImageAt(img, floorf(left), floorf(top) + (flipY ? pc->h : 0), depth, tint, 1.0f, flipY ? -1.0f : 1.0f);
+	if (palette)
+		palDone();
 }

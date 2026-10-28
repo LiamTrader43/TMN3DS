@@ -48,6 +48,7 @@ typedef struct Hazard {
 	// WarningIcon (an autoscroll stage's: at the screen's edge on its side once it's close to the middle)
 	Animator           warning;
 	bool               warningWaitingForSetup; // _warningWaitingForSetup
+	StillCollision     still;         // (Character.still)
 } Hazard;
 
 // The warning icon's animation set (HUD\Warning\Warning)

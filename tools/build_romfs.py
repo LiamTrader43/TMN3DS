@@ -417,7 +417,8 @@ def step_pack(b):
 
 def step_levels(b):
     """The levels' own copies of shared sets (after the animations), then the levels and the rest"""
-    b.parallel([b.pack_job("prop sets", "pack_prop_subsets.py", b.game, b.ext("anims"), b.out, b.ext("level"))], 1)
+    b.parallel([b.pack_job("prop sets", "pack_prop_subsets.py", b.game, b.ext("anims"), b.out, b.ext("level")),
+                b.pack_job("level sets", "pack_level_subsets.py", b.game, b.ext("anims"), b.out)], 2)
     os.makedirs(os.path.join(b.out, "level"), exist_ok=True)
     jobs = []
     for st in b.stage_list():

@@ -2940,6 +2940,7 @@ void charCollide(Character* c, Scene* s, float dt)
 	c->previousPos = c->obj.pos;
 	c->pushedAgainst = NULL;
 	Vec3 moved = c->obj.pos;
+	bool displaced = false;
 	if (c->displacementEnabled) {
 		Vec3 decel = c->hasOverrideDecel ? c->overrideDecel : c->accel;
 		c->speed.x = charUpdateSpeed(dt, c->speed.x, c->accel.x, decel.x, c->maxSpeed.x);
@@ -2949,6 +2950,7 @@ void charCollide(Character* c, Scene* s, float dt)
 			moved.x += c->speed.x * dt;
 			moved.y += c->speed.y * dt;
 			moved.z += c->speed.z * dt;
+			displaced = true;
 		}
 	}
 	// RigidBody.Tick: a passive push (a special's vacuum) moves it on top, once.
@@ -2957,19 +2959,36 @@ void charCollide(Character* c, Scene* s, float dt)
 		moved.y += c->passiveSpeed.y * dt;
 		moved.z += c->passiveSpeed.z * dt;
 		c->passiveSpeed = (Vec3){ 0, 0, 0 };
+		displaced = true;
 	}
 	CameraBounds bounds;
 	bool withCamera = (c->collisionMask & COL_CAMERA) && cameraBounds(c, s, &bounds);
 	if (c->collisionMask & COL_PLAYFIELD) {
 		// CollisionManager.Tick for this body: camera, playfield, other bodies, playfield again.
 		CollisionResult* res = &c->col;
-		*res = (CollisionResult){ 0 };
 		Vec3 start = c->obj.pos;
+		bool bx = c->collideWithBoundaryX && !c->collideWithNoTiles, by = c->collideWithBoundaryY && !c->collideWithNoTiles;
+		// (Standing still where it stood the last time, with nothing changed: the same outcome as then.)
+		StillCollision* still = c->still && !displaced && !withCamera && s->staticBodies &&
+		                        !(c->cvt && (c->cvt->adjustPosition || c->cvt->onCollision)) ? c->still : NULL;
+		if (still && still->valid && still->scene == s && still->staticEpoch == s->staticEpoch &&
+		    still->start.x == start.x && still->start.y == start.y && still->start.z == start.z &&
+		    still->box.x == c->box.x && still->box.y == c->box.y && still->box.w == c->box.w && still->box.h == c->box.h &&
+		    still->mask == c->collisionMask && still->ignoreWalls == c->ignoreWalls && still->boundaryX == bx &&
+		    still->boundaryY == by) {
+			*res = still->col;
+			c->pushedAgainst = still->pushedAgainst;
+			if (res->hasPassiveSpeed)
+				c->passiveSpeed = res->passiveSpeed;
+			c->floorHeight = still->floorHeight;
+			c->obj.pos = still->pos;
+			return;
+		}
+		*res = (CollisionResult){ 0 };
 		Vec3 pos = withCamera ? physicsCameraCollision(c->box, moved, c->floorHeight, c->obj.pos.z, &bounds, res) : moved;
 		// (Each step sets the owner's Position: its setter has its say.)
 		physicsSetIgnoreWalls(c->ignoreWalls);
 		physicsSetBodySpeed(c->speed);
-		bool bx = c->collideWithBoundaryX && !c->collideWithNoTiles, by = c->collideWithBoundaryY && !c->collideWithNoTiles;
 		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, start, pos, bx, by, res));
 		Vec3 intermediate = pos;
 		pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, pos));
@@ -2986,6 +3005,14 @@ void charCollide(Character* c, Scene* s, float dt)
 			c->passiveSpeed = res->passiveSpeed;
 		c->floorHeight = physicsBodyFloorHeight(s->map, c->box, pos);
 		c->obj.pos = pos;
+		if (still)
+			*still = (StillCollision){
+				.valid = true, .scene = s, .staticEpoch = s->staticEpoch, .start = start, .box = c->box,
+				.mask = c->collisionMask, .ignoreWalls = c->ignoreWalls, .boundaryX = bx, .boundaryY = by,
+				.pos = pos, .floorHeight = c->floorHeight, .col = *res, .pushedAgainst = c->pushedAgainst,
+			};
+		else if (c->still)
+			c->still->valid = false;
 	} else {
 		c->col = (CollisionResult){ 0 };
 		if (withCamera)

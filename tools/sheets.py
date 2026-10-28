@@ -31,7 +31,7 @@ TEX3DS = find_tex3ds()
 
 # tex3ds silently falls back to another format for names it doesn't know (e.g. "rgb5a1" gave RGB888 with
 # no alpha), so only allow names known to be right.
-SHEET_FORMATS = {"rgba8", "rgba5551", "l8", "a8", "rgba4"}
+SHEET_FORMATS = {"rgba8", "rgba5551", "l8", "l4", "a8", "rgba4"}
 
 
 def convert_sheet(png, t3x, fmt):
@@ -278,19 +278,56 @@ def shelf_pack(images, sheet_per_group=False, split=True):
     return placed, sizes
 
 
+# A palette holds at most this many colors: index 0 is transparent
+PALETTE_COLORS = 255
+DIRECT = 0xFF  # (a sheet's palette group: none, the sheet is direct color)
+
+
+def color_keys(img, translucent):
+    """The colors of an RGBA image's visible pixels as the GPU shows them: opaque ones as RGBA5551 keeps them (tex3ds
+    truncates each channel to 5 bits), a translucent image's exactly (RGBA8). One int per pixel (-1 where clear)."""
+    a = img[..., 3]
+    if translucent:
+        v = img.astype(np.int64)
+        keys = v[..., 0] << 24 | v[..., 1] << 16 | v[..., 2] << 8 | v[..., 3]
+    else:
+        v = (img[..., :3] >> 3).astype(np.int64)
+        keys = v[..., 0] << 10 | v[..., 1] << 5 | v[..., 2]
+    return np.where(a > 0, keys, -1)
+
+
+def key_color(key, translucent):
+    """A color key's RGBA8 as drawn (5-bit channels widened as the GPU does: the top bits repeated below)"""
+    if translucent:
+        return (key >> 24) & 255, (key >> 16) & 255, (key >> 8) & 255, key & 255
+    c = [(key >> 10) & 31, (key >> 5) & 31, key & 31]
+    return tuple(v << 3 | v >> 2 for v in c) + (255,)
+
+
 class Atlas:
     """Collects images for one output file and packs them into sheets.
 
     indexed=True means images are HxW palette indices (0 = transparent) written as L8 sheets; otherwise
-    they are RGBA, written as RGBA5551, or RGBA8 for images with partial alpha."""
+    they are RGBA, written as RGBA5551, or RGBA8 for images with partial alpha.
 
-    def __init__(self, indexed=False, sheet_per_group=False, apart=()):
+    palettize=True: RGBA images become index sheets too (L8, or L4 when the palette has 15 colors or fewer), drawn
+    through a palette (the runtime's lighting LUTs, pal.c) as the same colors: the images are split into palette groups
+    of at most 255 colors (one when they all fit), each on sheets of its own. A piece with more colors is cut in two,
+    and its parts again, until each fits (drawn side by side, they're the same pixels; each keeps the piece's
+    translucency, as its colors are kept).
+    sheet_groups gives each sheet's group (DIRECT: direct color), palettes each group's colors (RGBA8, index 1 up)."""
+
+    def __init__(self, indexed=False, sheet_per_group=False, apart=(), palettize=False):
         self.indexed = indexed
         self.sheet_per_group = sheet_per_group
         self.apart = set(apart)  # (groups packed on sheets of their own, after the others: rarely drawn ones)
+        self.palettize = palettize and not indexed
         self.unique = {}   # content hash -> (pixels, translucent, group)
         self.layout = {}   # content hash -> (sheet, x, y)
         self.sheet_files = []
+        self.sheet_groups = []
+        self.palettes = []
+        self._keys = {}    # content hash -> its color keys and their set (palettize)
 
     def add(self, img, off_x, off_y, group=0, cell=0):
         """Add an image drawn with its top-left at (off_x, off_y). Returns a list of (key, x, y) pieces.
@@ -312,10 +349,28 @@ class Atlas:
                 a = tile[..., 3]
                 tile[a == 0] = 0
                 translucent = bool(((a > 0) & (a < 255)).any())
-            key = hashlib.sha1(tile.tobytes() + struct.pack("<2i", *tile.shape[:2])).digest()
-            self.unique.setdefault(key, (tile, translucent, group))
-            pieces.append((key, px, py))
+            parts = self._palette_split(tile, translucent) if self.palettize else [(tile, 0, 0)]
+            for part, qx, qy in parts:
+                key = hashlib.sha1(part.tobytes() + struct.pack("<2i", *part.shape[:2]) +
+                                   (b"" if len(parts) == 1 else bytes([translucent]))).digest()
+                self.unique.setdefault(key, (part, translucent, group))
+                pieces.append((key, px + qx, py + qy))
         return pieces
+
+    def _palette_split(self, tile, translucent, x=0, y=0):
+        """A piece cut until every part's colors fit a palette: [(part, x, y)], halving the longer side (parts with
+        nothing visible left out)"""
+        keys = color_keys(tile, translucent)
+        if not (keys >= 0).any():
+            return []
+        if len(np.unique(keys[keys >= 0])) <= PALETTE_COLORS or max(tile.shape[:2]) < 2:
+            return [(tile, x, y)]
+        h, w = tile.shape[:2]
+        if w >= h:
+            return (self._palette_split(tile[:, :w // 2], translucent, x, y) +
+                    self._palette_split(tile[:, w // 2:], translucent, x + w // 2, y))
+        return (self._palette_split(tile[:h // 2], translucent, x, y) +
+                self._palette_split(tile[h // 2:], translucent, x, y + h // 2))
 
     def _pack(self, group):
         """shelf_pack, the apart groups' images on sheets of their own after the others'"""
@@ -328,43 +383,91 @@ class Atlas:
             sizes = sizes + s2
         return placed, sizes
 
+    def _keys_of(self, k):
+        if k not in self._keys:
+            img, translucent, _ = self.unique[k]
+            keys = color_keys(img, translucent)
+            self._keys[k] = (keys, set(np.unique(keys[keys >= 0]).tolist()))
+        return self._keys[k]
+
+    def _parts(self, translucent):
+        """This class's images (opaque or translucent) as [(palette color keys or None, [(key, h, w, group)])]: one
+        part when they aren't palettized or all fit one palette, else the palette groups (an image goes to the group
+        it adds the fewest new colors to, the most colorful images placed first), then the images too colorful for any"""
+        items = [(k, img.shape[0], img.shape[1], g) for k, (img, tr, g) in self.unique.items() if tr == translucent]
+        if not items:
+            return []
+        if not self.palettize:
+            return [(None, items)]
+        every = set()
+        for it in items:
+            every |= self._keys_of(it[0])[1]
+        if len(every) <= PALETTE_COLORS:
+            return [(sorted(every), items)]
+        groups, direct = [], []
+        for it in sorted(items, key=lambda it: -len(self._keys_of(it[0])[1])):
+            colors = self._keys_of(it[0])[1]
+            if len(colors) > PALETTE_COLORS:
+                direct.append(it)
+                continue
+            best = None
+            for g in groups:
+                new = len(colors - g[0])
+                if len(g[0]) + new <= PALETTE_COLORS and (best is None or new < best[0]):
+                    best = (new, g)
+            if best:
+                best[1][0] |= colors
+                best[1][1].append(it)
+            else:
+                groups.append([set(colors), [it]])
+        return [(sorted(c), its) for c, its in groups] + ([(None, direct)] if direct else [])
+
     def write(self, romfs_dir, rel_prefix):
         """Pack and convert sheets to <romfs_dir>/<rel_prefix>_<n>.t3x. Returns their romfs-relative paths."""
         for translucent in (False, True):
-            group = [(k, img.shape[0], img.shape[1], g) for k, (img, tr, g) in self.unique.items() if tr == translucent]
-            if not group:
-                continue
-            placed, sizes = self._pack(group)
-            first = len(self.sheet_files)
-            channels = () if self.indexed else (4,)
-            canvases = [np.zeros((h, w) + channels, np.uint8) for w, h in sizes]
-            for k, (s, x, y) in placed.items():
-                img = self.unique[k][0]
-                canvases[s][y:y + img.shape[0], x:x + img.shape[1]] = img
-                self.layout[k] = (first + s, x, y)
-            for i, canvas in enumerate(canvases):
-                rel = f"{rel_prefix}_{first + i}.t3x"
-                png = os.path.join(romfs_dir, rel[:-4] + ".png")
-                os.makedirs(os.path.dirname(png), exist_ok=True)
-                if self.indexed:
-                    # tex3ds L8 takes luminance; a gray image keeps index values exact.
-                    Image.fromarray(np.stack([canvas] * 3, axis=-1)).save(png)
-                    fmt = "l8"
-                else:
-                    Image.fromarray(canvas).save(png)
-                    fmt = "rgba8" if translucent else "rgba5551"
-                convert_sheet(png, os.path.join(romfs_dir, rel), fmt)
-                if not os.environ.get("KEEP_PNG"):
-                    os.remove(png)
-                self.sheet_files.append(rel)
+            for colors, group in self._parts(translucent):
+                placed, sizes = self._pack(group)
+                first = len(self.sheet_files)
+                index = None
+                if colors is not None:
+                    index = {c: i + 1 for i, c in enumerate(colors)}
+                    order = np.array(colors, np.int64)  # (sorted: a key's index is its place + 1)
+                    self.palettes.append([key_color(c, translucent) for c in colors])
+                channels = () if self.indexed or index is not None else (4,)
+                canvases = [np.zeros((h, w) + channels, np.uint8) for w, h in sizes]
+                for k, (s, x, y) in placed.items():
+                    img = self.unique[k][0]
+                    if index is not None:
+                        keys = self._keys_of(k)[0]
+                        img = np.where(keys >= 0, np.searchsorted(order, keys) + 1, 0).astype(np.uint8)
+                    canvases[s][y:y + img.shape[0], x:x + img.shape[1]] = img
+                    self.layout[k] = (first + s, x, y)
+                small = index is not None and len(index) <= 15
+                for i, canvas in enumerate(canvases):
+                    rel = f"{rel_prefix}_{first + i}.t3x"
+                    png = os.path.join(romfs_dir, rel[:-4] + ".png")
+                    os.makedirs(os.path.dirname(png), exist_ok=True)
+                    if self.indexed or index is not None:
+                        # tex3ds L8 takes luminance; a gray image keeps index values exact (L4 its top bits: index * 17)
+                        gray = canvas * 17 if small else canvas
+                        Image.fromarray(np.stack([gray] * 3, axis=-1)).save(png)
+                        fmt = "l4" if small else "l8"
+                    else:
+                        Image.fromarray(canvas).save(png)
+                        fmt = "rgba8" if translucent else "rgba5551"
+                    convert_sheet(png, os.path.join(romfs_dir, rel), fmt)
+                    if not os.environ.get("KEEP_PNG"):
+                        os.remove(png)
+                    self.sheet_files.append(rel)
+                    self.sheet_groups.append(0 if self.indexed else len(self.palettes) - 1 if index is not None
+                                             else DIRECT)
         return self.sheet_files
 
     def sheet_area(self):
         """Texels of the sheets write() would make (without making them)."""
         total = 0
         for translucent in (False, True):
-            group = [(k, img.shape[0], img.shape[1], g) for k, (img, tr, g) in self.unique.items() if tr == translucent]
-            if group:
+            for _, group in self._parts(translucent):
                 total += sum(w * h for w, h in self._pack(group)[1])
         return total
 

@@ -37,6 +37,7 @@ typedef struct Breakable {
 	int                 cloneIndex;
 	float               cloneShootTimer, cloneExtraShootDelay;
 	const AttackStats*  cloneProjectileAttack;
+	StillCollision      still;            // (Character.still)
 } Breakable;
 
 void breakableInit(Breakable* b, const LvlBreakable* data, const LvlObject* obj, const AnimSet* set,

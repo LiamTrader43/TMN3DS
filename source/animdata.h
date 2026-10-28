@@ -11,7 +11,8 @@ typedef struct {
 	void*                 blob;     // whole .anm file; the pointers below point into it
 	const TanmHeader*     hdr;
 	const uint32_t*       sheetNames;
-	const uint8_t*        palettes; // paletteRows * 256 RGBA8, or NULL for direct-color sets
+	const uint8_t*        palettes; // the palettes (anim_format.h's paletteGroups), or NULL for direct-color sets
+	const uint8_t*        sheetGroups; // each sheet's palette group (TANM_DIRECT: direct color), or NULL
 	const TanmFrameImage* frameImages;
 	const TanmAnim*       anims;
 	const TanmFrame*      frames;
@@ -24,13 +25,9 @@ typedef struct {
 	int                   paletteRow;
 	uint8_t*              sheetState; // views (animLoadSheets): each sheet 0 not loaded yet, 1 loaded, 2 failed
 	uint32_t*             sheetUsed;  // views: each sheet's last use (animFrameStamp), or failed load
-	// Views of one set in several palette rows (animLoadSheetsShared) share one copy of the sheets: the pixels
-	// whose colors differ between those rows are left out of it, and drawn from an alpha mask per palette
-	// index (maskCount * sheetCount, A4) in this view's row's colors.
-	void*                 masks;
-	uint8_t               maskIndex[8];
-	uint8_t               maskCount;
-	bool                  sharesSheets; // (another view owns the sheets and masks)
+	// Views of one set in several palette rows share one copy of its index sheets (each drawn through its own row:
+	// animLoadSheetsShared)
+	bool                  sharesSheets; // (another view owns the sheets)
 } AnimSet;
 
 // Parses an .anm file already in memory; takes ownership of `blob` (freed by animDataFree).
