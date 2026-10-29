@@ -968,6 +968,7 @@ typedef struct {
 	bool     hasIntro, loop, playing, stopping;
 	bool     opening;         // (the reader opening its file: set up once it has, in musicTick)
 	bool     askedPaused;     // (asked for with the sounds paused)
+	bool     asSound;         // (audioPlaySoundStream's: at the sounds' volume, not the music's)
 	float    volume, fade, fadeDuration;
 	uint8_t* buf[MUSIC_BUFS]; // L then R per buffer (linear memory)
 	ndspWaveBuf wb[MUSIC_BUFS][2];
@@ -983,7 +984,7 @@ typedef struct {
 static Song gSong;
 static struct {
 	char name[64], intro[64];
-	bool loop, pending;
+	bool loop, pending, asSound;
 	float volume;
 } gNextSong;
 
@@ -1102,7 +1103,7 @@ static void musicMix(void)
 {
 	if (!A.dsp)
 		return;
-	float v = gSong.volume * gSong.fade * A.musicVolume;
+	float v = gSong.volume * gSong.fade * (gSong.asSound ? A.soundVolume : A.musicVolume);
 	float l[12] = { v, 0 }, r[12] = { 0, v };
 	ndspChnSetMix(MUSIC_CH_L, l);
 	ndspChnSetMix(MUSIC_CH_R, r);
@@ -1272,9 +1273,10 @@ static void musicBegin(const uint8_t* head)
 	musicSubmitReady();
 }
 
-static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
+static bool musicStart(const char* name, bool hasIntro, bool loop, float volume, bool asSound)
 {
 	musicFree();
+	gSong.asSound = asSound;
 	uint8_t head[MUSIC_HEAD];
 	char path[256];
 	int pre = -1;
@@ -1321,7 +1323,7 @@ static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
 	return true;
 }
 
-void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume)
+static void playStream(const char* song, const char* intro, bool loop, bool allowResume, float volume, bool asSound)
 {
 	if (!A.ok || !song)
 		return;
@@ -1334,12 +1336,13 @@ void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowRe
 			snprintf(gNextSong.intro, sizeof(gNextSong.intro), "%s", intro ? intro : "");
 			gNextSong.loop = loop;
 			gNextSong.volume = volume;
+			gNextSong.asSound = asSound;
 			gNextSong.pending = true;
 			return;
 		}
 		if (!song[0])
 			return;
-		musicStart(song, intro && intro[0], loop, volume);
+		musicStart(song, intro && intro[0], loop, volume, asSound);
 	} else if (gSong.stopping) {
 		gSong.stopping = false;
 		gSong.fade = 1;
@@ -1347,6 +1350,13 @@ void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowRe
 		musicMix();
 	}
 }
+
+void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume)
+{
+	playStream(song, intro, loop, allowResume, volume, false);
+}
+
+void audioPlaySoundStream(const char* name) { playStream(name, NULL, false, false, 1, true); }
 
 void audioStopMusic(float fadeDuration)
 {
@@ -1410,7 +1420,7 @@ static void musicTick(float dt)
 	}
 	if (!gSong.playing && gNextSong.pending) {
 		gNextSong.pending = false;
-		musicStart(gNextSong.name, gNextSong.intro[0] != 0, gNextSong.loop, gNextSong.volume);
+		musicStart(gNextSong.name, gNextSong.intro[0] != 0, gNextSong.loop, gNextSong.volume, gNextSong.asSound);
 	}
 }
 

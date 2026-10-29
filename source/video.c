@@ -1,148 +1,176 @@
 #include "video.h"
 
 #include <3ds.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "audio.h"
 #include "data.h"
+#include "playlog.h"
+#include "../include/video_format.h"
 
-#pragma GCC optimize("O3") // (the decoder: as fast as it goes)
-#define PL_MPEG_IMPLEMENTATION
-#include "third_party/pl_mpeg.h"
-#pragma GCC reset_options
+#define INTRO_VIDEO  "video/TMNT_GameIntro.etc"
+#define INTRO_MUSIC  "TMNT_GameIntro"
+#define TEX_W        512
+#define TEX_H        256
+#define SKIP_FADE    0.5f // (VideoContext.SKIP_FADE_OUT_DURATION)
+#define START_FADE   0.3f // (ContextManager.DoneLoading's fade in, from the logo screen's white)
+#define FRAME_TIME   (1.0f / 60.0f)
+#define CHUNK_FRAMES 16   // (the ring's blocks: one allocation, one read each)
+#define RESERVE      (4 * 1024 * 1024) // (graphics memory left free while it plays: its texture, the sounds' buffers)
+#define START_FRAMES 90   // (in before it starts, when its preload had no time: the logos skipped)
 
-#define INTRO_VIDEO TMN_DATA_ROOT "video/TMNT_GameIntro.m1v"
-#define INTRO_MUSIC "TMNT_GameIntro"
-#define VIDEO_W     400
-#define VIDEO_H     240
-#define TEX_W       512
-#define TEX_H       256
-#define SKIP_FADE   0.5f // (VideoContext.SKIP_FADE_OUT_DURATION)
-#define FRAME_TIME  (1.0f / 60.0f)
-#define SLOTS       4    // (frames decoded ahead)
-
-// A decoded frame's pixels, linear (BGR, as the GPU's RGB8 keeps them), turned into the texture's tiles by the GPU
-#define TRANSFER_FLAGS                                                                                                 \
-	(GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(1) | GX_TRANSFER_RAW_COPY(0) |                                   \
-	 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |                    \
-	 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
-
-// The decoder runs on a core of its own (the New 3DS's third; else the main one), up to SLOTS frames ahead: the
-// frames it decoded, copied out of it, in order, for the drawing to show as their times come (a ring: the decoder
-// fills slot head, the drawing takes slot tail)
-typedef struct {
-	plm_frame_t frame; // (its planes: copies)
-	bool        last;  // (no frame: the video's end)
-} Slot;
-
+// The video's frames, read ahead by a thread of their own into a ring of blocks of CHUNK_FRAMES frames in linear memory
+// (as many blocks as there's room for, up to the whole video): frame i in slot i % slots once loaded, until released.
 static struct {
-	plm_video_t*  video;
-	Slot          slots[SLOTS];
-	volatile u32  head, tail;
-	volatile bool quit;
+	FILE*         f;
+	VideoHeader   hdr;
+	uint8_t**     chunks;
+	u32           chunkCount, slots;
+	volatile u32  loaded;   // frames read so far
+	volatile u32  released; // frames the drawing's done with (their slots the reader's again)
+	volatile bool quit, done; // (done: the reader's stopped, at the end or at a failed read)
+	Thread        reader;
+	u64           readTicks, readBytes; // (the playtest log's: how fast the card gave them)
 } V;
 
-static bool planeCopy(plm_plane_t* to, const plm_plane_t* from)
+static void readerMain(void* arg)
 {
-	size_t size = (size_t)from->width * from->height;
-	if (!to->data) {
-		to->data = malloc(size);
-		if (!to->data)
-			return false;
+	(void)arg;
+	while (!V.quit && V.loaded < V.hdr.frameCount) {
+		u32 i = V.loaded, slot = i % V.slots, inChunk = slot % CHUNK_FRAMES;
+		// (to the block's end: one read, the frames next to each other in memory and in the file)
+		u32 n = CHUNK_FRAMES - inChunk;
+		if (n > V.hdr.frameCount - i)
+			n = V.hdr.frameCount - i;
+		if (V.slots - (i - V.released) < n) { // (not that much room yet: the drawing's behind)
+			svcSleepThread(4000000);
+			continue;
+		}
+		u64 t0 = svcGetSystemTick();
+		size_t got = fread(V.chunks[slot / CHUNK_FRAMES] + (size_t)inChunk * V.hdr.frameBytes, V.hdr.frameBytes, n, V.f);
+		V.readTicks += svcGetSystemTick() - t0;
+		V.readBytes += (u64)got * V.hdr.frameBytes;
+		if (!got) // (a read failed: what's in is what plays)
+			break;
+		__dmb(); // (the frames in before they're counted)
+		V.loaded = i + (u32)got;
 	}
-	to->width = from->width;
-	to->height = from->height;
-	memcpy(to->data, from->data, size);
+	V.done = true;
+}
+
+static void videoClose(void)
+{
+	if (V.reader) {
+		V.quit = true;
+		threadJoin(V.reader, U64_MAX);
+		threadFree(V.reader);
+	}
+	for (u32 c = 0; c < V.chunkCount; c++)
+		linearFree(V.chunks[c]);
+	free(V.chunks);
+	if (V.f)
+		fclose(V.f);
+	memset(&V, 0, sizeof(V));
+}
+
+bool videoPreload(void)
+{
+	if (V.f)
+		return true;
+	memset(&V, 0, sizeof(V));
+	char path[256];
+	dataPath(INTRO_VIDEO, path, sizeof(path));
+	V.f = fopen(path, "rb");
+	if (!V.f)
+		return false;
+	setvbuf(V.f, NULL, _IONBF, 0); // (its reads straight into the ring)
+	VideoHeader* h = &V.hdr;
+	if (fread(h, sizeof(*h), 1, V.f) != 1 || h->magic != VIDEO_MAGIC || h->version != VIDEO_VERSION ||
+	    h->width > TEX_W || h->height > TEX_H || h->width % 8 || h->height % 8 || !h->fps || !h->frameCount ||
+	    h->frameBytes != (u32)(h->width / 8) * (h->height / 8) * 32) {
+		videoClose();
+		return false;
+	}
+	// The ring: as many blocks as there's room for, up to the whole video
+	u32 want = (h->frameCount + CHUNK_FRAMES - 1) / CHUNK_FRAMES;
+	size_t chunkBytes = (size_t)CHUNK_FRAMES * h->frameBytes;
+	V.chunks = calloc(want, sizeof(*V.chunks));
+	while (V.chunks && V.chunkCount < want && linearSpaceFree() >= RESERVE + chunkBytes) {
+		uint8_t* c = linearAlloc(chunkBytes);
+		if (!c)
+			break;
+		V.chunks[V.chunkCount++] = c;
+	}
+	V.slots = V.chunkCount * CHUNK_FRAMES;
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	if (V.chunkCount)
+		V.reader = threadCreate(readerMain, NULL, 16 * 1024, prio - 1, -2, false);
+	if (!V.reader) {
+		videoClose();
+		return false;
+	}
 	return true;
 }
 
-static void decodeThread(void* arg)
-{
-	(void)arg;
-	while (!V.quit) {
-		if (V.head - V.tail >= SLOTS) { // (all full: the drawing's behind)
-			svcSleepThread(2000000);
-			continue;
-		}
-		Slot* s = &V.slots[V.head % SLOTS];
-		plm_frame_t* f = plm_video_decode(V.video);
-		s->last = !f || !planeCopy(&s->frame.y, &f->y) || !planeCopy(&s->frame.cr, &f->cr) ||
-		          !planeCopy(&s->frame.cb, &f->cb);
-		if (!s->last) {
-			s->frame.time = f->time;
-			s->frame.width = f->width;
-			s->frame.height = f->height;
-		}
-		__dmb(); // (the slot written before it's handed over)
-		V.head++;
-		if (s->last)
-			return;
-	}
-}
+void videoCancel(void) { videoClose(); }
 
-static void transfer(uint8_t* pixels, C3D_Tex* tex)
+// A frame into the texture: its rows of tiles to the texture's tile rows' starts
+static void frameToTexture(const uint8_t* frame, C3D_Tex* tex)
 {
-	GSPGPU_FlushDataCache(pixels, TEX_W * TEX_H * 3);
-	C3D_SyncDisplayTransfer((u32*)pixels, GX_BUFFER_DIM(TEX_W, TEX_H), (u32*)tex->data, GX_BUFFER_DIM(TEX_W, TEX_H),
-	                        TRANSFER_FLAGS);
+	u32 rowBytes = (u32)(V.hdr.width / 8) * 32, texRowBytes = (u32)(TEX_W / 8) * 32;
+	for (u32 r = 0; r < V.hdr.height / 8u; r++)
+		memcpy((uint8_t*)tex->data + r * texRowBytes, frame + r * rowBytes, rowBytes);
+	GSPGPU_FlushDataCache(tex->data, (V.hdr.height / 8u) * texRowBytes);
 }
 
 bool videoPlayIntro(C3D_RenderTarget* top)
 {
-	if (!dataIsNew3DS()) // (the port's Old 3DS cut: its CPU can't decode it in time)
+	if (!videoPreload())
 		return aptMainLoop();
-	plm_buffer_t* buffer = plm_buffer_create_with_filename(INTRO_VIDEO);
-	if (!buffer)
-		return aptMainLoop();
-	memset(&V, 0, sizeof(V));
-	V.video = plm_video_create_with_buffer(buffer, 1);
-	uint8_t* pixels = linearAlloc(TEX_W * TEX_H * 3);
 	C3D_Tex tex;
-	bool texOk = C3D_TexInit(&tex, TEX_W, TEX_H, GPU_RGB8);
-	Thread thread = NULL;
-	if (V.video && pixels && texOk) {
-		s32 prio = 0x30;
-		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-		thread = threadCreate(decodeThread, NULL, 32 * 1024, prio - 1, 2, false);
-		if (!thread)
-			thread = threadCreate(decodeThread, NULL, 32 * 1024, prio - 1, -2, false);
-	}
 	bool running = aptMainLoop();
-	if (thread) {
+	if (C3D_TexInit(&tex, TEX_W, TEX_H, GPU_ETC1)) {
 		C3D_TexSetFilter(&tex, GPU_LINEAR, GPU_LINEAR);
-		memset(pixels, 0, TEX_W * TEX_H * 3);
-		transfer(pixels, &tex); // (black until the first frame)
-		const Tex3DS_SubTexture sub = { VIDEO_W, VIDEO_H, 0.0f, 1.0f, (float)VIDEO_W / TEX_W,
-		                                1.0f - (float)VIDEO_H / TEX_H };
+		memset(tex.data, 0, tex.size); // (black until the first frame)
+		GSPGPU_FlushDataCache(tex.data, tex.size);
+		const VideoHeader* h = &V.hdr;
+		const Tex3DS_SubTexture sub = { h->width, h->height, 0.0f, 1.0f, (float)h->width / TEX_W,
+		                                1.0f - (float)h->height / TEX_H };
 		const C2D_Image image = { &tex, &sub };
 
 		// StatePlaying: the video and its sound (the music's volume: FinalMusicVolume, VideoVolumeFactor 1) from now,
-		// once the decoder's ahead
-		audioInit();
-		while (V.head < SLOTS && !(V.head > 0 && V.slots[(V.head - 1) % SLOTS].last) && aptMainLoop())
+		// once its first seconds are in (read behind the logos, most often all there is room for already)
+		u32 start = START_FRAMES < V.slots ? START_FRAMES : V.slots;
+		if (start > h->frameCount)
+			start = h->frameCount;
+		while (V.loaded < start && !V.done && running && (running = aptMainLoop()))
 			svcSleepThread(2000000);
+		audioInit();
 		audioPlayMusic(INTRO_MUSIC, NULL, false, false, 1.0f);
-		u64 start = osGetTime();
+		u64 begin = osGetTime();
+		u32 shown = 0, passed = 0, waits = 0, current = UINT32_MAX;
 		float skipFade = -1; // (StateSkipping: the fade to black, 0 to 1)
-		while ((running = aptMainLoop())) {
+		float fadeIn = START_FADE; // (the switch to it from the logos: ContextManager's fade in from white, left)
+		while (running && (running = aptMainLoop())) {
 			hidScanInput();
-			float elapsed = (float)(osGetTime() - start) / 1000.0f;
+			fadeIn = fadeIn > FRAME_TIME ? fadeIn - FRAME_TIME : 0;
+			u32 due = (u32)((double)(osGetTime() - begin) / 1000.0 * h->fps), show = UINT32_MAX;
 			if (skipFade < 0) {
-				// (the frame due by now; one the next one, decoded already, is due for too is passed over)
-				while (V.head - V.tail >= 2 && !V.slots[(V.tail + 1) % SLOTS].last &&
-				       V.slots[(V.tail + 1) % SLOTS].frame.time <= elapsed)
-					V.tail++;
-				if (V.head != V.tail) {
-					__dmb();
-					Slot* s = &V.slots[V.tail % SLOTS];
-					if (s->last) // (StateDone: its end)
-						break;
-					if (s->frame.time <= elapsed) {
-						plm_frame_to_bgr(&s->frame, pixels, TEX_W * 3);
-						transfer(pixels, &tex);
-						V.tail++;
-					}
+				if (due >= h->frameCount) // (StateDone: its end)
+					break;
+				u32 loaded = V.loaded;
+				__dmb();
+				if (due >= loaded) { // (the card behind: the newest frame in, held)
+					waits++;
+					due = loaded ? loaded - 1 : UINT32_MAX;
+				}
+				if (due != UINT32_MAX && due != current) {
+					if (current != UINT32_MAX && due > current + 1)
+						passed += due - current - 1;
+					show = due;
 				}
 				if (hidKeysDown() & (KEY_A | KEY_START)) { // (CheckSkip)
 					skipFade = 0;
@@ -154,13 +182,23 @@ bool videoPlayIntro(C3D_RenderTarget* top)
 					break;
 			}
 			audioTick(FRAME_TIME);
-			C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+			C3D_FrameBegin(C3D_FRAME_SYNCDRAW); // (the GPU done with the texture: the next frame into it)
+			if (show != UINT32_MAX) {
+				u32 slot = show % V.slots;
+				frameToTexture(V.chunks[slot / CHUNK_FRAMES] + (size_t)(slot % CHUNK_FRAMES) * h->frameBytes, &tex);
+				V.released = show + 1; // (it and those before it: the reader's)
+				current = show;
+				shown++;
+			}
 			C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 			C2D_SceneBegin(top);
 			C2D_DrawImageAt(image, 0, 0, 0.5f, NULL, 1, 1);
 			if (skipFade > 0)
-				C2D_DrawRectSolid(0, 0, 0.9f, VIDEO_W, VIDEO_H,
+				C2D_DrawRectSolid(0, 0, 0.9f, h->width, h->height,
 				                  C2D_Color32(0, 0, 0, (u8)(255.0f * (skipFade > 1 ? 1 : skipFade))));
+			if (fadeIn > 0)
+				C2D_DrawRectSolid(0, 0, 0.9f, h->width, h->height,
+				                  C2D_Color32(255, 255, 255, (u8)(int)(fadeIn / START_FADE * 255.0f)));
 			C3D_FrameEnd(0);
 		}
 		// StateDone: SwitchToContext(the main menu, black)
@@ -168,19 +206,16 @@ bool videoPlayIntro(C3D_RenderTarget* top)
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C3D_FrameEnd(0);
 		audioStopMusic(0);
-		V.quit = true;
-		threadJoin(thread, U64_MAX);
-		threadFree(thread);
-	}
-	if (V.video)
-		plm_video_destroy(V.video);
-	for (int i = 0; i < SLOTS; i++) {
-		free(V.slots[i].frame.y.data);
-		free(V.slots[i].frame.cr.data);
-		free(V.slots[i].frame.cb.data);
-	}
-	linearFree(pixels);
-	if (texOk)
+		// (the playtest log: whether the card kept up)
+		double readMs = (double)V.readTicks / CPU_TICKS_PER_MSEC;
+		playlogNote("opening video: %lu of %lu frames shown, %lu passed over, %lu screen frames waiting for the card; ring "
+		            "%lu frames (%.1f MB), read %.1f MB at %.1f MB/s",
+		            (unsigned long)shown, (unsigned long)h->frameCount, (unsigned long)passed, (unsigned long)waits,
+		            (unsigned long)V.slots, V.slots * (double)h->frameBytes / 1048576.0, V.readBytes / 1048576.0,
+		            readMs > 0 ? V.readBytes / 1048576.0 / (readMs / 1000.0) : 0.0);
+		playlogFlush(); // (behind the black: not left waiting for a stage to write it)
 		C3D_TexDelete(&tex);
+	}
+	videoClose();
 	return running;
 }

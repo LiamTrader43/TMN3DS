@@ -9,7 +9,6 @@
 #include "frontend.h"
 #include "pal.h"
 #include "stage.h"
-#include "video.h"
 #include "viewers.h"
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
@@ -94,8 +93,9 @@ int main(void)
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
-	// (the opening video, then straight into the title screen; leaving it shows this menu)
-	bool closing = videoPlayIntro(top) && !play(top);
+	// (the logos and the opening video, then straight into the title screen: frontendRun's first time; leaving it shows
+	// this menu)
+	bool closing = !play(top);
 	if (!closing)
 		printMenu();
 	while (!closing && aptMainLoop()) {

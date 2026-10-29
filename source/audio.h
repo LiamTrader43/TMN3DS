@@ -49,6 +49,9 @@ void audioSetWakeVoice(const char* character);
 
 // AudioManager.PlayMusic / StopMusic (music/<song>.mus; the intro is in the same file).
 void audioPlayMusic(const char* song, const char* intro, bool loop, bool allowResume, float volume);
+// The port's: a sound effect of its own file (music/<name>.mus, played once as the music is, at the sounds' volume:
+// the logo screen's, SoundEffect content of their own the game plays at FinalSoundVolume). audioStopMusic stops it.
+void audioPlaySoundStream(const char* name);
 void audioStopMusic(float fadeDuration);
 // AudioManager.MasterVolume, MusicVolume, SoundVolume, VoiceOverVolume (0 to 1; the options'), kept across audioInit
 void audioSetVolumes(float master, float music, float sound, float voice);

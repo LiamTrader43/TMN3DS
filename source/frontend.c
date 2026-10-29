@@ -12,7 +12,9 @@
 #include "data.h"
 #include "dialog.h"
 #include "font.h"
+#include "logos.h"
 #include "menu.h"
+#include "video.h"
 
 #define FRAME_TIME (1.0f / 60.0f)
 #define HUD_W      480
@@ -823,12 +825,16 @@ static bool balancedWrap(const GameFont* f, const char* text, float width, char*
 }
 
 // true: a button was pressed (the press start), false: the app is closing
-static bool runTitle(C3D_RenderTarget* top)
+enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
+
+// The title screen: TITLE_PRESSED (to the main menu), TITLE_IDLE (left alone 30 s: to the logo screen) or
+// TITLE_CLOSING (the app is closing)
+static int runTitle(C3D_RenderTarget* top)
 {
 	FeMenu* m = menuOpen("MainMenu", "TitleScreen"); // (the title covers the main menu's other parts)
 	gMenus[0] = m;
 	if (!m)
-		return aptMainLoop();
+		return aptMainLoop() ? TITLE_PRESSED : TITLE_CLOSING;
 	int title = find(m, "TitleScreen", -1), banner = find(m, "StartBanner", -1), label = find(m, "PressAnyButton", -1);
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	// (the 3DS's title layout: see TITLE_LOGO_SHIFT)
@@ -870,14 +876,21 @@ static bool runTitle(C3D_RenderTarget* top)
 		}
 	}
 	Fade fade = { 1, 0, 2 }; // (the fade in: 0.5 s)
-	bool result = false, pressed = false, playedVO = false;
+	int result = TITLE_CLOSING;
+	bool pressed = false, playedVO = false, idle = false;
 	float timer = 0, leaveTimer = 0;
 	int titleVO = audioFind("VO\\TitleScreen");
 	audioStopMusic(0);
 	while (aptMainLoop()) {
 		hidScanInput();
 		u32 down = hidKeysDown();
-		if (!pressed) {
+		if (idle) {
+			// (SwitchToContext(the logo screen, 1 s, black): the screen held, not ticked, as it fades)
+			if (fade.level >= 1) {
+				result = TITLE_IDLE;
+				break;
+			}
+		} else if (!pressed) {
 			// (StateTitleScreen.Tick)
 			if (!playedVO) {
 				if (titleVO >= 0)
@@ -906,9 +919,9 @@ static bool runTitle(C3D_RenderTarget* top)
 				playSound("VO\\TitlePressStart");
 				pressed = true;
 				fadeTo(&fade, 1, 0.5f); // (StateFadeToSection: RequestFadeOut(0.5))
-			} else if (timer >= 30) { // (to the logo screen, not ported: the title over again)
-				timer = 0;
-				playedVO = false;
+			} else if (timer >= 30) { // (to the logo screen)
+				idle = true;
+				fadeTo(&fade, 1, 1.0f);
 			}
 		} else {
 			// (StateFadeToSection: the prompt blinking out while the screen fades)
@@ -919,12 +932,13 @@ static bool runTitle(C3D_RenderTarget* top)
 			if (banner >= 0)
 				m->ctl[banner].visible = vis;
 			if (fade.level >= 1) {
-				result = true;
+				result = TITLE_PRESSED;
 				break;
 			}
 		}
 		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
+		if (!idle)
+			menuTick(m, FRAME_TIME);
 		audioTick(FRAME_TIME);
 		frameBegin(top);
 		if (title >= 0)
@@ -1465,13 +1479,33 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	preloadAll(top);
+	// (the app's start: the logos and the opening video before the title, their graphics in with the menus', the video
+	// read in behind the logos as far as there's room)
+	static bool booted;
+	bool boot = !booted;
+	booted = true;
+	logosLoad();
+	if (boot)
+		videoPreload();
 	consoleClear();
 	bool ok = false;
 	out->difficulty = 1;
 	mainMenuReset();
 	for (bool title = true;;) {
+		if (boot) {
+			boot = false;
+			if (!logosRun(top) || !videoPlayIntro(top))
+				break;
+		}
 		if (title) {
-			if (!runTitle(top))
+			int t = runTitle(top);
+			if (t == TITLE_IDLE) { // (the logo screen, then the opening video, then the title again)
+				videoPreload();
+				if (!logosRun(top) || !videoPlayIntro(top))
+					break;
+				continue;
+			}
+			if (t != TITLE_PRESSED)
 				break;
 			out->difficulty = 1; // (Arcade, Start Game: Normal selected)
 		}
@@ -1500,6 +1534,8 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		endingDestroy(gIntro);
 		gIntro = NULL;
 	} // (else the audio goes on into the game, the story intro's bank and song in it: audioInit keeps them)
+	videoCancel(); // (a preload left unplayed: the app closing)
+	logosFree();
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
 	freeAllSets();

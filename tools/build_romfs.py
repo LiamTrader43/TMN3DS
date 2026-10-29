@@ -399,8 +399,9 @@ def step_pack(b):
     jobs.append(b.pack_job("sounds Wake", "pack_story_audio.py", b.game, b.out, "Wake", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join("VO\\%s\\Selected" % c for c in CHARACTERS),
                                 "NO_CREDITS": "1"}))
-    # The opening video and its sound
+    # The opening video and its sound, and the logo screen's picture and sounds before it
     jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
+    jobs.append(b.pack_job("logos", "pack_logos.py", b.game, b.out, cost=1, env={"SOUND_CACHE": cache}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
              b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *MENU_PACKS),
              b.pack_job("buttons", "pack_buttons.py", b.game, b.out, b.ext("fonts")),
