@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 2
+#define LVL_VERSION 3
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -976,8 +976,9 @@ typedef struct {
 	int32_t  persistent;
 	float    parallaxFactor[2];
 	int32_t  faceRightOnStart;
+	char     renderPriority[32];
 } LvlFX;
-_Static_assert(sizeof(LvlFX) == 160, "LvlFX layout");
+_Static_assert(sizeof(LvlFX) == 192, "LvlFX layout");
 
 typedef struct {
 	char     animSet[96];

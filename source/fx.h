@@ -31,6 +31,7 @@ typedef struct BasicAnim {
 	Scene*              scene;
 	Animator            anim;
 	float               alpha;  // Animator.AnimColor's alpha (cutscene fades; drawing only)
+	float               scale;  // Animator.Scale (a cutscene's zoom; drawing only)
 	// CutsceneTenderizer (data->cutsceneTenderizer): it's been on screen, how long it's been off it since, its dust
 	bool                hasAppeared;
 	float               timeOutsideScreen;

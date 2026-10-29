@@ -324,6 +324,7 @@ static bool actionIsDone(CutscenePlayer* cp, int i)
 	case CS_EASING_TRANSLATION:
 	case CS_ALPHA_FADE:
 	case CS_FADE_AMBIENT_COLORS:
+	case CS_ZOOM_ANIMATION:
 		return st->timer >= a->duration;
 	case CS_PLAY_ANIMATION: {
 		if (cast && (cast->data->kind == CS_CAST_GAMEOBJECT || cast->data->kind == CS_CAST_PLAYER) &&
@@ -596,6 +597,17 @@ static void actionStart(CutscenePlayer* cp, int i)
 			if (cp->casts[k].data->kind == CS_CAST_PLAYER)
 				resolvePlayer(cp, &cp->casts[k]);
 		break;
+	case CS_ZOOM_ANIMATION: { // (its cast's animator's scale, from what it was, over its duration; none: at once)
+		st->timer = 0;
+		BasicAnim* b = cast ? basicOf(cast->obj) : NULL;
+		if (b) {
+			if (a->duration > 0)
+				st->zoomStart = b->scale;
+			else
+				b->scale = a->zoom;
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -650,6 +662,15 @@ static void actionTick(CutscenePlayer* cp, int i, float dt)
 		float n = st->timer / a->duration;
 		if (cast)
 			setCastAlpha(cast, a->fadeOut ? 1.0f - n : n);
+		break;
+	}
+	case CS_ZOOM_ANIMATION: {
+		// (ParisMath.Lerp, unclamped: the last tick a hair past its zoom)
+		st->timer += dt;
+		BasicAnim* b = cast ? basicOf(cast->obj) : NULL;
+		if (b)
+			b->scale = (float)(((double)a->zoom - (double)st->zoomStart) * (double)(st->timer / a->duration) +
+			                   (double)st->zoomStart);
 		break;
 	}
 	case CS_FADE_AMBIENT_COLORS: {

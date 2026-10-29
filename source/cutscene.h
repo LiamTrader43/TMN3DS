@@ -32,6 +32,7 @@ typedef struct {
 	int     hopAnims[5];   // antic, jump, peak, fall, land (-1: none)
 	Vec3    hopControl, hopPos;
 	float   hopTimer, hopDuration, hopProgress;
+	float   zoomStart; // ZoomAnimation: its cast's scale as it started
 } CutsceneActionState;
 
 typedef struct CutscenePlayer {

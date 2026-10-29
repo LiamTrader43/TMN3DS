@@ -505,6 +505,7 @@ typedef struct {
 	Arrangement*         arrangements;
 	VehicleSpawner*      vehicleSpawners;
 	const char**         basicLayers;  // each BasicAnim's render priority, once linked to its stage anim (else NULL)
+	const char**         fxLayers;     // each FX's render priority (NULL: the default one), one pointer per name
 	int*                 basicRows;    // ...and its palette row
 	CutscenePlayer*      cutscenePlayers;
 	RoomExit*            roomExits;
@@ -582,6 +583,7 @@ static void levelFree(Level* L)
 	free(L->arrangements);
 	free(L->vehicleSpawners);
 	free(L->basicLayers);
+	free(L->fxLayers);
 	free(L->basicRows);
 	if (L->cutscenePlayers)
 		for (uint32_t i = 0; i < L->lh->cutscenePlayerCount; i++)
@@ -918,6 +920,23 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	L->arrangements = calloc(lh->arrangementCount ? lh->arrangementCount : 1, sizeof(Arrangement));
 	L->vehicleSpawners = calloc(lh->vehicleSpawnerCount ? lh->vehicleSpawnerCount : 1, sizeof(VehicleSpawner));
 	L->basicLayers = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(const char*));
+	// (the FX's render priorities, each name one pointer: the stage keeps the layers it looked up by pointer)
+	L->fxLayers = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(const char*));
+	{
+		const char* names[8];
+		int nameCount = 0;
+		for (uint32_t i = 0; L->fxLayers && i < lh->fxCount; i++) {
+			const char* p = fxData[i].renderPriority;
+			if (!p[0])
+				continue;
+			int k = 0;
+			while (k < nameCount && strcmp(names[k], p) != 0)
+				k++;
+			if (k == nameCount && nameCount < 8)
+				names[nameCount++] = p;
+			L->fxLayers[i] = k < nameCount ? names[k] : p;
+		}
+	}
 	L->basicRows = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(int));
 	L->cutscenePlayers = calloc(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, sizeof(CutscenePlayer));
 	L->cutsceneLib = (CutsceneLibrary){
@@ -2937,12 +2956,15 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			}
 			break;
 		case OBJ_FX: {
+			// (on its render priority's layer: the warnings over the foreground, some effects behind the actors)
 			const FX* fx = (const FX*)o;
+			int fi = (int)(fx - gLevel.fxs);
+			const char* layer = fi >= 0 && fi < (int)gLevel.lh->fxCount ? gLevel.fxLayers[fi] : NULL;
 			const AnimSet* set = fx->anim.visible ? sheetSet(fx->anim.set, FX_PALETTE) : NULL;
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&fx->anim),
 				                   .x = fx->anim.set == gWarningData && s->camera ? warningScreenX(s, o->pos.x) : o->pos.x,
-				                   .y = o->pos.y, .z = o->pos.z, .flipX = o->flipped, .alpha = fx->alpha };
+				                   .y = o->pos.y, .z = o->pos.z, .flipX = o->flipped, .alpha = fx->alpha, .layer = layer };
 			break;
 		}
 		case OBJ_PARTICLEFX: {
@@ -2987,7 +3009,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&b->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
 				                   .flipX = o->flipped, .alpha = b->alpha < 1 ? b->alpha : 0, .layer = layer,
-				                   .shadow = b->data->hasShadow, .floorHeight = floor };
+				                   .shadow = b->data->hasShadow, .floorHeight = floor, .scale = b->scale };
 			break;
 		}
 		case OBJ_PICKUP: {

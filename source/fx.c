@@ -349,6 +349,7 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 		o->flipped = b->data->horizontalFlip;
 		b->anim.visible = o->startActive && b->data->startVisible;
 		b->alpha = 1;
+		b->scale = 1;
 		if (b->data->useRandomFrame)
 			sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, -1);
 		return;
@@ -364,6 +365,7 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 	o->flipped = b->data->horizontalFlip;
 	b->anim.visible = visible;
 	b->alpha = 1;
+	b->scale = 1; // (Animator.Reset)
 	if (b->data->useRandomFrame) {
 		int frames = b->anim.set->anims[b->anim.anim].frameCount;
 		animatorSetFrame(&b->anim, sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, frames - 1));

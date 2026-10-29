@@ -801,6 +801,7 @@ def main():
             kind, data = 10, len(fxs)
             values = dict(p)
             values["@animSet"] = fx_anim_path(p["AnimationSet"])
+            values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
             fxs.append(lf.pack(lf.FX_FIELDS, values, attack_index))
         elif o["type"] == "ParticleFX":
             kind, data = 11, len(particle_fxs)
@@ -903,7 +904,7 @@ def main():
     for sec in sections:
         offsets.append(pos)
         pos += len(sec)
-    hdr = struct.pack("<II", lf_magic(), 2)
+    hdr = struct.pack("<II", lf_magic(), 3)  # (LVL_VERSION)
     hdr += struct.pack("<II", 0, 0)  # attacks live in attacks.bin
     hdr += struct.pack("<II", len(objects), offsets[0])
     hdr += struct.pack("<II", len(enemies), offsets[1])
