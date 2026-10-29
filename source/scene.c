@@ -34,12 +34,35 @@ void sceneFree(Scene* s)
 	memset(s->links, 0, sizeof(s->links));
 }
 
+// The passes of sceneTick an object takes part in (Scene.objectInfo, above its kind)
+enum {
+	INFO_TICK = 0x20,  // a pre-tick or a tick
+	INFO_POST = 0x40,  // a post-tick
+	INFO_VIS = 0x80,   // a visibility update
+	INFO_BODY = 0x100, // a body (sceneHasBody)
+};
+
+static uint16_t infoOf(const SceneObject* o)
+{
+	return (uint16_t)(o->kind | (o->vt->preTick || o->vt->tick ? INFO_TICK : 0) | (o->vt->postTick ? INFO_POST : 0) |
+	                  (o->vt->updateVisibility ? INFO_VIS : 0) | (sceneHasBody(o) ? INFO_BODY : 0));
+}
+
+// (the list's object at i gone: the ones after it, and their infos, a place down)
+static void listRemoveAt(Scene* s, int i)
+{
+	memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
+	memmove(&s->objectInfo[i], &s->objectInfo[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(uint16_t));
+	s->objectCount--;
+}
+
 void sceneAdd(Scene* s, SceneObject* o)
 {
 	if (s->objectCount >= SCENE_MAX_OBJECTS)
 		return;
 	s->staticBodies = NULL; // (the collision pass's list: out of date)
 	o->index = s->objectCount;
+	s->objectInfo[s->objectCount] = infoOf(o);
 	s->objects[s->objectCount++] = o;
 	if (!s->started)
 		s->level[s->levelCount++] = o;
@@ -54,6 +77,7 @@ void sceneAddTransient(Scene* s, SceneObject* o)
 	o->transient = true;
 	s->staticBodies = NULL;
 	o->index = s->objectCount;
+	s->objectInfo[s->objectCount] = infoOf(o);
 	s->objects[s->objectCount++] = o;
 }
 
@@ -64,8 +88,7 @@ void sceneRemoveObject(Scene* s, SceneObject* o)
 		return;
 	o->active = false;
 	s->staticBodies = NULL;
-	memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
-	s->objectCount--;
+	listRemoveAt(s, i);
 	for (; i < s->objectCount; i++)
 		s->objects[i]->index = i;
 	o->index = -1;
@@ -243,8 +266,7 @@ void sceneReset(Scene* s)
 		if (o->transient)
 			o->index = -1;
 		s->staticBodies = NULL;
-		memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
-		s->objectCount--;
+		listRemoveAt(s, i);
 	}
 	for (int i = 0; i < s->objectCount; i++)
 		s->objects[i]->index = i;
@@ -338,8 +360,7 @@ static void processRemoval(Scene* s)
 			if (o->pooled)
 				o->disposed = true;
 			s->staticBodies = NULL;
-			memmove(&s->objects[i], &s->objects[i + 1], (size_t)(s->objectCount - i - 1) * sizeof(SceneObject*));
-			s->objectCount--;
+			listRemoveAt(s, i);
 			removed = true;
 		}
 	}
@@ -715,6 +736,14 @@ static void staticBodyState(const SceneObject* o, StaticBodyState* st)
 		st->repulseX = !b->data->b.disableRepulseOnX;
 		st->repulseY = !b->data->b.disableRepulseOnY;
 	}
+	// (One no body collides with, disabled, inactive or a breakable that's no PLAYFIELD body (crates, turrets): kept
+	// as only that, so it moving, shaking or breaking leaves what still bodies found as it was. keptStaticBody turns
+	// it down all the same.)
+	if (!st->enabled || !st->active || (st->kind != OBJ_BUMPER && !(st->type & COL_PLAYFIELD))) {
+		memset(st, 0, sizeof(*st));
+		st->o = o;
+		st->kind = o->kind;
+	}
 }
 
 // At the pass's start (and after anything in it that could change them): the list against the last one's
@@ -781,11 +810,11 @@ void sceneTick(Scene* s, float dt)
 	for (int i = 0; i < SCENE_MAX_BUBBLES; i++)
 		if (s->bubbles[i].active)
 			speechBubbleTick(&s->bubbles[i], dt);
-	// GameObjectLayer.Tick: the objects that may tick this frame pre-tick, then tick.
+	// GameObjectLayer.Tick: the objects that may tick this frame pre-tick, then tick (one with neither: nothing to do).
 	static SceneObject* toTick[SCENE_MAX_OBJECTS];
 	int n = 0;
 	for (int i = 0; i < s->objectCount; i++)
-		if (s->objects[i]->active)
+		if ((s->objectInfo[i] & INFO_TICK) && s->objects[i]->active)
 			toTick[n++] = s->objects[i];
 	for (int i = 0; i < n; i++)
 		if (toTick[i]->vt->preTick)
@@ -808,29 +837,33 @@ void sceneTick(Scene* s, float dt)
 	}
 	// (the static bodies every body collides with: listed once, in the tick list's place, which is done with)
 	int statics = 0;
-	for (int i = 0; i < s->objectCount; i++)
-		if (s->objects[i]->kind == OBJ_BUMPER || s->objects[i]->kind == OBJ_BREAKABLE)
+	for (int i = 0; i < s->objectCount; i++) {
+		ObjectKind kind = sceneKindAt(s, i);
+		if (kind == OBJ_BUMPER || kind == OBJ_BREAKABLE)
 			toTick[statics++] = s->objects[i];
+	}
 	s->staticBodies = toTick;
 	s->staticBodyCount = statics;
 	checkStaticBodies(s, toTick, statics);
 	for (int i = 0; i < s->objectCount; i++) {
-		SceneObject* o = s->objects[i];
-		if (sceneHasBody(o)) {
+		uint16_t info = s->objectInfo[i];
+		ObjectKind kind = (ObjectKind)(info & SCENE_INFO_KIND);
+		if (info & INFO_BODY) {
+			SceneObject* o = s->objects[i];
 			charCollide((Character*)o, s, dt);
 			// (a player's body, moved, touches the room exits' triggers: where it is now)
-			if (o->kind == OBJ_PLAYER) {
+			if (kind == OBJ_PLAYER) {
 				for (int k = 0; k < s->objectCount; k++)
-					if (s->objects[k]->kind == OBJ_ROOM_EXIT)
+					if (sceneKindAt(s, k) == OBJ_ROOM_EXIT)
 						roomExitCollide((RoomExit*)s->objects[k], s, (struct Player*)o);
 				if (s->staticBodies)
 					checkStaticBodies(s, s->staticBodies, s->staticBodyCount);
 			}
 			// (a body's collision moves only itself: a static one may have)
-			if (o->kind == OBJ_BREAKABLE && s->staticBodies)
+			if (kind == OBJ_BREAKABLE && s->staticBodies)
 				recheckStaticBody(s, o);
-		} else if (o->kind == OBJ_PICKUP && o->active) {
-			pickupMove((Pickup*)o, dt);
+		} else if (kind == OBJ_PICKUP && s->objects[i]->active) {
+			pickupMove((Pickup*)s->objects[i], dt);
 		}
 	}
 	s->staticBodies = NULL;
@@ -843,20 +876,26 @@ static void playfieldPostTick(Scene* s, float dt)
 {
 	processRemoval(s);
 	for (int i = 0; i < s->objectCount; i++) {
+		if (!(s->objectInfo[i] & INFO_POST))
+			continue;
 		SceneObject* o = s->objects[i];
-		if (o->active && o->initialized && o->vt->postTick)
+		if (o->active && o->initialized)
 			o->vt->postTick(o, s, dt);
 	}
 	for (int i = 0; i < s->objectCount; i++) {
+		if (!(s->objectInfo[i] & INFO_VIS))
+			continue;
 		SceneObject* o = s->objects[i];
-		if (o->active && o->vt->updateVisibility)
+		if (o->active)
 			o->vt->updateVisibility(o, s);
 	}
 	// GameObject2d.UpdateChildLink: held objects follow their holders' moves
 	for (int i = 0; i < s->objectCount; i++) {
 		SceneObject* o = s->objects[i];
+		if (!o->active)
+			continue;
 		SceneObject* l = o->link;
-		if (!o->active || !l || !l->active)
+		if (!l || !l->active)
 			continue;
 		if (l->pos.x != o->linkPrevious.x || l->pos.y != o->linkPrevious.y || l->pos.z != o->linkPrevious.z) {
 			o->pos.x += l->pos.x - o->linkPrevious.x;

@@ -55,9 +55,10 @@ typedef struct {
 	bool      audioEnabled;     // the animator's AudioMessageEnabled (its pattern's)
 	Vec3      offset;
 	AnglePair angle;
+	Vec3      dir;              // the direction angle gives, while hasDir (it seldom turns)
 	Vec3      speed, maxSpeed, accel, gravitySpeed;
 	AnglePair angularSpeed, angularMaxSpeed, angularAccel;
-	bool      reachedMidSpeed, reachedEndSpeed;
+	bool      reachedMidSpeed, reachedEndSpeed, hasDir;
 	float     accelDelay, rotation, rotationDelay;
 	int       bounceCount, bounceLimit;
 	int       state;

@@ -63,7 +63,7 @@ static bool tryAttack(StaticHazard* h)
 			list[n++] = &s->players[i]->c;
 	if (types == ATTACK_TARGET_PLAYERS_AND_ENEMIES || types == ATTACK_TARGET_ENEMIES)
 		for (int i = 0; i < s->objectCount && n < SCENE_MAX_OBJECTS; i++)
-			if (s->objects[i]->kind == OBJ_ENEMY)
+			if (sceneKindAt(s, i) == OBJ_ENEMY)
 				list[n++] = (Character*)s->objects[i];
 	int k = 0;
 	for (int i = 0; i < n; i++)
@@ -203,10 +203,13 @@ static void laserTick(StaticHazard* h)
 		dir[1] = 0;
 	float p[3] = { h->obj.pos.x, h->obj.pos.y, h->obj.pos.z };
 	for (int i = 0; i < s->objectCount; i++) {
+		ObjectKind kind = sceneKindAt(s, i);
+		if (kind != OBJ_PLAYER && kind != OBJ_ENEMY)
+			continue;
 		SceneObject* o = s->objects[i];
 		if (!o->active)
 			continue;
-		bool player = o->kind == OBJ_PLAYER, enemy = o->kind == OBJ_ENEMY;
+		bool player = kind == OBJ_PLAYER, enemy = kind == OBJ_ENEMY;
 		if (!((player && (types == ATTACK_TARGET_PLAYERS || types == ATTACK_TARGET_PLAYERS_AND_ENEMIES)) ||
 		      (enemy && (types == ATTACK_TARGET_ENEMIES || types == ATTACK_TARGET_PLAYERS_AND_ENEMIES))))
 			continue;

@@ -38,16 +38,25 @@ void frontendLoadSettings(void);
 bool frontendShakingEnabled(void);
 
 // The pause menu (MainHUD's Paused, Options, MovesList and Popup states, arcade, one player), drawn over the paused
-// game with the game's fonts (fontSource), its menus' graphics loaded while it's open. Plus the port's Debug menu item.
+// game with the game's fonts (fontSource). Plus the port's Debug menu item. Its menus and their graphics (the move
+// list's too) are loaded with the stage (pausePreload) and kept until pauseFree, so pausing loads nothing; without the
+// preload, they're loaded as it opens and freed as it closes.
 typedef struct {
 	float time;       // GameInfo.TimeInStage + ArcadeSessionTime
 	int   difficulty; // 0 easy, 1 normal, 2 hard
 } PauseInfo;
 enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG };
+bool pausePreload(const GameFont* (*fontSource)(const char* name));
+// The preload's sheets that didn't fit then, tried again (how many loaded)
+int  pauseRetrySheets(void);
+// Everything the pause menu holds freed (the stage's end)
+void pauseFree(void);
+// As it opens (from the start each time, as it would be loaded then)
 bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo* info);
 // A frame's input: PAUSE_OPEN (still open), PAUSE_RESUME (unpaused), PAUSE_QUIT (the return to the main menu
 // confirmed) or PAUSE_DEBUG (the debug menu picked; the menu stays open). It doesn't close itself.
 int  pauseUpdate(u32 down, const PauseInfo* info);
 // Over the game's frame, before C3D_FrameEnd
 void pauseDraw(void);
+// Closed (preloaded: put away, still loaded)
 void pauseClose(void);

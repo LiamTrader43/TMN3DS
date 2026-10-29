@@ -193,14 +193,16 @@ struct Character {
 	bool            displacementEnabled;
 	Vec3            previousPos;
 	// A body without playfield collision moves the object only in Actor2d.PostTick (Position = BodyComponent.Position):
-	// until then (attack collisions, the state's PostTick) the object stays where it was. Its moved position waits here.
-	bool            hasPendingBodyPos;
-	bool            inBodyTest;     // in CollisionManager._cacheNeedTest (its body collisions tested: see sceneTick)
+	// until then (attack collisions, the state's PostTick) the object stays where it was. Its moved position waits here
+	// (hasPendingBodyPos, below).
 	Vec3            pendingBodyPos, stalePos;
 	float           floorHeight;
 	CollisionResult col;
 	BodyBox         box;
 	bool            bodyEnabled;
+	// (beside bodyEnabled: a disabled body's collision reads only these, one cache line of the many inactive objects)
+	bool            hasPendingBodyPos;
+	bool            inBodyTest;     // in CollisionManager._cacheNeedTest (its body collisions tested: see sceneTick)
 	uint16_t        collisionType, collisionMask;
 	bool            collideWithBoundaryX, collideWithBoundaryY, collideWithCameraTop, collideWithCameraBottom;
 	bool            ignoreWalls; // RigidBody.IgnoreWalls: the playfield's walls don't stop it (only its floor)

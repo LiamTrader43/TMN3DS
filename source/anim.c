@@ -462,15 +462,9 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 // A frame's pieces a sheet at a time: citro2d starts a new draw call whenever the texture changes, and piece by piece
 // that was every piece. A frame's pieces never overlap, so the order doesn't change what's drawn. An index sheet's
 // pieces are drawn through its palette in the set's row (pal.c).
-static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_ImageTint* tint, const Placement* p)
+// The sheets a frame's pieces use, in first use order (at most 32)
+static int frameSheets(const TanmPiece* pieces, int count, uint16_t* sheets)
 {
-	if (fi->pieceFirst == TANM_NONE)
-		return;
-	const TanmPiece* pieces = &set->pieces[fi->pieceFirst];
-	int count = fi->pieceCount;
-	gDrawing = fi;
-	// The sheets it uses, in first use order.
-	uint16_t sheets[32];
 	int sheetCount = 0;
 	for (int i = 0; i < count; i++) {
 		int k = 0;
@@ -479,19 +473,64 @@ static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_Im
 		if (k == sheetCount && sheetCount < 32)
 			sheets[sheetCount++] = pieces[i].sheet;
 	}
+	return sheetCount;
+}
+
+// One sheet's pieces of a frame
+static void drawSheetPieces(const AnimSet* set, int sheet, C3D_Tex* tex, const TanmPiece* pieces, int count,
+                            const C2D_ImageTint* tint, const Placement* p)
+{
+	const uint8_t* palette = sheetPalette(set, sheet);
+	if (palette) // (a row: up to the sheet's highest index; else the palette's own colors)
+		palBegin(palette, set->hdr->paletteRows ? (set->sheetTop ? set->sheetTop[sheet] + 1 : 256) : 0, tex);
+	for (int i = 0; i < count; i++)
+		if (pieces[i].sheet == sheet && drawPlaced(p, tex, &pieces[i], tint))
+			flashPost();
+	if (palette)
+		palDone();
+}
+
+static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_ImageTint* tint, const Placement* p)
+{
+	if (fi->pieceFirst == TANM_NONE)
+		return;
+	const TanmPiece* pieces = &set->pieces[fi->pieceFirst];
+	int count = fi->pieceCount;
+	gDrawing = fi;
+	uint16_t sheets[32];
+	int sheetCount = frameSheets(pieces, count, sheets);
 	flashPre();
 	for (int k = 0; k < sheetCount; k++) {
 		C3D_Tex* tex = sheetTex(set, sheets[k]);
-		if (!tex)
-			continue;
-		const uint8_t* palette = sheetPalette(set, sheets[k]);
-		if (palette) // (a row: up to the sheet's highest index; else the palette's own colors)
-			palBegin(palette, set->hdr->paletteRows ? (set->sheetTop ? set->sheetTop[sheets[k]] + 1 : 256) : 0, tex);
-		for (int i = 0; i < count; i++)
-			if (pieces[i].sheet == sheets[k] && drawPlaced(p, tex, &pieces[i], tint))
-				flashPost();
-		if (palette)
-			palDone();
+		if (tex)
+			drawSheetPieces(set, sheets[k], tex, pieces, count, tint, p);
+	}
+	gDrawing = NULL;
+}
+
+// drawFrame at each of the n x's in turn (p's x set to each): the same draws in the same order, the frame's sheets
+// listed and looked up once (a lookup again in the same frame finds what the first did: a sheet used this frame isn't
+// evicted)
+static void drawFrameRow(const AnimSet* set, const TanmFrameImage* fi, const C2D_ImageTint* tint, Placement* p,
+                         const float* xs, int n)
+{
+	if (fi->pieceFirst == TANM_NONE || n <= 0)
+		return;
+	const TanmPiece* pieces = &set->pieces[fi->pieceFirst];
+	int count = fi->pieceCount;
+	gDrawing = fi;
+	uint16_t sheets[32];
+	C3D_Tex* texs[32];
+	int sheetCount = frameSheets(pieces, count, sheets);
+	for (int c = 0; c < n; c++) {
+		p->x = xs[c];
+		flashPre();
+		for (int k = 0; k < sheetCount; k++) {
+			if (c == 0)
+				texs[k] = sheetTex(set, sheets[k]);
+			if (texs[k])
+				drawSheetPieces(set, sheets[k], texs[k], pieces, count, tint, p);
+		}
 	}
 	gDrawing = NULL;
 }
@@ -526,6 +565,20 @@ void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float
 	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .flipX = flipX, .clip = clipWidth >= 0,
 	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
 	drawFrame(set, frameImage(set, variant, frame), white ? NULL : &tint, &p);
+	if (!white)
+		C2D_SetTintMode(C2D_TintSolid);
+}
+
+void animDrawFrameRow(const AnimSet* set, int variant, uint32_t frame, const float* xs, int n, float y, float depth,
+                      u32 color)
+{
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, color, 1.0f);
+	bool white = color == 0xFFFFFFFF;
+	if (!white)
+		C2D_SetTintMode(C2D_TintMult);
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .y = y };
+	drawFrameRow(set, frameImage(set, variant, frame), white ? NULL : &tint, &p, xs, n);
 	if (!white)
 		C2D_SetTintMode(C2D_TintSolid);
 }

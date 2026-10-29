@@ -73,6 +73,8 @@ static int gDifficulty = 1;
 #define FX_PALETTE 0
 // The original runs a fixed 60 updates per second; so does this, one per 3DS frame.
 #define FRAME_TIME (1.0f / 60.0f)
+// The pause menu's on screen this many frames before the playtest log's written out (an SD card write can take long)
+#define PAUSE_LOG_WRITE_FRAMES 10
 #define VIEW_FOLLOW 10.0f  // how quickly the 3DS view slides within the camera frame
 // How much of the player the 3DS view keeps visible when sliding within the frame.
 #define VIEW_SIDE_ROOM 48
@@ -516,12 +518,17 @@ typedef struct {
 } Level;
 static Level gLevel;
 
-static void* readLevel(const char* path)
+// A level file, in linear memory (freed with linearFree): at 2+ MB it was the heap's biggest block, and a heap broken up
+// by the stages before could fail to hold it in one piece (the stage then played with no level). NULL if it can't be
+// read; *exists: whether the file's there.
+static void* readLevel(const char* path, bool* exists)
 {
 	size_t size;
-	LvlHeader* lh = dataReadFile(path, &size);
+	LvlHeader* lh = dataReadFileLinear(path, &size);
+	if (exists)
+		*exists = size > 0;
 	if (lh && (size < sizeof(*lh) || lh->magic != LVL_MAGIC || lh->version != LVL_VERSION)) {
-		free(lh);
+		linearFree(lh);
 		lh = NULL;
 	}
 	return lh;
@@ -589,7 +596,8 @@ static void levelFree(Level* L)
 	}
 	free(L->grown);
 	free((void*)L->patternSets);
-	free(L->blob);
+	if (L->blob)
+		linearFree(L->blob); // (readLevel's)
 	memset(L, 0, sizeof(*L));
 }
 
@@ -1735,8 +1743,10 @@ static void drawOutlinedText(const char* str, float x, float y, float scale, u32
 static void drawCutsceneOverlays(const Scene* s, float camX, float camY, float viewX, float viewY)
 {
 	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_CUTSCENE)
+			continue;
 		const SceneObject* o = s->objects[i];
-		if (o->kind != OBJ_CUTSCENE || !o->active)
+		if (!o->active)
 			continue;
 		const CutscenePlayer* cp = (const CutscenePlayer*)o;
 		if (!cp->data->renderedAsOverlay || cp->state != 1)
@@ -1942,10 +1952,12 @@ static void drawEnemyWarnings(const Scene* s, float drawX, float drawY)
 {
 	const float cx = s->camera->x + CAMERA_FRAME_W / 2.0f;
 	for (int i = 0; i < s->objectCount; i++) {
+		ObjectKind kind = sceneKindAt(s, i);
+		if (kind != OBJ_ENEMY && kind != OBJ_HAZARD)
+			continue;
 		const SceneObject* o = s->objects[i];
-		const Animator* w = o->kind == OBJ_ENEMY ? &((const Enemy*)o)->warning
-		                    : o->kind == OBJ_HAZARD ? &((const Hazard*)o)->warning : NULL;
-		if (!w || !o->active || !w->set || !w->visible)
+		const Animator* w = kind == OBJ_ENEMY ? &((const Enemy*)o)->warning : &((const Hazard*)o)->warning;
+		if (!o->active || !w->set || !w->visible)
 			continue;
 		const AnimSet* set = sheetSet(w->set, 0);
 		if (set)
@@ -1959,9 +1971,11 @@ static void drawEnemyWarnings(const Scene* s, float drawX, float drawY)
 static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 {
 	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_ENEMY)
+			continue;
 		const SceneObject* o = s->objects[i];
 		ChromeDomeView v;
-		if (o->kind != OBJ_ENEMY || !enemyChromeDomeView((const Enemy*)o, s, &v))
+		if (!enemyChromeDomeView((const Enemy*)o, s, &v))
 			continue;
 		uint8_t color[4], mode;
 		bool flashing = flashCurrent(&((const Character*)o)->flash, color, &mode) && color[3];
@@ -2490,10 +2504,22 @@ static float warningScreenX(const Scene* s, float x)
 	return x > cx + CAMERA_FRAME_W / 2.0f ? x - (cx + CAMERA_FRAME_W) + (gViewX + 400.0f) : x - cx + gViewX;
 }
 
+// The kinds sceneActors draws (its cases below: objects of the others aren't read)
+#define KIND_BIT(k) (1u << (k))
+_Static_assert(OBJ_BAXTER_LASER < 32, "the drawn kinds are a 32-bit mask");
+static const uint32_t kDrawnKinds =
+	KIND_BIT(OBJ_PLAYER) | KIND_BIT(OBJ_ENEMY) | KIND_BIT(OBJ_BREAKABLE) | KIND_BIT(OBJ_LEATHERHEAD_TRAP) |
+	KIND_BIT(OBJ_FIRE_LINK_PARTICLE) | KIND_BIT(OBJ_VACUUM_PORTAL) | KIND_BIT(OBJ_MOUSER_FACTORY) |
+	KIND_BIT(OBJ_BAXTER_LASER) | KIND_BIT(OBJ_FROG_COASTER) | KIND_BIT(OBJ_HAZARD) | KIND_BIT(OBJ_PROJECTILE) |
+	KIND_BIT(OBJ_FX) | KIND_BIT(OBJ_PARTICLEFX) | KIND_BIT(OBJ_BASICANIM) | KIND_BIT(OBJ_PICKUP) |
+	KIND_BIT(OBJ_STATIC_HAZARD) | KIND_BIT(OBJ_SPAWN_COORDINATOR) | KIND_BIT(OBJ_AUTOSCROLL) | KIND_BIT(OBJ_SPAWNER);
+
 static int sceneActors(const Scene* s, StageActor* out, int max)
 {
 	int n = 0;
 	for (int i = 0; i < s->objectCount && n < max; i++) {
+		if (!(kDrawnKinds & KIND_BIT(sceneKindAt(s, i))))
+			continue;
 		const SceneObject* o = s->objects[i];
 		if (!o->active)
 			continue;
@@ -3581,6 +3607,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	// 11 the credits, 14-15 the game over.
 	int hudState = 0;
 	bool postCreditStarted = false;
+	int logWriteIn = 0; // (paused frames until the playtest log's written out)
 
 	while (!quit && aptMainLoop()) {
 		if (needLoad) {
@@ -3631,10 +3658,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					card = titleCardCreate(n ? atoi(n + 6) : 0, fontNamed);
 					dataUseVideoMemory(true); // (the stage's, from here on)
 				}
-				void* blob = readLevel(levelPath);
+				bool levelThere;
+				int pausePreloaded = 0; // (for the log: 1 loaded now, -1 failed, 0 kept from before)
+				size_t pauseBytes = 0;
+				void* blob = readLevel(levelPath, &levelThere);
 				hasLevel = blob != NULL;
-				if (!blob)
-					blob = readLevel(SETTINGS_LEVEL);
+				if (!blob && !levelThere) // (a stage without a level of its own: the settings' only)
+					blob = readLevel(SETTINGS_LEVEL, NULL);
 				const AnimSet* playerSet = dataSet(chr->animSet);
 				const char* failed = NULL;
 				// The level's rooms' stages (most levels have one: the stage picked): the first room's whole, the
@@ -3644,7 +3674,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				int roomCount = hasLevel && blh->roomCount ? (int)blh->roomCount : 1;
 				if (roomCount > LEVEL_MAX_ROOMS)
 					roomCount = LEVEL_MAX_ROOMS;
-				stageLoaded = true;
+				// (a level that's there but couldn't be read fails the stage: it won't play without it)
+				stageLoaded = blob != NULL;
+				if (!blob)
+					failed = levelThere ? levelPath : SETTINGS_LEVEL;
 				for (int r = 0; r < roomCount && stageLoaded; r++) {
 					const char* path = hasLevel && blh->roomCount ? rooms[r].stagePath : stagePaths[stageIndex];
 					stageLoaded = r == 0 ? stageLoad(&gStages[r], path) : stageLoadData(&gStages[r], path);
@@ -3669,9 +3702,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				stageRoomsReset(&gStageRooms);
 				contextFadeReset();
 				if (!stageLoaded) {
-					// (failed: the stage that didn't load)
-				} else if (!blob) {
-					failed = SETTINGS_LEVEL;
+					// (failed: the level, or the room's stage, that didn't load)
 				} else if (!playerSet) {
 					failed = chr->animSet;
 				} else {
@@ -3758,13 +3789,30 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 								gScenes[r].stageNumber = n ? atoi(n + 6) : 0;
 						}
 						hudStart(hud, scene, pl);
+						// The pause menu, its move list's too, so pausing loads nothing (in the linear heap: the
+						// video memory left to the stage's sheets). Every stage's is the same: kept from the one
+						// before, freed only for the game over's and the credits' menus and as the game ends.
+						dataUseVideoMemory(false);
+						{
+							size_t before = linearSpaceFree();
+							if (!pausePreload(fontNamed))
+								pausePreloaded = -1;
+							else if (linearSpaceFree() < before) {
+								pausePreloaded = 1;
+								pauseBytes = before - linearSpaceFree();
+							}
+						}
+						dataUseVideoMemory(true);
 						animResetLateLoads(); // (from here on, a sheet loading is one the preload missed)
 						loaded = true;
 						consoleClear();
 					}
 				}
 				if (blob && gLevel.blob != blob)
-					free(blob);
+					linearFree(blob);
+				if (!loaded) // (the playtest log too)
+					playlogNote("failed to load %s: graphics memory free %.1f MB", failed ? failed : "the stage",
+					            linearSpaceFree() / 1048576.0f);
 				if (loaded) {
 					// The stage's title card, then its music
 					titleCardOut(top, titleCardIn(top, card));
@@ -3774,7 +3822,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					for (int i = 0; i < gSheetSetCount; i++)
 						if (gSheetSets[i].ok)
 							retried += animRetryFailedSheets(&gSheetSets[i].view);
-					scenePlayMusic(scene);
+					dataUseVideoMemory(false);
+					retried += pauseRetrySheets();
+					dataUseVideoMemory(true);
 					animResetLateLoads(); // (the card's own sheets aren't the level's)
 					{
 						char context[32];
@@ -3784,10 +3834,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						playlogNewStage();
 						playlogNote("start: %s, difficulty %d, %d lives, %d sheets loaded after the title card",
 						            chars.chars[character].name, gDifficulty, pl->lifeCount, retried);
+						if (pausePreloaded > 0)
+							playlogNote("pause menu: preloaded, %.1f MB", pauseBytes / 1048576.0f);
+						else if (pausePreloaded < 0)
+							playlogNote("pause menu: the preload failed (it loads as it opens)");
 						lateLogStage = true;
 						playlogMemoryReport();
 						playlogOtherMemory();
+						// (the stage's start written out now, behind the black: not as the first pause opens, an
+						// SD card write of up to half a second on an Old 3DS)
+						playlogFlush();
 					}
+					scenePlayMusic(scene);
 					consoleClear();
 				}
 				if (!loaded && sweep >= 0) { // (the sweep: noted, on to the next)
@@ -3903,6 +3961,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 		} else if (paused) {
 			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
+			if (logWriteIn > 0 && --logWriteIn == 0)
+				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
 			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
 			int r = pauseUpdate(down, &info);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
@@ -3926,7 +3986,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
 			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
-			// (its sheets load as it opens: not late loads)
+			// (without the preload, its sheets load as it opens: not late loads)
 			bool logging = animSetLateLogging(false);
 			const char* last;
 			int late = animLateLoads(&last);
@@ -3935,7 +3995,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			paused = pauseOpen(fontNamed, &info);
 			animSetLateLoads(late, saved);
 			animSetLateLogging(logging);
-			playlogFlush(); // (a quiet moment: the log out)
+			// (the log written out a few frames later, the menu already shown: an SD card write can take long)
+			logWriteIn = PAUSE_LOG_WRITE_FRAMES;
 		}
 		if (paused || menu.open || quitFade >= 0)
 			audioTick(FRAME_TIME);
@@ -3975,6 +4036,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				audioStopAll();
 				audioStopMusic(0);
 				freeRooms();
+				pauseFree();
 				levelFree(&gLevel);
 				freeSets();
 				loaded = stageLoaded = false;
@@ -3992,6 +4054,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				audioStopAll();
 				audioStopMusic(0);
 				freeRooms();
+				pauseFree(); // (before the game over's menus: the frontend's data and sets are one)
 				levelFree(&gLevel);
 				freeSets();
 				loaded = stageLoaded = false;
@@ -4319,6 +4382,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (paused)
 		pauseClose();
+	pauseFree();
 	animSetLateLogging(false);
 	audioSetWakeVoice(NULL); // (the menus: a random character's)
 	playlogNote("left the game");

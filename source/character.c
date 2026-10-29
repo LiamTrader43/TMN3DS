@@ -2965,9 +2965,12 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 
 void charCollide(Character* c, Scene* s, float dt)
 {
-	c->hasPendingBodyPos = false;
-	if (!c->bodyEnabled)
+	if (!c->bodyEnabled) {
+		if (c->hasPendingBodyPos) // (only then written: most disabled bodies' lines stay clean)
+			c->hasPendingBodyPos = false;
 		return;
+	}
+	c->hasPendingBodyPos = false;
 	c->previousPos = c->obj.pos;
 	c->pushedAgainst = NULL;
 	Vec3 moved = c->obj.pos;

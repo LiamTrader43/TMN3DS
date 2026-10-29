@@ -23,5 +23,8 @@ void dataUseVideoMemory(bool on);
 void dataPath(const char* rel, char* out, size_t size);
 // Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory.
 void* dataReadFile(const char* rel, size_t* size);
+// ...into linear memory instead (free with linearFree): a block of megabytes the heap, a few in size and broken up by
+// what came and went, may not have in one piece. *size: the file's (0: there's no such file).
+void* dataReadFileLinear(const char* rel, size_t* size);
 // Loads a .t3x (path relative to TMN_DATA_ROOT) with nearest filtering for pixel-perfect drawing.
 bool dataLoadTexture(const char* rel, C3D_Tex* tex);

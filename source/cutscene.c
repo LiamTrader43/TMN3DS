@@ -936,15 +936,16 @@ void cutscenePlayerStart(CutscenePlayer* cp)
 SceneObject* cutsceneDetectLock(Scene* s)
 {
 	for (int i = 0; i < s->objectCount; i++) {
+		ObjectKind kind = sceneKindAt(s, i);
+		if (kind != OBJ_ENEMY && kind != OBJ_CUTSCENE)
+			continue;
 		SceneObject* o = s->objects[i];
-		if (o->kind == OBJ_ENEMY) { // (the Tenderizer's intro is one too)
+		if (kind == OBJ_ENEMY) { // (the Tenderizer's intro is one too)
 			if (o->active && enemyIsCutsceneController((const Enemy*)o) && enemyIsPlayingCutscene((const Enemy*)o) &&
 			    enemyCanSendCutsceneLock((const Enemy*)o))
 				return o;
 			continue;
 		}
-		if (o->kind != OBJ_CUTSCENE)
-			continue;
 		CutscenePlayer* cp = (CutscenePlayer*)o;
 		if (o->active && cutscenePlayerIsPlaying(cp) && cp->data->canSendCutsceneLock)
 			return o;

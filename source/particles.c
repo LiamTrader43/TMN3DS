@@ -146,6 +146,7 @@ static void particleReset(ParticleSystem* sys, Particle* pt)
 	pt->angle = pt->initialAngle;
 	if (in->targetEnabled)
 		pt->angle = getAnglePair(vSub(v3(in->targetOffset), pt->initialOffset));
+	pt->hasDir = false;
 	const AnimSet* set = patternSet(sys, pp);
 	if (set) {
 		// Init, Reset: a fresh animator on its first animation.
@@ -219,8 +220,16 @@ static void particleTick(ParticleSystem* sys, Particle* pt, float dt)
 		pt->gravitySpeed.y = updateSpeed(dt, pt->gravitySpeed.y, pp->gravityAccel[1], gravityEnd.y);
 		pt->gravitySpeed.z = updateSpeed(dt, pt->gravitySpeed.z, pp->gravityAccel[2], gravityEnd.z);
 	}
-	Vec3 dir = vector3FromAnglePair(pt->angle);
-	pt->angle = apAdd(pt->angle, apScale(pt->angularSpeed, dt));
+	// (The same angle, bit for bit, gives the same direction: its four double sines and cosines only when it turned.)
+	if (!pt->hasDir) {
+		pt->dir = vector3FromAnglePair(pt->angle);
+		pt->hasDir = true;
+	}
+	Vec3 dir = pt->dir;
+	AnglePair turned = apAdd(pt->angle, apScale(pt->angularSpeed, dt));
+	if (memcmp(&turned, &pt->angle, sizeof(turned)) != 0)
+		pt->hasDir = false;
+	pt->angle = turned;
 	pt->offset = vAdd(pt->offset, vScale(vAdd(vMul(invertFacing(pt->speed, !pt->flipped), dir), pt->gravitySpeed), dt));
 	pt->offset = vAdd(pt->offset, vScale(sys->passiveSpeed, dt));
 	Vec3 position2 = particlePosition(sys, pt);
@@ -237,6 +246,7 @@ static void particleTick(ParticleSystem* sys, Particle* pt, float dt)
 				if (position.y != position2.y)
 					dir.y *= -1;
 				pt->angle = getAnglePair(dir);
+				pt->hasDir = false;
 				pt->offset = offset;
 			} else if (pt->bounceCount < pt->bounceLimit) {
 				float surface = rndF(s, "Particle.Tick", in->bounceSurfaceSpeedRatioMin, in->bounceSurfaceSpeedRatioMax);

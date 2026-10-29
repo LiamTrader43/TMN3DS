@@ -399,24 +399,11 @@ static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip);
 // hidden, their animations not loaded
 static FeMenu* menuOpen(const char* name, const char* keep) { return menuOpenEx(name, keep, NULL); }
 
-static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip)
+// The controls as the menu opens (its ctl all zero before)
+static void menuSetup(FeMenu* m, const char* keep, const char* skip)
 {
-	FeMenu* m = calloc(1, sizeof(FeMenu));
-	if (!m)
-		return NULL;
-	if (!menuLoad(&m->menu, name)) {
-		free(m);
-		return NULL;
-	}
-	snprintf(m->name, sizeof(m->name), "%s", name);
+	const char* name = m->name;
 	m->shiftRoot = m->shiftOk = m->clipA = m->clipB = -1;
-	m->count = m->menu.count;
-	m->ctl = calloc((size_t)(m->count ? m->count : 1), sizeof(FeCtl));
-	if (!m->ctl) {
-		menuFree(&m->menu);
-		free(m);
-		return NULL;
-	}
 	for (int i = 0; i < m->count; i++) {
 		const MenuControlData* d = &m->menu.controls[i];
 		const MenuControlExt* x = m->menu.ext ? &m->menu.ext[i] : NULL;
@@ -484,7 +471,39 @@ static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip)
 					break;
 				}
 	}
+}
+
+static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip)
+{
+	FeMenu* m = calloc(1, sizeof(FeMenu));
+	if (!m)
+		return NULL;
+	if (!menuLoad(&m->menu, name)) {
+		free(m);
+		return NULL;
+	}
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	m->count = m->menu.count;
+	m->ctl = calloc((size_t)(m->count ? m->count : 1), sizeof(FeCtl));
+	if (!m->ctl) {
+		menuFree(&m->menu);
+		free(m);
+		return NULL;
+	}
+	menuSetup(m, keep, skip);
 	return m;
+}
+
+// A kept menu as it was when it opened (its sets, already loaded, found again): the controls' state, their
+// animations from the start
+static void menuReset(FeMenu* m, const char* keep, const char* skip)
+{
+	for (int i = 0; i < m->count; i++)
+		free(m->ctl[i].dialog);
+	memset(m->ctl, 0, (size_t)(m->count ? m->count : 1) * sizeof(FeCtl));
+	m->shiftX = m->shiftY = 0;
+	m->drawSelection = NULL;
+	menuSetup(m, keep, skip);
 }
 
 static void menuClose(FeMenu* m)
@@ -1732,6 +1751,8 @@ static struct {
 	ButtonGlyph window, arrowLeft, arrowRight;
 	struct { char name[24]; ButtonGlyph g; } inl[MAX_INLINE]; // (the move list's buttons and icons)
 	PauseInfo   info;
+	bool        open;
+	bool        kept; // (pausePreload's: the menus, their graphics and the frontend data stay loaded until pauseFree)
 } gPause;
 
 static void applyOptions(void)
@@ -2060,26 +2081,122 @@ static void pauseChangeState(int state)
 		setDialogText(gPause.popup, gPause.popupDialog, str("mnuReturnToMainMenuWarning"));
 }
 
+// (not the parts the arcade's pause never shows: the story's, the custom game's, the power level)
+#define PAUSE_SKIP "DifficultyStory,ChallengesOverview,PowerLevelBar,CustomGameOverview"
+#define POPUP_SKIP "TitleSection"
+
+// The frontend data and the menus (the Pause menu and its Popup), their sets loaded
+static bool pauseLoad(const GameFont* (*fontSource)(const char* name))
+{
+	gFontSource = fontSource;
+	if (!loadFrontendData())
+		return false;
+	gPause.m = gMenus[0] = menuOpenEx("Pause", NULL, PAUSE_SKIP);
+	if (!gPause.m)
+		return false;
+	gPause.popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
+	return true;
+}
+
+static void pauseLoadGlyphs(void)
+{
+	loadGlyph(&gButtonA, "ButtonA");
+	loadGlyph(&gButtonB, "ButtonB");
+	loadGlyph(&gPause.window, "WindowNinePatch");
+	loadGlyph(&gPause.arrowLeft, "ArrowLeft");
+	loadGlyph(&gPause.arrowRight, "ArrowRight");
+}
+
+// A text's buttons and icons (drawRichText's), loaded
+static void preloadRichText(const char* text)
+{
+	for (const char* p = text; *p; p++) {
+		if (!isCode(p))
+			continue;
+		const char* end = strchr(p, ']');
+		bool icon = !strncasecmp(p + 1, "icon=", 5);
+		if (icon || !strncasecmp(p + 1, "action=", 7)) {
+			const char* name = p + (icon ? 6 : 8);
+			inlineGlyph(name, (size_t)(end - name), icon);
+		}
+		p = end;
+	}
+}
+
+bool pausePreload(const GameFont* (*fontSource)(const char* name))
+{
+	if (gPause.kept)
+		return true;
+	pauseFree();
+	if (!pauseLoad(fontSource)) {
+		pauseFree();
+		return false;
+	}
+	pauseLoadGlyphs();
+	// (each control's sheets for the animation it opens on, and the lists' cursors and stripes, as its screens
+	// would draw them)
+	FeMenu* menus[2] = { gPause.m, gPause.popup };
+	for (int k = 0; k < 2; k++)
+		for (int i = 0; menus[k] && i < menus[k]->count; i++)
+			if (menus[k]->ctl[i].set >= 0)
+				animLoadAnimSheets(&gSets[menus[k]->ctl[i].set].view, menus[k]->ctl[i].anim.anim);
+	uint32_t frame;
+	loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Center", &frame);
+	loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Center", &frame);
+	loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Left", &frame);
+	loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Left", &frame);
+	loadListAnimNamed("anim/Menu/HowToPlay/HowToPlay.anm", "Stripe", &frame);
+	// (the button prompts' icons, drawPrompts')
+	int icons = loadSet("anim/Menu/Common/Icons/Icons.anm", 1);
+	if (icons >= 0) {
+		animLoadAnimSheets(&gSets[icons].view, animFind(&gSets[icons].data, "OkWhite"));
+		animLoadAnimSheets(&gSets[icons].view, animFind(&gSets[icons].data, "BackWhite"));
+	}
+	// (the move list's buttons and icons)
+	for (int k = 0; k < MOVE_COUNT; k++) {
+		char id[48];
+		snprintf(id, sizeof(id), "mnuMove%sExtraInfo", kMoves[k]);
+		preloadRichText(str(id));
+		snprintf(id, sizeof(id), "mnuMove%sDetails", kMoves[k]);
+		preloadRichText(str(id));
+	}
+	preloadRichText(str("mnuMoveTeamAttackDetail"));
+	gPause.kept = true;
+	return true;
+}
+
+int pauseRetrySheets(void)
+{
+	int n = 0;
+	for (int s = 0; gPause.kept && s < MAX_SETS; s++)
+		if (gSets[s].ok)
+			n += animRetryFailedSheets(&gSets[s].view);
+	return n;
+}
+
 bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo* info)
 {
-	pauseClose();
-	gFontSource = fontSource;
-	if (!loadFrontendData()) {
-		pauseClose();
-		return false;
+	if (gPause.kept) {
+		// (preloaded: as it would open, the menus' controls from the start, its own state as cleared)
+		menuReset(gPause.m, NULL, PAUSE_SKIP);
+		if (gPause.popup)
+			menuReset(gPause.popup, NULL, POPUP_SKIP);
+		gPause.state = PAUSE_STATE_PAUSED;
+		gPause.optionSelection = gPause.moveSelection = 0;
+		gPause.timerTextX = 0;
+	} else {
+		pauseFree();
+		if (!pauseLoad(fontSource)) {
+			pauseFree();
+			return false;
+		}
 	}
 	if (gOptions[0] < 0)
 		optionsFromSettings();
 	gPause.info = *info;
-	// (not the parts the arcade's pause never shows: the story's, the custom game's, the power level)
-	FeMenu* m = gPause.m = menuOpenEx("Pause", NULL, "DifficultyStory,ChallengesOverview,PowerLevelBar,CustomGameOverview");
-	gMenus[0] = m;
-	if (!m) {
-		pauseClose();
-		return false;
-	}
-	FeMenu* p = gPause.popup = menuOpenEx("Popup", NULL, "TitleSection");
-	gMenus[1] = p;
+	gPause.open = true;
+	FeMenu* m = gPause.m;
+	FeMenu* p = gPause.popup;
 	FeCtl* c = m->ctl;
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	m->drawSelection = drawPauseSelection;
@@ -2104,11 +2221,8 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 	gPause.cursorLeftSet = loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Left", &gPause.cursorLeft);
 	gPause.stripesLeftSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Left", &gPause.stripesLeft);
 	gPause.stripeSet = loadListAnimNamed("anim/Menu/HowToPlay/HowToPlay.anm", "Stripe", &gPause.stripe);
-	loadGlyph(&gButtonA, "ButtonA");
-	loadGlyph(&gButtonB, "ButtonB");
-	loadGlyph(&gPause.window, "WindowNinePatch");
-	loadGlyph(&gPause.arrowLeft, "ArrowLeft");
-	loadGlyph(&gPause.arrowRight, "ArrowRight");
+	if (!gPause.kept)
+		pauseLoadGlyphs();
 	// (the corner pieces at the 3DS screen's corners, as the button prompts are: the header and what's on it at the
 	// top left, the timer at the top right, the move list's footer at the bottom right)
 	static const char* const kTopLeft[] = { "Header", "PauseTitle", "DifficultyArcade", "DifficultyValueArcade" };
@@ -2170,6 +2284,19 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 
 void pauseClose(void)
 {
+	if (!gPause.kept) {
+		pauseFree();
+		return;
+	}
+	// (preloaded: put away for the next pause, the options saved as they would be)
+	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gOptionsChanged)
+		saveSettings();
+	gPause.state = PAUSE_STATE_PAUSED;
+	gPause.open = false;
+}
+
+void pauseFree(void)
+{
 	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gOptionsChanged)
 		saveSettings();
 	gMenus[0] = gMenus[1] = NULL;
@@ -2206,7 +2333,7 @@ static void changeOption(int k, int dir)
 
 int pauseUpdate(u32 down, const PauseInfo* info)
 {
-	if (!gPause.m)
+	if (!gPause.m || !gPause.open)
 		return PAUSE_RESUME;
 	gPause.info = *info;
 	if (gPause.state == PAUSE_STATE_POPUP) { // (Popup, OkBack)
@@ -2265,7 +2392,7 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 void pauseDraw(void)
 {
 	FeMenu* m = gPause.m;
-	if (!m)
+	if (!m || !gPause.open)
 		return;
 	FeCtl* c = m->ctl;
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;

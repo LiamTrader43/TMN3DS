@@ -57,6 +57,10 @@ void animDrawFrameClipped(const AnimSet* set, int variant, uint32_t frame, float
 // ...multiplied by a color (Animator.AnimColor; white: as it is), and clipped as above unless clipWidth < 0.
 void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                           float clipWidth, u32 color);
+// animDrawFrameColored (unflipped, unclipped) at each of the n x's in turn: the same draws, set up once (a gauge's
+// repeated middle).
+void animDrawFrameRow(const AnimSet* set, int variant, uint32_t frame, const float* xs, int n, float y, float depth,
+                      u32 color);
 // ...unflipped, only its part within [clipL, clipR) x [clipT, clipB) (screen pixels).
 void animDrawFrameRect(const AnimSet* set, uint32_t frame, float x, float y, float depth, float clipL, float clipT,
                        float clipR, float clipB);

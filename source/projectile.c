@@ -1108,9 +1108,11 @@ static void missileTick(Projectile* p, Scene* s)
 		int n = 0;
 		if (type & COL_ENEMY) // (NonPlayerCharacters: enemies, breakables)
 			for (int i = 0; i < s->objectCount; i++) {
+				ObjectKind kind = sceneKindAt(s, i);
+				if (kind != OBJ_ENEMY && kind != OBJ_BREAKABLE)
+					continue;
 				SceneObject* t = s->objects[i];
-				if ((t->kind == OBJ_ENEMY || t->kind == OBJ_BREAKABLE) && t->active && t->visibleOnScreen &&
-				    !charIsDead((Character*)t))
+				if (t->active && t->visibleOnScreen && !charIsDead((Character*)t))
 					list[n++] = t;
 			}
 		if (type & COL_PLAYER)

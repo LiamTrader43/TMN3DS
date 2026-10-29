@@ -90,19 +90,20 @@ struct SceneObject {
 	const ObjectVT* vt;
 	ObjectKind      kind;
 	int             index;          // place in the scene's list
-	const char*     name;
+	// GameObject2d.Link: held by another object, it moves along with it (each move since the last link pass)
+	SceneObject*    link;
+	// (these eight together, all a pass over the list reads of most objects: nearly always in one cache line)
 	bool            active, startActive, initialized;
 	bool            flipped;        // HorizontalFlipped
-	Vec3            pos;
-	Vec3            initialPos;
-	bool            visibleOnScreen;
 	// Pooled objects (GameObjectPoolManager) join the scene when spawned and leave it once inactive.
 	bool            pooled, disposed, keepFromPoolRemoval, markForRemove;
+	Vec3            pos;
+	Vec3            initialPos;
+	const char*     name;
+	bool            visibleOnScreen;
 	bool            scrollEncountered; // AutoScrollController._encounteredObjects: seen on screen while active
 	// Added while playing and not saved with the stage (GameObjectData.Saveable false): gone at the next reset
 	bool            transient;
-	// GameObject2d.Link: held by another object, it moves along with it (each move since the last link pass)
-	SceneObject*    link;
 	Vec3            linkPrevious;
 };
 
@@ -115,6 +116,10 @@ static inline bool sceneHasBody(const SceneObject* o)
 
 #define SCENE_MAX_OBJECTS 512
 #define SCENE_MAX_PLAYERS 4
+
+// Scene.objectInfo: an object's kind in its low bits (above them: scene.c's passes)
+#define SCENE_INFO_KIND 0x1F
+_Static_assert(OBJ_BAXTER_LASER <= SCENE_INFO_KIND, "an object's kind fits in Scene.objectInfo");
 
 struct Character;
 struct Player;
@@ -170,6 +175,10 @@ typedef struct ColorOverlay {
 struct Scene {
 	SceneObject*        objects[SCENE_MAX_OBJECTS]; // the scene's list, in tick order
 	int                 objectCount;
+	// Each object's kind and passes (scene.c's INFO_*, from its functions; neither changes while it's in the list):
+	// set when it joins, moved along with it. The loops over the list each frame read these first, so an object a loop
+	// has nothing to do with isn't read at all (on the Old 3DS each object read is a cache miss).
+	uint16_t            objectInfo[SCENE_MAX_OBJECTS];
 	// During sceneTick's collision pass: the objects that are bumpers or breakables, in the scene's order (the static
 	// bodies every body collides with; sceneTick's scratch list). NULL otherwise, and once an object comes or goes.
 	SceneObject**       staticBodies;
@@ -263,6 +272,9 @@ struct Scene {
 	float               faderDuration, faderTimer;
 	uint8_t             faderColor[4];
 };
+
+// The kind of the object at i in the list (without reading the object)
+static inline ObjectKind sceneKindAt(const Scene* s, int i) { return (ObjectKind)(s->objectInfo[i] & SCENE_INFO_KIND); }
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks);
 void sceneFree(Scene* s);

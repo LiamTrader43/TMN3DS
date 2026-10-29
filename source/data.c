@@ -44,6 +44,29 @@ void* dataReadFile(const char* rel, size_t* size)
 	return data;
 }
 
+void* dataReadFileLinear(const char* rel, size_t* size)
+{
+	char path[256];
+	dataPath(rel, path, sizeof(path));
+	if (size)
+		*size = 0;
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	fseek(f, 0, SEEK_END);
+	long len = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	void* data = len > 0 ? linearAlloc((size_t)len) : NULL;
+	if (data && fread(data, 1, (size_t)len, f) != (size_t)len) {
+		linearFree(data);
+		data = NULL;
+	}
+	fclose(f);
+	if (size)
+		*size = len > 0 ? (size_t)len : 0;
+	return data;
+}
+
 static bool gVideoMemory;
 void dataUseVideoMemory(bool on) { gVideoMemory = on; }
 

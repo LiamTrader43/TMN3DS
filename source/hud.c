@@ -411,6 +411,30 @@ static void gaugeDrawPart(const Hud* h, const Gauge* g, int k, float x, float y,
 		animDrawFrameColored(sheet, 0, animatorFrame(&g->part[k]), floorf(x), floorf(y), DEPTH, false, clip, g->tint);
 }
 
+// A part's unclipped copies along a row, drawn together (animDrawFrameRow: the draws gaugeDrawPart makes for each)
+// when it's full or done
+typedef struct {
+	float xs[32];
+	int   n;
+} GaugeRow;
+
+static void gaugeRowFlush(const Hud* h, const Gauge* g, int k, GaugeRow* r, float y)
+{
+	if (!r->n)
+		return;
+	const AnimSet* sheet = h->env.sheetSet(g->set, 0);
+	if (sheet)
+		animDrawFrameRow(sheet, 0, animatorFrame(&g->part[k]), r->xs, r->n, floorf(y), DEPTH, g->tint);
+	r->n = 0;
+}
+
+static void gaugeRowAdd(const Hud* h, const Gauge* g, int k, GaugeRow* r, float x, float y)
+{
+	r->xs[r->n++] = floorf(x);
+	if (r->n == 32)
+		gaugeRowFlush(h, g, k, r, y);
+}
+
 // AnimatedGaugeBar.RenderInner at (x, y): its background (the middle repeated over the width), then the bar up to
 // its ratio (its middle repeated, the last one cut), then its tip.
 static void gaugeDraw(const Hud* h, const Gauge* g, const CtlSet* s, float x, float y)
@@ -437,8 +461,10 @@ static void gaugeDraw(const Hud* h, const Gauge* g, const CtlSet* s, float x, fl
 				int w = frameW(g, GAUGE_BG_MIDDLE);
 				if (w > 0) {
 					int n = widthBgMiddle;
+					GaugeRow row = { .n = 0 };
 					for (; n > w; n -= w)
-						gaugeDrawPart(h, g, GAUGE_BG_MIDDLE, bgMiddleX + (float)(widthBgMiddle - n), y, -1);
+						gaugeRowAdd(h, g, GAUGE_BG_MIDDLE, &row, bgMiddleX + (float)(widthBgMiddle - n), y);
+					gaugeRowFlush(h, g, GAUGE_BG_MIDDLE, &row, y);
 					gaugeDrawPart(h, g, GAUGE_BG_MIDDLE, bgMiddleX + (float)(widthBgMiddle - n), y, (float)n);
 				}
 			} else {
@@ -463,12 +489,14 @@ static void gaugeDraw(const Hud* h, const Gauge* g, const CtlSet* s, float x, fl
 	if (g->partVisible[GAUGE_BAR]) {
 		int w = frameW(g, GAUGE_BAR);
 		if (w > 0) {
+			GaugeRow row = { .n = 0 };
 			while (drawn + (float)w < full) {
-				gaugeDrawPart(h, g, GAUGE_BAR, startX + drawn, y, -1);
+				gaugeRowAdd(h, g, GAUGE_BAR, &row, startX + drawn, y);
 				drawn += (float)w;
 				if (drawn >= (float)barMaxWidth - rightW)
 					break;
 			}
+			gaugeRowFlush(h, g, GAUGE_BAR, &row, y);
 			if (drawn < (float)barMaxWidth - rightW) {
 				gaugeDrawPart(h, g, GAUGE_BAR, startX + drawn, y, (float)(int)(full - drawn));
 				return;
@@ -1222,8 +1250,10 @@ static void bossMessages(Hud* h, Scene* s)
 	if (!gSettings.bossHUDEnabled)
 		return;
 	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_ENEMY)
+			continue;
 		SceneObject* o = s->objects[i];
-		if (o->kind != OBJ_ENEMY || !enemyIsBoss((Enemy*)o))
+		if (!enemyIsBoss((Enemy*)o))
 			continue;
 		const Enemy* e = (const Enemy*)o;
 		float ratio = e->c.maxHP > 0 ? (float)e->c.hp / (float)e->c.maxHP : 0;
@@ -1320,13 +1350,29 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 		if (h->panel >= 0)
 			placeControl(&h->hud, h->panel, 0 + shakeOffsetX(&h->panelShake), 0 + shakeOffsetY(&h->panelShake));
 	}
-	// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges
+	// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges (shown: it and its parents up the
+	// chain, 16 of them at most, visible). A parent before its child in the list has its own answer already (nothing
+	// here changes what's visible: the HUD's animators have no event hooks), unless its chain is that long.
+	bool shownAt[MAX_CTL];
+	uint8_t chainAt[MAX_CTL]; // (the controls its answer covers)
 	for (int i = 0; i < h->hud.count; i++) {
 		HudCtl* c = &h->hud.c[i];
-		bool shown = true;
-		for (int k = i, guard = 0; k >= 0 && guard < 16; k = h->hud.menu.controls[k].parent, guard++)
-			if (!h->hud.c[k].visible)
-				shown = false;
+		int parent = h->hud.menu.controls[i].parent;
+		bool shown;
+		if (parent < 0) {
+			shown = c->visible;
+			chainAt[i] = 1;
+		} else if (parent < i && chainAt[parent] < 16) {
+			shown = c->visible && shownAt[parent];
+			chainAt[i] = (uint8_t)(chainAt[parent] + 1);
+		} else {
+			shown = true;
+			for (int k = i, guard = 0; k >= 0 && guard < 16; k = h->hud.menu.controls[k].parent, guard++)
+				if (!h->hud.c[k].visible)
+					shown = false;
+			chainAt[i] = 16;
+		}
+		shownAt[i] = shown;
 		if (!shown)
 			continue;
 		if (c->set)

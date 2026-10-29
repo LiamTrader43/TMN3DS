@@ -1856,8 +1856,10 @@ static void handleDeflect(Ctx* c)
 	if (rectIsEmpty(ab) || !a)
 		return;
 	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_PROJECTILE)
+			continue;
 		SceneObject* o = s->objects[i];
-		if (o->kind != OBJ_PROJECTILE || !o->active)
+		if (!o->active)
 			continue;
 		Projectile* pr = (Projectile*)o;
 		if (!projectileCanBeDeflected(pr) || !(projectileAttackBoxType(&pr->c) & COL_PLAYER))
@@ -4938,9 +4940,9 @@ static Character* getGrabVictim(Player* p)
 		return NULL;
 	Scene* s = S(p);
 	for (int i = 0; i < s->objectCount; i++) {
-		SceneObject* o = s->objects[i];
-		if (o->kind != OBJ_ENEMY)
+		if (sceneKindAt(s, i) != OBJ_ENEMY)
 			continue;
+		SceneObject* o = s->objects[i];
 		Character* e = (Character*)o;
 		if (o->active && charCanCurrentlyBeGrabbed(e) && !charIsDead(e) && o->visibleOnScreen && charOnGround(e) &&
 		    (charIsFacing(&p->c, o) || fabsf(p->c.obj.pos.x - o->pos.x) < gSettings.grabFacingDistanceThreshold) &&

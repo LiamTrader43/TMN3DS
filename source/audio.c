@@ -105,6 +105,10 @@ static struct {
 	const uint32_t*   members;
 	const char*       strings;
 	int               soundCount, groupCount, channelCount;
+	// The sounds and groups (a group's place: soundCount + its index) in their names' strcasecmp order, ties in theirs:
+	// audioFind's binary search. Its linear search went through ~1500 names a call, ~0.2 ms in Azahar, more on the
+	// console, several in a frame where a lot on screen played sounds at once. (NULL: the linear search.)
+	uint16_t*         byName;
 	Sfx*              sfx;
 	// A bit per sound: it has something for its tick to do (a cooldown, a play requested or kept, an instance playing).
 	// The others' ticks would do nothing, so audioTick goes by them.
@@ -128,6 +132,16 @@ static struct {
 } A;
 
 static const char* str(uint32_t off) { return A.strings + off; }
+
+// The name of a sound (k < soundCount) or group (soundCount + its index)
+static const char* entryName(int k) { return k < A.soundCount ? str(A.soundDefs[k].id) : str(A.groupDefs[k - A.soundCount].id); }
+
+static int byNameOrder(const void* a, const void* b)
+{
+	int ka = *(const uint16_t*)a, kb = *(const uint16_t*)b;
+	int c = strcasecmp(entryName(ka), entryName(kb));
+	return c ? c : ka - kb;
+}
 
 static void wake(const Sfx* s)
 {
@@ -659,6 +673,12 @@ bool audioInit(void)
 		A.sfx[i].def = &A.soundDefs[i];
 	for (int i = 0; i < A.groupCount; i++)
 		A.groups[i].def = &A.groupDefs[i];
+	int named = A.soundCount + A.groupCount;
+	if (named <= 0xFFFF && (A.byName = malloc((size_t)(named ? named : 1) * sizeof(uint16_t)))) {
+		for (int k = 0; k < named; k++)
+			A.byName[k] = (uint16_t)k;
+		qsort(A.byName, (size_t)named, sizeof(uint16_t), byNameOrder);
+	}
 	// The game's mix: the settings' master and sound volumes (35% and 75%, music 42%), the options at full.
 	applyVolumes();
 	A.ok = true;
@@ -689,6 +709,7 @@ void audioExit(void)
 	if (A.dsp)
 		ndspExit();
 	free(A.sfx);
+	free(A.byName);
 	free(A.awake);
 	free(A.groups);
 	free(A.channels);
@@ -840,6 +861,17 @@ int audioFind(const char* name)
 {
 	if (!A.ok || !name || !name[0])
 		return -1;
+	if (A.byName) { // (the first in order of those not before it: the first sound by that name, else the first group)
+		int lo = 0, hi = A.soundCount + A.groupCount;
+		while (lo < hi) {
+			int mid = (lo + hi) / 2;
+			if (strcasecmp(entryName(A.byName[mid]), name) < 0)
+				lo = mid + 1;
+			else
+				hi = mid;
+		}
+		return lo < A.soundCount + A.groupCount && !strcasecmp(entryName(A.byName[lo]), name) ? A.byName[lo] : -1;
+	}
 	for (int i = 0; i < A.soundCount; i++)
 		if (!strcasecmp(str(A.soundDefs[i].id), name))
 			return i;
