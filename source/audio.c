@@ -678,10 +678,12 @@ bool audioInit(void)
 }
 
 static void musicFree(void);
+static void readerStop(void);
 
 void audioExit(void)
 {
 	musicFree();
+	readerStop();
 	audioFreePreloadedMusic();
 	audioFreeBanks();
 	if (A.dsp)
@@ -914,6 +916,12 @@ void audioPauseAll(bool paused)
 
 // ---- Music (Song) ----
 
+// A song plays from MUSIC_BUFS buffers of a block each (0.44 s), each filled again once the DSP is done with it. A
+// block read from the SD card takes 10-15 ms on an Old 3DS (the card's time, not the CPU's), so the reader, a thread of
+// its own, reads it while the game goes on: the game asks for a buffer's next block, then queues it to the DSP once
+// it's in, in the order asked (the other buffers keep the DSP playing a second or more meanwhile).
+enum { BUF_IDLE, BUF_READING, BUF_READY, BUF_QUEUED, BUF_FAILED };
+
 typedef struct {
 	FILE*    f;
 	const uint8_t* mem;        // (a preloaded song: its file in memory, read from instead of f)
@@ -925,11 +933,19 @@ typedef struct {
 	uint32_t introBlocks, loopBlocks;
 	long     dataStart;
 	uint32_t nextBlock;       // in intro + loop block order
-	bool     loop, playing, stopping;
+	bool     hasIntro, loop, playing, stopping;
+	bool     opening;         // (the reader opening its file: set up once it has, in musicTick)
+	bool     askedPaused;     // (asked for with the sounds paused)
 	float    volume, fade, fadeDuration;
 	uint8_t* buf[MUSIC_BUFS]; // L then R per buffer (linear memory)
 	ndspWaveBuf wb[MUSIC_BUFS][2];
 	ndspAdpcmData adpcm[MUSIC_BUFS][2];
+	uint8_t  state[MUSIC_BUFS]; // BUF_* (READING to READY or FAILED: the reader's, under gReaderLock)
+	uint32_t blk[MUSIC_BUFS];   // the block each holds, or is getting
+	long     at[MUSIC_BUFS];    // ...its place in the file
+	uint8_t  order[MUSIC_BUFS]; // the buffers asked for, in order, not queued to the DSP yet
+	int      orderFirst, orderCount;
+	bool     ended;             // no more blocks to ask for (a song that doesn't loop, or a read failed)
 } Song;
 
 static Song gSong;
@@ -939,8 +955,105 @@ static struct {
 	float volume;
 } gNextSong;
 
+// The reader: the song file it's asked to open (its header read too: the card's open and first read take 20-30 ms on
+// an Old 3DS), the buffers it's asked to read, in order, and the one it's reading (-1: none)
+#define MUSIC_HEAD (16 + 64 + 8)
+enum { OPEN_NONE, OPEN_WANTED, OPEN_OPENING, OPEN_DONE, OPEN_FAILED };
+static Thread        gReader;
+static LightEvent    gReaderWake;
+static LightLock     gReaderLock;
+static char          gOpenPath[256];
+static uint8_t       gOpenHead[MUSIC_HEAD];
+static volatile int  gOpenState; // OPEN_*
+static int           gReads[MUSIC_BUFS], gReadFirst, gReadCount;
+static volatile int  gReading = -1;
+static volatile bool gReaderQuit;
+
+static void readerMain(void* arg)
+{
+	(void)arg;
+	while (!gReaderQuit) {
+		LightEvent_Wait(&gReaderWake);
+		for (;;) {
+			LightLock_Lock(&gReaderLock);
+			if (!gReaderQuit && gOpenState == OPEN_WANTED) {
+				gOpenState = OPEN_OPENING;
+				LightLock_Unlock(&gReaderLock);
+				FILE* f = fopen(gOpenPath, "rb");
+				bool ok = f && fread(gOpenHead, 1, MUSIC_HEAD, f) == MUSIC_HEAD && !memcmp(gOpenHead, "TMUS", 4);
+				if (!ok && f) {
+					fclose(f);
+					f = NULL;
+				}
+				LightLock_Lock(&gReaderLock);
+				gSong.f = f;
+				gOpenState = ok ? OPEN_DONE : OPEN_FAILED;
+				LightLock_Unlock(&gReaderLock);
+				continue;
+			}
+			if (gReaderQuit || !gReadCount) {
+				LightLock_Unlock(&gReaderLock);
+				break;
+			}
+			int i = gReads[gReadFirst];
+			gReadFirst = (gReadFirst + 1) % MUSIC_BUFS;
+			gReadCount--;
+			gReading = i;
+			LightLock_Unlock(&gReaderLock);
+			size_t size = (size_t)gSong.blockFrames * 16;
+			bool ok = fseek(gSong.f, gSong.at[i], SEEK_SET) == 0 && fread(gSong.buf[i], 1, size, gSong.f) == size;
+			LightLock_Lock(&gReaderLock);
+			gSong.state[i] = ok ? BUF_READY : BUF_FAILED;
+			gReading = -1;
+			LightLock_Unlock(&gReaderLock);
+		}
+	}
+}
+
+// (started with the first song read from the card; above the game's priority, so a block's read goes on as soon as
+// the card's done)
+static void readerStart(void)
+{
+	if (gReader)
+		return;
+	LightLock_Init(&gReaderLock);
+	LightEvent_Init(&gReaderWake, RESET_ONESHOT);
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	gReaderQuit = false;
+	gReader = threadCreate(readerMain, NULL, 16 * 1024, prio > 0x18 ? prio - 1 : prio, -2, false);
+}
+
+// The reader done with the song: what it hasn't started dropped, what it's opening or reading finished (a file it
+// opened is the song's, gSong.f)
+static void readerIdle(void)
+{
+	if (!gReader)
+		return;
+	LightLock_Lock(&gReaderLock);
+	gReadCount = 0;
+	if (gOpenState == OPEN_WANTED)
+		gOpenState = OPEN_NONE;
+	LightLock_Unlock(&gReaderLock);
+	while (gReading >= 0 || gOpenState == OPEN_OPENING)
+		svcSleepThread(1000000);
+	gOpenState = OPEN_NONE;
+}
+
+static void readerStop(void)
+{
+	if (!gReader)
+		return;
+	gReaderQuit = true;
+	LightEvent_Signal(&gReaderWake);
+	threadJoin(gReader, U64_MAX);
+	threadFree(gReader);
+	gReader = NULL;
+}
+
 static void musicFree(void)
 {
+	readerIdle();
 	if (A.dsp) {
 		ndspChnWaveBufClear(MUSIC_CH_L);
 		ndspChnWaveBufClear(MUSIC_CH_R);
@@ -963,8 +1076,9 @@ static void musicMix(void)
 	ndspChnSetMix(MUSIC_CH_R, r);
 }
 
-// Queues the next block into buffer i (false: the song is over).
-static bool musicQueue(int i)
+// Asks for the next block in buffer i (false: the song has no more): copied now from a preloaded song, read by the
+// reader from the card (or here, without a reader)
+static bool musicRequest(int i)
 {
 	uint32_t total = gSong.introBlocks + gSong.loopBlocks;
 	if (gSong.nextBlock >= total) {
@@ -973,17 +1087,33 @@ static bool musicQueue(int i)
 		gSong.nextBlock = gSong.introBlocks;
 	}
 	uint32_t blk = gSong.nextBlock++;
-	uint32_t bytes = gSong.blockFrames * 8;
-	size_t at = (size_t)gSong.dataStart + (size_t)blk * bytes * 2;
+	size_t size = (size_t)gSong.blockFrames * 16; // (both channels)
+	gSong.blk[i] = blk;
+	gSong.at[i] = gSong.dataStart + (long)(blk * size);
+	gSong.order[(gSong.orderFirst + gSong.orderCount++) % MUSIC_BUFS] = (uint8_t)i;
 	if (gSong.mem) {
-		if (at + bytes * 2 > gSong.memSize)
-			return false;
-		memcpy(gSong.buf[i], gSong.mem + at, bytes * 2);
+		bool ok = (size_t)gSong.at[i] + size <= gSong.memSize;
+		if (ok)
+			memcpy(gSong.buf[i], gSong.mem + gSong.at[i], size);
+		gSong.state[i] = ok ? BUF_READY : BUF_FAILED;
+	} else if (!gReader) {
+		bool ok = fseek(gSong.f, gSong.at[i], SEEK_SET) == 0 && fread(gSong.buf[i], 1, size, gSong.f) == size;
+		gSong.state[i] = ok ? BUF_READY : BUF_FAILED;
 	} else {
-		fseek(gSong.f, (long)at, SEEK_SET);
-		if (fread(gSong.buf[i], 1, bytes * 2, gSong.f) != bytes * 2)
-			return false;
+		LightLock_Lock(&gReaderLock);
+		gSong.state[i] = BUF_READING;
+		gReads[(gReadFirst + gReadCount++) % MUSIC_BUFS] = i;
+		LightLock_Unlock(&gReaderLock);
+		LightEvent_Signal(&gReaderWake);
 	}
+	return true;
+}
+
+// Queues buffer i's block, in, to the DSP
+static void musicSubmit(int i)
+{
+	uint32_t blk = gSong.blk[i];
+	uint32_t bytes = gSong.blockFrames * 8;
 	DSP_FlushDataCache(gSong.buf[i], bytes * 2);
 	bool inLoop = blk >= gSong.introBlocks;
 	uint32_t partBlk = inLoop ? blk - gSong.introBlocks : blk;
@@ -1006,7 +1136,31 @@ static bool musicQueue(int i)
 		}
 		ndspChnWaveBufAdd(c == 0 ? MUSIC_CH_L : MUSIC_CH_R, wb);
 	}
-	return true;
+	gSong.state[i] = BUF_QUEUED;
+}
+
+// The blocks asked for that are in, queued to the DSP in the order asked (one still being read holds up those after
+// it; one that couldn't be read ends the song there)
+static void musicSubmitReady(void)
+{
+	while (gSong.orderCount) {
+		int i = gSong.order[gSong.orderFirst];
+		if (gReader)
+			LightLock_Lock(&gReaderLock);
+		int st = gSong.state[i];
+		if (gReader)
+			LightLock_Unlock(&gReaderLock);
+		if (st == BUF_READING)
+			break;
+		gSong.orderFirst = (gSong.orderFirst + 1) % MUSIC_BUFS;
+		gSong.orderCount--;
+		if (st == BUF_READY) {
+			musicSubmit(i);
+		} else {
+			gSong.state[i] = BUF_IDLE;
+			gSong.ended = true;
+		}
+	}
 }
 
 // Songs read whole into memory (audioPreloadMusic)
@@ -1050,33 +1204,9 @@ void audioFreePreloadedMusic(void)
 	}
 }
 
-static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
+// The song's header in: its blocks laid out, the DSP's channels set up, its first blocks asked for
+static void musicBegin(const uint8_t* head)
 {
-	musicFree();
-	uint8_t head[16 + 64 + 8];
-	int pre = -1;
-	for (int i = 0; i < MAX_PRELOADED_SONGS && pre < 0; i++)
-		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, name))
-			pre = i;
-	if (pre >= 0) {
-		if (gPreloaded[pre].size < sizeof(head) || memcmp(gPreloaded[pre].data, "TMUS", 4) != 0)
-			return false;
-		memcpy(head, gPreloaded[pre].data, sizeof(head));
-		gSong.mem = gPreloaded[pre].data;
-		gSong.memSize = gPreloaded[pre].size;
-	} else {
-		char path[256];
-		snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
-		FILE* f = fopen(path, "rb");
-		if (!f)
-			return false;
-		if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "TMUS", 4) != 0) {
-			fclose(f);
-			return false;
-		}
-		gSong.f = f;
-	}
-	snprintf(gSong.name, sizeof(gSong.name), "%s", name);
 	memcpy(&gSong.introSamples, head + 4, 4);
 	memcpy(&gSong.loopSamples, head + 8, 4);
 	memcpy(&gSong.blockFrames, head + 12, 4);
@@ -1085,14 +1215,10 @@ static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
 	uint32_t blockSamples = gSong.blockFrames * 14;
 	gSong.introBlocks = (gSong.introSamples + blockSamples - 1) / blockSamples;
 	gSong.loopBlocks = (gSong.loopSamples + blockSamples - 1) / blockSamples;
-	gSong.dataStart = (long)sizeof(head);
-	gSong.nextBlock = hasIntro ? 0 : gSong.introBlocks;
-	gSong.loop = loop;
-	gSong.volume = volume;
-	gSong.fade = 1;
-	gSong.playing = true;
+	gSong.dataStart = MUSIC_HEAD;
+	gSong.nextBlock = gSong.hasIntro ? 0 : gSong.introBlocks;
 	if (!A.dsp)
-		return true;
+		return;
 	for (int c = 0; c < 2; c++) {
 		int ch = c == 0 ? MUSIC_CH_L : MUSIC_CH_R;
 		ndspChnReset(ch);
@@ -1104,9 +1230,62 @@ static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
 	musicMix();
 	for (int i = 0; i < MUSIC_BUFS; i++) {
 		gSong.buf[i] = linearAlloc(gSong.blockFrames * 8 * 2);
-		if (!gSong.buf[i] || !musicQueue(i))
+		if (!gSong.buf[i])
 			break;
+		if (!musicRequest(i)) {
+			gSong.ended = true;
+			break;
+		}
 	}
+	musicSubmitReady();
+}
+
+static bool musicStart(const char* name, bool hasIntro, bool loop, float volume)
+{
+	musicFree();
+	uint8_t head[MUSIC_HEAD];
+	char path[256];
+	int pre = -1;
+	for (int i = 0; i < MAX_PRELOADED_SONGS && pre < 0; i++)
+		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, name))
+			pre = i;
+	if (pre >= 0) {
+		if (gPreloaded[pre].size < sizeof(head) || memcmp(gPreloaded[pre].data, "TMUS", 4) != 0)
+			return false;
+		memcpy(head, gPreloaded[pre].data, sizeof(head));
+		gSong.mem = gPreloaded[pre].data;
+		gSong.memSize = gPreloaded[pre].size;
+	} else {
+		snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
+		readerStart();
+		if (!gReader) { // (no reader: opened here)
+			FILE* f = fopen(path, "rb");
+			if (!f)
+				return false;
+			if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "TMUS", 4) != 0) {
+				fclose(f);
+				return false;
+			}
+			gSong.f = f;
+		}
+	}
+	snprintf(gSong.name, sizeof(gSong.name), "%s", name);
+	gSong.hasIntro = hasIntro;
+	gSong.loop = loop;
+	gSong.volume = volume;
+	gSong.fade = 1;
+	gSong.playing = true;
+	if (pre < 0 && gReader) {
+		gSong.opening = true;
+		gSong.askedPaused = A.paused;
+		LightLock_Lock(&gReaderLock);
+		snprintf(gOpenPath, sizeof(gOpenPath), "%s", path);
+		gOpenState = OPEN_WANTED;
+		LightLock_Unlock(&gReaderLock);
+		LightEvent_Signal(&gReaderWake);
+		return true;
+	}
+	musicBegin(head);
 	return true;
 }
 
@@ -1154,6 +1333,24 @@ const char* audioCurrentMusic(void) { return gSong.playing && !gSong.stopping ? 
 
 static void musicTick(float dt)
 {
+	// (a song the reader's been opening: set up once it's in, gone if it couldn't be)
+	if (gSong.opening) {
+		LightLock_Lock(&gReaderLock);
+		int st = gOpenState;
+		LightLock_Unlock(&gReaderLock);
+		if (st == OPEN_DONE) {
+			gOpenState = OPEN_NONE;
+			gSong.opening = false;
+			musicBegin(gOpenHead);
+			// (as it'd have been, set up when asked for: the sounds paused since, it's paused with them)
+			if (A.dsp && A.paused && !gSong.askedPaused) {
+				ndspChnSetPaused(MUSIC_CH_L, true);
+				ndspChnSetPaused(MUSIC_CH_R, true);
+			}
+		} else if (st == OPEN_FAILED) {
+			musicFree();
+		}
+	}
 	if (gSong.playing && gSong.stopping) {
 		gSong.fade -= dt / (gSong.fadeDuration > 0 ? gSong.fadeDuration : 0.001f);
 		if (gSong.fade <= 0) {
@@ -1163,16 +1360,21 @@ static void musicTick(float dt)
 		}
 	}
 	if (gSong.playing && A.dsp && !A.paused) {
+		musicSubmitReady();
+		// (a buffer the DSP's done with: its next block asked for)
 		for (int i = 0; i < MUSIC_BUFS; i++) {
-			if (!gSong.buf[i])
+			if (!gSong.buf[i] || gSong.state[i] != BUF_QUEUED)
 				continue;
 			int st = gSong.wb[i][0].status, st2 = gSong.wb[i][1].status;
-			if ((st == NDSP_WBUF_DONE || st == NDSP_WBUF_FREE) && (st2 == NDSP_WBUF_DONE || st2 == NDSP_WBUF_FREE))
-				if (!musicQueue(i) && !ndspChnIsPlaying(MUSIC_CH_L)) {
-					musicFree(); // (a song that doesn't loop: over)
-					break;
-				}
+			if ((st == NDSP_WBUF_DONE || st == NDSP_WBUF_FREE) && (st2 == NDSP_WBUF_DONE || st2 == NDSP_WBUF_FREE)) {
+				gSong.state[i] = BUF_IDLE;
+				if (!gSong.ended && !musicRequest(i))
+					gSong.ended = true;
+			}
 		}
+		musicSubmitReady();
+		if (gSong.ended && !gSong.orderCount && !ndspChnIsPlaying(MUSIC_CH_L))
+			musicFree(); // (a song that doesn't loop: over)
 	}
 	if (!gSong.playing && gNextSong.pending) {
 		gNextSong.pending = false;

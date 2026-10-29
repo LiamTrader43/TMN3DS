@@ -689,15 +689,7 @@ void sceneSpawnSpeechBubble(Scene* s, float x, float y, const char* locId, bool 
 
 // The static bodies as the last collision pass left them (what a body's collision with them depends on): any change,
 // and what still bodies found then (StillCollision) is stale.
-typedef struct {
-	const SceneObject* o;
-	int                kind;
-	Vec3               pos;
-	BodyBox            box;
-	uint16_t           type;
-	bool               active, enabled, repulseX, repulseY;
-} StaticBodyState;
-#define MAX_STATIC_STATES 64
+#define MAX_STATIC_STATES 128 // (the most a stage's recordings have: 78, Stage 3; Stage 10 has 70)
 static StaticBodyState gStaticStates[MAX_STATIC_STATES];
 static int             gStaticStateCount;
 static const Scene*    gStaticStateScene;
@@ -756,6 +748,15 @@ static void recheckStaticBody(Scene* s, const SceneObject* o)
 			return;
 		}
 	s->staticEpoch++; // (not among them: more than are kept)
+}
+
+const StaticBodyState* sceneStaticBodyStates(const Scene* s, int* count)
+{
+	if (!s->staticBodies || gStaticStateScene != s || gStaticStateCount != s->staticBodyCount ||
+	    gStaticStateCount > MAX_STATIC_STATES)
+		return NULL;
+	*count = gStaticStateCount;
+	return gStaticStates;
 }
 
 void sceneTick(Scene* s, float dt)

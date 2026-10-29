@@ -71,6 +71,11 @@ void menuDrawTitle(const GameFont* f, const char* text, float x, float y, int al
 	y = floorf(y);
 	float w = fontMeasureWidth(f, text);
 	float left = alignment == 1 ? x - ceilf(w * 0.5f) * scale : alignment == 2 ? x - w * scale : x;
+	// (the outline's 49 stamps as the rectangles they come to, when they can be)
+	if (scale == 1 && fontDrawTitleOutline(f, text, left, y, inner, outer, 0.9f)) {
+		fontDrawGradient(f, text, roundf(left), roundf(y), scale, color, color2, 0.9f);
+		return;
+	}
 	for (int pass = 0; pass < 3; pass++)
 		for (int j = -3; j <= 3; j++)
 			for (int k = -3; k <= 3; k++) {

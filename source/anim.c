@@ -1,5 +1,6 @@
 #include "anim.h"
 
+#include <arm_acle.h>
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -8,6 +9,53 @@
 #include "data.h"
 #include "pal.h"
 #include "playlog.h"
+
+// The highest palette index an L8 sheet holds: the last of its palette row's colors its texels draw through (255 for
+// any other sheet, and one in video memory: reading that back is slow). Four texels a word, eight words at a time,
+// looked at one by one only where one is above the highest so far.
+static uint8_t highestIndex(const C3D_Tex* t)
+{
+	uintptr_t at = (uintptr_t)t->data;
+	size_t words = t->size / 4;
+	if (t->fmt != GPU_L8 || (at >= OS_VRAM_VADDR && at < OS_VRAM_VADDR + OS_VRAM_SIZE) || words % 8)
+		return 255;
+	const uint32_t* w = t->data;
+	uint32_t top = 0, spread = 0; // (spread: top in each byte)
+	for (size_t i = 0; i < words && top < 255; i += 8) {
+		uint32_t over = 0;
+#pragma GCC unroll 8
+		for (int k = 0; k < 8; k++)
+			over |= __uqsub8(w[i + k], spread);
+		if (!over)
+			continue;
+		for (int k = 0; k < 32; k++) {
+			uint32_t v = w[i + k / 4] >> (k % 4 * 8) & 0xFF;
+			top = v > top ? v : top;
+		}
+		spread = top * 0x01010101u;
+	}
+	return (uint8_t)top;
+}
+
+// (a set with palette rows draws a sheet through its row's colors up to the sheet's highest index)
+static bool allocSheetTops(AnimSet* set, int n)
+{
+	if (!set->hdr->paletteRows)
+		return true;
+	set->sheetTop = malloc(n);
+	if (set->sheetTop)
+		memset(set->sheetTop, 255, n);
+	return set->sheetTop != NULL;
+}
+
+static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
+{
+	if (!dataLoadTexture(animString(set, set->sheetNames[i]), t))
+		return false;
+	if (set->sheetTop)
+		set->sheetTop[i] = highestIndex(t);
+	return true;
+}
 
 bool animSetPalette(AnimSet* set, int paletteRow)
 {
@@ -27,10 +75,10 @@ bool animLoad(AnimSet* set, const char* path, int paletteRow)
 		return false;
 	C3D_Tex* sheets = calloc(set->hdr->sheetCount, sizeof(C3D_Tex));
 	set->sheets = sheets;
-	if (!sheets || !animSetPalette(set, paletteRow))
+	if (!sheets || !animSetPalette(set, paletteRow) || !allocSheetTops(set, set->hdr->sheetCount))
 		goto fail;
 	for (int i = 0; i < set->hdr->sheetCount; i++)
-		if (!dataLoadTexture(animString(set, set->sheetNames[i]), &sheets[i]))
+		if (!loadSheet(set, i, &sheets[i]))
 			goto fail;
 	return true;
 
@@ -58,7 +106,8 @@ bool animLoadSheets(AnimSet* view, const AnimSet* data, int paletteRow)
 	view->sheets = calloc(n, sizeof(C3D_Tex));
 	view->sheetState = calloc(n, 1);
 	view->sheetUsed = calloc(n, sizeof(uint32_t));
-	if (!view->sheets || !view->sheetState || !view->sheetUsed) {
+	view->sheetTop = NULL;
+	if (!view->sheets || !view->sheetState || !view->sheetUsed || !allocSheetTops(view, n)) {
 		animFreeSheets(view);
 		return false;
 	}
@@ -89,11 +138,6 @@ static uint32_t gFrameStamp = 1;
 void animSetSheetEvictor(bool (*evict)(void)) { gEvict = evict; }
 void animNextFrame(void) { gFrameStamp++; }
 uint32_t animFrameStamp(void) { return gFrameStamp; }
-
-static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
-{
-	return dataLoadTexture(animString(set, set->sheetNames[i]), t);
-}
 
 // Sheets loaded since animResetLateLoads (what the level's preload missed): how many, and the last one's name.
 static int gLateLoads;
@@ -209,6 +253,7 @@ void animFreeSheets(AnimSet* view)
 		view->sheets = NULL;
 		view->sheetState = NULL;
 		view->sheetUsed = NULL;
+		view->sheetTop = NULL;
 		return;
 	}
 	C3D_Tex* sheets = view->sheets;
@@ -220,8 +265,10 @@ void animFreeSheets(AnimSet* view)
 	}
 	free(view->sheetState);
 	free(view->sheetUsed);
+	free(view->sheetTop);
 	view->sheetState = NULL;
 	view->sheetUsed = NULL;
+	view->sheetTop = NULL;
 	view->sheets = NULL;
 }
 
@@ -234,6 +281,7 @@ void animFree(AnimSet* set)
 				C3D_TexDelete(&sheets[i]);
 		free(sheets);
 	}
+	free(set->sheetTop);
 	animDataFree(set);
 }
 
@@ -437,8 +485,8 @@ static void drawFrame(const AnimSet* set, const TanmFrameImage* fi, const C2D_Im
 		if (!tex)
 			continue;
 		const uint8_t* palette = sheetPalette(set, sheets[k]);
-		if (palette)
-			palBegin(palette, set->hdr->paletteRows ? 256 : 0, tex);
+		if (palette) // (a row: up to the sheet's highest index; else the palette's own colors)
+			palBegin(palette, set->hdr->paletteRows ? (set->sheetTop ? set->sheetTop[sheets[k]] + 1 : 256) : 0, tex);
 		for (int i = 0; i < count; i++)
 			if (pieces[i].sheet == sheets[k] && drawPlaced(p, tex, &pieces[i], tint))
 				flashPost();

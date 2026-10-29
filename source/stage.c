@@ -64,6 +64,8 @@ const char* stageString(const Stage* st, uint32_t offset)
 	return st->strings + offset;
 }
 
+static int findPriority(const Stage* st, const char* name);
+
 bool stageLoadData(Stage* st, const char* path)
 {
 	memset(st, 0, sizeof(*st));
@@ -103,6 +105,11 @@ bool stageLoadData(Stage* st, const char* path)
 	st->animators = calloc(h->animCount, sizeof(Animator));
 	if (!st->sheets || !st->animSets || !st->animSetTried || !st->animators)
 		goto fail;
+	st->dimLayer = findPriority(st, "BackgroundFlash");
+	st->foregroundLayer = findPriority(st, "AboveForegroundVFX");
+	st->actorLayer = findPriority(st, "Default");
+	st->shadowLayer = findPriority(st, "BG/Overlay02");
+	st->pitLayer = findPriority(st, "PitObjects");
 	return true;
 
 fail:
@@ -250,15 +257,30 @@ typedef struct {
 	uint16_t kind; // 0 sprite, 1 anim
 	uint16_t priority; // (its layer: its depth in 3D)
 	uint32_t index;
-	uint32_t seq;  // insertion order: ties keep the stage's own order (qsort isn't stable)
 } DrawItem;
 
-static int compareDrawItems(const void* a, const void* b)
+// The items by key, ties in the order they were added (the stage's own order): a stable merge sort, `scratch` as big
+// as the items
+static void sortDrawItems(DrawItem* items, DrawItem* scratch, uint32_t n)
 {
-	const DrawItem *da = a, *db = b;
-	if (da->key != db->key)
-		return (da->key > db->key) - (da->key < db->key);
-	return (da->seq > db->seq) - (da->seq < db->seq);
+	DrawItem *from = items, *to = scratch;
+	for (uint32_t width = 1; width < n; width *= 2) {
+		for (uint32_t lo = 0; lo < n; lo += 2 * width) {
+			uint32_t mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+			uint32_t a = lo, b = mid, o = lo;
+			while (a < mid && b < hi)
+				to[o++] = from[b].key < from[a].key ? from[b++] : from[a++];
+			while (a < mid)
+				to[o++] = from[a++];
+			while (b < hi)
+				to[o++] = from[b++];
+		}
+		DrawItem* t = from;
+		from = to;
+		to = t;
+	}
+	if (from != items)
+		memcpy(items, from, n * sizeof(DrawItem));
 }
 
 // Back-to-front order: by priority layer, then (outside background layers) by Y like the game.
@@ -390,6 +412,42 @@ static void stereoShifts(const Stage* st, float* out, int count)
 	}
 }
 
+float stageFrameReach(const AnimSet* set, uint32_t frame, bool turned)
+{
+	const TanmFrame* f = &set->frames[frame];
+	float rx = fmaxf(fabsf((float)f->rectX), fabsf((float)(f->rectX + f->rectW)));
+	if (!turned)
+		return rx;
+	float ry = fmaxf(fabsf((float)f->rectY), fabsf((float)(f->rectY + f->rectH)));
+	return sqrtf(rx * rx + ry * ry);
+}
+
+bool stageReachesScreen(float x, float reach, float viewX)
+{
+	return x + reach >= viewX - STEREO_FAR_PX - 2 && x - reach <= viewX + SCREEN_W + STEREO_FAR_PX + 2;
+}
+
+// An actor nothing of which reaches the screen's columns (its frames, the shadow under them, its afterimages and its
+// board): left out of the list, which draws the same without it (its sorting, and its pieces' checks one by one,
+// spared)
+static bool actorOffScreen(const StageActor* ac, float viewX)
+{
+	float scale = ac->scale > 1 ? ac->scale : 1;
+	float r = stageFrameReach(ac->set, ac->frame, ac->rotation != 0) * scale;
+	if (ac->overlaySet)
+		r = fmaxf(r, stageFrameReach(ac->overlaySet, ac->overlayFrame, false) * scale);
+	if (ac->underlaySet)
+		r = fmaxf(r, stageFrameReach(ac->underlaySet, ac->underlayFrame, false));
+	if (ac->vfxSet)
+		r = fmaxf(r, stageFrameReach(ac->vfxSet, ac->vfxFrame, false));
+	if (stageReachesScreen(ac->x, r, viewX))
+		return false;
+	for (int g = 0; g < ac->ghostCount; g++)
+		if (stageReachesScreen(ac->ghosts[g].x, stageFrameReach(ac->set, ac->ghosts[g].frame, false), viewX))
+			return false;
+	return !ac->boardSet || !stageReachesScreen(ac->boardX, stageFrameReach(ac->boardSet, ac->boardFrame, false), viewX);
+}
+
 void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float centerY, const StageActor* actors,
                int actorCount)
 {
@@ -400,12 +458,12 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	if (gStereoEye != 0)
 		stereoShifts(st, shift, shiftCount);
 	float cx = centerX, cy = centerY;
-	static DrawItem* items;
+	static DrawItem* items; // (and after them, as many again: the sort's scratch)
 	static uint32_t capacity;
 	uint32_t need = h->spriteCount + h->animCount + actorCount * 3 + 1;
 	if (need > capacity) {
 		free(items);
-		items = malloc(need * sizeof(DrawItem));
+		items = malloc(need * 2 * sizeof(DrawItem));
 		capacity = items ? need : 0;
 		if (!items)
 			return;
@@ -446,27 +504,41 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	}
 	// The color overlays (ColorOverlayGameObject.Render): the background's over everything behind its layer, the
 	// foreground's over everything up to its own.
-	int dimPriority = findPriority(st, "BackgroundFlash");
+	int dimPriority = st->dimLayer;
 	if (st->backgroundColor[3] > 0 && dimPriority >= 0 && n < capacity)
 		items[n++] = (DrawItem){ dimPriority * 100000.0f + 99999.0f, 4, (uint16_t)dimPriority, 0 };
-	int fgPriority = findPriority(st, "AboveForegroundVFX");
+	int fgPriority = st->foregroundLayer;
 	if (fgPriority < 0)
 		fgPriority = st->hdr->priorityCount - 1;
 	if (st->foregroundColor[3] > 0 && n < capacity)
 		items[n++] = (DrawItem){ fgPriority * 100000.0f + 99999.0f, 4, (uint16_t)fgPriority, 1 };
-	int actorPriority = findPriority(st, "Default");
+	int actorPriority = st->actorLayer;
 	if (actorPriority < 0)
 		actorPriority = 0;
 	// Shadows go on the game's shadow layer, over everything else on it.
-	int shadowPriority = findPriority(st, "BG/Overlay02");
-	int pitPriority = findPriority(st, "PitObjects");
+	int shadowPriority = st->shadowLayer;
+	int pitPriority = st->pitLayer;
+	// (the actors' named layers, each name found once a frame: actors of a kind share theirs)
+	const char* layerNames[16];
+	int layerPriorities[16], layerCount = 0;
 	for (int i = 0; i < actorCount; i++) {
-		if (!actors[i].set)
+		if (!actors[i].set || actorOffScreen(&actors[i], viewX0))
 			continue;
 		int priority = actorPriority;
 		if (actors[i].layer && actors[i].layer[0]) {
 			// A named layer (one the stage lacks, such as HUD, goes over everything).
-			priority = findPriority(st, actors[i].layer);
+			int found = 0;
+			while (found < layerCount && layerNames[found] != actors[i].layer)
+				found++;
+			if (found < layerCount)
+				priority = layerPriorities[found];
+			else {
+				priority = findPriority(st, actors[i].layer);
+				if (layerCount < 16) {
+					layerNames[layerCount] = actors[i].layer;
+					layerPriorities[layerCount++] = priority;
+				}
+			}
 			if (priority < 0)
 				priority = st->hdr->priorityCount - 1;
 		}
@@ -482,9 +554,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		if (actors[i].boardSet)
 			items[n++] = (DrawItem){ flatKey, 5, flatPriority, i };
 	}
-	for (uint32_t k = 0; k < n; k++)
-		items[k].seq = k;
-	qsort(items, n, sizeof(DrawItem), compareDrawItems);
+	sortDrawItems(items, items + capacity, n);
 
 	for (uint32_t k = 0; k < n; k++) {
 		viewX = viewX0 - (items[k].priority < shiftCount ? shift[items[k].priority] : 0);

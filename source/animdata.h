@@ -25,6 +25,8 @@ typedef struct {
 	int                   paletteRow;
 	uint8_t*              sheetState; // views (animLoadSheets): each sheet 0 not loaded yet, 1 loaded, 2 failed
 	uint32_t*             sheetUsed;  // views: each sheet's last use (animFrameStamp), or failed load
+	uint8_t*              sheetTop;   // a set with palette rows, its sheets loaded: each sheet's highest palette index,
+	                                  // the last of its row's colors its texels draw (255 until it's known)
 	// Views of one set in several palette rows share one copy of its index sheets (each drawn through its own row:
 	// animLoadSheetsShared)
 	bool                  sharesSheets; // (another view owns the sheets)

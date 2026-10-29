@@ -25,6 +25,11 @@ typedef struct {
 	const uint16_t* tileMasksFlipped; // ...with the tile's horizontal flip applied
 	const uint8_t*  tileIds;          // the collision tiles' ids (Tile.TileID; NULL: none known)
 	const uint16_t* strips[6];        // each array's, in that order
+	// (tileSize a power of two, as every stage's is: dividing by it is multiplying by tileInverse, or shifting by
+	// tileShift, the same results without the Old 3DS's slow divisions; physicsReadMap sets them)
+	bool            tilePow2;
+	int             tileShift;
+	float           tileInverse;
 } CollisionMap;
 
 enum { MAP_HEIGHTS, MAP_FLAGS, MAP_PIT_HEIGHTS, MAP_TILE_MASKS, MAP_TILE_MASKS_FLIPPED, MAP_TILE_IDS };

@@ -26,13 +26,29 @@ static float* axisOf(Vec3* v, int axis) { return axis == AXIS_X ? &v->x : axis =
 static float getAxis(Vec3 v, int axis) { return *axisOf(&v, axis); }
 static int sign(float v) { return (v > 0) - (v < 0); }
 
+// v / tileSize, as floats and as ints (rounded toward zero, like C's division): by a power of two, the same exactly
+static inline float tileDiv(const CollisionMap* m, float v) { return m->tilePow2 ? v * m->tileInverse : v / m->tileSize; }
+static inline int tileDivInt(const CollisionMap* m, int v)
+{
+	if (!m->tilePow2)
+		return v / m->tileSize;
+	return v >= 0 ? v >> m->tileShift : -(-v >> m->tileShift);
+}
+
+// ceil(v) as an int (v well within an int's range)
+static inline int ceilInt(float v)
+{
+	int i = (int)v;
+	return i + ((float)i < v);
+}
+
 // Heightmap cell for a ground-plane point. Rows are counted up from the bottom of the map, so a point
 // exactly on a row boundary belongs to the row above (this matters at wall edges).
 static void heightCell(const CollisionMap* m, float x, float y, int* tx, int* ty)
 {
-	float fromBottom = clampf((m->height * m->tileSize - y) / m->tileSize, 0, (float)(m->height - 1));
+	float fromBottom = clampf(tileDiv(m, m->height * m->tileSize - y), 0, (float)(m->height - 1));
 	*ty = m->height - 1 - (int)fromBottom;
-	*tx = clampi((int)x / m->tileSize, 0, m->width - 1);
+	*tx = clampi(tileDivInt(m, (int)x), 0, m->width - 1);
 }
 
 // Index of the heightmap cell that describes the ground at a point. Diagonal cells are split along
@@ -203,6 +219,7 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 	Vec3 move = { target.x - start.x, target.y - start.y, target.z - start.z };
 	const Vec3 heading = move; // original direction; `move` shrinks as collisions eat into it
 	float length = sqrtf(move.x * move.x + move.y * move.y + move.z * move.z);
+	const double startFloor = floor(start.z); // (where the body started, for every cell: coming down onto it)
 
 	// Long moves are swept in steps of just under a cell.
 	float stepFraction = 1;
@@ -224,10 +241,10 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 			float sweepRight = (float)(box.x + box.w) + (move.x < 0 ? prev.x : pos.x);
 			float sweepTop = (move.y > 0 ? prev.y : pos.y) + box.y;
 			float sweepBottom = (move.y < 0 ? prev.y : pos.y) + box.y + box.h;
-			int x0 = clampi((int)(sweepLeft / ts), 0, m->width - 1);
-			int x1 = clampi((int)ceil(sweepRight / ts) - 1, 0, m->width - 1);
-			int y0 = clampi((int)(sweepTop / ts), 0, m->height - 1);
-			int y1 = clampi((int)ceil(sweepBottom / ts) - 1, 0, m->height - 1);
+			int x0 = clampi((int)tileDiv(m, sweepLeft), 0, m->width - 1);
+			int x1 = clampi(ceilInt(tileDiv(m, sweepRight)) - 1, 0, m->width - 1);
+			int y0 = clampi((int)tileDiv(m, sweepTop), 0, m->height - 1);
+			int y1 = clampi(ceilInt(tileDiv(m, sweepBottom)) - 1, 0, m->height - 1);
 
 			// Visit cells nearest the leading edge first.
 			for (int r = y0; r <= y1; r++) {
@@ -253,7 +270,7 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 						continue;
 					int ground = heightIndex(m, probe.x, probe.y);
 					float groundHeight = mapHeight(m, ground);
-					bool comingDown = floor(start.z) >= (double)groundHeight && move.z < 0;
+					bool comingDown = startFloor >= (double)groundHeight && move.z < 0;
 					do {
 						if (!(groundHeight > pos.z))
 							break;
@@ -327,11 +344,11 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 	}
 
 	// Pit detection at the cell under the box's center.
-	int cx = (int)((box.x + box.h / 2) + pos.x) / ts, cy = (int)((box.y + box.h / 2) + pos.y) / ts;
+	int cx = tileDivInt(m, (int)((box.x + box.h / 2) + pos.x)), cy = tileDivInt(m, (int)((box.y + box.h / 2) + pos.y));
 	float centerX = (float)(cx * ts + ts / 2), centerY = (float)(cy * ts + ts / 2);
 	int under = heightIndex(m, centerX, centerY);
-	int px = clampi((int)(centerX + ts / 2) / ts, 0, m->width - 1);
-	int py = (int)clampf((centerY - fmaxf(pos.z, 0) + ts / 2) / ts, 0, (float)(m->height - 1));
+	int px = clampi(tileDivInt(m, (int)(centerX + ts / 2)), 0, m->width - 1);
+	int py = (int)clampf(tileDiv(m, centerY - fmaxf(pos.z, 0) + ts / 2), 0, (float)(m->height - 1));
 	if ((mapTileMask(m, py * m->width + px) & FLAG_PIT) && (int)pos.z < mapPitHeight(m, under))
 		res->insidePit = true;
 
@@ -466,5 +483,10 @@ const uint8_t* physicsReadMap(CollisionMap* m, int width, int height, int tileSi
 	m->tileMasks = data[MAP_TILE_MASKS];
 	m->tileMasksFlipped = data[MAP_TILE_MASKS_FLIPPED];
 	m->tileIds = data[MAP_TILE_IDS];
+	if (tileSize > 0 && !(tileSize & (tileSize - 1))) {
+		m->tilePow2 = true;
+		m->tileShift = __builtin_ctz((unsigned)tileSize);
+		m->tileInverse = 1.0f / (float)tileSize;
+	}
 	return p;
 }

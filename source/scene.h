@@ -302,6 +302,21 @@ void sceneBroadcast(Scene* s, SceneObject* sender, int message, const void* para
 // next attack collisions.
 void sceneInvalidate(Scene* s, SceneObject* o);
 
+// The static bodies (bumpers and breakables) as the collision pass has them: what a body's collision with them reads,
+// kept up to date through the pass (each one's after its own collision), in the pass's list order. A body's
+// collisions read these, not the objects themselves: a few cache lines, not one or more an object, on an Old 3DS
+// (StillCollision also compares them, to know what still bodies found is stale).
+typedef struct {
+	const SceneObject* o;
+	int                kind;
+	Vec3               pos;
+	BodyBox            box;
+	uint16_t           type;
+	bool               active, enabled, repulseX, repulseY;
+} StaticBodyState;
+// NULL outside the collision pass, or when there are more than are kept
+const StaticBodyState* sceneStaticBodyStates(const Scene* s, int* count);
+
 // Whether a comes before b in the scene's list (GameObject2d.IsTickedBefore).
 static inline bool sceneTickedBefore(const SceneObject* a, const SceneObject* b) { return a->index < b->index; }
 

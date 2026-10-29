@@ -2852,6 +2852,24 @@ static bool staticBody(const Character* c, SceneObject* o, BodyBox* box, bool* r
 	return false;
 }
 
+// staticBody from the collision pass's kept state of it (sceneStaticBodyStates)
+static bool keptStaticBody(const Character* c, const StaticBodyState* st, BodyBox* box, bool* repulseX, bool* repulseY)
+{
+	if (st->kind == OBJ_BUMPER) {
+		if (!st->enabled || !st->active || !(c->collisionMask & COL_PLAYFIELD))
+			return false;
+	} else if (st->kind == OBJ_BREAKABLE && st->o != &c->obj) {
+		if (!st->enabled || !st->active || !(st->type & COL_PLAYFIELD & c->collisionMask))
+			return false;
+	} else {
+		return false;
+	}
+	*box = st->box;
+	*repulseX = st->repulseX;
+	*repulseY = st->repulseY;
+	return true;
+}
+
 // CollisionManager.TestBodyCollisions for one body against the static obstructions (bumpers): the move
 // from the previous position is redone along Y, then X, pushed out of whatever it runs into.
 static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
@@ -2860,13 +2878,15 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 	Vec3 offset = { current.x - previous.x, current.y - previous.y, current.z - previous.z };
 	Vec3 position = current;
 	int qx = (int)position.x >> 8, qy = (int)position.y >> 8;
-	// (The scene holds hundreds of objects, a few dozen of them static bodies: the Y pass goes through the scene's
-	// list of them (sceneTick's collision pass: the same objects in the same order), or the whole scene; the X pass
-	// through those the Y pass found, as nothing in it changes which they are. More than fit here: the X pass goes
-	// through the same as the Y pass.)
+	// (The scene holds hundreds of objects, a few dozen of them static bodies: the Y pass goes through the collision
+	// pass's kept state of them (sceneStaticBodyStates), or its list of them (the same objects in the same order), or
+	// the whole scene; the X pass through those the Y pass found, as nothing in it changes which they are. More than
+	// fit here: the X pass goes through the same as the Y pass.)
+	int stateCount = 0;
+	const StaticBodyState* states = sceneStaticBodyStates(s, &stateCount);
 	SceneObject* const* all = s->staticBodies ? s->staticBodies : s->objects;
-	int allCount = s->staticBodies ? s->staticBodyCount : s->objectCount;
-	SceneObject* found[128];
+	int allCount = states ? stateCount : s->staticBodies ? s->staticBodyCount : s->objectCount;
+	uint16_t found[128];
 	int foundCount = 0;
 	bool overflow = false;
 	for (int j = 0; j < 2; j++) {
@@ -2878,23 +2898,34 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 		bool scan = vertical || overflow;
 		int count = scan ? allCount : foundCount;
 		for (int i = 0; i < count; i++) {
-			SceneObject* o = scan ? all[i] : found[i];
+			int k = scan ? i : found[i];
+			SceneObject* o;
+			Vec3 opos;
 			BodyBox obox;
 			bool repulseX, repulseY;
-			if (!staticBody(c, o, &obox, &repulseX, &repulseY))
-				continue;
+			if (states) {
+				if (!keptStaticBody(c, &states[k], &obox, &repulseX, &repulseY))
+					continue;
+				o = (SceneObject*)states[k].o;
+				opos = states[k].pos;
+			} else {
+				o = all[k];
+				if (!staticBody(c, o, &obox, &repulseX, &repulseY))
+					continue;
+				opos = o->pos;
+			}
 			if (vertical) {
 				if (foundCount < (int)(sizeof(found) / sizeof(found[0])))
-					found[foundCount++] = o;
+					found[foundCount++] = (uint16_t)k;
 				else
 					overflow = true;
 			}
 			int nx = ((c->box.w + obox.w) >> 8) + 1, ny = ((c->box.h + obox.h) >> 8) + 1;
-			int bx = (int)o->pos.x >> 8, by = (int)o->pos.y >> 8;
+			int bx = (int)opos.x >> 8, by = (int)opos.y >> 8;
 			if (abs(qx - bx) > nx || abs(qy - by) > ny)
 				continue;
 			float dx, dy;
-			if (!depth2D(position, c->box, o->pos, obox, &dx, &dy))
+			if (!depth2D(position, c->box, opos, obox, &dx, &dy))
 				continue;
 			if (c->cvt->onCollision && !c->cvt->onCollision(c, o))
 				continue;
@@ -2903,7 +2934,7 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 			// SolveCollision (a static PLAYFIELD body: no previous displacement to follow)
 			float ex, ey;
 			bool solved = false;
-			if (depth2D(newPos, c->box, o->pos, obox, &ex, &ey)) {
+			if (depth2D(newPos, c->box, opos, obox, &ex, &ey)) {
 				if (vertical && fabsf(ex) >= 0 && repulseY) {
 					newPos.y += ey;
 					if (fabsf(ey) > fabsf(c->col.correction.y) || ey < 0)

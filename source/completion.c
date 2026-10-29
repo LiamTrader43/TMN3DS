@@ -498,6 +498,11 @@ static void drawTitle(const CompletionHUD* h, const GameFont* f, const char* tex
 	float x = ox + floorf(c->x), y = oy + floorf(c->y);
 	float w = fontMeasureWidth(f, text);
 	float left = c->alignment == 1 ? x - ceilf(w * 0.5f) * scale : c->alignment == 2 ? x - w * scale : x;
+	// (the outline's 49 stamps as the rectangles they come to, when they can be)
+	if (scale == 1 && fontDrawTitleOutline(f, text, left, y, h->titleInner, h->titleOuter, 0.9f)) {
+		fontDrawGradient(f, text, roundf(left), roundf(y), scale, h->titleColor, colorOf(c->textColor2), 0.9f);
+		return;
+	}
 	for (int pass = 0; pass < 3; pass++)
 		for (int j = -3; j <= 3; j++)
 			for (int k = -3; k <= 3; k++) {

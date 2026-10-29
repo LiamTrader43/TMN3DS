@@ -182,6 +182,11 @@ static DataSet  gDataSets[MAX_DATA_SETS];
 static int      gDataSetCount;
 static SheetSet gSheetSets[MAX_SHEET_SETS];
 static int      gSheetSetCount;
+// (each view's set and row, apart from the views: sheetSet's lookups, every actor's every frame, read only these)
+static struct {
+	const AnimSet* data;
+	int            row;
+} gSheetKeys[MAX_SHEET_SETS];
 static const AnimSet* gWarningData; // (the HUD's warning icon: warningScreenX)
 static float          gViewX;       // (the 3DS view's left within the stage, this frame)
 
@@ -248,20 +253,42 @@ static const AnimSet* dataSet(const char* path)
 	return d->ok ? &d->set : NULL;
 }
 
+// (sheetSet's answers, remembered: a set and row find the same view until the table's emptied, freeSets)
+#define SHEET_MEMO 64
+static struct {
+	const AnimSet* data;
+	int            row, index;
+} gSheetMemo[SHEET_MEMO];
+
+static int sheetSetFind(const AnimSet* data, int row)
+{
+	for (int i = 0; i < gSheetSetCount; i++)
+		if (gSheetKeys[i].data == data && gSheetKeys[i].row == row)
+			return i;
+	// (a set without palette rows looks the same in every row: the one view of it, whichever row asked first)
+	if (!data->hdr->paletteRows)
+		for (int i = 0; i < gSheetSetCount; i++)
+			if (gSheetKeys[i].data == data)
+				return i;
+	return -1;
+}
+
 static const AnimSet* sheetSet(const AnimSet* data, int row)
 {
 	if (!data)
 		return NULL;
-	for (int i = 0; i < gSheetSetCount; i++)
-		if (gSheetSets[i].data == data && gSheetSets[i].row == row)
-			return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
-	// (a set without palette rows looks the same in every row: the one view of it, whichever row asked first)
-	if (!data->hdr->paletteRows)
-		for (int i = 0; i < gSheetSetCount; i++)
-			if (gSheetSets[i].data == data)
-				return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
+	unsigned slot = (unsigned)(((uintptr_t)data >> 4) ^ (uintptr_t)row * 7) % SHEET_MEMO;
+	int i = gSheetMemo[slot].data == data && gSheetMemo[slot].row == row ? gSheetMemo[slot].index : sheetSetFind(data, row);
+	if (i >= 0) {
+		gSheetMemo[slot].data = data;
+		gSheetMemo[slot].row = row;
+		gSheetMemo[slot].index = i;
+		return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
+	}
 	if (gSheetSetCount >= MAX_SHEET_SETS)
 		return NULL;
+	gSheetKeys[gSheetSetCount].data = data;
+	gSheetKeys[gSheetSetCount].row = row;
 	SheetSet* v = &gSheetSets[gSheetSetCount++];
 	v->data = data;
 	v->row = row;
@@ -435,6 +462,7 @@ static void freeSets(void)
 		if (gDataSets[i].ok)
 			animDataFree(&gDataSets[i].set);
 	gSheetSetCount = gDataSetCount = 0;
+	memset(gSheetMemo, 0, sizeof(gSheetMemo));
 }
 
 // ---- Level ----
@@ -2833,7 +2861,16 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 		case OBJ_HAZARD: {
 			// The parked cars rolling out, and the manholes (flat on the floor, on their layer)
 			const Hazard* h = (const Hazard*)o;
-			ok = characterActor(&h->c, OBJECT_PALETTE, h->data->hasShadow && !h->data->isExpandable, a);
+			// (one drawn alone that's too far left or right to be seen: not made, as stageDraw would leave it out; most
+			// of Stage 15's are, all the way along)
+			const Character* hc = &h->c;
+			if (!h->data->isExpandable && !h->hasOverlay && !h->hasEmbers && !hc->hasEquip && hc->anim.set &&
+			    !stageReachesScreen(o->pos.x + hc->animOffset.x,
+			                        stageFrameReach(hc->anim.set, animatorFrame(&hc->anim), hc->animRotation != 0) *
+			                            (hc->scale > 1 ? hc->scale : 1),
+			                        gViewX - s->shakeOffsetX)) // (where stageDraw has the view)
+				break;
+			ok = characterActor(hc, OBJECT_PALETTE, h->data->hasShadow && !h->data->isExpandable, a);
 			if (ok)
 				a->layer = h->data->renderPriority;
 			// ExpandableHazard.Render: its row, so many apart (its own Render: no shadow)
@@ -3536,6 +3573,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	float frameTickMs = 0; // (this frame's update time, for the playtest log)
 	u64 lastFrameEnd = svcGetSystemTick();
 	int statusTimer = 0;
+	// (the bottom screen's console, for its cursor: a clear leaves it at 1,1, anything printed moves it)
+	PrintConsole* console = consoleSelect(consoleGetDefault());
+	consoleSelect(console);
 	// MainHUD's states for the level's end: 0 playing, 4 the completion screen, 5 the post-credit cutscene, 6 the
 	// stage ending (fading out), 7 ended, 8 the stage's ending cutscenes, 9 switching to the next stage, 10 loading it,
 	// 11 the credits, 14-15 the game over.
@@ -4227,7 +4267,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// (the sweep's table stays)
 		} else if (!menu.open && --statusTimer <= 0 && !stats) {
 			statusTimer = 15;
-			consoleClear(); // (an empty bottom screen)
+			// (an empty bottom screen: the clear draws every cell, long enough on the Old 3DS to drop a frame, so only
+			// when something's been printed since the last one)
+			if (console->cursorX != 1 || console->cursorY != 1)
+				consoleClear();
 		} else if (!menu.open && statusTimer <= 0) {
 			statusTimer = 15;
 			int enemies = 0;

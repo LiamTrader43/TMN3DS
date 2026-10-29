@@ -33,3 +33,8 @@ void fontDraw(const GameFont* f, const char* text, float x, float y, float scale
 // GameFont.Render under the GradientFontShader (smooth): each glyph from the text color at its top to color2 at its
 // bottom, over the rows 17 to 8 above the baseline (the title font's shader glyphs), no outline.
 void fontDrawGradient(const GameFont* f, const char* text, float x, float y, float scale, u32 color, u32 color2, float depth);
+// MenuTitleHeader's outline at scale 1, the text at (x, y) on its baseline: the same pixels and depth as the text
+// stamped in the outer color at every offset 3 px out, then in the inner color at every offset within 2 px, drawn as
+// rectangles (font.c says when that holds). False, nothing drawn, when it doesn't: the colors not opaque, (x, y) not
+// whole pixels, or the font's glyphs not white wherever they aren't clear.
+bool fontDrawTitleOutline(const GameFont* f, const char* text, float x, float y, u32 inner, u32 outer, float depth);

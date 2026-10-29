@@ -24,8 +24,9 @@ static char     gSummary[160] = "palette: not measured";
 
 static bool           gActive;  // index sheet draws going: the lighting on, citro2d's stages reading its color
 static bool           gArmed;   // (between palBegin and palDone: the draws are index sheet draws)
-static const uint8_t* gPalette; // the palette in the LUTs (for sheets of gFormat)
+static const uint8_t* gPalette; // the palette in the LUTs (for sheets of gFormat), its first gColors (palBegin's)
 static GPU_TEXCOLOR   gFormat;
+static int            gColors;
 // palBegin's palette, put in the LUTs at its first draw (never, for a sheet whose pieces are all off the screen)
 static const uint8_t* gWant;
 static int            gWantColors;
@@ -53,6 +54,28 @@ static void swapStageSource(GPU_TEVSRC from, GPU_TEVSRC to)
 	}
 }
 
+// (the stages' sources as the last turn to the lighting's color left them: while citro2d hasn't set them again since,
+// there's nothing to turn)
+static u16  gTurned[4][2];
+static bool gTurnedValid;
+
+static void turnToLighting(void)
+{
+	if (gTurnedValid) {
+		int i = 0;
+		while (i < 4 && gStage[i]->srcRgb == gTurned[i][0] && gStage[i]->srcAlpha == gTurned[i][1])
+			i++;
+		if (i == 4)
+			return;
+	}
+	swapStageSource(GPU_TEXTURE0, GPU_FRAGMENT_SECONDARY_COLOR);
+	for (int i = 0; i < 4; i++) {
+		gTurned[i][0] = gStage[i]->srcRgb;
+		gTurned[i][1] = gStage[i]->srcAlpha;
+	}
+	gTurnedValid = true;
+}
+
 static void enter(void)
 {
 	if (gActive)
@@ -68,81 +91,89 @@ void palEnd(void)
 		return;
 	C2D_Flush();
 	swapStageSource(GPU_FRAGMENT_SECONDARY_COLOR, GPU_TEXTURE0);
+	gTurnedValid = false;
 	C3D_LightEnvBind(NULL);
 	gActive = false;
 	gArmed = false;
 }
 
-// A run of changed LUT entries, sent in one command per LUT (entries within it that didn't change go again as they
-// are, cheaper than another command for a few)
-typedef struct {
-	int first, last; // (first < 0: none)
-} Run;
+// A range of LUT entries, first to last (none if last < first), sent in one command per LUT (entries within it that
+// didn't change go again as they are: each entry's words are always its gEntry color's).
 
-static void runSend(Run* r, int lut0, int lut1)
+static bool gSending; // (this upload's first range sent: the last palette's draws were flushed before it)
+
+static __attribute__((noinline)) void runSend(int first, int last, int lut0, int lut1)
 {
-	if (r->first < 0)
+	if (last < first)
 		return;
+	if (!gSending) {
+		C2D_Flush(); // (the last palette's draws, before its colors change)
+		gSending = true;
+	}
 	for (int l = lut0; l < lut1; l++) {
-		GPUCMD_AddWrite(GPUREG_LIGHTING_LUT_INDEX, GPU_LIGHTLUTIDX(GPU_LUTSELECT_COMMON, kLutId[l], r->first));
-		GPUCMD_AddWrites(GPUREG_LIGHTING_LUT_DATA0, &gLut[l].data[r->first], r->last - r->first + 1);
+		GPUCMD_AddWrite(GPUREG_LIGHTING_LUT_INDEX, GPU_LIGHTLUTIDX(GPU_LUTSELECT_COMMON, kLutId[l], first));
+		GPUCMD_AddWrites(GPUREG_LIGHTING_LUT_DATA0, &gLut[l].data[first], last - first + 1);
 	}
-	r->first = -1;
 }
 
-// (an entry past the run's last, within 4 of it, joins it)
-static inline void runAdd(Run* r, int e, int lut0, int lut1)
-{
-	if (r->first >= 0 && e > r->last && e - r->last <= 4) {
-		r->last = e;
-		return;
-	}
-	runSend(r, lut0, lut1);
-	r->first = r->last = e;
-}
-
-// (the most one palette's upload writes to the command buffer, every entry a run of its own: 4 words of commands, one
-// of alignment and its own; and room kept for the frame's other commands)
+// (far more than one palette's upload writes to the command buffer, its two halves' four commands of up to 128
+// entries; and room kept for the frame's other commands)
 #define UPLOAD_ROOM (4 * 256 * 6 + 4096)
 
-// The palette into the LUTs: the entries the sheet's texels can use (an L4 sheet's 16; else the palette's own colors,
-// up to its last visible one: no texel uses another; or all of a game palette row), each compared with the color its
-// entry holds. A changed one's words are written and sent, the color LUTs' together, the alpha LUT's apart (one opaque
-// palette after another: none of it). False if the frame's command buffer hasn't the room (citro3d's buffer is the
-// frame's: commands past it would be lost); the colors stay the last palette's.
-static bool upload(const uint8_t* palette, int colors, GPU_TEXCOLOR fmt)
+// The palette into the LUTs: the entries the sheet's texels can use (an L4 sheet's 16; a game palette row's up to the
+// sheet's highest index, palBegin's colors; else the palette's own colors, up to its last visible one: no texel uses
+// another), from color `from` (the ones before it are in the LUTs already), each compared with the color its entry
+// holds. A changed one's four words are written (the unchanged ones the same again). The texel values' two halves
+// read the LUTs' two halves in order (as measured), so each half's changed entries, lowest to highest, go in one
+// command per LUT: the color LUTs' if a color changed, the alpha LUT's if an alpha did (a palette of the same colors as
+// the last: nothing, the draws go on in one draw call). A clear color only clears its entry's alpha: whatever color
+// the entry keeps, a texel of alpha 0 leaves the screen as it was (every tint and fade keeps the alpha a product of it,
+// and the blending takes none of the source and all of the screen), and gEntry holds the color it kept. False if the
+// frame's command buffer hasn't the room (citro3d's buffer is the frame's: commands past it would be lost); the colors
+// stay the last palette's.
+static __attribute__((noinline)) bool upload(const uint8_t* palette, int from, int colors, GPU_TEXCOLOR fmt)
 {
 	if (gpuCmdBufSize - gpuCmdBufOffset < UPLOAD_ROOM)
 		return false;
+	gSending = false;
 	const uint8_t* map = fmt == GPU_L4 ? gMap4 : gMap8;
-	int count = fmt == GPU_L4 ? 16 : colors;
+	int count = colors;
 	if (!count) {
 		count = 256;
 		while (count > 1 && !palette[(count - 1) * 4 + 3])
 			count--;
 	}
-	Run rgb = { -1, -1 }, alpha = { -1, -1 };
-	for (int k = 0; k < count; k++) {
-		int e = map[k];
-		u32 c;
-		memcpy(&c, palette + k * 4, 4); // (r, g, b, a: a in the top byte)
-		u32 changed = c ^ gEntry[e];
-		if (!changed)
-			continue;
-		gEntry[e] = c;
-		if (changed & 0x00FFFFFF) {
-			gLut[0].data[e] = gColor[c & 0xFF];
-			gLut[1].data[e] = gColor[(c >> 8) & 0xFF];
-			gLut[2].data[e] = gColor[(c >> 16) & 0xFF];
-			runAdd(&rgb, e, 0, 3);
+	u32* luts = (u32*)(void*)gLut; // (the four one after another: an entry's red, green, blue and alpha 256 words apart)
+	int half = fmt == GPU_L4 ? 8 : 128;
+	for (int start = 0; start < count; start += half) {
+		int to = count < start + half ? count : start + half, lo = 256, hi = -1;
+		u32 any = 0; // (every changed entry's changed bits)
+		for (int i = start > from ? start : from; i < to; i++) {
+			int e = map[i];
+			u32 c, held = gEntry[e];
+			memcpy(&c, palette + i * 4, 4); // (r, g, b, a: a in the top byte)
+			if (c == held)
+				continue;
+			if (!(c >> 24)) { // (clear)
+				if (!(held >> 24))
+					continue;
+				c = held & 0x00FFFFFF;
+			}
+			gEntry[e] = c;
+			any |= c ^ held;
+			u32* slot = luts + e;
+			slot[0] = gColor[c & 0xFF];
+			slot[256] = gColor[(c >> 8) & 0xFF];
+			slot[512] = gColor[(c >> 16) & 0xFF];
+			slot[768] = gAlpha[c >> 24];
+			lo = e < lo ? e : lo;
+			hi = e > hi ? e : hi;
 		}
-		if (changed & 0xFF000000) {
-			gLut[3].data[e] = gAlpha[c >> 24];
-			runAdd(&alpha, e, 3, 4);
-		}
+		if (any & 0x00FFFFFF)
+			runSend(lo, hi, 0, 3);
+		if (any >> 24)
+			runSend(lo, hi, 3, 4);
 	}
-	runSend(&rgb, 0, 3);
-	runSend(&alpha, 3, 4);
 	return true;
 }
 
@@ -150,12 +181,16 @@ static bool upload(const uint8_t* palette, int colors, GPU_TEXCOLOR fmt)
 static void use(void)
 {
 	enter();
-	if (!gWant || (gWant == gPalette && gWantFormat == gFormat))
+	// (in the LUTs already: the same colors, or more of them)
+	if (!gWant || (gWant == gPalette && gWantFormat == gFormat &&
+	               (gWantColors == gColors || (gWantColors > 0 && gColors > 0 && gWantColors <= gColors))))
 		return;
-	C2D_Flush(); // (the last palette's draws)
-	if (upload(gWant, gWantColors, gWantFormat)) {
+	// (more of the colors in the LUTs: only the rest, the first gColors being its own already)
+	int from = gWant == gPalette && gWantFormat == gFormat && gColors > 0 && gWantColors > gColors ? gColors : 0;
+	if (upload(gWant, from, gWantColors, gWantFormat)) {
 		gPalette = gWant;
 		gFormat = gWantFormat;
+		gColors = gWantColors;
 	}
 }
 
@@ -163,7 +198,7 @@ void palBegin(const uint8_t* palette, int colors, const C3D_Tex* tex)
 {
 	gArmed = true;
 	gWant = palette;
-	gWantColors = colors;
+	gWantColors = tex->fmt == GPU_L4 ? 16 : colors;
 	gWantFormat = tex->fmt;
 }
 
@@ -447,7 +482,7 @@ bool __wrap_C2D_DrawImage(C2D_Image img, const C2D_DrawParams* params, const C2D
 		palEnd();
 	bool ok = __real_C2D_DrawImage(img, params, tint);
 	if (gArmed)
-		swapStageSource(GPU_TEXTURE0, GPU_FRAGMENT_SECONDARY_COLOR);
+		turnToLighting();
 	return ok;
 }
 

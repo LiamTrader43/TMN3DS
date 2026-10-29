@@ -27,6 +27,8 @@ typedef struct {
 	bool*               animLive;     // one per TstgAnim: a scene object (BasicAnim) draws it instead
 	uint8_t             backgroundColor[4]; // the color overlays' colors: behind (on BackgroundFlash)
 	uint8_t             foregroundColor[4]; // ...and over everything (on AboveForegroundVFX)
+	// (the layers stageDraw puts things on, found by name at load: -1 when the stage hasn't one)
+	int                 dimLayer, foregroundLayer, actorLayer, shadowLayer, pitLayer;
 } Stage;
 
 // Lists the .stg files on the SD card (paths relative to the data root), sorted. Scans once.
@@ -97,6 +99,12 @@ void stageUpdate(Stage* st, float dt);
 // relative to (centerX, centerY), the center of the game camera's 480x270 frame.
 void stageDraw(Stage* st, float viewX, float viewY, float centerX, float centerY, const StageActor* actors,
                int actorCount);
+// How far a frame reaches from its origin along X, either way (flipped or not), or in any direction (turned): its
+// pieces are all within its rectangle (every set's are, pack_anims.py's trimming)
+float stageFrameReach(const AnimSet* set, uint32_t frame, bool turned);
+// Whether something reaching that far from x can reach the screen's columns with the view at viewX (each eye's shift
+// and the pieces' rounding to spare). stageDraw leaves out the actors that can't.
+bool stageReachesScreen(float x, float reach, float viewX);
 // The port's stereoscopic 3D: the eye stageDraw draws for, its side times the 3D slider (-1 to 1: the left eye's
 // negative), each layer moved by its depth; 0: the plain picture.
 void stageSetStereo(float eye);
