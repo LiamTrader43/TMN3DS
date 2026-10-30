@@ -52,6 +52,7 @@ ENUMS = {
                    "BoxPickup", "Pickup", "FlyingPizza"],
     "AttackTargetType": ["PlayersAndEnemies", "Enemies", "Players", "NotSet"],
     "BreakableDeathState": ["None", "PreDeath", "Death", "PostDeath"],
+    "HowToPlayEventType": ["PlayerInput", "PlayerMovement", "Wait", "MagnetizeEnemies", "PlayerAttackAlwaysHitEnable"],
 }
 
 # Flags and difficulties are packed as bit masks.
@@ -1260,6 +1261,50 @@ ROOM_EXIT_FIELDS = [
     ("stepCount", "@stepCount", "i"), ("steps", "RoomExitSteps", f"arr:LvlRoomExitStep:{ROOM_EXIT_MAX_STEPS}"),
 ]
 
+# HowToPlayEvent: a How To Play sequence's scripted step: its player's input (actions "+" separated, after a delay, held
+# so long) or movement (towards the target object, P1 or P2, after a delay, to a stopping distance), a wait (so long, or
+# until the player is hurt; a dramatic pause first), the enemies magnetized, the player's attacks made to always hit
+HOWTOPLAY_EVENT_FIELDS = [
+    ("type", "Type", "enum:HowToPlayEventType"), ("playerIndex", "PlayerIndex", "i"),
+    ("inputAction", "PlayerInputAction", "s64"), ("inputDelay", "PlayerInputDelay", "f"),
+    ("inputHoldDuration", "PlayerInputHoldDuration", "f"),
+    ("movementTarget", "@movementTarget", "i"),  # (a level object's index; HOWTOPLAY_TARGET_P1 / P2; -1: none)
+    ("movementDelay", "PlayerMovementDelay", "f"), ("movementStoppingDistance", "PlayerMovementStoppingDistance", "f"),
+    ("movementStopOnGrab", "PlayerMovementStopOnGrab", "b"), ("waitDuration", "WaitDuration", "f"),
+    ("waitUntilHurt", "WaitUntilHurt", "b"), ("waitDramaticPauseDuration", "WaitDramaticPauseDuration", "f"),
+]
+HOWTOPLAY_MAX_EVENTS = 20
+# HowToPlayDisplayInput: up to 4 of the controls text's actions flashed (their index among its [action=...] codes; -1:
+# none), after a delay (or once the player is hurt), for so long
+HOWTOPLAY_INPUT_FIELDS = [
+    ("action1", "DisplayedActionIndex", "i"), ("action2", "DisplayedActionIndex2", "i"),
+    ("action3", "DisplayedActionIndex3", "i"), ("action4", "DisplayedActionIndex4", "i"), ("delay", "Delay", "f"),
+    ("holdDuration", "HoldDuration", "f"), ("waitUntilHurt", "WaitUntilHurt", "b"),
+]
+HOWTOPLAY_MAX_INPUTS = 8
+# HowToPlaySequence: one of the How To Play's demonstrations (its players, its enemy group's wave, its events, the
+# controls text and what its notes say)
+HOWTOPLAY_SEQUENCE_FIELDS = [
+    ("playerCharacter", "PlayerCharacter", "s32"), ("secondPlayerCharacter", "SecondPlayerCharacter", "s32"),
+    ("secondPlayerSpawnPosition", "SecondPlayerSpawnPosition", "f3"), ("enemyGroup", "@enemyGroup", "i"),
+    ("enemyHP", "EnemyHP", "i"), ("enemyCanAttack", "EnemyCanAttack", "b"), ("enemyCanMove", "EnemyCanMove", "b"),
+    ("controlsText", "ControlsText", "s48"), ("extraNoteText", "ExtraNoteText", "s48"),
+    ("powerLevelRequirement", "PowerLevelRequirement", "i"), ("showPlayerHUD", "ShowPlayerHUD", "b"),
+    ("consumesNinjaPower", "ConsumesNinjaPower", "b"), ("replenishesNinjaPower", "ReplenishesNinjaPower", "b"),
+    ("requiresFullNinjaPower", "RequiresFullNinjaPower", "b"), ("consumedHP", "ConsumedHP", "i"),
+    ("restoredHPToOtherPlayer", "RestoredHPToOtherPlayer", "i"), ("noteTextDelay", "NoteTextDelay", "f"),
+    ("playerCanBeHurt", "PlayerCanBeHurt", "b"), ("playerHurtEscapeRoll", "PlayerHurtEscapeRoll", "b"),
+    ("playerHurtWakeUpRoll", "PlayerHurtWakeUpRoll", "b"), ("playerHurtQuickStand", "PlayerHurtQuickStand", "b"),
+    ("playerStartingHPEnabled", "PlayerStartingHPEnabled", "b"), ("playerMinHP", "PlayerMinHP", "i"),
+    ("playerStartingHPValue", "PlayerStartingHPValue", "i"), ("playerAlwaysHit", "PlayerAlwaysHit", "b"),
+    ("playerSecondStartingHPValue", "PlayerSecondStartingHPValue", "i"),
+    ("playerStartingNPEnabled", "PlayerStartingNPEnabled", "b"), ("playerStartingNPValue", "PlayerStartingNPValue", "i"),
+    ("playerSecondStartingNPValue", "PlayerSecondStartingNPValue", "i"), ("playerRadicalMode", "PlayerRadicalMode", "b"),
+    ("hideInArcadeMode", "HideInArcadeMode", "b"),
+    ("eventCount", "@eventCount", "i"), ("events", "Events", f"arr:LvlHowToPlayEvent:{HOWTOPLAY_MAX_EVENTS}"),
+    ("inputCount", "@inputCount", "i"), ("inputs", "DisplayInputs", f"arr:LvlHowToPlayInput:{HOWTOPLAY_MAX_INPUTS}"),
+]
+
 # Record types other records hold arrays of ("arr:<name>:<count>")
 # A level object's index (-1: none)
 INDEX_FIELDS = [("index", "@index", "i")]
@@ -1275,7 +1320,8 @@ CHALLENGE_FIELDS = [("difficulty", "difficulty", "i"), ("id", "id", "guid"), ("t
 CHALLENGE_PAIR_FIELDS = [("kind", "kind", "i"), ("a", "a", "s32"), ("b", "b", "s48")]
 SUBSTRUCTS = {"LvlChallenge": CHALLENGE_FIELDS, "LvlChallengePair": CHALLENGE_PAIR_FIELDS, "LvlPowerLevel": POWER_LEVEL_FIELDS, "LvlIndex": INDEX_FIELDS, "LvlScrollLayer": SCROLL_LAYER_FIELDS, "LvlLayerChange": LAYER_CHANGE_FIELDS,
               "LvlRoomExitStep": ROOM_EXIT_STEP_FIELDS, "LvlCurveKey": CURVE_KEY_FIELDS, "LvlBlimpSpawn": BLIMP_SPAWN_FIELDS,
-              "LvlFrogDrop": FROG_DROP_FIELDS}
+              "LvlFrogDrop": FROG_DROP_FIELDS, "LvlHowToPlayEvent": HOWTOPLAY_EVENT_FIELDS,
+              "LvlHowToPlayInput": HOWTOPLAY_INPUT_FIELDS}
 
 # AutoScrollArrangement: a wave object changing the scroll's speed (and its layers: drawing)
 ARRANGEMENT_FIELDS = [
@@ -1843,7 +1889,7 @@ def pack(fields, values, attack_index):
 
 # The format's version: the header's LVL_VERSION, and what tools/pack_level.py writes in each level (the game won't read
 # a level of another)
-LVL_VERSION = 9
+LVL_VERSION = 10
 
 HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:/tmn3ds/levels/*.lvl). Don't edit.
 #pragma once
@@ -1900,6 +1946,7 @@ typedef struct {
 	uint32_t roomExitCount, roomExitsOffset;      // LvlRoomExit[]
 	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 	uint32_t textureCount, texturesOffset;        // LvlTexture[]
+	uint32_t howToPlayCount, howToPlayOffset;     // LvlHowToPlaySequence[]
 } LvlHeader;
 
 // LvlObject.kind
@@ -1910,7 +1957,11 @@ enum {
 	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
 	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
 	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE, LVL_OBJ_TEXTURE,
+	LVL_OBJ_HOWTOPLAY_SEQUENCE,
 };
+
+// LvlHowToPlayEvent.movementTarget besides a level object's index: the sequence's players
+enum { HOWTOPLAY_TARGET_P1 = -2, HOWTOPLAY_TARGET_P2 = -3 };
 
 // LvlCutsceneCast.kind, LvlCutsceneAction.kind and its easing
 enum { CS_CAST_GAMEOBJECT, CS_CAST_PLAYER, CS_CAST_ANIMATION, CS_CAST_TEXT };
@@ -2022,6 +2073,9 @@ def gen_header():
     parts.append(gen_struct("LvlRoom", ROOM_FIELDS))
     parts.append(gen_struct("LvlRoomExitStep", ROOM_EXIT_STEP_FIELDS))
     parts.append(gen_struct("LvlRoomExit", ROOM_EXIT_FIELDS))
+    parts.append(gen_struct("LvlHowToPlayEvent", HOWTOPLAY_EVENT_FIELDS))
+    parts.append(gen_struct("LvlHowToPlayInput", HOWTOPLAY_INPUT_FIELDS))
+    parts.append(gen_struct("LvlHowToPlaySequence", HOWTOPLAY_SEQUENCE_FIELDS))
     parts.append(gen_struct("LvlFrogDrop", FROG_DROP_FIELDS))
     parts.append(gen_struct("LvlIndex", INDEX_FIELDS))
     parts.append(gen_struct("LvlExotic", EXOTIC_FIELDS))
@@ -2046,7 +2100,7 @@ def gen_header():
               "VehicleType": "VEHICLE_", "AutoScrollTypes": "AUTOSCROLL_TYPE_",
               "AutoScrollTransitionAxis": "TRANSITION_AXIS_", "RoomExitAction": "ROOM_EXIT_",
               "CurveContinuity": "CURVE_", "CurveLoopType": "CURVE_LOOP_", "PowerLevelUnlockType": "POWER_LEVEL_", "ChallengeType": "CHALLENGE_",
-              "BonusPowerLevelUnlockType": "POWER_BONUS_"}[e]
+              "BonusPowerLevelUnlockType": "POWER_BONUS_", "HowToPlayEventType": "HOWTOPLAY_EVENT_"}[e]
         import re
         names = [prefix + re.sub(r"(?<!^)(?=[A-Z])", "_", m).upper() for m in members]
         parts.append("enum { " + ", ".join(names) + " };")

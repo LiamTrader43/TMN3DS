@@ -92,13 +92,14 @@ def run_script(argv):
 FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline", "NutshellNewsEmboss",
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
-         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission"]
+         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission", "HowToPlayBG",
+         "HowToPlayFG"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
 MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,TitleScreen", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
-              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission"]
+              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
 MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
@@ -106,6 +107,8 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
          "SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin",
          "HomerunSwing"]
+# The How To Play's scene (GameSettings.GameContextHowToPlay)
+HOW_TO_PLAY_SCENE = "2d\\Level\\Scene2d\\HowToPlay"
 # Story mode's side missions: their NPCs (WorldMapSideMissionWaypoint.NPCName) and the collectibles they ask for
 SIDE_MISSION_NPCS = ["Burne", "Irma", "PunkFrog", "Vernon", "NeutrinoKid"]
 SIDE_MISSION_COLLECTIBLES = ["Headline", "SecretDiary", "DisgustingBug", "VHSTape", "CrystalShard"]
@@ -128,6 +131,11 @@ STRINGS = {
         "optnShakingEffects", "mnuOn", "mnuOff", "mnuMoveTeamAttackDetail", "mnuConfirm", "mnuBack"] + [
         "mnuMove" + m + k for m in MOVES for k in ("Name", "Details", "ExtraInfo")],
     "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS],
+    # The How To Play's: its HUD's texts and notes, each sequence's controls
+    "HowToPlayStrings": ["mnuHowToPlay", "mnuHowToProgress", "mnuHowToConsumesNinjaPower", "mnuHowToReplenishesNinjaPower",
+                         "mnuHowToCostsHealthPoints", "mnuHowToReceivesHealthPoints", "mnuHowToRequiresNinjaPower",
+                         "mnuHowToUnlockedAtPowerLevel", "mnuHowToBreaksEnemyGuard"] +
+                        ["mnuHowToControlsSequence%d" % n for n in range(1, 22)],
     # Story mode's menus: the main menu's, the pause menu's and the game over's
     "StoryStrings": ["mnuStoryMode", "mnuContinue", "mnuNewGame", "mnuStartGame", "mnuReturnToMap", "mnuGameOverRetry",
                      "mnuGameOverGoToMap", "mnuGameOverSelectHero", "mnuGameOverQuitToMenu", "mnuResetStoryPrompt",
@@ -153,7 +161,8 @@ SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
     "VO\\%s\\Sidequest%s" % (n, k) for n in ("Burne", "Irma", "Rasputin", "Vernon", "Dask") for k in ("Intro", "Complete")]
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
               "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X",
-              "MISC_Side_Mission_Loop:MISC_Side_Mission_Intro"]
+              "MISC_Side_Mission_Loop:MISC_Side_Mission_Intro",
+              "MISC_How_To_Play_Loop:MISC_How_To_Play_Intro"]
 
 
 class BuildError(Exception):
@@ -368,6 +377,9 @@ def step_export(b):
                                            env={"SCNSTORY": "1"}), cost=8))
     # The story mode's world map: its scene (for pack_stages) and its waypoints, paths and zones (for pack_worldmap)
     jobs.append(b.extract_job("world map", "worldmap", b.ext("worldmap")))
+    # The How To Play's scene: as a level (its sequences, their enemies, the players' pools) and as a stage
+    jobs.append(dict(b.extract_job("how to play", "level", "howtoplay", b.ext("level", "HowToPlay.json")), cost=8))
+    jobs.append(b.extract_job("how to play stage", "sceneobjects", HOW_TO_PLAY_SCENE, b.ext("howtoplay"), "howtoplay.json"))
     jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json")) for f in FONTS]
     jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in MENUS]
     jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in STRINGS.items()]
@@ -441,6 +453,8 @@ def step_pack(b):
     # The world map: its scene as a stage (stage/WorldMap.stg), its objects (worldmap.txt)
     jobs.append(b.pack_job("world map stage", "pack_stages.py", b.game, b.ext("worldmap"), b.out, "Scene2d", cost=2))
     jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
+    # The How To Play's scene as a stage (stage/HowToPlay.stg: its background is its HUD's menu)
+    jobs.append(b.pack_job("how to play stage", "pack_stages.py", b.game, b.ext("howtoplay"), b.out, "Scene2d"))
     jobs.append(b.pack_job("sounds SideMission", "pack_story_audio.py", b.game, b.out, "SideMission", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(SIDE_MISSION_SOUNDS), "NO_CREDITS": "1"}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
@@ -471,6 +485,8 @@ def step_levels(b):
         story = b.level_parts(st["Index"], "level_story")
         jobs.append(b.pack_job("story level %d" % st["Index"], "pack_level.py", story[0],
                                os.path.join(b.out, "level", "Stage_%02d_story.lvl" % st["Index"]), *story[1:]))
+    jobs.append(b.pack_job("how to play level", "pack_level.py", b.ext("level", "HowToPlay.json"),
+                           os.path.join(b.out, "level", "HowToPlay.lvl")))
     jobs += [b.pack_job("attacks", "pack_attacks.py", b.ext("level", "Stage_01.json"), os.path.join(b.out, "attacks.bin")),
              b.pack_job("characters", "pack_characters.py", b.ext("characters"), b.out),
              b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out)]
@@ -499,7 +515,7 @@ def run(b, first=None, only=None, progress=None):
         steps = steps[keys.index(first):]
     os.makedirs(b.out, exist_ok=True)
     # (TMNTExtract writes into folders that are there)
-    for d in ("audio", "level", "level_story", "worldmap", "menu", "fonts", "cutscenes", "characters"):
+    for d in ("audio", "level", "level_story", "worldmap", "howtoplay", "menu", "fonts", "cutscenes", "characters"):
         os.makedirs(b.ext(d), exist_ok=True)
     started = time.time()
     b.log("(%d jobs at once exporting, %d packing)" % (EXPORT_WORKERS, PACK_WORKERS))

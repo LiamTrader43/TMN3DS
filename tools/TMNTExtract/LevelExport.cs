@@ -194,8 +194,13 @@ static class LevelExport
 
     // Story mode's world map (GameSettings.GameContextWorldMap's scene, its HUD WorldMap): the scene for the stage
     // packer (StageExport) and every object of it, its properties (waypoints, paths, the vehicle, the camera...), the
-    // game set up as for a stage (its HUD's menus need the input and fonts).
-    public static void RunWorldMap(string contentDir, string outDir)
+    // game set up as for a stage (its HUD's menus need the input and fonts). Into <outDir>/worldmap.json.
+    public static void RunWorldMap(string contentDir, string outDir) =>
+        RunSceneObjects(contentDir, Paris.Game.Data.GameSettings.Singleton.GameContextWorldMap, outDir, "worldmap.json");
+
+    // The same for another of the game's scenes (the How To Play's, GameContextHowToPlay: its sequences, their
+    // enemies): into <outDir>/<outName>
+    public static void RunSceneObjects(string contentDir, string scenePath, string outDir, string outName)
     {
         var all = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         PlayerTrace.InitGameGlobals();
@@ -211,7 +216,6 @@ static class LevelExport
         actions.Load(Paris.Engine.Data.EngineSettings.Singleton.ActionSets);
         actions.Init();
         actions.Reset();
-        string scenePath = Paris.Game.Data.GameSettings.Singleton.GameContextWorldMap;
         Directory.CreateDirectory(Path.Combine(outDir, Path.GetDirectoryName(scenePath)));
         StageExport.Export(contentDir, scenePath, Path.Combine(outDir, scenePath + ".json"));
         var scene = (Scene2d)GameData.LoadPbn(Path.Combine(contentDir, scenePath + ".zpbn"));
@@ -253,7 +257,7 @@ static class LevelExport
         }
         w.EndObject();
         w.EndObject();
-        File.WriteAllText(Path.Combine(outDir, "worldmap.json"), sb.ToString());
+        File.WriteAllText(Path.Combine(outDir, outName), sb.ToString());
         Console.WriteLine($"{scenePath}: {oi} objects");
     }
 
@@ -313,22 +317,35 @@ static class LevelExport
     }
 
     // sceneIndex: which of the stage's scenes (rooms) to dump; another than the first is entered as Stage.GotoRoom does.
+    // stageIndex -1: the How To Play's scene instead (GameContextHowToPlay, as SceneTrace.SetupHowToPlay sets it up: no
+    // player yet, its sequences add theirs).
     public static void Run(int stageIndex, string outPath, int sceneIndex = 0)
     {
-        var stage = SceneTrace.SetupStage(stageIndex, "Leo", Vector3.Zero, 1, out _, out _);
-        if (sceneIndex > 0)
-            ((Paris.Game.System.Stage)stage).GotoRoom(sceneIndex, true);
+        bool howToPlay = stageIndex < 0;
+        string scenePath;
+        if (howToPlay)
+        {
+            SceneTrace.SetupHowToPlay(1, out _, out _);
+            scenePath = Paris.Game.Data.GameSettings.Singleton.GameContextHowToPlay;
+        }
+        else
+        {
+            var stage = SceneTrace.SetupStage(stageIndex, "Leo", Vector3.Zero, 1, out _, out _);
+            if (sceneIndex > 0)
+                ((Paris.Game.System.Stage)stage).GotoRoom(sceneIndex, true);
+            scenePath = Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[sceneIndex];
+        }
         var scene = Scene2d.Active;
         var sb = new StringBuilder();
         var w = new JsonOut(sb);
         w.BeginObject();
         w.Key("stage"); w.Value(stageIndex);
-        w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[sceneIndex]);
+        w.Key("scene"); w.Value(scenePath);
         // (SCNSTORY=1: exported in story mode, its objects as Scene2d.Init leaves them in a story game)
         w.Key("gameMode"); w.Value(Paris.Game.GameInfo.Singleton.GameMode.ToString());
         // The stage's voice lines (Stage.Reset's generic intro line, GameContextManager's title card one)
-        w.Key("skipGenericIntroVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
-        w.Key("titleCardVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
+        w.Key("skipGenericIntroVO"); w.Value(!howToPlay && Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
+        w.Key("titleCardVO"); w.Value(howToPlay ? "" : Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
         // Every object in the game's tick order (the scene's object list after setup).
         w.Key("objects");
         w.BeginArray();

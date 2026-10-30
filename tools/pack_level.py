@@ -248,6 +248,7 @@ def main():
     autoscrolls, sequencers, arrangements, vehicle_spawners, static_hazards = [], [], [], [], []
     room_exits = []
     exotics = []
+    how_to_play = []
     # Cutscenes, their casts and their actions (every chapter's, in order).
     cutscenes, cutscene_casts, cutscene_actions, cutscene_players, cutscene_vos = [], [], [], [], []
     cutscene_index = {}
@@ -799,6 +800,23 @@ def main():
             room_exits.append(lf.pack(lf.ROOM_EXIT_FIELDS, values, attack_index))
         elif o["type"] == "RoomEntrance":
             kind = 23
+        elif o["type"] == "HowToPlaySequence":
+            kind, data = 31, len(how_to_play)
+            values = dict(p)
+            values["@enemyGroup"] = group_index.get(p.get("EnemyGroup") or "", -1)
+            events = []
+            for e in p.get("Events") or []:
+                ev = dict(e)
+                target = e.get("PlayerMovementTargetName") or ""
+                ev["@movementTarget"] = (-2 if target == "P1" else -3 if target == "P2" else
+                                         name_index.get(target, -1) if target else -1)
+                assert not target or ev["@movementTarget"] != -1, f"{p.get('Name')}: no movement target {target}"
+                events.append(ev)
+            assert len(events) <= lf.HOWTOPLAY_MAX_EVENTS and len(p.get("DisplayInputs") or []) <= lf.HOWTOPLAY_MAX_INPUTS
+            values["Events"] = events
+            values["@eventCount"] = len(events)
+            values["@inputCount"] = len(p.get("DisplayInputs") or [])
+            how_to_play.append(lf.pack(lf.HOWTOPLAY_SEQUENCE_FIELDS, values, attack_index))
         elif o["type"] == "VehicleSpawner":
             kind, data = 20, len(vehicle_spawners)
             vehicle_spawners.append(lf.pack(lf.VEHICLE_SPAWNER_FIELDS, dict(p), attack_index))
@@ -992,8 +1010,9 @@ def main():
                 b"".join(cutscenes), b"".join(cutscene_casts), b"".join(cutscene_actions), b"".join(cutscene_players),
                 b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos), b"".join(coordinators), b"".join(hazards),
                 b"".join(autoscrolls), b"".join(sequencers), b"".join(arrangements), b"".join(vehicle_spawners),
-                b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics), b"".join(textures)]
-    header_size = 4 * 86
+                b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics), b"".join(textures),
+                b"".join(how_to_play)]
+    header_size = 4 * 88
     offsets, pos = [], header_size
     for sec in sections:
         offsets.append(pos)
@@ -1031,6 +1050,7 @@ def main():
     hdr += struct.pack("<II", len(room_exits), offsets[38])
     hdr += struct.pack("<II", len(exotics), offsets[39])
     hdr += struct.pack("<II", len(textures), offsets[40])
+    hdr += struct.pack("<II", len(how_to_play), offsets[41])
     hdr += bytes(header_size - len(hdr))
     assert len(hdr) == header_size
     os.makedirs(os.path.dirname(dst), exist_ok=True)

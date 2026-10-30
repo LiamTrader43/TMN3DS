@@ -175,6 +175,129 @@ static class SceneTrace
         return stage;
     }
 
+    // The How To Play (GameSettings.GameContextHowToPlay: its scene is the context, with its own HUD, HowToPlay, running
+    // the sequences and their players on HowToPlayPlayerControllers), as the main menu leaves the game: its player (the
+    // local host, no character picked yet, nothing pressed). Every frame recorded as the stage oracle does.
+    // SCNSTORY=1: in story mode (its last sequence, radical mode, is story mode's only), with a fresh save.
+    public static void RunHowToPlay(string contentDir, string outPath, int frames, int seed)
+    {
+        var scene = SetupHowToPlay(seed, out var controller, out var inputActions);
+        var cm = Paris.Engine.Context.ContextManager.Singleton;
+        var pm = Paris.Engine.System.PlayerManager.Singleton;
+        var gameInfo = Paris.Game.GameInfo.Singleton;
+        const float dt = 1f / 60f;
+        var recorder = new Recorder();
+        int lastIndex = -1;
+        for (int f = 0; f < frames; f++)
+        {
+            Paris.System.Input.InputManager.Singleton.Tick(dt);
+            inputActions.Tick(dt);
+            Paris.CheatManager.Singleton.Tick(dt);
+            _contextFade ??= typeof(Paris.Engine.Context.ContextManager).GetField("_fadeFX", All).GetValue(cm);
+            _contextFade.GetType().GetMethod("Tick", new[] { typeof(float) }).Invoke(_contextFade, new object[] { dt });
+            try { scene.Tick(dt); }
+            catch (Exception e)
+            {
+                Console.WriteLine($"stopped at frame {f}: {e.GetType().Name} in {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name}");
+                if (Environment.GetEnvironmentVariable("SCNSTACK") == "1") Console.WriteLine(e);
+                break;
+            }
+            pm.Tick(dt);
+            Paris.Engine.Audio.AudioManager.Singleton.Tick(dt, true);
+            gameInfo.Tick(dt);
+            recorder.Record(Scene2d.Active, controller);
+            TracingTwister.Frame = f + 1;
+            // (each sequence as it starts, its players)
+            int index = (int)typeof(Paris.Game.HUD.HowToPlay).GetField("_sequenceIndex", All).GetValue(scene.HUD);
+            if (index != lastIndex)
+            {
+                var players = scene.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>()
+                    .Where(p => p.Active).Select(p => p.Name);
+                Console.WriteLine($"  f{f} sequence {index} players {string.Join(",", players)}");
+                lastIndex = index;
+            }
+        }
+        recorder.Write(outPath, Vector3.Zero);
+        TracingTwister.Close();
+    }
+
+    // The How To Play's context made current, its scene Init and Reset (as ContextManager.LoadContext does), the main
+    // menu's player in the player manager: for the oracle and the level export
+    public static Scene2d SetupHowToPlay(int seed, out PlayerTrace.ScriptedController controller,
+        out Paris.System.Input.InputActionManager inputActions)
+    {
+        PlayerTrace.InitGameGlobals();
+        Paris.Engine.Data.EngineSettings.Singleton.GameLoaded();
+        Paris.Game.Data.GameSettings.Singleton.GameLoaded();
+        var renderer = new Paris.Engine.Graphics.Renderer(GameData.Graphics.GraphicsDevice, true, GameData.Game.Window);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", All).SetValue(renderer, GameData.Graphics);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_game", All).SetValue(renderer, GameData.Game);
+        renderer.Init();
+        try { renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList); }
+        catch (Exception e) { Console.WriteLine($"fonts: {e.GetType().Name}: {e.Message}"); }
+        Paris.ParisMath.Randomize(seed);
+        if (Environment.GetEnvironmentVariable("SCNRNG") is string rngLog && rngLog != "")
+        {
+            TracingTwister.Open(rngLog);
+            typeof(Paris.ParisMath).GetField("_random", All).SetValue(null, new TracingTwister(seed));
+        }
+        var gameInfo = Paris.Game.GameInfo.Singleton;
+        gameInfo.GameMode = Environment.GetEnvironmentVariable("SCNSTORY") == "1" ? Paris.Game.GameMode.Story : Paris.Game.GameMode.Arcade;
+        new Paris.System.Input.InputManager().Init();
+        inputActions = new Paris.System.Input.InputActionManager();
+        inputActions.Load(Paris.Engine.Data.EngineSettings.Singleton.ActionSets);
+        inputActions.Init();
+        inputActions.Reset();
+        controller = new PlayerTrace.ScriptedController();
+        controller.Reset();
+        var info = new Paris.Game.System.GamePlayerInfo(ParisInputType.Controller1, 0, controller, null);
+        info.Reset();
+        if (Paris.Game.System.Progression.PowerLevelList.Singleton == null) // (the game's startup loads it: the panels' life bars read it)
+            Paris.Game.System.Progression.PowerLevelList.Load();
+        if (gameInfo.GameMode == Paris.Game.GameMode.Story)
+        {
+            var save = new Paris.Game.SaveGame(0);
+            Paris.Engine.StatsManagerBase.Singleton.CanUpdateStats = false;
+            var stats = new List<Paris.Engine.Stat>();
+            for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
+            typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
+            info.Save = save;
+        }
+        var pm = Paris.Engine.System.PlayerManager.Singleton;
+        ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);
+        Console.WriteLine($"how to play: mode {gameInfo.GameMode}, seed {seed}");
+        // The overlays its HUD's character panels ask about (the multiplayer dash, the DLC manager): there and not
+        // focused, as on the main menu (MenuBase.HasFocus: their FSM out of state 0). Their menus aren't loaded.
+        static object Unfocused(Type t)
+        {
+            var o = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
+            var fsm = new Paris.System.FSM.FSM();
+            fsm.AddState((step, dt) => { });
+            fsm.SetState(0);
+            typeof(Paris.Engine.Menu.MenuBase).GetField("_fsm", All).SetValue(o, fsm);
+            return o;
+        }
+        typeof(Paris.Game.GameContextManager).GetField("_multiDash", All).SetValue(Paris.Engine.Context.ContextManager.Singleton,
+            Unfocused(typeof(Paris.Game.Menu.MultiplayerDash)));
+        typeof(Paris.Engine.System.DLC.DLCManager).GetField("_singleton", All).SetValue(null,
+            Unfocused(typeof(Paris.Game.System.DLC.GameDLCManager)));
+
+        // The context as ContextManager.LoadContext makes it: loaded, current, then Init and Reset
+        var cm = Paris.Engine.Context.ContextManager.Singleton;
+        string path = Paris.Game.Data.GameSettings.Singleton.GameContextHowToPlay;
+        var scene = cm.LoadContent<Scene2d>(path);
+        var infoType = typeof(Paris.Engine.Context.ContextManager).GetNestedType("ContextInfo", All);
+        var ci = Activator.CreateInstance(infoType, true);
+        infoType.GetField("Context").SetValue(ci, scene);
+        infoType.GetField("Content").SetValue(ci, cm.GlobalContentManager);
+        infoType.GetField("Path").SetValue(ci, path);
+        ((IList)typeof(Paris.Engine.Context.ContextManager).GetField("_contextInfo", All).GetValue(cm)).Add(ci);
+        Paris.Engine.Audio.AudioManager.Singleton.Init();
+        scene.Init();
+        scene.Reset();
+        return scene;
+    }
+
     static void RunInner(string contentDir, int stageIndex, string character, Vector3 forcedSpawn, string outPath,
         int frames, int seed)
     {

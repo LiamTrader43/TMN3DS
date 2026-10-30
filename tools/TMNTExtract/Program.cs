@@ -53,12 +53,16 @@ switch (args[1])
         SceneTrace.Run(contentDir, int.Parse(args[2]), args[3], float.Parse(args[4]), float.Parse(args[5]),
             float.Parse(args[6]), Path.GetFullPath(args[7]), int.Parse(args[8]), int.Parse(args[9]));
         break;
-    case "level": LevelExport.Run(int.Parse(args[2]), Path.GetFullPath(args[3]), args.Length > 4 ? int.Parse(args[4]) : 0); break;
+    case "howtoplay": SceneTrace.RunHowToPlay(contentDir, Path.GetFullPath(args[2]), int.Parse(args[3]), int.Parse(args[4])); break;
+    case "level": // (stage index, or "howtoplay": the How To Play's scene)
+        LevelExport.Run(args[2] == "howtoplay" ? -1 : int.Parse(args[2]), Path.GetFullPath(args[3]), args.Length > 4 ? int.Parse(args[4]) : 0);
+        break;
     case "cutscene": LevelExport.RunCutscene(args[2], Path.GetFullPath(args[3])); break;
     case "credits": LevelExport.RunCredits(Path.GetFullPath(args[2])); break;
     case "strings": LevelExport.RunStrings(Path.GetFullPath(args[2]), args.Skip(3)); break;
     case "story": LevelExport.RunStory(contentDir, Path.GetFullPath(args[2]), args.Skip(3)); break;
     case "worldmap": LevelExport.RunWorldMap(contentDir, Path.GetFullPath(args[2])); break;
+    case "sceneobjects": LevelExport.RunSceneObjects(contentDir, args[2], Path.GetFullPath(args[3]), args[4]); break;
     case "dialoglines": LevelExport.RunDialogLines(args[2]); break;
     case "random": RandomTrace.Run(Path.GetFullPath(args[2])); break;
     case "intros": ExportIntros(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "intros.json")); break;

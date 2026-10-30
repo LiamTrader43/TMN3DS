@@ -150,13 +150,19 @@ static class PlayerTrace
         Paris.Game.NetworkMessageSystem.Singleton.Init();
         // An offline network manager (the real one starts online services); attacks check it for co-op moves,
         // and the stage reports its online presence to it. Its constructor isn't run, so give it the empty
-        // collections its field initializers would.
+        // collections and the lock objects its field initializers would (adding a player locks its members).
         var network = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Paris.Engine.System.Networking.NetworkManager));
         for (var t = network.GetType(); t != null; t = t.BaseType)
             foreach (var field in t.GetFields(All | BindingFlags.DeclaredOnly))
-                if (!field.IsStatic && field.GetValue(network) == null && field.FieldType.IsGenericType &&
-                    field.FieldType.Namespace == "System.Collections.Generic" && !field.FieldType.IsInterface)
+            {
+                if (field.IsStatic || field.GetValue(network) != null)
+                    continue;
+                if (field.FieldType.IsGenericType && field.FieldType.Namespace == "System.Collections.Generic" &&
+                    !field.FieldType.IsInterface)
                     field.SetValue(network, Activator.CreateInstance(field.FieldType));
+                else if (field.FieldType == typeof(object))
+                    field.SetValue(network, new object());
+            }
         // Its packet manager stays offline: writes check the connection and send nothing.
         var packets = new Paris.Engine.System.Networking.PacketManager();
         packets.Init();

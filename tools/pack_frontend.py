@@ -32,8 +32,8 @@ def main():
     ext, romfs = sys.argv[1:3]
     strings = json.load(open(os.path.join(ext, "menu", "FrontendStrings.json"), encoding="utf-8"))
     # (the pause menu's: its items, options, move list and popup, `TMNTExtract strings` into PauseStrings.json)
-    # (and story mode's menus': StoryStrings.json)
-    for extra in ("PauseStrings.json", "StoryStrings.json"):
+    # (and story mode's menus': StoryStrings.json; the How To Play's: HowToPlayStrings.json)
+    for extra in ("PauseStrings.json", "StoryStrings.json", "HowToPlayStrings.json"):
         path = os.path.join(ext, "menu", extra)
         if os.path.exists(path):
             strings.update(json.load(open(path, encoding="utf-8")))

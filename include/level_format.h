@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 9
+#define LVL_VERSION 10
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -53,6 +53,7 @@ typedef struct {
 	uint32_t roomExitCount, roomExitsOffset;      // LvlRoomExit[]
 	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 	uint32_t textureCount, texturesOffset;        // LvlTexture[]
+	uint32_t howToPlayCount, howToPlayOffset;     // LvlHowToPlaySequence[]
 } LvlHeader;
 
 // LvlObject.kind
@@ -63,7 +64,11 @@ enum {
 	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
 	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
 	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE, LVL_OBJ_TEXTURE,
+	LVL_OBJ_HOWTOPLAY_SEQUENCE,
 };
+
+// LvlHowToPlayEvent.movementTarget besides a level object's index: the sequence's players
+enum { HOWTOPLAY_TARGET_P1 = -2, HOWTOPLAY_TARGET_P2 = -3 };
 
 // LvlCutsceneCast.kind, LvlCutsceneAction.kind and its easing
 enum { CS_CAST_GAMEOBJECT, CS_CAST_PLAYER, CS_CAST_ANIMATION, CS_CAST_TEXT };
@@ -2030,6 +2035,72 @@ typedef struct {
 _Static_assert(sizeof(LvlRoomExit) == 164, "LvlRoomExit layout");
 
 typedef struct {
+	int32_t  type;
+	int32_t  playerIndex;
+	char     inputAction[64];
+	float    inputDelay;
+	float    inputHoldDuration;
+	int32_t  movementTarget;
+	float    movementDelay;
+	float    movementStoppingDistance;
+	int32_t  movementStopOnGrab;
+	float    waitDuration;
+	int32_t  waitUntilHurt;
+	float    waitDramaticPauseDuration;
+} LvlHowToPlayEvent;
+_Static_assert(sizeof(LvlHowToPlayEvent) == 108, "LvlHowToPlayEvent layout");
+
+typedef struct {
+	int32_t  action1;
+	int32_t  action2;
+	int32_t  action3;
+	int32_t  action4;
+	float    delay;
+	float    holdDuration;
+	int32_t  waitUntilHurt;
+} LvlHowToPlayInput;
+_Static_assert(sizeof(LvlHowToPlayInput) == 28, "LvlHowToPlayInput layout");
+
+typedef struct {
+	char     playerCharacter[32];
+	char     secondPlayerCharacter[32];
+	float    secondPlayerSpawnPosition[3];
+	int32_t  enemyGroup;
+	int32_t  enemyHP;
+	int32_t  enemyCanAttack;
+	int32_t  enemyCanMove;
+	char     controlsText[48];
+	char     extraNoteText[48];
+	int32_t  powerLevelRequirement;
+	int32_t  showPlayerHUD;
+	int32_t  consumesNinjaPower;
+	int32_t  replenishesNinjaPower;
+	int32_t  requiresFullNinjaPower;
+	int32_t  consumedHP;
+	int32_t  restoredHPToOtherPlayer;
+	float    noteTextDelay;
+	int32_t  playerCanBeHurt;
+	int32_t  playerHurtEscapeRoll;
+	int32_t  playerHurtWakeUpRoll;
+	int32_t  playerHurtQuickStand;
+	int32_t  playerStartingHPEnabled;
+	int32_t  playerMinHP;
+	int32_t  playerStartingHPValue;
+	int32_t  playerAlwaysHit;
+	int32_t  playerSecondStartingHPValue;
+	int32_t  playerStartingNPEnabled;
+	int32_t  playerStartingNPValue;
+	int32_t  playerSecondStartingNPValue;
+	int32_t  playerRadicalMode;
+	int32_t  hideInArcadeMode;
+	int32_t  eventCount;
+	LvlHowToPlayEvent events[20];
+	int32_t  inputCount;
+	LvlHowToPlayInput inputs[8];
+} LvlHowToPlaySequence;
+_Static_assert(sizeof(LvlHowToPlaySequence) == 2668, "LvlHowToPlaySequence layout");
+
+typedef struct {
 	int32_t  pool;
 	int32_t  loopCountRequirement;
 	float    healthRatioRequirement;
@@ -2464,3 +2535,5 @@ enum { PICKUP_PIZZA, PICKUP_PARTY_PIZZA, PICKUP_SCORE_PICKUP, PICKUP_CAMEO_PICKU
 enum { ATTACK_TARGET_PLAYERS_AND_ENEMIES, ATTACK_TARGET_ENEMIES, ATTACK_TARGET_PLAYERS, ATTACK_TARGET_NOT_SET };
 
 enum { BREAKABLE_EVENT_NONE, BREAKABLE_EVENT_PRE_DEATH, BREAKABLE_EVENT_DEATH, BREAKABLE_EVENT_POST_DEATH };
+
+enum { HOWTOPLAY_EVENT_PLAYER_INPUT, HOWTOPLAY_EVENT_PLAYER_MOVEMENT, HOWTOPLAY_EVENT_WAIT, HOWTOPLAY_EVENT_MAGNETIZE_ENEMIES, HOWTOPLAY_EVENT_PLAYER_ATTACK_ALWAYS_HIT_ENABLE };
