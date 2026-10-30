@@ -767,6 +767,8 @@ int main(int argc, char** argv)
 	FX* fxObjs = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(FX));
 	const LvlBasicAnim* basicData = (const LvlBasicAnim*)(lvl + lh->basicAnimsOffset);
 	BasicAnim* basicObjs = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
+	const LvlTexture* textureData = (const LvlTexture*)(lvl + lh->texturesOffset);
+	TextureObject* textureObjs = calloc(lh->textureCount ? lh->textureCount : 1, sizeof(TextureObject));
 	const LvlPickup* pickupData = (const LvlPickup*)(lvl + lh->pickupsOffset);
 	Pickup* pickupObjs = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
 	int balloonCoordCount = 0;
@@ -858,6 +860,8 @@ int main(int argc, char** argv)
 		} else if (o->kind == LVL_OBJ_BASICANIM) {
 			basicAnimInit(&basicObjs[o->data], &basicData[o->data], o,
 			              basicData[o->data].animSet[0] ? loadSet(romfs, basicData[o->data].animSet) : NULL, sc);
+		} else if (o->kind == LVL_OBJ_TEXTURE) {
+			textureObjectInit(&textureObjs[o->data], &textureData[o->data], o, sc);
 		} else if (o->kind == LVL_OBJ_PICKUP) {
 			pickupInit(&pickupObjs[o->data], &pickupData[o->data], o, loadSet(romfs, pickupData[o->data].animSet), sc);
 		} else if (o->kind == LVL_OBJ_HAZARD) {

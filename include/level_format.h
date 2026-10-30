@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 3
+#define LVL_VERSION 4
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -52,6 +52,7 @@ typedef struct {
 	uint32_t roomCount, roomsOffset;              // LvlRoom[] (a stage's scenes; 0: one, all the objects)
 	uint32_t roomExitCount, roomExitsOffset;      // LvlRoomExit[]
 	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
+	uint32_t textureCount, texturesOffset;        // LvlTexture[]
 } LvlHeader;
 
 // LvlObject.kind
@@ -61,7 +62,7 @@ enum {
 	LVL_OBJ_CUTSCENE_PLAYER, LVL_OBJ_PICKUP, LVL_OBJ_SPAWN_COORDINATOR, LVL_OBJ_HAZARD, LVL_OBJ_AUTOSCROLL,
 	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
 	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
-	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE,
+	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE, LVL_OBJ_TEXTURE,
 };
 
 // LvlCutsceneCast.kind, LvlCutsceneAction.kind and its easing
@@ -886,6 +887,8 @@ typedef struct {
 	float    autoScrollAirHazardSpeedFactor;
 	float    autoScrollDespawnBorder;
 	float    autoScrollHazardWarningTimeThreshold;
+	float    startTriggeredFadeDuration;
+	float    stopTriggeredFadeDuration;
 	float    damageTakerInvulnerabilityBlinkFrequency;
 	float    buttonDisplayButtonOffset[2];
 	float    buttonDisplayTextOffset[2];
@@ -964,7 +967,7 @@ typedef struct {
 	uint8_t  enforcerShieldDamageTintShaderColor[4];
 	uint8_t  enforcerShieldDamageTextureModulateColor[4];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 3000, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 3008, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -996,8 +999,17 @@ typedef struct {
 	int32_t  stayTriggered;
 	int32_t  cutsceneTenderizer;
 	float    decorPos[3];
+	uint8_t  animationColor[4];
+	uint8_t  triggeredColor[4];
 } LvlBasicAnim;
-_Static_assert(sizeof(LvlBasicAnim) == 260, "LvlBasicAnim layout");
+_Static_assert(sizeof(LvlBasicAnim) == 268, "LvlBasicAnim layout");
+
+typedef struct {
+	uint8_t  textureColor[4];
+	uint8_t  triggeredColor[4];
+	float    decorPos[3];
+} LvlTexture;
+_Static_assert(sizeof(LvlTexture) == 20, "LvlTexture layout");
 
 typedef struct {
 	int32_t  firstCast;

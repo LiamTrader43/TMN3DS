@@ -327,6 +327,68 @@ void attackResultSpawnHitFX(Scene* s, const AttackResult* r)
 		sceneSetObjectFlipped(o, r->normal.x < 0);
 }
 
+// ---- The camera blocks' triggered fade ----
+
+enum { FADED_IN, FADING_IN, FADING_OUT, FADED_OUT }; // (FadeState)
+
+static float clampUnit(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+// Init's AddMessageLinks: only an object whose triggered color differs from its own listens
+static void fadeInit(TriggeredFade* f, uint8_t own, uint8_t triggered, SceneObject* o, Scene* s)
+{
+	f->own = own;
+	f->triggered = triggered;
+	if (own != triggered) {
+		sceneLink(s, MSG_CAMBLOCK_ACTIVE_START, o);
+		sceneLink(s, MSG_CAMBLOCK_ACTIVE_END, o);
+	}
+}
+
+// Reset: faded in, its own color
+static void fadeReset(TriggeredFade* f, float* alpha)
+{
+	f->duration = 0;
+	f->state = FADED_IN;
+	*alpha = f->own / 255.0f;
+}
+
+// ProcessMessage: StartTriggeredFade fades out (from wherever a fade in had got to), StopTriggeredFade back in
+static void fadeMessage(TriggeredFade* f, int message)
+{
+	if (message == MSG_CAMBLOCK_ACTIVE_START && f->state != FADED_OUT && f->state != FADING_OUT) {
+		float k = 1;
+		if (f->duration != 0)
+			k = 1 - clampUnit(f->duration / gSettings.stopTriggeredFadeDuration);
+		f->duration = gSettings.startTriggeredFadeDuration * k;
+		f->state = FADING_OUT;
+	} else if (message == MSG_CAMBLOCK_ACTIVE_END && f->state != FADING_IN) {
+		float k = 1;
+		if (f->duration != 0)
+			k = 1 - clampUnit(f->duration / gSettings.startTriggeredFadeDuration);
+		f->duration = gSettings.stopTriggeredFadeDuration * k;
+		f->state = FADING_IN;
+	}
+}
+
+// UpdateFade: while it runs, the color lerps (both ways over StopTriggeredFadeDuration, as the game has it)
+static void fadeUpdate(TriggeredFade* f, float dt, float* alpha)
+{
+	if (!(f->duration > 0))
+		return;
+	f->duration -= dt;
+	bool in = f->state == FADING_IN;
+	uint8_t from = in ? f->triggered : f->own, to = in ? f->own : f->triggered;
+	float step = clampUnit(1 - f->duration / gSettings.stopTriggeredFadeDuration);
+	// Color.Lerp: ParisMath.Lerp of the bytes, over 255, into Color(float...) (times 255, truncated)
+	float v = (float)((double)((int)to - (int)from) * (double)step + (double)from);
+	float a = v / 255.0f * 255.0f;
+	*alpha = (float)(uint8_t)(a < 0 ? 0 : a > 255 ? 255 : a) / 255.0f;
+	if (f->duration <= 0) {
+		f->duration = 0;
+		f->state = in ? FADED_IN : FADED_OUT;
+	}
+}
+
 // ---- BasicAnimatedGameObject ----
 
 static void basicAnimEvent(void* ctx, const Animator* a, const char* event)
@@ -348,7 +410,7 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 		// a frame count of 0 less one.)
 		o->flipped = b->data->horizontalFlip;
 		b->anim.visible = o->startActive && b->data->startVisible;
-		b->alpha = 1;
+		fadeReset(&b->fade, &b->alpha); // (and AnimColor its AnimationColor)
 		b->scale = 1;
 		if (b->data->useRandomFrame)
 			sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, -1);
@@ -364,7 +426,7 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 	animatorSetFrame(&b->anim, b->data->initialFrame);
 	o->flipped = b->data->horizontalFlip;
 	b->anim.visible = visible;
-	b->alpha = 1;
+	fadeReset(&b->fade, &b->alpha); // (and AnimColor its AnimationColor)
 	b->scale = 1; // (Animator.Reset)
 	if (b->data->useRandomFrame) {
 		int frames = b->anim.set->anims[b->anim.anim].frameCount;
@@ -430,9 +492,11 @@ static void cutsceneTenderizerTick(BasicAnim* b, Scene* s, float dt)
 static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 {
 	BasicAnim* b = (BasicAnim*)o;
+	if (b->anim.set)
+		animatorTick(&b->anim, dt);
+	fadeUpdate(&b->fade, dt, &b->alpha); // (BasicAnimatedGameObject.Tick: after the animator's)
 	if (!b->anim.set)
 		return;
-	animatorTick(&b->anim, dt); // (UpdateFade, the camera blocks' triggered fade: not ported)
 	// TriggerableBasicAnim.Tick: its trigger animation over, back to its own (unless it stays triggered)
 	if (b->data->isTriggerable && !b->data->stayTriggered && b->anim.finished &&
 	    b->anim.anim == animFind(b->anim.set, b->data->triggerAnimation)) {
@@ -451,6 +515,7 @@ static void basicAnimMessage(SceneObject* o, Scene* s, SceneObject* sender, int 
 	(void)sender;
 	(void)param;
 	BasicAnim* b = (BasicAnim*)o;
+	fadeMessage(&b->fade, message);
 	if (message == MSG_WAVE_START && b->data->isTriggerable && b->anim.set) {
 		int anim = animFind(b->anim.set, b->data->triggerAnimation);
 		animatorSetAnim(&b->anim, anim < 0 ? 0 : anim);
@@ -481,4 +546,53 @@ void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj,
 	b->anim.onEvent = basicAnimEvent;
 	b->anim.eventCtx = b;
 	sceneAdd(s, &b->obj);
+	fadeInit(&b->fade, data->animationColor[3], data->triggeredColor[3], &b->obj, s);
+	b->alpha = data->animationColor[3] / 255.0f;
+}
+
+// ---- TextureGameObject (with a triggered fade) ----
+
+static void textureReset(SceneObject* o, Scene* s)
+{
+	TextureObject* t = (TextureObject*)o;
+	o->active = o->startActive; // (GameObject2d)
+	sceneInvalidate(s, o);
+	o->pos = o->initialPos;
+	fadeReset(&t->fade, &t->alpha); // (and its color its TextureColor)
+}
+
+static void textureTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	TextureObject* t = (TextureObject*)o;
+	fadeUpdate(&t->fade, dt, &t->alpha);
+}
+
+static void textureMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
+{
+	(void)s;
+	(void)sender;
+	(void)param;
+	fadeMessage(&((TextureObject*)o)->fade, message);
+}
+
+static const ObjectVT textureVT = {
+	.reset = textureReset,
+	.tick = textureTick,
+	.message = textureMessage,
+};
+
+void textureObjectInit(TextureObject* t, const LvlTexture* data, const LvlObject* obj, Scene* s)
+{
+	memset(t, 0, sizeof(*t));
+	t->obj.vt = &textureVT;
+	t->obj.kind = OBJ_TEXTURE;
+	t->obj.name = obj->name;
+	t->obj.startActive = t->obj.active = obj->startActive;
+	t->obj.initialPos = t->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
+	t->obj.initialized = true;
+	t->data = data;
+	sceneAdd(s, &t->obj);
+	fadeInit(&t->fade, data->textureColor[3], data->triggeredColor[3], &t->obj, s);
+	t->alpha = data->textureColor[3] / 255.0f;
 }

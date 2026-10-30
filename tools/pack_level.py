@@ -208,17 +208,29 @@ def main():
                    if os.path.exists(os.path.join(romfs_dir, "anim", copy + ".anm"))}
     # Each room's stage file's anims by name (tools/TMNTExtract stages: where the stage file has each decoration)
     decor = [defaultdict(list) for _ in level["rooms"]]
+    tex_decor = [defaultdict(list) for _ in level["rooms"]]  # (and its static images, the same way)
     for r, rm in enumerate(level["rooms"]):
         path = os.path.join(EXTRACTED, "stages", rm["scene"].replace("\\", "/") + ".json")
         if os.path.exists(path):
-            for a in json.load(open(path, encoding="utf-8"))["anims"]:
+            doc = json.load(open(path, encoding="utf-8"))
+            for a in doc["anims"]:
                 if a["common"].get("name"):
                     decor[r][a["common"]["name"]].append(a["common"]["pos"])
+            for t in doc["textures"]:
+                if t["common"].get("name"):
+                    tex_decor[r][t["common"]["name"]].append(t["common"]["pos"])
 
-    def decor_pos(o, p):
-        """A BasicAnim's decoration's place: where its stage file has it (its own place if it's there, or no other)"""
+    def fade_colors(p, own):
+        """An object's color and its triggered fade's (white by default); the port fades the alpha only"""
+        c, t = p.get(own) or [255, 255, 255, 255], p.get("TriggeredColor") or [255, 255, 255, 255]
+        assert c == t or (c[:3] == [255, 255, 255] and t[:3] == [255, 255, 255]), "a colored triggered fade isn't ported"
+        return c, t
+
+    def decor_pos(o, p, places_by_name=decor):
+        """A BasicAnim's (or texture's) decoration's place: where its stage file has it (its own place if it's there,
+        or no other)"""
         pos = p.get("InitialPosition") or p["Position"]
-        places = decor[o["room"]].get(p.get("Name") or "", [])
+        places = places_by_name[o["room"]].get(p.get("Name") or "", [])
         return places[0] if len(places) == 1 and pos not in places else pos
 
     group_names = list(level["groups"])
@@ -277,7 +289,7 @@ def main():
             for o in a.get("VOs") or []:
                 cutscene_vos.append(lf.pack(lf.CUTSCENE_VO_FIELDS, o, attack_index))
             cutscene_actions.append(v)  # (packed once the pools are known: SpawnGameObject's)
-    fxs, particle_fxs, basic_anims = [], [], []
+    fxs, particle_fxs, basic_anims, textures = [], [], [], []
     FX_TYPES = ("FX", "ParticleFX")
     # Particle systems, flattened: projects, then their emitter instances, emitter patterns (with their particle
     # instances) and particle patterns.
@@ -681,7 +693,14 @@ def main():
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
             values["@isTriggerable"] = o["type"] == "TriggerableBasicAnim"
             values["@decorPos"] = decor_pos(o, p)
+            values["AnimationColor"], values["TriggeredColor"] = fade_colors(p, "AnimationColor")
             basic_anims.append(lf.pack(lf.BASICANIM_FIELDS, values, attack_index))
+        elif o["type"] == "TextureGameObject" and fade_colors(p, "TextureColor")[0] != fade_colors(p, "TextureColor")[1]:
+            kind, data = 30, len(textures)
+            values = dict(p)
+            values["TextureColor"], values["TriggeredColor"] = fade_colors(p, "TextureColor")
+            values["@decorPos"] = decor_pos(o, p, tex_decor)
+            textures.append(lf.pack(lf.TEXTURE_FIELDS, values, attack_index))
         elif o["type"] in lf.ENUMS["PickupKind"]:
             kind, data = 14, len(pickups)
             values = dict(p)
@@ -898,13 +917,13 @@ def main():
                 b"".join(cutscenes), b"".join(cutscene_casts), b"".join(cutscene_actions), b"".join(cutscene_players),
                 b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos), b"".join(coordinators), b"".join(hazards),
                 b"".join(autoscrolls), b"".join(sequencers), b"".join(arrangements), b"".join(vehicle_spawners),
-                b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics)]
-    header_size = 4 * 84
+                b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics), b"".join(textures)]
+    header_size = 4 * 86
     offsets, pos = [], header_size
     for sec in sections:
         offsets.append(pos)
         pos += len(sec)
-    hdr = struct.pack("<II", lf_magic(), 3)  # (LVL_VERSION)
+    hdr = struct.pack("<II", lf_magic(), 4)  # (LVL_VERSION)
     hdr += struct.pack("<II", 0, 0)  # attacks live in attacks.bin
     hdr += struct.pack("<II", len(objects), offsets[0])
     hdr += struct.pack("<II", len(enemies), offsets[1])
@@ -936,6 +955,7 @@ def main():
     hdr += struct.pack("<II", len(level["rooms"]), offsets[37])
     hdr += struct.pack("<II", len(room_exits), offsets[38])
     hdr += struct.pack("<II", len(exotics), offsets[39])
+    hdr += struct.pack("<II", len(textures), offsets[40])
     hdr += bytes(header_size - len(hdr))
     assert len(hdr) == header_size
     os.makedirs(os.path.dirname(dst), exist_ok=True)

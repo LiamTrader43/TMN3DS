@@ -488,6 +488,7 @@ typedef struct {
 	FX*                  fxs;
 	ParticleFX*          particleFXs;
 	BasicAnim*           basicAnims;
+	TextureObject*       textures;        // the TextureGameObjects with a triggered fade
 	Pickup*              pickups;
 	BalloonCoordinator*  balloonCoords;
 	LeatherheadTrap*     traps;           // Leatherhead's arena (indexed by LvlExotic)
@@ -564,6 +565,7 @@ static void levelFree(Level* L)
 	free(L->fxs);
 	free(L->particleFXs);
 	free(L->basicAnims);
+	free(L->textures);
 	free(L->pickups);
 	free(L->balloonCoords);
 	free(L->traps);
@@ -899,6 +901,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	L->fxs = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(FX));
 	L->particleFXs = calloc(lh->particleFXCount ? lh->particleFXCount : 1, sizeof(ParticleFX));
 	L->basicAnims = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
+	L->textures = calloc(lh->textureCount ? lh->textureCount : 1, sizeof(TextureObject));
 	L->pickups = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
 	int balloonCoordCount = 0;
 	for (uint32_t i = 0; i < lh->objectCount; i++)
@@ -959,7 +962,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		for (int k = VEHICLE_CHEAPSKATE_FOOT; k <= VEHICLE_HOVER_CHEAPSKATE_PLAYER; k++)
 			vehicleSetAnimSet(k, NULL);
 	}
-	if (!L->fxs || !L->particleFXs || !L->basicAnims || !L->pickups || !L->coordinators || !L->hazards || !L->staticHazards || !L->patternSets || !L->triggers || !L->enemies || !L->projectiles || !L->breakables || !L->spawners || !L->blocks || !L->proxies || !L->bumpers) {
+	if (!L->fxs || !L->particleFXs || !L->basicAnims || !L->textures || !L->pickups || !L->coordinators || !L->hazards || !L->staticHazards || !L->patternSets || !L->triggers || !L->enemies || !L->projectiles || !L->breakables || !L->spawners || !L->blocks || !L->proxies || !L->bumpers) {
 		*failed = "(out of memory)";
 		return false;
 	}
@@ -1069,6 +1072,10 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			} else if ((set = dataSet(path = basicData[o->data].animSet))) {
 				basicAnimInit(&L->basicAnims[o->data], &basicData[o->data], o, set, s);
 			}
+			break;
+		case LVL_OBJ_TEXTURE:
+			textureObjectInit(&L->textures[o->data], (const LvlTexture*)(lvl + lh->texturesOffset) + o->data, o, s);
+			set = (const AnimSet*)1;
 			break;
 		case LVL_OBJ_BALLOON_COORDINATOR:
 			balloonCoordinatorInit(&L->balloonCoords[balloonCoordCount++], o, s);
@@ -3009,7 +3016,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&b->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
 				                   .flipX = o->flipped, .alpha = b->alpha < 1 ? b->alpha : 0, .layer = layer,
-				                   .shadow = b->data->hasShadow, .floorHeight = floor, .scale = b->scale };
+				                   .shadow = b->data->hasShadow, .floorHeight = floor, .scale = b->scale,
+				                   .colorFade = true };
 			break;
 		}
 		case OBJ_PICKUP: {
@@ -3417,6 +3425,35 @@ static void linkStageAnims(Level* L, Stage* st, int room)
 			L->basicLayers[b] = stageString(st, st->priorities[a->priority].name);
 			L->basicRows[b] = a->palette;
 			break;
+		}
+	}
+	// The triggered fades: a texture's (its static image, at the same place) and a fading BasicAnim's that the stage
+	// still draws (its anim, wherever the stage file has it, parallax and all) are drawn with the object's alpha.
+	memset(st->spriteAlpha, 0, st->hdr->spriteCount * sizeof(*st->spriteAlpha));
+	memset(st->animAlpha, 0, st->hdr->animCount * sizeof(*st->animAlpha));
+	for (int k = L->roomFirst[room]; k < L->roomFirst[room] + L->roomObjects[room]; k++) {
+		if (objs[k].kind == LVL_OBJ_TEXTURE) {
+			const TextureObject* t = &L->textures[objs[k].data];
+			for (uint32_t i = 0; i < st->hdr->spriteCount; i++) {
+				const TstgSprite* sp = &st->sprites[i];
+				if (!st->spriteAlpha[i] && sp->x == t->data->decorPos[0] && sp->y == t->data->decorPos[1] &&
+				    sp->z == t->data->decorPos[2]) {
+					st->spriteAlpha[i] = &t->alpha;
+					break;
+				}
+			}
+		} else if (objs[k].kind == LVL_OBJ_BASICANIM) {
+			const BasicAnim* ba = &L->basicAnims[objs[k].data];
+			if (!ba->data || ba->fade.own == ba->fade.triggered)
+				continue;
+			for (uint32_t i = 0; i < st->hdr->animCount; i++) {
+				const TstgAnim* a = &st->anims[i];
+				if (!st->animLive[i] && !st->animAlpha[i] && a->x == ba->data->decorPos[0] && a->y == ba->data->decorPos[1] &&
+				    a->z == ba->data->decorPos[2] && strcasecmp(stageString(st, a->anim), ba->data->currentAnimation) == 0) {
+					st->animAlpha[i] = &ba->alpha;
+					break;
+				}
+			}
 		}
 	}
 }

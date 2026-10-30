@@ -23,6 +23,15 @@ typedef struct FX {
 
 void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set, Scene* s);
 
+// The camera blocks' triggered fade (BasicAnimatedGameObject's and TextureGameObject's): an object whose triggered
+// color differs from its own listens for a camera block starting (message 20) and ending (21), and its color fades
+// to the triggered one and back. Only the alpha changes (the packer checks the colors are otherwise white).
+typedef struct {
+	float   duration; // _fadeDuration
+	uint8_t state;    // _currentFadeState
+	uint8_t own, triggered; // the alphas of its own color and of its triggered one
+} TriggeredFade;
+
 // BasicAnimatedGameObject: a stage decoration or cutscene puppet playing its animation in place. The stage draws
 // it; this keeps its animation running in the scene for its animation events (SpawnFX) and random start frame.
 typedef struct BasicAnim {
@@ -30,8 +39,9 @@ typedef struct BasicAnim {
 	const LvlBasicAnim* data;
 	Scene*              scene;
 	Animator            anim;
-	float               alpha;  // Animator.AnimColor's alpha (cutscene fades; drawing only)
+	float               alpha;  // Animator.AnimColor's alpha (cutscene and triggered fades; drawing only)
 	float               scale;  // Animator.Scale (a cutscene's zoom; drawing only)
+	TriggeredFade       fade;
 	// CutsceneTenderizer (data->cutsceneTenderizer): it's been on screen, how long it's been off it since, its dust
 	bool                hasAppeared;
 	float               timeOutsideScreen;
@@ -41,6 +51,16 @@ typedef struct BasicAnim {
 void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj, const AnimSet* set, Scene* s);
 // The Active setter (CutsceneTenderizer's): switched off, its dust stops
 void basicAnimOnSetActive(BasicAnim* b, bool active);
+
+// TextureGameObject, one with a triggered fade: the stage draws its static image (linked by game.c), with its color.
+typedef struct TextureObject {
+	SceneObject       obj;
+	const LvlTexture* data;
+	float             alpha; // CurrentColor's alpha (drawing only)
+	TriggeredFade     fade;
+} TextureObject;
+
+void textureObjectInit(TextureObject* t, const LvlTexture* data, const LvlObject* obj, Scene* s);
 
 // GameObjectPoolManager.SpawnObject(path, pos) for an FX pool: NULL if there's no such pool or it's used up.
 FX* fxSpawn(Scene* s, const char* path, Vec3 pos);

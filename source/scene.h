@@ -26,8 +26,8 @@ enum {
 	MSG_CUTSCENE_LOCK = 14,
 	MSG_PLAYER_SPAWNED = 16, // (param: the Player)
 	MSG_CUTSCENE_UNLOCK = 15,
-	MSG_CAMBLOCK_ACTIVE_START = 20,
-	MSG_CAMBLOCK_ACTIVE_END = 21,
+	MSG_CAMBLOCK_ACTIVE_START = 20, // (StartTriggeredFade)
+	MSG_CAMBLOCK_ACTIVE_END = 21,   // (StopTriggeredFade)
 	MSG_COMBAT_SLOT_RELEASED = 24,
 	MSG_ATTACK_RESULT = 27,
 	MSG_LEVEL_COMPLETE = 74,
@@ -68,6 +68,7 @@ typedef enum {
 	OBJ_MOUSER_FACTORY, // MouserFactory (exotic.h)
 	OBJ_FIRE_LINK_PARTICLE, // SuperShredderFireLinkParticle (exotic.h)
 	OBJ_BAXTER_LASER, // BaxterLaser (statichazard.h: a Character underneath)
+	OBJ_TEXTURE,      // TextureGameObject with a triggered fade (fx.h)
 } ObjectKind;
 
 typedef struct {
@@ -119,7 +120,7 @@ static inline bool sceneHasBody(const SceneObject* o)
 
 // Scene.objectInfo: an object's kind in its low bits (above them: scene.c's passes)
 #define SCENE_INFO_KIND 0x1F
-_Static_assert(OBJ_BAXTER_LASER <= SCENE_INFO_KIND, "an object's kind fits in Scene.objectInfo");
+_Static_assert(OBJ_TEXTURE <= SCENE_INFO_KIND, "an object's kind fits in Scene.objectInfo");
 
 struct Character;
 struct Player;

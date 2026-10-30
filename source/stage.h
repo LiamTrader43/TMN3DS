@@ -25,6 +25,8 @@ typedef struct {
 	bool*               animSetTried; // load attempted (failed loads aren't retried)
 	Animator*           animators;    // one per TstgAnim
 	bool*               animLive;     // one per TstgAnim: a scene object (BasicAnim) draws it instead
+	const float**       spriteAlpha;  // one per TstgSprite: its object's color alpha (a triggered fade), or NULL
+	const float**       animAlpha;    // one per TstgAnim: the same, for an anim the stage itself draws
 	uint8_t             backgroundColor[4]; // the color overlays' colors: behind (on BackgroundFlash)
 	uint8_t             foregroundColor[4]; // ...and over everything (on AboveForegroundVFX)
 	// (the layers stageDraw puts things on, found by name at load: -1 when the stage hasn't one)
@@ -66,6 +68,7 @@ typedef struct {
 	const AnimSet* vfxSet;        // drawn over everything of the actor, untinted (a player's VFX layer), or NULL
 	uint32_t       vfxFrame;
 	float          alpha;         // opacity (Animator.AnimColor's alpha); 0 means opaque
+	bool           colorFade;     // that alpha drawn as Renderer.DrawTexture draws its color's (a BasicAnim's fades)
 	int            ghostCount;    // motion-trail afterimages behind it, each one flat color (screen positions)
 	struct { uint32_t frame; float x, y; bool flipX; u32 color; } ghosts[3];
 	bool           hidden;        // only its shadow is drawn

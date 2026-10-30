@@ -339,7 +339,7 @@ static class LevelExport
         {
             if (!(p.Name.Contains("Attack") || p.Name.Contains("Freeze") || p.Name.Contains("Gravity") || p.Name.Contains("Camera") ||
                   p.Name.Contains("Pushback") || p.Name.Contains("Hit") || p.Name.Contains("Shake") || p.Name.Contains("Death") || p.Name.Contains("DamageTaker") ||
-                  p.Name.Contains("ButtonDisplay") || p.Name.Contains("AutoScroll")))
+                  p.Name.Contains("ButtonDisplay") || p.Name.Contains("AutoScroll") || p.Name.Contains("TriggeredFade")))
                 continue;
             object pv;
             try { pv = p.GetValue(Paris.Engine.Data.EngineSettings.Singleton); } catch { continue; }
