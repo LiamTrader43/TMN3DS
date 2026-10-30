@@ -371,13 +371,15 @@ def main():
                                               "@sceneRoom": scene_room}, attack_index))
         pooled.extend(pl["objects"])
 
-    # Scene2d.Init in an arcade game: objects in any GameMode group not named for it (story mode's) are removed.
-    # (They keep their slot here, as nothing.)
+    # Scene2d.Init: objects in any GameMode group not named for the game's mode (the export's: arcade, or story mode's)
+    # are removed. (The export ran it: they're mostly gone already, their members -1. Any left keep their slot here,
+    # as nothing.)
+    mode = level.get("gameMode", "Arcade")
     other_modes = set()
     for name, g in level["groups"].items():
-        if g["type"] == "GameMode" and "Arcade" not in name:
+        if g["type"] == "GameMode" and mode not in name:
             r = int(name.split("|")[0]) if "|" in name else 0
-            other_modes.update(level["rooms"][r]["first"] + m for m in g["members"])
+            other_modes.update(level["rooms"][r]["first"] + m for m in g["members"] if m >= 0)
 
     for oi, o in enumerate(level["objects"] + pooled):
         p = o["props"]
@@ -718,6 +720,15 @@ def main():
             # CharacterInfo.PickupVO: None, Pizza, NinjaPower, SuperPizza, Sushi
             values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
             values["@statusEffectType"] = STATUS_EFFECT_TYPES.index(p.get("StatusEffectType") or "Count")
+            if o["type"] in ("CameoPickup", "SideMissionCollectible"):  # (story mode's)
+                values["@storyId"] = p.get("Id") or ""
+                values["@storyIdleAnim"] = p.get("IdleAnim", "Idle")
+                values["@storyPickupAnim"] = p.get("PickupAnim", "Pickup")
+                values["@storyPostPickupAnim"] = p.get("PostPickupAnim", "PostPickup")
+                strings = level.get("strings", {})
+                name = strings.get(p.get("UICelebrationName") or "", "")
+                fmt = strings.get(p.get("UICelebrationMessage") or "mnuCollectibleFound", "{0}")
+                values["@celebrationMessage"] = fmt.replace("{0}", name).encode("utf-8")[:63].decode("utf-8", "ignore")
             pickups.append(lf.pack(lf.PICKUP_FIELDS, values, attack_index))
         elif o["type"] in ("Hazard", "Boulder", "Manhole", "Billboard", "SelfTriggerHazard", "LavaPit", "ExpandableHazard"):
             kind, data = 16, len(hazards)
@@ -874,6 +885,59 @@ def main():
     for k, v in level["engineSettings"].items():
         settings_values["E:" + k] = v
     settings_values["@lifeBarTrueMaxHP"] = level.get("lifeBarTrueMaxHP", 16)
+    # Story mode's power levels (TMNTExtract story: story.json beside the level folder), in order from 1
+    story_path = os.path.join(os.path.dirname(os.path.abspath(src)), "..", "story.json")
+    if os.path.exists(story_path):
+        levels = sorted(json.load(open(story_path, encoding="utf-8"))["powerLevels"], key=lambda x: x["level"])
+        assert [x["level"] for x in levels] == list(range(1, len(levels) + 1)) and len(levels) <= 12
+        settings_values["@powerLevelCount"] = len(levels)
+        settings_values["@powerLevels"] = levels
+        # (and the stage's challenges, each difficulty's, with the settings' string pairs they use)
+        story = json.load(open(story_path, encoding="utf-8"))
+        stage = next((s for s in story["stages"] if s["index"] == level.get("stage")), None)
+        challenges, pairs = [], []
+        gs = level["gameSettings"]
+
+        def add_pair(kind, a, b):
+            if (kind, a, b) not in pairs:
+                pairs.append((kind, a, b))
+        for d, lst in enumerate(stage["challenges"] if stage else []):
+            for c in lst:
+                challenges.append(dict(c, difficulty=d))
+                if c["type"] == "DefeatEnemies":
+                    for p in gs["DefeatChallengeEnemiesGroups"]:
+                        if p["StringA"] == c["item1"]:
+                            add_pair(0, p["StringA"], p["StringB"])
+                    for p in gs["DefeatChallengeAttacksGroups"]:
+                        if p["StringA"] == c["item2"]:
+                            add_pair(1, p["StringA"], p["StringB"])
+                elif c["type"] == "PerformActions":
+                    for p in gs["DefeatChallengeAttacksGroups"]:
+                        if p["StringA"] == c["item1"]:
+                            add_pair(1, p["StringA"], p["StringB"])
+                elif c["type"] in ("DefeatEnemiesUsingAttack", "HurtFrom"):
+                    item = c["item2"] if c["type"] == "DefeatEnemiesUsingAttack" else c["item1"]
+                    for h in gs["ChallengeHurtFromType"]:
+                        a, _, b = h.partition(";")
+                        if a == item:
+                            add_pair(2, a, b)
+        assert len(challenges) <= 9 and len(pairs) <= 192, (len(challenges), len(pairs))
+        settings_values["@challengeCount"] = len(challenges)
+        settings_values["@challenges"] = challenges
+        settings_values["@challengePairCount"] = len(pairs)
+        settings_values["@challengePairs"] = [{"kind": k, "a": a, "b": b} for k, a, b in pairs]
+        settings_values["@challengeCompletedTitle"] = story["strings"].get("mnuChallengeCompletedTitle", "")
+        settings_values["@challengeFailedTitle"] = story["strings"].get("mnuChallengeFailedTitle", "")
+
+        def ui(sid):  # (the port's buttons for the game's actions: X the super attack, L the taunt)
+            s = story["strings"].get(sid, "").strip()
+            return s.replace("[action=PlayerSpecialAttack]", "X").replace("[action=PlayerTaunt]", "L")
+        for key, sid in (("HP", "mnuPowerLevelUpHPreward"), ("NP", "mnuPowerLevelUpNinjaPowerreward"),
+                         ("Life", "mnuPowerLevelUpLifereward"), ("Air", "mnuPowerLevelUpAirSpecial"),
+                         ("AirDesc", "mnuPowerLevelUpAirSpecialDesc"), ("Dodge", "mnuPowerLevelUpBackflipSpecial"),
+                         ("DodgeDesc", "mnuPowerLevelUpBackflipSpecialDesc"), ("Radical", "mnuPowerLevelUpRadicalMode"),
+                         ("RadicalDesc", "mnuPowerLevelUpRadicalModeDesc")):
+            settings_values["@powerLevelUp" + key] = ui(sid)
     strings = level.get("strings", {})
     settings_values["@hudHitText"] = strings.get("hudHit", "Hit")
     settings_values["@hudHitsText"] = strings.get("hudHits", "Hits")
@@ -902,6 +966,13 @@ def main():
         values["@superJumpFlash"] = info.get("SuperJumpFlash")
         values["@whirlwindFlash"] = info.get("WhirlwindFlash")
         values["@infiniteNinjaPowerFlash"] = info.get("InfiniteNinjaPowerFlash")
+        for k, d in (("RadicalModeStartColor1", [64, 64, 225, 255]), ("RadicalModeStartColor2", [32, 32, 179, 255]),
+                     ("RadicalModeStartColor3", [16, 16, 139, 255]), ("RadicalModeFlashBaseColor", [64, 64, 225, 255]),
+                     ("RadicalModeTrailColor1", [64, 64, 225, 255]), ("RadicalModeTrailColor2", [32, 32, 179, 255]),
+                     ("RadicalModeTrailColor3", [16, 16, 139, 255])):  # (CharacterInfo's defaults)
+            values["@" + k[0].lower() + k[1:]] = info.get(k, d)
+        values["@radicalModeFlashCycleDuration"] = info.get("RadicalModeFlashCycleDuration", 0.5)
+        values["@radicalModeFlashIntensity"] = info.get("RadicalModeFlashIntensity", 0.6)
         values["@hasSuperDiveKickGroundImpact"] = name != "Mona"  # (Mona's HasSuperDiveKickGroundImpact override)
         players += struct.pack("<32s", name.encode()) + lf.pack(lf.CHAR_FIELDS, values, attack_index) +             lf.pack(lf.PLAYER_FIELDS, values, attack_index)
 
@@ -923,7 +994,7 @@ def main():
     for sec in sections:
         offsets.append(pos)
         pos += len(sec)
-    hdr = struct.pack("<II", lf_magic(), 4)  # (LVL_VERSION)
+    hdr = struct.pack("<II", lf_magic(), lf.LVL_VERSION)
     hdr += struct.pack("<II", 0, 0)  # attacks live in attacks.bin
     hdr += struct.pack("<II", len(objects), offsets[0])
     hdr += struct.pack("<II", len(enemies), offsets[1])

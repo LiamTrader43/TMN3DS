@@ -9,6 +9,7 @@
 #include "frontend.h"
 #include "pal.h"
 #include "stage.h"
+#include "story.h"
 #include "viewers.h"
 
 // Memory split: libctru's default caps the linear heap (where textures live) at 32 MB, too little for a
@@ -69,8 +70,11 @@ static void printMenu(void)
 static bool play(C3D_RenderTarget* top)
 {
 	FrontendChoice choice;
-	while (frontendRun(top, &choice) && gameRun(top, choice.animProject, choice.palette, choice.difficulty))
-		;
+	while (frontendRun(top, &choice)) {
+		if (choice.story ? !storyRun(top, &choice)
+		                 : !gameRun(top, choice.animProject, choice.palette, choice.difficulty, NULL))
+			break;
+	}
 	return !choice.exitGame;
 }
 

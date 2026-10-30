@@ -1,0 +1,2242 @@
+// Story mode's world map: WorldMap (the HUD), WorldMapWaypoint and its kinds, WorldMapPathPiece, WorldMapPathLink,
+// WorldMapVehicle and WorldMapCamera, from worldmap.txt (tools/pack_worldmap.py) over the scene stage/WorldMap.stg.
+//
+// Not the port's: the side missions (their waypoints unlock with their cameos found, as the game's, but their menu,
+// reveals and icons aren't there), the Turtle Lair, the blimp zones (the map has none), online play.
+#include "worldmap.h"
+
+#include <3ds.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "anim.h"
+#include "audio.h"
+#include "camera.h"
+#include "data.h"
+#include "playlog.h"
+#include "save.h"
+#include "stage.h"
+
+#define FRAME_TIME  (1.0f / 60.0f)
+#define MAX_WP      32
+#define MAX_PIECES  48
+#define MAX_REVEALS 32
+#define MAX_SETS    24
+#define MAX_STAGES  20
+#define MAX_CAMEOS  32
+#define MAX_LIST    64
+#define VIEW_X      ((CAMERA_FRAME_W - 400) / 2) // (the 3DS's 400x240 in the middle of the game's 480x270)
+#define VIEW_Y      ((CAMERA_FRAME_H - 240) / 2)
+#define PI_F        3.14159265358979323846f
+
+// GameSettings: WorldMapCameraOffset, WorldMapPanSpeed
+static const float kCameraOffsetX = 0, kCameraOffsetY = -64, kPanSpeed = 150;
+static const char* const kFirstStage = "Stage01"; // (GameSettings.FirstStageName)
+
+enum { DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_COUNT };
+enum { LOCKED, UNLOCKED_BUT_HIDDEN, JUST_UNLOCKED, UNLOCKED, COMPLETED };
+enum {
+	UT_NONE, UT_ALWAYS, UT_ON_UNLOCKED, UT_ON_UNLOCKED_NOT_HIDDEN, UT_ON_COMPLETE, UT_ON_COMPLETE_AND_FORCE_UNLOCK,
+	UT_ON_UNLOCK_U, UT_ON_UNLOCK_D, UT_ON_UNLOCK_L, UT_ON_UNLOCK_R
+};
+enum { ENTER_ALWAYS_STOP, ENTER_PASSTHROUGH_IF_HIDDEN, ENTER_PASSTHROUGH };
+enum { LT_NONE, LT_A_TO_A, LT_B_TO_B, LT_A_TO_B, LT_B_TO_A, LT_WP_TO_A, LT_WP_TO_B, LT_A_TO_WP, LT_B_TO_WP };
+enum { PT_NONE, PT_CORNER_DL, PT_CORNER_DR, PT_CORNER_UL, PT_CORNER_UR, PT_STRAIGHT_UD, PT_STRAIGHT_LR, PT_FREE_FORM };
+enum { WP_LEVEL, WP_SECTOR, WP_VEHICLE, WP_SIDE };
+// WorldMap.States
+enum {
+	ST_REVEAL_PATHS, ST_REVEAL_AVAILABLE_SIDE_MISSION, ST_REVEAL_REDEEMABLE_SIDE_MISSION, ST_REVEAL_WAYPOINT, ST_VEHICLE,
+	ST_VEHICLE_AUTO_MOVING, ST_TELEPORT, ST_TELEPORT_FADE, ST_WAIT_FOR_POPUP, ST_FADE_TO_STATE, ST_SIDE_MISSION,
+	ST_TURTLE_LAIR, ST_WAITING_FOR_PLAYERS
+};
+
+// The map's objects by reference: the waypoints 0 to MAX_WP - 1, then the path pieces
+#define PIECE_REF(i) (MAX_WP + (i))
+#define IS_PIECE(r)  ((r) >= MAX_WP)
+
+// WorldMapPathLink (its Origin the object holding it)
+typedef struct {
+	int origin, dest; // object references (-1: none)
+	int type;
+} Link;
+
+typedef struct {
+	int      set;
+	Animator anim;
+	float    ox, oy;
+} Marker;
+
+typedef struct {
+	int      kind;
+	char     name[40];
+	uint8_t  id[16];
+	float    x, y;
+	bool     dimX;
+	int      unlock[DIR_COUNT];
+	char     stage[16];
+	uint8_t  destId[16];
+	int      dest;             // a sector transition's DestinationWaypoint (-1: none)
+	Marker   markers[4];
+	int      markerCount;
+	char     npcs[4][16];      // a side mission's NPCTypeNeeded
+	int      npcCount;
+	Link     link[DIR_COUNT];  // PathLink
+	bool     linkLocked[DIR_COUNT];
+	int      state;
+	bool     active, revealing;
+	Animator anim;
+	bool     animVisible;
+} Waypoint;
+
+typedef struct {
+	char  name[40];
+	float x, y;
+	int   type, size;
+	float ffx, ffy;
+	char  reveal[40];
+	int   revealIndex;
+	Link  a, b;
+} Piece;
+
+// A path reveal (BasicAnimatedGameObject, not active at the start)
+typedef struct {
+	char     name[40];
+	int      set;
+	float    x, y;
+	char     layer[32];
+	bool     active;
+	Animator anim;
+	float    camX, camY; // CameraFollowPosition
+} Reveal;
+
+typedef struct {
+	char    path[96];
+	AnimSet data, view;
+	bool    ok;
+} MapSet;
+
+typedef struct {
+	char    stage[16];
+	int     items;               // cameos and collectibles
+	uint8_t challenges[3][4][16]; // at each difficulty
+	int     challengeCount[3];
+} StageInfo;
+
+static struct {
+	Waypoint  wp[MAX_WP];
+	int       wpCount;
+	Piece     pieces[MAX_PIECES];
+	int       pieceCount;
+	Reveal    reveals[MAX_REVEALS];
+	int       revealCount;
+	MapSet    sets[MAX_SETS];
+	int       setCount;
+	StageInfo stages[MAX_STAGES];
+	int       stageCount;
+	struct { uint8_t id[16]; char type[16]; } cameos[MAX_CAMEOS];
+	int       cameoCount;
+	float     cityZone[4], dimXZone[4];
+	float     vehicleSpeed;
+	char      vehicleLayer[32];
+	int       justCompleted; // (GameInfo.CurrentStageData with HasJustCompletedCurrentLevel: 0 none)
+} M;
+
+// ---- Data ----
+
+static int loadSet(const char* path)
+{
+	for (int i = 0; i < M.setCount; i++)
+		if (!strcmp(M.sets[i].path, path))
+			return M.sets[i].ok ? i : -1;
+	if (M.setCount >= MAX_SETS)
+		return -1;
+	MapSet* s = &M.sets[M.setCount];
+	memset(s, 0, sizeof(*s));
+	snprintf(s->path, sizeof(s->path), "%s", path);
+	size_t size;
+	void* blob = dataReadFile(path, &size);
+	s->ok = blob && animDataParse(&s->data, blob, size) && animLoadSheets(&s->view, &s->data, 1);
+	if (!s->ok && blob && !s->data.blob)
+		free(blob);
+	return s->ok ? M.setCount++ : (M.setCount++, -1);
+}
+
+static void freeSets(void)
+{
+	for (int i = 0; i < M.setCount; i++)
+		if (M.sets[i].ok) {
+			animFreeSheets(&M.sets[i].view);
+			animDataFree(&M.sets[i].data);
+		}
+	M.setCount = 0;
+}
+
+static void parseGuid(const char* s, uint8_t out[16])
+{
+	memset(out, 0, 16);
+	for (int i = 0; i < 16 && s[2 * i] && s[2 * i + 1]; i++) {
+		char hex[3] = { s[2 * i], s[2 * i + 1], 0 };
+		out[i] = (uint8_t)strtoul(hex, NULL, 16);
+	}
+}
+
+// The line's tab separated fields (in place)
+static int fields(char* line, char** out, int max)
+{
+	int n = 0;
+	for (char* p = line; p && n < max;) {
+		out[n++] = p;
+		char* t = strchr(p, '\t');
+		if (t)
+			*t++ = 0;
+		p = t;
+	}
+	return n;
+}
+
+static StageInfo* stageInfo(const char* stage)
+{
+	for (int i = 0; i < M.stageCount; i++)
+		if (!strcmp(M.stages[i].stage, stage))
+			return &M.stages[i];
+	if (M.stageCount >= MAX_STAGES)
+		return NULL;
+	StageInfo* s = &M.stages[M.stageCount++];
+	memset(s, 0, sizeof(*s));
+	snprintf(s->stage, sizeof(s->stage), "%s", stage);
+	return s;
+}
+
+static bool loadData(void)
+{
+	size_t size;
+	char* raw = dataReadFile("worldmap.txt", &size);
+	if (!raw)
+		return false;
+	char* t = realloc(raw, size + 1);
+	if (!t) {
+		free(raw);
+		return false;
+	}
+	t[size] = 0;
+	char* save = NULL;
+	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+		char* f[24];
+		int n = fields(line, f, 24);
+		if (f[0][0] == 'W' && n >= 16 && M.wpCount < MAX_WP) {
+			Waypoint* w = &M.wp[M.wpCount++];
+			memset(w, 0, sizeof(*w));
+			w->kind = f[1][0] == 'L' ? WP_LEVEL : f[1][0] == 'S' ? WP_SECTOR : f[1][0] == 'V' ? WP_VEHICLE : WP_SIDE;
+			snprintf(w->name, sizeof(w->name), "%s", f[2]);
+			parseGuid(f[3], w->id);
+			w->x = strtof(f[4], NULL);
+			w->y = strtof(f[5], NULL);
+			w->dimX = f[6][0] == '1';
+			for (int d = 0; d < DIR_COUNT; d++)
+				w->unlock[d] = atoi(f[7 + d]);
+			snprintf(w->stage, sizeof(w->stage), "%s", strcmp(f[11], "-") ? f[11] : "");
+			parseGuid(strcmp(f[12], "-") ? f[12] : "", w->destId);
+			w->dest = -1;
+			if (strcmp(f[13], "-")) { // (markers: "set,x,y|...")
+				char* ms = NULL;
+				for (char* m = strtok_r(f[13], "|", &ms); m && w->markerCount < 4; m = strtok_r(NULL, "|", &ms)) {
+					char* c1 = strchr(m, ',');
+					char* c2 = c1 ? strchr(c1 + 1, ',') : NULL;
+					if (!c2)
+						continue;
+					*c1 = 0;
+					Marker* mk = &w->markers[w->markerCount++];
+					mk->set = loadSet(m);
+					mk->ox = strtof(c1 + 1, NULL);
+					mk->oy = strtof(c2 + 1, NULL);
+					if (mk->set >= 0)
+						animatorInit(&mk->anim, &M.sets[mk->set].data);
+				}
+			}
+			if (strcmp(f[14], "-")) {
+				char* ns = NULL;
+				for (char* c = strtok_r(f[14], ",", &ns); c && w->npcCount < 4; c = strtok_r(NULL, ",", &ns))
+					snprintf(w->npcs[w->npcCount++], sizeof(w->npcs[0]), "%s", c);
+			}
+		} else if (f[0][0] == 'P' && n >= 10 && M.pieceCount < MAX_PIECES) {
+			Piece* p = &M.pieces[M.pieceCount++];
+			memset(p, 0, sizeof(*p));
+			snprintf(p->name, sizeof(p->name), "%s", f[1]);
+			p->x = strtof(f[2], NULL);
+			p->y = strtof(f[3], NULL);
+			p->type = atoi(f[4]);
+			p->size = atoi(f[5]);
+			p->ffx = strtof(f[6], NULL);
+			p->ffy = strtof(f[7], NULL);
+			snprintf(p->reveal, sizeof(p->reveal), "%s", strcmp(f[8], "-") ? f[8] : "");
+		} else if (f[0][0] == 'R' && n >= 7 && M.revealCount < MAX_REVEALS) {
+			Reveal* r = &M.reveals[M.revealCount++];
+			memset(r, 0, sizeof(*r));
+			snprintf(r->name, sizeof(r->name), "%s", f[1]);
+			r->set = loadSet(f[2]);
+			r->x = strtof(f[4], NULL);
+			r->y = strtof(f[5], NULL);
+			snprintf(r->layer, sizeof(r->layer), "%s", f[6]);
+			if (r->set >= 0) {
+				animatorInit(&r->anim, &M.sets[r->set].data);
+				int a = animFind(&M.sets[r->set].data, f[3]);
+				if (a >= 0)
+					animatorSetAnim(&r->anim, a);
+			}
+		} else if (f[0][0] == 'Z' && n >= 6) {
+			float* z = !strcmp(f[1], "CityMapZone") ? M.cityZone : !strcmp(f[1], "DimensionXMapZone") ? M.dimXZone : NULL;
+			for (int k = 0; z && k < 4; k++)
+				z[k] = strtof(f[2 + k], NULL);
+		} else if (f[0][0] == 'V' && n >= 5) {
+			M.vehicleSpeed = strtof(f[1], NULL);
+			snprintf(M.vehicleLayer, sizeof(M.vehicleLayer), "%s", f[4]);
+		} else if (f[0][0] == 'T' && n >= 3) {
+			StageInfo* s = stageInfo(f[1]);
+			if (s)
+				s->items = atoi(f[2]);
+		} else if (f[0][0] == 'X' && n >= 4) {
+			StageInfo* s = stageInfo(f[1]);
+			int d = atoi(f[2]);
+			if (s && d >= 0 && d < 3 && s->challengeCount[d] < 4)
+				parseGuid(f[3], s->challenges[d][s->challengeCount[d]++]);
+		} else if (f[0][0] == 'C' && n >= 3 && M.cameoCount < MAX_CAMEOS) {
+			parseGuid(f[1], M.cameos[M.cameoCount].id);
+			snprintf(M.cameos[M.cameoCount++].type, sizeof(M.cameos[0].type), "%s", f[2]);
+		}
+	}
+	free(t);
+	// (the sector transitions' destinations, by their ids; the pieces' reveals, by name)
+	for (int i = 0; i < M.wpCount; i++)
+		for (int k = 0; k < M.wpCount; k++)
+			if (M.wp[i].kind == WP_SECTOR && !memcmp(M.wp[i].destId, M.wp[k].id, 16))
+				M.wp[i].dest = k;
+	for (int i = 0; i < M.pieceCount; i++) {
+		M.pieces[i].revealIndex = -1;
+		for (int k = 0; k < M.revealCount && M.pieces[i].reveal[0]; k++)
+			if (!strcmp(M.pieces[i].reveal, M.reveals[k].name))
+				M.pieces[i].revealIndex = k;
+	}
+	return M.wpCount > 0;
+}
+
+// ---- The save ----
+
+static SaveLevelInfo* levelInfo(const char* stage) { return saveLevelInfo(saveGet(), stage); }
+
+// SaveGame.IsLevelCompleted
+static bool levelCompleted(const char* stage)
+{
+	const SaveLevelInfo* l = levelInfo(stage);
+	return l && l->completionCount > 0;
+}
+
+// SaveGame.GetNumberOfCameoType (with the ones to reveal: the port has no reveal, the types found are revealed)
+static int cameosOfType(const char* type)
+{
+	int n = 0;
+	const SaveGame* s = saveGet();
+	for (int c = 0; c < M.cameoCount; c++) {
+		if (strcmp(M.cameos[c].type, type))
+			continue;
+		for (int l = 0; l < s->levelCount; l++)
+			if (saveHasGuid(s->levels[l].cameos, s->levels[l].cameoCount, (const SaveGuid*)M.cameos[c].id))
+				n++;
+	}
+	return n;
+}
+
+// ---- Lists (of object references) ----
+
+typedef struct {
+	int items[MAX_LIST];
+	int count;
+} List;
+
+static bool listHas(const List* l, int v)
+{
+	for (int i = 0; i < l->count; i++)
+		if (l->items[i] == v)
+			return true;
+	return false;
+}
+
+static void listAdd(List* l, int v)
+{
+	if (l->count < MAX_LIST)
+		l->items[l->count++] = v;
+}
+
+static void listAddOnce(List* l, int v)
+{
+	if (!listHas(l, v))
+		listAdd(l, v);
+}
+
+// ---- Path pieces and links ----
+
+static Piece* pieceOf(int ref) { return &M.pieces[ref - MAX_WP]; }
+
+static bool linkValid(const Link* l) { return l->dest >= 0 && l->type != LT_NONE; }
+static bool linkToA(const Link* l) { return l->type == LT_A_TO_A || l->type == LT_B_TO_A || l->type == LT_WP_TO_A; }
+static bool linkToB(const Link* l) { return l->type == LT_A_TO_B || l->type == LT_B_TO_B || l->type == LT_WP_TO_B; }
+static bool linkFromA(const Link* l) { return l->type == LT_A_TO_A || l->type == LT_A_TO_B || l->type == LT_A_TO_WP; }
+static bool linkFromB(const Link* l) { return l->type == LT_B_TO_A || l->type == LT_B_TO_B || l->type == LT_B_TO_WP; }
+
+static bool isCorner(const Piece* p) { return p->type >= PT_CORNER_DL && p->type <= PT_CORNER_UR; }
+
+static void pieceLinkA(const Piece* p, float* x, float* y)
+{
+	*x = p->x;
+	*y = p->y;
+	if (p->type == PT_CORNER_DL || p->type == PT_CORNER_DR)
+		*y += (float)p->size;
+	else if (p->type == PT_CORNER_UL || p->type == PT_CORNER_UR)
+		*y -= (float)p->size;
+}
+
+static void pieceLinkB(const Piece* p, float* x, float* y)
+{
+	*x = p->x;
+	*y = p->y;
+	switch (p->type) {
+	case PT_CORNER_DL:
+	case PT_CORNER_UL:    *x -= (float)p->size; break;
+	case PT_CORNER_DR:
+	case PT_CORNER_UR:
+	case PT_STRAIGHT_LR:  *x += (float)p->size; break;
+	case PT_STRAIGHT_UD:  *y += (float)p->size; break;
+	case PT_FREE_FORM:    *x = p->ffx; *y = p->ffy; break;
+	}
+}
+
+static void pieceCurve(const Piece* p, float* x, float* y)
+{
+	float s = (float)p->size;
+	*x = p->x + (p->type == PT_CORNER_DL || p->type == PT_CORNER_UL ? -s : s);
+	*y = p->y + (p->type == PT_CORNER_UL || p->type == PT_CORNER_UR ? -s : s);
+}
+
+// WorldMapWaypoint.GetLinkPos (WP_SPRITE_SIZE_HALF 8)
+static void wpLinkPos(const Waypoint* w, int dir, float* x, float* y)
+{
+	*x = w->x + (dir == DIR_LEFT ? -8.0f : dir == DIR_RIGHT ? 8.0f : 0);
+	*y = w->y + (dir == DIR_UP ? -8.0f : dir == DIR_DOWN ? 8.0f : 0);
+}
+
+static bool near(float ax, float ay, float bx, float by) { return fabsf(ax - bx) < 0.0001f && fabsf(ay - by) < 0.0001f; }
+
+static void setLink(Link* l, int dest, int type)
+{
+	l->dest = dest;
+	l->type = type;
+}
+
+// WorldMap.UpdateLinksEditor: each piece's ends linked to what's at them
+static void updateLinks(void)
+{
+	for (int k = 0; k < M.wpCount; k++)
+		for (int d = 0; d < DIR_COUNT; d++)
+			M.wp[k].link[d] = (Link){ k, -1, LT_NONE };
+	for (int i = 0; i < M.pieceCount; i++) {
+		M.pieces[i].a = (Link){ PIECE_REF(i), -1, LT_NONE };
+		M.pieces[i].b = (Link){ PIECE_REF(i), -1, LT_NONE };
+	}
+	for (int i = 0; i < M.pieceCount; i++) {
+		Piece* p = &M.pieces[i];
+		float ax, ay, bx, by;
+		if (!linkValid(&p->a)) {
+			pieceLinkA(p, &ax, &ay);
+			for (int j = 0; j < M.pieceCount; j++) {
+				if (i == j)
+					continue;
+				Piece* q = &M.pieces[j];
+				float qx, qy;
+				pieceLinkA(q, &qx, &qy);
+				if (near(ax, ay, qx, qy) && !linkValid(&q->a)) {
+					setLink(&p->a, PIECE_REF(j), LT_A_TO_A);
+					setLink(&q->a, PIECE_REF(i), LT_A_TO_A);
+					break;
+				}
+				pieceLinkB(q, &qx, &qy);
+				if (near(ax, ay, qx, qy) && !linkValid(&q->b)) {
+					setLink(&p->a, PIECE_REF(j), LT_A_TO_B);
+					setLink(&q->b, PIECE_REF(i), LT_B_TO_A);
+					break;
+				}
+			}
+			for (int k = 0; k < M.wpCount; k++)
+				for (int d = 0; d < DIR_COUNT; d++) {
+					float wx, wy;
+					wpLinkPos(&M.wp[k], d, &wx, &wy);
+					if (near(ax, ay, wx, wy) && !linkValid(&M.wp[k].link[d])) {
+						setLink(&p->a, k, LT_A_TO_WP);
+						setLink(&M.wp[k].link[d], PIECE_REF(i), LT_WP_TO_A);
+						break;
+					}
+				}
+		}
+		if (linkValid(&p->b))
+			continue;
+		pieceLinkB(p, &bx, &by);
+		for (int j = 0; j < M.pieceCount; j++) {
+			if (i == j)
+				continue;
+			Piece* q = &M.pieces[j];
+			float qx, qy;
+			pieceLinkA(q, &qx, &qy);
+			if (near(bx, by, qx, qy) && !linkValid(&q->a)) {
+				setLink(&p->b, PIECE_REF(j), LT_B_TO_A);
+				setLink(&q->a, PIECE_REF(i), LT_A_TO_B);
+				break;
+			}
+			pieceLinkB(q, &qx, &qy);
+			if (near(bx, by, qx, qy) && !linkValid(&q->b)) {
+				setLink(&p->b, PIECE_REF(j), LT_B_TO_B);
+				setLink(&q->b, PIECE_REF(i), LT_B_TO_B);
+				break;
+			}
+		}
+		for (int k = 0; k < M.wpCount; k++)
+			for (int d = 0; d < DIR_COUNT; d++) {
+				float wx, wy;
+				wpLinkPos(&M.wp[k], d, &wx, &wy);
+				if (near(bx, by, wx, wy) && !linkValid(&M.wp[k].link[d])) {
+					setLink(&p->b, k, LT_B_TO_WP);
+					setLink(&M.wp[k].link[d], PIECE_REF(i), LT_WP_TO_B);
+					break;
+				}
+			}
+	}
+}
+
+// WorldMapWaypoint.FindDestinationWaypointRecursive: along the pieces from `from`'s link to the waypoint at the end
+static bool findDest(int from, const Link* fromLink, int* dest, Link** destInput, List* paths, int depth)
+{
+	if (!linkValid(fromLink) || depth > MAX_PIECES + 2)
+		return false;
+	if (IS_PIECE(fromLink->dest)) {
+		Piece* p = pieceOf(fromLink->dest);
+		if (paths)
+			listAdd(paths, fromLink->dest);
+		switch (fromLink->type) {
+		case LT_A_TO_A:
+		case LT_B_TO_A:
+		case LT_WP_TO_A:
+			return findDest(fromLink->dest, &p->b, dest, destInput, paths, depth + 1);
+		case LT_B_TO_B:
+		case LT_A_TO_B:
+		case LT_WP_TO_B:
+			return findDest(fromLink->dest, &p->a, dest, destInput, paths, depth + 1);
+		}
+		return false;
+	}
+	Waypoint* w = &M.wp[fromLink->dest];
+	*destInput = NULL;
+	for (int i = 0; i < DIR_COUNT; i++)
+		if (linkValid(&w->link[i]) && w->link[i].dest == from)
+			*destInput = &w->link[i];
+	*dest = fromLink->dest;
+	return true;
+}
+
+static bool linkedWaypoint(int wp, int dir, int* dest, Link** destInput, List* paths)
+{
+	return findDest(wp, &M.wp[wp].link[dir], dest, destInput, paths, 0);
+}
+
+// ---- Waypoints ----
+
+static int opposite(int dir) { return dir == DIR_UP ? DIR_DOWN : dir == DIR_DOWN ? DIR_UP : dir == DIR_LEFT ? DIR_RIGHT : DIR_LEFT; }
+
+static int enterEvent(const Waypoint* w)
+{
+	return w->kind == WP_LEVEL ? ENTER_ALWAYS_STOP : w->kind == WP_VEHICLE ? ENTER_PASSTHROUGH : ENTER_PASSTHROUGH_IF_HIDDEN;
+}
+
+// CanInteract (a side mission's menu isn't the port's: nothing to do there)
+static bool canInteract(const Waypoint* w) { return w->kind == WP_LEVEL || w->kind == WP_SECTOR; }
+
+static bool wasCompleted(const Waypoint* w) { return w->kind == WP_LEVEL && levelCompleted(w->stage); }
+
+// CanBeUnlocked: a side mission once its cameos are all found
+static bool canBeUnlocked(const Waypoint* w)
+{
+	if (w->kind != WP_SIDE)
+		return true;
+	for (int i = 0; i < w->npcCount; i++)
+		if (cameosOfType(w->npcs[i]) == 0)
+			return false;
+	return true;
+}
+
+static void wpPlay(Waypoint* w, const char* name)
+{
+	int s = loadSet("anim/Menu/WorldMap/Dots/Dots.anm");
+	if (s < 0)
+		return;
+	if (w->anim.set != &M.sets[s].data)
+		animatorInit(&w->anim, &M.sets[s].data);
+	animatorPlay(&w->anim, name, false, 1);
+	animLoadAnimSheets(&M.sets[s].view, w->anim.anim);
+}
+
+// PlayMarkerAnimation: played if the marker has it, else stopped (hidden)
+static void playMarker(Waypoint* w, const char* name, int index)
+{
+	if (index < 0 || index >= w->markerCount || w->markers[index].set < 0)
+		return;
+	Marker* m = &w->markers[index];
+	int a = animFind(&M.sets[m->set].data, name);
+	if (a >= 0) {
+		animatorSetAnim(&m->anim, a);
+		m->anim.visible = true;
+		m->anim.paused = false;
+		animLoadAnimSheets(&M.sets[m->set].view, a);
+	} else {
+		animatorStop(&m->anim);
+	}
+}
+
+static void playMarkers(Waypoint* w, const char* name)
+{
+	for (int i = 0; i < 4; i++)
+		playMarker(w, name, i);
+}
+
+static void markersVisible(Waypoint* w, bool visible)
+{
+	for (int i = 0; i < w->markerCount; i++)
+		w->markers[i].anim.visible = visible;
+}
+
+static const char* stageNumber(const Waypoint* w) { return strlen(w->stage) > 5 ? w->stage + 5 : ""; }
+
+static void setupLocked(Waypoint* w)
+{
+	w->active = false;
+	w->state = LOCKED;
+	for (int i = 0; i < DIR_COUNT; i++)
+		w->linkLocked[i] = true;
+	markersVisible(w, false);
+	if (w->kind == WP_SECTOR)
+		w->animVisible = false;
+}
+
+static void setupCompleted(Waypoint* w)
+{
+	w->active = true;
+	w->state = COMPLETED;
+	if (w->kind == WP_LEVEL) {
+		wpPlay(w, "Completed");
+		playMarker(w, stageNumber(w), 0);
+	} else if (w->kind == WP_SECTOR) {
+		w->animVisible = true;
+	} else if (w->kind == WP_SIDE) {
+		wpPlay(w, "Completedsidemission");
+		playMarkers(w, "Idle");
+	}
+}
+
+static void setupUnlocked(Waypoint* w)
+{
+	w->active = true;
+	w->state = UNLOCKED;
+	markersVisible(w, false);
+	if (w->kind == WP_LEVEL) {
+		wpPlay(w, "Unlocked");
+		playMarker(w, stageNumber(w), 0);
+	} else if (w->kind == WP_SECTOR) {
+		w->animVisible = true;
+	} else if (w->kind == WP_SIDE) {
+		wpPlay(w, "Sidemission");
+		playMarkers(w, "Idle");
+	}
+}
+
+static void setupUnlockedButHidden(Waypoint* w)
+{
+	w->active = false;
+	w->state = UNLOCKED_BUT_HIDDEN;
+}
+
+static int unlockType(const Waypoint* w, int dir) { return w->unlock[dir]; }
+
+// WorldMapWaypoint.CanUnlock(dir, target)
+static bool canUnlock(const Waypoint* w, int dir, const Waypoint* target)
+{
+	int t = unlockType(w, dir);
+	bool viaLink = (t == UT_ON_UNLOCK_U && !w->linkLocked[DIR_UP]) || (t == UT_ON_UNLOCK_D && !w->linkLocked[DIR_DOWN]) ||
+	               (t == UT_ON_UNLOCK_L && !w->linkLocked[DIR_LEFT]) || (t == UT_ON_UNLOCK_R && !w->linkLocked[DIR_RIGHT]);
+	if (canBeUnlocked(target)) {
+		bool unlocked = w->state == UNLOCKED || w->state == JUST_UNLOCKED || w->state == UNLOCKED_BUT_HIDDEN || w->state == COMPLETED;
+		bool shown = w->state == UNLOCKED || w->state == JUST_UNLOCKED || w->state == COMPLETED;
+		return (t == UT_ON_UNLOCKED && unlocked) || (t == UT_ON_UNLOCKED_NOT_HIDDEN && shown) ||
+		       ((t == UT_ON_COMPLETE || t == UT_ON_COMPLETE_AND_FORCE_UNLOCK) && w->state == COMPLETED) || viaLink;
+	}
+	return (t == UT_ON_COMPLETE_AND_FORCE_UNLOCK && w->state == COMPLETED && enterEvent(target) == ENTER_PASSTHROUGH_IF_HIDDEN) ||
+	       viaLink;
+}
+
+static void processCompleted(int wi);
+
+// UnlockLink: the link (one of its own) unlocked; a completed one goes through its completion again
+static void unlockLink(int wi, const Link* link)
+{
+	Waypoint* w = &M.wp[wi];
+	bool changed = false;
+	for (int j = 0; j < DIR_COUNT; j++)
+		if (link == &w->link[j] && w->linkLocked[j]) {
+			w->linkLocked[j] = false;
+			changed = true;
+		}
+	if (changed && wasCompleted(w))
+		processCompleted(wi);
+}
+
+// ProcessCompleted / ProcessUnlocked: the links it can unlock to waypoints not locked, unlocked both ways
+static void processLinks(int wi)
+{
+	for (int i = 0; i < DIR_COUNT; i++) {
+		int dest;
+		Link* in = NULL;
+		if (linkedWaypoint(wi, i, &dest, &in, NULL) && canUnlock(&M.wp[wi], i, &M.wp[dest]) && M.wp[dest].state != LOCKED) {
+			M.wp[wi].linkLocked[i] = false;
+			unlockLink(dest, in);
+		}
+	}
+}
+
+static void processCompleted(int wi)
+{
+	processLinks(wi);
+	markersVisible(&M.wp[wi], true);
+}
+
+static void processUnlocked(int wi) { processLinks(wi); }
+
+// IsExclusivelyUnlockedBy
+static bool exclusivelyUnlockedBy(int wi, int by)
+{
+	for (int i = 0; i < DIR_COUNT; i++) {
+		int dest;
+		Link* in = NULL;
+		if (M.wp[wi].linkLocked[i] || !linkedWaypoint(wi, i, &dest, &in, NULL) || dest == by)
+			continue;
+		// (dest.CanUnlock(this): one of its links reaches this and it can unlock it)
+		for (int k = 0; k < DIR_COUNT; k++) {
+			int d2;
+			Link* in2 = NULL;
+			if (linkedWaypoint(dest, k, &d2, &in2, NULL) && canUnlock(&M.wp[dest], k, &M.wp[d2]) && d2 == wi)
+				return false;
+		}
+	}
+	return true;
+}
+
+// CanCrossFrom
+static bool canCrossFrom(const Waypoint* w, int dir)
+{
+	int t = unlockType(w, dir);
+	return (t == UT_ON_UNLOCK_U && !w->linkLocked[DIR_UP]) || (t == UT_ON_UNLOCK_D && !w->linkLocked[DIR_DOWN]) ||
+	       (t == UT_ON_UNLOCK_L && !w->linkLocked[DIR_LEFT]) || (t == UT_ON_UNLOCK_R && !w->linkLocked[DIR_RIGHT]);
+}
+
+static void startReveal(Waypoint* w)
+{
+	w->active = true;
+	w->revealing = true;
+	if (w->kind == WP_LEVEL) {
+		wpPlay(w, "Spawn");
+		playMarker(w, "Spawn", 0);
+	} else if (w->kind == WP_SECTOR) {
+		wpPlay(w, "Transitionspawn");
+	} else if (w->kind == WP_SIDE) {
+		wpPlay(w, "Sidemissionspawn");
+		playMarkers(w, "Spawn");
+	}
+}
+
+static void endReveal(Waypoint* w)
+{
+	w->revealing = false;
+	if (w->kind == WP_LEVEL) {
+		wpPlay(w, "Unlocked");
+		playMarker(w, stageNumber(w), 0);
+	} else if (w->kind == WP_SECTOR) {
+		wpPlay(w, "Transition");
+	} else if (w->kind == WP_SIDE) {
+		wpPlay(w, "Sidemission");
+		playMarkers(w, "Idle");
+	}
+}
+
+// Init and Reset: locked, its animation as its kind starts it
+static void resetWaypoint(Waypoint* w)
+{
+	for (int i = 0; i < w->markerCount; i++)
+		if (w->markers[i].set >= 0) {
+			animatorReset(&w->markers[i].anim);
+			w->markers[i].anim.visible = false;
+		}
+	w->animVisible = true;
+	setupLocked(w);
+	w->revealing = false;
+	wpPlay(w, w->kind == WP_LEVEL ? "Unlocked" : w->kind == WP_SECTOR ? "Transition" : w->kind == WP_VEHICLE ? "Blimp" : "Sidemission");
+}
+
+static void tickWaypoint(Waypoint* w, float dt)
+{
+	if (!w->active)
+		return;
+	animatorTick(&w->anim, dt);
+	for (int i = 0; i < w->markerCount; i++)
+		if (w->markers[i].set >= 0)
+			animatorTick(&w->markers[i].anim, dt);
+	bool markerFirst = w->markerCount > 0 && w->markers[0].set >= 0;
+	if (w->revealing && ((markerFirst && w->markers[0].anim.finished) || (!markerFirst && w->anim.finished)))
+		endReveal(w);
+}
+
+// ---- The world map's setup (WorldMap.SetupWorldMap, GetUnlockedWaypointsFrom, GetNewlyUnlockedWaypointsFrom,
+// SetupReveals) ----
+
+static struct {
+	List completed;     // _waypointsCompleted
+	List toReveal;      // _waypointsToReveal
+	int  paths[MAX_REVEALS]; // _pathsToReveal (a queue of reveal indices)
+	int  pathHead, pathTail, totalPaths;
+	int  justCompletedWp; // _waypointJustCompleted (-1: none)
+	int  stack[4];      // _statesStack
+	int  stackCount;
+} S;
+
+static void getUnlockedFrom(int wi, List* toUnlock, List* paths, bool exclusively)
+{
+	for (int i = 0; i < DIR_COUNT; i++) {
+		List pathsToDest = { .count = 0 };
+		int dest;
+		Link* in = NULL;
+		if (!linkedWaypoint(wi, i, &dest, &in, &pathsToDest) || !canUnlock(&M.wp[wi], i, &M.wp[dest]))
+			continue;
+		Waypoint* d = &M.wp[dest];
+		unlockLink(dest, in);
+		bool cross = canCrossFrom(d, i);
+		if (listHas(toUnlock, dest) || !((!exclusively || exclusivelyUnlockedBy(dest, wi)) || cross))
+			continue;
+		listAdd(toUnlock, dest);
+		for (int k = 0; k < pathsToDest.count; k++)
+			listAddOnce(paths, pathsToDest.items[k]);
+		if (d->state != COMPLETED || cross || d->kind != WP_LEVEL)
+			getUnlockedFrom(dest, toUnlock, paths, exclusively);
+		if (d->kind == WP_VEHICLE) {
+			setupCompleted(d);
+			processCompleted(dest);
+		}
+		int t = unlockType(&M.wp[wi], i);
+		bool force = d->state == LOCKED && canBeUnlocked(d) && t == UT_ON_COMPLETE_AND_FORCE_UNLOCK && M.wp[wi].state == COMPLETED;
+		if (d->kind == WP_SECTOR && force) {
+			setupCompleted(d);
+			processCompleted(dest);
+			int other = d->dest;
+			if (other >= 0 && M.wp[other].dimX != d->dimX) {
+				if (M.wp[other].state != COMPLETED) {
+					setupCompleted(&M.wp[other]);
+					processCompleted(other);
+				}
+				if (!listHas(toUnlock, other)) {
+					listAdd(toUnlock, other);
+					getUnlockedFrom(other, toUnlock, paths, exclusively);
+				}
+			}
+		}
+		int ev = enterEvent(d);
+		if (force || d->state == COMPLETED || (canBeUnlocked(d) && d->kind != WP_SECTOR) ||
+		    (ev != ENTER_PASSTHROUGH && (ev != ENTER_PASSTHROUGH_IF_HIDDEN || d->state == UNLOCKED_BUT_HIDDEN)))
+			continue;
+		for (int j = 0; j < DIR_COUNT; j++) {
+			if (in != &d->link[j])
+				continue;
+			int d2;
+			Link* in2 = NULL;
+			if (linkedWaypoint(dest, opposite(j), &d2, &in2, NULL)) {
+				listAddOnce(toUnlock, d2);
+				break;
+			}
+			for (int k = 0; k < DIR_COUNT; k++)
+				if (j != k && j != opposite(k) && linkedWaypoint(dest, k, &d2, &in2, NULL) && canUnlock(d, k, &M.wp[d2]))
+					listAddOnce(toUnlock, d2);
+			break;
+		}
+		setupUnlockedButHidden(d);
+	}
+}
+
+static bool getNewlyUnlockedFrom(int wi, List* newly, List* used, List* paths)
+{
+	bool result = false;
+	for (int i = 0; i < DIR_COUNT; i++) {
+		List pathsToDest = { .count = 0 };
+		int dest = -1;
+		Link* in = NULL;
+		if (!linkedWaypoint(wi, i, &dest, &in, &pathsToDest) || !canUnlock(&M.wp[wi], i, &M.wp[dest]) ||
+		    listHas(newly, dest) || listHas(used, dest))
+			continue;
+		Waypoint* d = &M.wp[dest];
+		bool flag = false;
+		if (d->state == COMPLETED) {
+			if (canCrossFrom(d, i))
+				flag = getNewlyUnlockedFrom(dest, newly, used, paths);
+			if (S.justCompletedWp == wi)
+				for (int k = 0; k < pathsToDest.count; k++)
+					listAddOnce(paths, pathsToDest.items[k]);
+		} else if (d->state == UNLOCKED_BUT_HIDDEN || d->kind == WP_VEHICLE) {
+			flag = getNewlyUnlockedFrom(dest, newly, used, paths);
+		} else if (d->kind == WP_SECTOR) {
+			if (S.justCompletedWp == wi) {
+				flag = true;
+				listAdd(newly, dest);
+			}
+		} else if (d->state == JUST_UNLOCKED) {
+			flag = true;
+			listAdd(newly, dest);
+		}
+		if (!flag)
+			continue;
+		listAdd(used, dest);
+		for (int k = 0; k < pathsToDest.count; k++)
+			listAddOnce(paths, pathsToDest.items[k]);
+		result = true;
+	}
+	return result;
+}
+
+static void revealShowFinal(int ri)
+{
+	Reveal* r = &M.reveals[ri];
+	r->active = true;
+	r->anim.visible = true;
+	if (r->anim.cycleOnLastFrame && r->set >= 0) {
+		int count = (int)M.sets[r->set].data.anims[r->anim.anim].frameCount;
+		animatorSetFrame(&r->anim, count - 1);
+		r->anim.paused = true;
+	}
+}
+
+static void setupWorldMap(void)
+{
+	for (int k = 0; k < M.wpCount; k++)
+		setupLocked(&M.wp[k]);
+	S.completed.count = 0;
+	for (int k = 0; k < M.wpCount; k++) {
+		Waypoint* w = &M.wp[k];
+		if (wasCompleted(w)) {
+			setupCompleted(w);
+			listAdd(&S.completed, k);
+		} else if (w->kind == WP_LEVEL && !strcmp(w->stage, kFirstStage)) {
+			setupUnlocked(w);
+			listAdd(&S.completed, k);
+		}
+	}
+	for (int i = 0; i < S.completed.count; i++)
+		processCompleted(S.completed.items[i]);
+	S.justCompletedWp = -1;
+	List unlock = { .count = 0 }, paths = { .count = 0 }, firstTime = { .count = 0 };
+	for (int k = 0; k < M.wpCount; k++)
+		if (M.wp[k].kind == WP_LEVEL && !strcmp(M.wp[k].stage, kFirstStage) && !listHas(&S.completed, k))
+			listAdd(&unlock, k);
+	for (int i = 0; i < S.completed.count; i++) {
+		int wi = S.completed.items[i];
+		List toUnlock = { .count = 0 }, pathsTo = { .count = 0 };
+		getUnlockedFrom(wi, &toUnlock, &pathsTo, false);
+		for (int k = 0; k < toUnlock.count; k++)
+			if (!listHas(&unlock, toUnlock.items[k]) && !listHas(&S.completed, toUnlock.items[k]))
+				listAdd(&unlock, toUnlock.items[k]);
+		for (int k = 0; k < pathsTo.count; k++)
+			listAddOnce(&paths, pathsTo.items[k]);
+		Waypoint* w = &M.wp[wi];
+		char just[16];
+		snprintf(just, sizeof(just), "Stage%02d", M.justCompleted);
+		if (w->kind != WP_LEVEL || !M.justCompleted || strcmp(w->stage, just))
+			continue;
+		const SaveLevelInfo* info = levelInfo(just);
+		if (!info || info->completionCount > 1)
+			continue;
+		S.justCompletedWp = wi;
+		List first = { .count = 0 }, firstPaths = { .count = 0 };
+		getUnlockedFrom(wi, &first, &firstPaths, true);
+		for (int k = 0; k < first.count; k++)
+			listAdd(&firstTime, first.items[k]);
+	}
+	for (int i = 0; i < unlock.count; i++) {
+		int wi = unlock.items[i];
+		Waypoint* w = &M.wp[wi];
+		if (w->state != UNLOCKED_BUT_HIDDEN)
+			setupUnlocked(w);
+		if (listHas(&firstTime, wi))
+			w->state = JUST_UNLOCKED;
+		processUnlocked(wi);
+		if (w->state != UNLOCKED && w->state != JUST_UNLOCKED)
+			continue;
+		for (int d = 0; d < DIR_COUNT; d++) {
+			List pathsTo = { .count = 0 };
+			int dest;
+			Link* in = NULL;
+			if (!linkedWaypoint(wi, d, &dest, &in, &pathsTo) || M.wp[dest].state == LOCKED || !canUnlock(w, d, &M.wp[dest]))
+				continue;
+			for (int k = 0; k < pathsTo.count; k++)
+				listAddOnce(&paths, pathsTo.items[k]);
+		}
+	}
+	for (int i = 0; i < paths.count; i++) {
+		int ri = pieceOf(paths.items[i])->revealIndex;
+		if (ri >= 0)
+			revealShowFinal(ri);
+	}
+	for (int i = 0; i < S.completed.count; i++)
+		processCompleted(S.completed.items[i]);
+	for (int i = 0; i < unlock.count; i++) {
+		int wi = unlock.items[i];
+		Waypoint* w = &M.wp[wi];
+		if (w->state != UNLOCKED_BUT_HIDDEN)
+			setupUnlocked(w);
+		if (listHas(&firstTime, wi))
+			w->state = JUST_UNLOCKED;
+		processUnlocked(wi);
+	}
+}
+
+static bool pathQueued(int ri)
+{
+	for (int i = S.pathHead; i < S.pathTail; i++)
+		if (S.paths[i] == ri)
+			return true;
+	return false;
+}
+
+static void setupReveals(void)
+{
+	for (int k = 0; k < M.wpCount; k++) {
+		if (M.wp[k].kind != WP_LEVEL)
+			continue;
+		List newly = { .count = 0 }, used = { .count = 0 }, paths = { .count = 0 };
+		getNewlyUnlockedFrom(k, &newly, &used, &paths);
+		for (int i = 0; i < newly.count; i++)
+			listAdd(&S.toReveal, newly.items[i]);
+		for (int i = 0; i < paths.count; i++) {
+			int ri = pieceOf(paths.items[i])->revealIndex;
+			if (ri >= 0 && !pathQueued(ri) && S.pathTail < MAX_REVEALS) {
+				S.paths[S.pathTail++] = ri;
+				S.totalPaths++;
+			}
+		}
+	}
+}
+
+// ---- The vehicle (WorldMapVehicle, AutoDrive; no blimp zones on the map) ----
+
+static struct {
+	float    x, y;
+	int      current;          // CurrentWaypoint (-1: moving)
+	Link*    path[MAX_PIECES + 2];
+	int      pathCount;        // (0: no path)
+	int      index;            // _currentPathPieceIndex
+	float    accumulated;
+	int      lastPiece;        // _lastReachedPathPiece (a piece's reference, -1: none)
+	Link*    lastLink;         // _lastReachedLink
+	float    startX, startY, destX, destY, destDistance;
+	float    curveLength, curveDir, curveCX, curveCY, curveSX, curveSY;
+	bool     reaching, onCurve, forward, blimp;
+	int      prev, next;
+	Animator anim;
+	int      set;
+	bool     visible, flipped;
+} V;
+
+static void vehiclePlay(const char* name, bool keepFrame)
+{
+	if (V.set < 0)
+		return;
+	animatorPlay(&V.anim, name, keepFrame, 1);
+	animLoadAnimSheets(&M.sets[V.set].view, V.anim.anim);
+}
+
+// CheckChangeVehicle: the van or the blimp (a vehicle transition switches; Dimension X is the blimp's, the city's
+// sector transition the van's), each in the direction the other was
+static void checkChangeVehicle(int wi)
+{
+	const Waypoint* w = wi >= 0 ? &M.wp[wi] : NULL;
+	bool changed = false;
+	if (w && w->kind == WP_VEHICLE) {
+		V.blimp = !V.blimp;
+		changed = true;
+	} else if (!V.blimp && w && w->dimX) {
+		V.blimp = true;
+		changed = true;
+	} else if (V.blimp && w && w->kind == WP_SECTOR && !w->dimX) {
+		V.blimp = false;
+		changed = true;
+	}
+	const char* cur = animatorName(&V.anim);
+	if (changed) {
+		if (V.blimp)
+			vehiclePlay(!strcmp(cur, "Vanupmove") || !strcmp(cur, "Vanupidle") ? "Blimpup"
+			            : !strcmp(cur, "Vandownmove") || !strcmp(cur, "Vandownidle") ? "Blimpdown" : "Blimp", false);
+		else
+			vehiclePlay(!strcmp(cur, "Blimpup") ? "Vanupidle" : !strcmp(cur, "Blimpdown") ? "Vandownidle" : "Vansideidle", false);
+	} else if (w && !V.blimp) {
+		if (!strcmp(cur, "Vanupmove"))
+			vehiclePlay("Vanupidle", false);
+		else if (!strcmp(cur, "Vandownmove"))
+			vehiclePlay("Vandownidle", false);
+		else if (!strcmp(cur, "Vansidemove"))
+			vehiclePlay("Vansideidle", false);
+	}
+}
+
+static void setCurrentWaypoint(int wi)
+{
+	V.current = wi;
+	if (wi >= 0) {
+		V.x = M.wp[wi].x;
+		V.y = M.wp[wi].y;
+	}
+	checkChangeVehicle(wi);
+}
+
+static void vehicleSetup(int wi)
+{
+	setCurrentWaypoint(wi);
+	V.index = -1;
+}
+
+static bool vehicleMoving(void) { return V.current < 0; }
+
+// ParisMath.AngleBetween(-UnitY, b): b's angle from up, clockwise on screen
+static float angleFromUp(float bx, float by)
+{
+	if (bx == 0 && by == 0)
+		return 0;
+	float len = sqrtf(bx * bx + by * by);
+	float n = atan2f(by / len, bx / len) - atan2f(-1, 0);
+	if (n > PI_F)
+		n -= 2 * PI_F;
+	else if (n < -PI_F)
+		n += 2 * PI_F;
+	return n;
+}
+
+static bool within(float a, float b, float eps) { return fabsf(a - b) < eps; }
+
+// SetVehiclePositionOnPath: the progress (0 to 1, past it to go on) along the curve or the line at that time, and
+// the animation for the way it moved
+static float setPositionOnPath(float t)
+{
+	float progress, px = V.x, py = V.y;
+	if (V.onCurve) {
+		progress = V.curveLength != 0 ? M.vehicleSpeed * t / V.curveLength : 1;
+		float p = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+		float a = PI_F / 2 * p * V.curveDir, c = cosf(a), s = sinf(a);
+		V.x = V.curveCX + (c * V.curveSX - s * V.curveSY);
+		V.y = V.curveCY + (s * V.curveSX + c * V.curveSY);
+	} else {
+		progress = V.destDistance != 0 ? M.vehicleSpeed * t / V.destDistance : 1;
+		float p = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+		V.x = V.startX + (V.destX - V.startX) * p;
+		V.y = V.startY + (V.destY - V.startY) * p;
+	}
+	float a = angleFromUp(V.x - px, V.y - py), e = PI_F / 8;
+	const char* up = V.blimp ? "Blimpup" : "Vanupmove";
+	const char* diagUp = V.blimp ? "Blimpdiagup" : "Vandiagonalupmove";
+	const char* side = V.blimp ? "Blimp" : "Vansidemove";
+	const char* diagDown = V.blimp ? "Blimpdiagdown" : "Vandiagonaldownmove";
+	const char* down = V.blimp ? "Blimpdown" : "Vandownmove";
+	V.flipped = false;
+	if (within(a, 0, e))
+		vehiclePlay(up, true);
+	else if (within(a, PI_F / 4, e))
+		vehiclePlay(diagUp, true);
+	else if (within(a, PI_F / 2, e))
+		vehiclePlay(side, true);
+	else if (within(a, PI_F * 3 / 4, e))
+		vehiclePlay(diagDown, true);
+	else if (within(a, PI_F, e) || within(a, -PI_F, e))
+		vehiclePlay(down, true);
+	else if (within(a, -PI_F * 3 / 4, e)) {
+		vehiclePlay(diagDown, true);
+		V.flipped = true;
+	} else if (within(a, -PI_F / 2, e)) {
+		vehiclePlay(side, true);
+		V.flipped = true;
+	} else {
+		vehiclePlay(diagUp, true);
+		V.flipped = true;
+	}
+	return progress;
+}
+
+static void objPos(int ref, float* x, float* y)
+{
+	if (IS_PIECE(ref)) {
+		*x = pieceOf(ref)->x;
+		*y = pieceOf(ref)->y;
+	} else {
+		*x = M.wp[ref].x;
+		*y = M.wp[ref].y;
+	}
+}
+
+// GetNewDestination
+static void getNewDestination(void)
+{
+	if (V.lastPiece >= 0 && isCorner(pieceOf(V.lastPiece))) {
+		const Piece* p = pieceOf(V.lastPiece);
+		V.onCurve = true;
+		pieceCurve(p, &V.curveCX, &V.curveCY);
+		float lx, ly;
+		if (linkToA(V.lastLink))
+			pieceLinkA(p, &lx, &ly);
+		else
+			pieceLinkB(p, &lx, &ly);
+		V.curveSX = lx - V.curveCX;
+		V.curveSY = ly - V.curveCY;
+		V.curveDir = 1;
+		if ((p->type == PT_CORNER_DR || p->type == PT_CORNER_UL) && linkToB(V.lastLink))
+			V.curveDir = -1;
+		if ((p->type == PT_CORNER_DL || p->type == PT_CORNER_UR) && linkToA(V.lastLink))
+			V.curveDir = -1;
+		V.curveLength = PI_F * (float)p->size * 0.5f;
+		if (V.forward) {
+			if (!V.lastLink) {
+				V.startX = V.x;
+				V.startY = V.y;
+			} else {
+				V.startX = V.destX;
+				V.startY = V.destY;
+			}
+			if (linkToA(V.lastLink))
+				pieceLinkB(p, &V.destX, &V.destY);
+			else if (linkToB(V.lastLink))
+				pieceLinkA(p, &V.destX, &V.destY);
+		} else if (linkFromA(V.lastLink)) {
+			pieceLinkB(p, &V.startX, &V.startY);
+			pieceLinkA(p, &V.destX, &V.destY);
+		} else if (linkFromB(V.lastLink)) {
+			pieceLinkA(p, &V.startX, &V.startY);
+			pieceLinkB(p, &V.destX, &V.destY);
+		}
+		return;
+	}
+	V.onCurve = false;
+	Link* l = V.path[V.index];
+	int obj = V.forward ? l->dest : l->origin;
+	if (IS_PIECE(obj)) {
+		const Piece* p = pieceOf(obj);
+		if (V.forward) {
+			if (!V.lastLink) {
+				V.startX = V.x;
+				V.startY = V.y;
+			} else {
+				V.startX = V.destX;
+				V.startY = V.destY;
+			}
+			if (linkToA(l))
+				pieceLinkA(p, &V.destX, &V.destY);
+			else if (linkToB(l))
+				pieceLinkB(p, &V.destX, &V.destY);
+		} else if (linkFromA(l)) {
+			pieceLinkB(p, &V.startX, &V.startY);
+			pieceLinkA(p, &V.destX, &V.destY);
+		} else if (linkFromB(l)) {
+			pieceLinkA(p, &V.startX, &V.startY);
+			pieceLinkB(p, &V.destX, &V.destY);
+		}
+	} else if (V.forward) {
+		if (!V.lastLink) {
+			V.startX = V.x;
+			V.startY = V.y;
+		} else {
+			V.startX = V.destX;
+			V.startY = V.destY;
+		}
+		if (V.lastPiece >= 0) {
+			if (l->type == LT_A_TO_WP)
+				pieceLinkA(pieceOf(V.lastPiece), &V.destX, &V.destY);
+			else if (l->type == LT_B_TO_WP)
+				pieceLinkB(pieceOf(V.lastPiece), &V.destX, &V.destY);
+		}
+	} else if (l->type == LT_WP_TO_A || l->type == LT_WP_TO_B) {
+		objPos(l->origin, &V.destX, &V.destY);
+	}
+	V.destDistance = hypotf(V.destX - V.startX, V.destY - V.startY);
+}
+
+// GetPath: the links from the start along the pieces to the waypoint at the end
+static void getPath(Link* start)
+{
+	V.pathCount = 0;
+	for (Link* l = start; l && V.pathCount < MAX_PIECES + 2;) {
+		V.path[V.pathCount++] = l;
+		if (!IS_PIECE(l->dest) || l->dest < 0)
+			break;
+		Piece* p = pieceOf(l->dest);
+		switch (l->type) {
+		case LT_A_TO_A:
+		case LT_B_TO_A:
+		case LT_WP_TO_A: l = &p->b; break;
+		case LT_B_TO_B:
+		case LT_A_TO_B:
+		case LT_WP_TO_B: l = &p->a; break;
+		default:         l = NULL; break;
+		}
+	}
+}
+
+static int directionFromInput(float x, float y)
+{
+	return y > 0.9f ? DIR_UP : y < -0.9f ? DIR_DOWN : x < -0.9f ? DIR_LEFT : x > 0.9f ? DIR_RIGHT : DIR_COUNT;
+}
+
+static void moveInto(int wi, const Link* from);
+
+// StartMove (AutoDrive): from the waypoint it's at, along the link that way if it's unlocked (or forced)
+static bool vehicleStartMove(float ix, float iy, bool force)
+{
+	if (V.pathCount > 0)
+		return false;
+	if (V.current < 0 || (ix == 0 && iy == 0))
+		return false;
+	int dir = directionFromInput(ix, iy);
+	if (dir == DIR_COUNT)
+		return false;
+	Waypoint* w = &M.wp[V.current];
+	bool found = false;
+	Link* start = NULL;
+	if (force || (linkValid(&w->link[dir]) && !w->linkLocked[dir])) {
+		start = &w->link[dir];
+		Link* in = NULL;
+		found = linkedWaypoint(V.current, dir, &V.next, &in, NULL);
+	}
+	if (!found)
+		return false;
+	getPath(start);
+	if (!V.pathCount)
+		return false;
+	V.forward = true;
+	V.prev = V.current;
+	V.index = 0; // (StartFollowPath)
+	V.lastPiece = -1;
+	V.lastLink = NULL;
+	V.reaching = false;
+	setCurrentWaypoint(-1);
+	getNewDestination();
+	V.accumulated = 0;
+	return true;
+}
+
+static void endFollowPath(void)
+{
+	int wi = V.forward ? V.next : V.prev;
+	setCurrentWaypoint(wi);
+	V.pathCount = 0;
+	V.index = -1;
+	moveInto(wi, V.lastLink);
+}
+
+// FollowPath
+static void followPath(float dt)
+{
+	V.accumulated += dt;
+	float num = setPositionOnPath(V.accumulated);
+	for (int guard = 0; ((V.forward && num >= 1) || (!V.forward && num <= 0)) && guard < 64; guard++) {
+		if (V.reaching) {
+			endFollowPath();
+			break;
+		}
+		int obj;
+		if (V.forward) {
+			if (V.index < 0 || V.index >= V.pathCount) {
+				endFollowPath();
+				break;
+			}
+			V.lastLink = V.path[V.index];
+			obj = V.lastLink->dest;
+			V.index++;
+		} else {
+			if (V.index <= 0) {
+				endFollowPath();
+				break;
+			}
+			V.index--;
+			V.lastLink = V.path[V.index];
+			obj = V.lastLink->origin;
+		}
+		float overflow = V.forward ? num - 1 : -num;
+		float overflowTime = overflow / M.vehicleSpeed * (V.onCurve ? V.curveLength : V.destDistance);
+		V.lastPiece = IS_PIECE(obj) ? obj : -1;
+		if (V.index >= V.pathCount || V.index <= 0) {
+			V.reaching = true;
+			V.onCurve = false;
+			if (IS_PIECE(obj))
+				continue;
+			if (V.forward) {
+				float px = V.destX, py = V.destY;
+				if (V.lastLink->type == LT_A_TO_WP || V.lastLink->type == LT_B_TO_WP) {
+					V.destX = M.wp[obj].x;
+					V.destY = M.wp[obj].y;
+				}
+				V.startX = px;
+				V.startY = py;
+			} else {
+				float px = V.startX, py = V.startY;
+				if (V.lastLink->type == LT_WP_TO_A || V.lastLink->type == LT_WP_TO_B) {
+					V.startX = M.wp[obj].x;
+					V.startY = M.wp[obj].y;
+				}
+				V.destX = px;
+				V.destY = py;
+			}
+			V.destDistance = hypotf(V.destX - V.startX, V.destY - V.startY);
+		} else {
+			getNewDestination();
+		}
+		if (V.forward)
+			V.accumulated = 0;
+		else if (V.onCurve)
+			V.accumulated = V.curveLength / M.vehicleSpeed;
+		else
+			V.accumulated = V.destDistance / M.vehicleSpeed;
+		num = setPositionOnPath(V.forward ? overflowTime : V.accumulated - overflowTime);
+	}
+}
+
+// WorldMapWaypoint.MoveInto: a passthrough waypoint sends the vehicle on (straight on if it can, else the one way
+// open to the side)
+static void moveInto(int wi, const Link* from)
+{
+	Waypoint* w = &M.wp[wi];
+	int ev = enterEvent(w);
+	if (ev == ENTER_ALWAYS_STOP || (ev == ENTER_PASSTHROUGH_IF_HIDDEN && w->state != UNLOCKED_BUT_HIDDEN) || !from)
+		return;
+	for (int i = 0; i < DIR_COUNT; i++) {
+		if (from->origin != w->link[i].dest)
+			continue;
+		int go = DIR_COUNT, op = opposite(i);
+		if (!w->linkLocked[op])
+			go = op;
+		if (go == DIR_COUNT)
+			for (int j = 0; j < DIR_COUNT; j++)
+				if (i != j && i != opposite(j) && !w->linkLocked[j])
+					go = j;
+		if (go == DIR_COUNT)
+			return;
+		static const float dx[4] = { 0, 0, -1, 1 }, dy[4] = { 1, -1, 0, 0 };
+		vehicleStartMove(dx[go], dy[go], false);
+		break;
+	}
+}
+
+static void vehicleTick(float dt)
+{
+	if (V.set >= 0)
+		animatorTick(&V.anim, dt);
+	if (V.pathCount > 0)
+		followPath(dt);
+}
+
+// ---- The camera (WorldMapCamera: GameCamera2d following one target, its follow offset, within the zone) ----
+
+static struct {
+	float x, y, destX, destY, speedX, speedY;
+	float followX, followY, curFollowX, curFollowY, followSpeedX, followSpeedY;
+	float followMaxSpeed, followAccel;
+	bool  forceReset;
+	float limits[4]; // (x, y, w, h; w 0: none)
+	int   target;    // -1 none, 0 the vehicle, 1 + i path reveal i
+} C;
+
+static bool targetPos(float* x, float* y)
+{
+	if (C.target == 0) {
+		*x = V.x;
+		*y = V.y;
+		return true;
+	}
+	if (C.target > 0) {
+		const Reveal* r = &M.reveals[C.target - 1];
+		if (!r->active) // (GetAverageTargetsPosition: an inactive target isn't followed)
+			return false;
+		*x = r->camX;
+		*y = r->camY;
+		return true;
+	}
+	return false;
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// GameCamera2d.Position's setter: within the playfield, then WorldMapCamera.ClampPositionToBoundaries's Limits
+static void camSet(float x, float y)
+{
+	x = clampf(x, 0, 6912 - CAMERA_FRAME_W);
+	y = clampf(y, 0, 11264 - CAMERA_FRAME_H);
+	if (C.limits[2] > 0 || C.limits[3] > 0) {
+		x = x < C.limits[0] ? C.limits[0] : x > C.limits[0] + C.limits[2] ? C.limits[0] + C.limits[2] : x;
+		y = y < C.limits[1] ? C.limits[1] : y > C.limits[1] + C.limits[3] ? C.limits[1] + C.limits[3] : y;
+	}
+	C.x = x;
+	C.y = y;
+}
+
+static float signf(float v) { return v > 0 ? 1.0f : v < 0 ? -1.0f : 0; }
+
+static void camUpdate(float dt)
+{
+	float tx, ty;
+	if (C.target < 0) { // (!DoFollow)
+		C.forceReset = false;
+		return;
+	}
+	// UpdateTargetPosition: the target at the frame's middle (no dead zone: CustomDeadZone zero)
+	float bx = C.x - C.curFollowX, by = C.y - C.curFollowY;
+	if (!targetPos(&tx, &ty)) { // (no active target: the camera's own centre)
+		tx = C.x + CAMERA_FRAME_W / 2.0f;
+		ty = C.y + CAMERA_FRAME_H / 2.0f;
+	}
+	float gx = rintf(tx) - CAMERA_FRAME_W / 2.0f, gy = rintf(ty) - CAMERA_FRAME_H / 2.0f;
+	C.destX = gx != bx ? gx : bx;
+	C.destY = gy != by ? gy : by;
+	if (C.forceReset || dt == 0) {
+		camSet(C.destX + C.followX, C.destY + C.followY);
+		C.forceReset = false;
+		C.curFollowX = C.followX;
+		C.curFollowY = C.followY;
+		return;
+	}
+	// ApplyCameraMovement (MinSpeed 100, MaxSpeed 280, Accel 400)
+	float v[2] = { bx, by }, dest[2] = { C.destX, C.destY }, *speed[2] = { &C.speedX, &C.speedY };
+	for (int i = 0; i < 2; i++) {
+		float s = signf(dest[i] - v[i]);
+		if (s != 0 && *speed[i] != 0 && s != signf(*speed[i]))
+			*speed[i] = 100 * s;
+		*speed[i] = clampf(*speed[i] + s * dt * 400, -280, 280);
+		v[i] += *speed[i] * dt;
+		float left = dest[i] - v[i];
+		if (signf(left) != s || fabsf(left) <= 1)
+			v[i] = dest[i];
+	}
+	float* cur[2] = { &C.curFollowX, &C.curFollowY }, follow[2] = { C.followX, C.followY };
+	float* fs[2] = { &C.followSpeedX, &C.followSpeedY };
+	if (C.curFollowX != C.followX || C.curFollowY != C.followY) {
+		for (int j = 0; j < 2; j++) { // (FollowAdjustDelay 0)
+			float s = signf(follow[j] - *cur[j]);
+			if (s != 0 && *fs[j] != 0 && s != signf(*fs[j]))
+				*fs[j] = -*fs[j];
+			*fs[j] = C.followAccel != 0 ? *fs[j] + s * dt * C.followAccel : C.followMaxSpeed;
+			*fs[j] = clampf(*fs[j], -C.followMaxSpeed, C.followMaxSpeed);
+			*cur[j] += *fs[j] * dt;
+			if (signf(follow[j] - *cur[j]) != s)
+				*cur[j] = follow[j];
+		}
+	} else {
+		for (int k = 0; k < 2; k++)
+			*fs[k] -= signf(*fs[k]) * dt * C.followAccel;
+	}
+	camSet(v[0] + C.curFollowX, v[1] + C.curFollowY);
+}
+
+// AddTarget: one more than a screen away snaps to it
+static void camTarget(int target)
+{
+	C.target = target;
+	float tx, ty;
+	if (target >= 0 && targetPos(&tx, &ty) &&
+	    (fabsf(tx - C.x) > CAMERA_FRAME_W || fabsf(ty - C.y) > CAMERA_FRAME_H)) {
+		C.forceReset = true;
+		camUpdate(0);
+	}
+}
+
+// UpdateCameraLimits: the zone of the side the vehicle's waypoint is on
+static void updateCameraLimits(void)
+{
+	if (V.current >= 0)
+		memcpy(C.limits, M.wp[V.current].dimX ? M.dimXZone : M.cityZone, sizeof(C.limits));
+}
+
+// ---- The HUD's state machine (WorldMap's States) ----
+
+static struct {
+	int   state, next;   // next: a change asked for (-1: none)
+	int   previous;
+	float timer, lerpTimer, lerpX0, lerpY0, lerpX1, lerpY1;
+	int   autoDest;      // _vehicleAutoDrivingDestination
+	int   transitionDest; // _destinationAfterTransition
+	int   lastInfo;      // _lastUpdateWaypointInfo (-2: none yet)
+	bool  header, overview, accept, panning, buttons;
+	float panX, panY;
+	float fade, fadeTarget, fadeSpeed; // ContextManager's fade (0 clear, 1 black)
+	int   result, stage;
+	bool  leaving;
+	bool  music;
+} H;
+
+static void playMusic(void)
+{
+	bool dimX = V.current >= 0 && M.wp[V.current].dimX;
+	const char* song = dimX ? "MISC_World_Map_Dimm_X" : "MISC_World_Map_Normal";
+	if (strcmp(audioCurrentMusic(), song)) // (allowResume: the one playing goes on)
+		audioPlayMusic(song, NULL, true, true, 1);
+}
+
+static void fadeTo(float target, float duration)
+{
+	H.fadeTarget = target;
+	H.fadeSpeed = duration > 0 ? 1.0f / duration : 1000;
+}
+
+static bool fadedIn(void) { return H.fade <= 0 && H.fadeTarget <= 0; }
+static bool fadedOut(void) { return H.fade >= 1 && H.fadeTarget >= 1; }
+
+static void change(int state) { H.next = state; }
+
+// WorldMap.UpdateLevelOverview
+static void updateLevelOverview(void)
+{
+	if (V.current < 0 || M.wp[V.current].kind != WP_LEVEL)
+		return;
+	const Waypoint* w = &M.wp[V.current];
+	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), w->stage);
+	StageInfo* s = stageInfo(w->stage);
+	int difficulty = saveGet()->storyDifficulty;
+	difficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
+	int done = 0, total = s ? s->challengeCount[difficulty] : 0;
+	for (int i = 0; l && i < total; i++)
+		done += saveHasGuid(l->challenges, l->challengeCount, (const SaveGuid*)s->challenges[difficulty][i]);
+	char challenges[16], items[16], best[24];
+	snprintf(challenges, sizeof(challenges), "%d/%d", done, total);
+	snprintf(items, sizeof(items), "%d/%d", l ? l->cameoCount + l->collectibleCount : 0, s ? s->items : 0);
+	bool hasBest = l && l->bestTime >= 0;
+	if (hasBest) { // (m:ss.fff)
+		int ms = (int)(l->bestTime * 1000.0f);
+		snprintf(best, sizeof(best), "%d:%02d.%03d", ms / 60000, ms / 1000 % 60, ms % 1000);
+	}
+	mapHudLevel(atoi(stageNumber(w)), challenges, items, hasBest ? best : NULL);
+}
+
+// UpdateWaypointInfo
+static void updateWaypointInfo(void)
+{
+	if (vehicleMoving()) {
+		H.header = H.overview = false;
+	} else {
+		H.overview = M.wp[V.current].kind == WP_LEVEL;
+		H.header = H.overview;
+	}
+	if (V.current == H.lastInfo)
+		return;
+	if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
+		updateLevelOverview();
+		H.overview = true;
+	}
+	H.lastInfo = V.current;
+}
+
+// FindDirToReachWaypointRecursive: a breadth-first search over the unlocked links (and the sector transitions'
+// jumps); the first step's direction, DIR_COUNT if it's out of reach
+static int findDirTo(int origin, int destination, bool sectors)
+{
+	if (origin < 0 || destination < 0 || origin == destination)
+		return DIR_COUNT;
+	int queue[MAX_WP * 4][2], head = 0, tail = 0;
+	List seen = { .count = 0 };
+	listAdd(&seen, origin);
+	for (int i = 0; i < DIR_COUNT; i++) {
+		int dest;
+		Link* in = NULL;
+		if (linkedWaypoint(origin, i, &dest, &in, NULL) && M.wp[dest].state != LOCKED && !M.wp[origin].linkLocked[i]) {
+			queue[tail][0] = dest;
+			queue[tail++][1] = i;
+			listAdd(&seen, dest);
+		}
+	}
+	while (head < tail) {
+		int wp = queue[head][0], dir = queue[head++][1];
+		if (wp == destination)
+			return dir;
+		for (int j = 0; j < DIR_COUNT && tail < MAX_WP * 4; j++) {
+			int dest;
+			Link* in = NULL;
+			if (linkedWaypoint(wp, j, &dest, &in, NULL) && M.wp[dest].state != LOCKED && !M.wp[wp].linkLocked[j] &&
+			    !listHas(&seen, dest)) {
+				queue[tail][0] = dest;
+				queue[tail++][1] = dir;
+				listAdd(&seen, dest);
+			}
+		}
+		if (sectors && M.wp[wp].kind == WP_SECTOR && M.wp[wp].dest >= 0 && !listHas(&seen, M.wp[wp].dest) &&
+		    tail < MAX_WP * 4) {
+			queue[tail][0] = M.wp[wp].dest;
+			queue[tail++][1] = dir;
+			listAdd(&seen, M.wp[wp].dest);
+		}
+	}
+	return DIR_COUNT;
+}
+
+static void directionVector(int dir, float* x, float* y)
+{
+	*x = dir == DIR_LEFT ? -1.0f : dir == DIR_RIGHT ? 1.0f : 0;
+	*y = dir == DIR_UP ? 1.0f : dir == DIR_DOWN ? -1.0f : 0;
+}
+
+// SetupVehicle: at Level01, else at the last stage played (or the last completed one before it in the stage list,
+// if it's locked), if it can be reached from Level01
+static void setupVehicle(void)
+{
+	int first = -1;
+	for (int k = 0; k < M.wpCount; k++)
+		if (!strcmp(M.wp[k].name, "Level01"))
+			first = k;
+	vehicleSetup(first >= 0 ? first : 0);
+	const SaveGame* s = saveGet();
+	if (!s->lastStagePlayed[0])
+		return;
+	char target[16] = "";
+	bool locked = true;
+	for (int k = 0; k < M.wpCount; k++) // (GameObject2d.Locked: an editor flag, never set on the map)
+		if (M.wp[k].kind == WP_LEVEL && !strcmp(M.wp[k].stage, s->lastStagePlayed))
+			locked = false;
+	if (locked) {
+		for (int n = 1; n <= 16 && strcmp(target, s->lastStagePlayed); n++) {
+			char name[16];
+			snprintf(name, sizeof(name), "Stage%02d", n);
+			if (!levelCompleted(name))
+				break;
+			snprintf(target, sizeof(target), "%s", name);
+		}
+	} else {
+		snprintf(target, sizeof(target), "%s", s->lastStagePlayed);
+	}
+	int origin = -1, destination = -1;
+	for (int k = 0; k < M.wpCount; k++) {
+		if (M.wp[k].kind != WP_LEVEL)
+			continue;
+		if (!strcmp(M.wp[k].stage, target))
+			destination = k;
+		else if (!strcmp(M.wp[k].stage, kFirstStage))
+			origin = k;
+	}
+	if (findDirTo(origin, destination, true) == DIR_COUNT)
+		snprintf(target, sizeof(target), "%s", kFirstStage);
+	for (int k = 0; k < M.wpCount; k++)
+		if (M.wp[k].kind == WP_LEVEL && !strcmp(M.wp[k].stage, target) && M.wp[k].state != LOCKED) {
+			vehicleSetup(k);
+			break;
+		}
+}
+
+// Interact: a level's waypoint saved as the last visited and its stage played; a sector transition's teleport
+static void interact(void)
+{
+	if (vehicleMoving())
+		return;
+	Waypoint* w = &M.wp[V.current];
+	if (w->kind == WP_LEVEL && w->stage[0]) {
+		SaveGame* s = saveGet(); // (SaveWaypoint)
+		memcpy(s->lastVisitedWaypoint.b, w->id, 16);
+		saveWrite();
+		H.result = WORLDMAP_STAGE;
+		H.stage = atoi(stageNumber(w));
+		H.leaving = true;
+		fadeTo(1, 1);
+		audioStopMusic(1);
+	} else if (w->kind == WP_SECTOR && w->dest >= 0 && M.wp[w->dest].dimX != w->dimX) {
+		H.transitionDest = w->dest; // (GoToDimensionX / GoToCity)
+		change(ST_TELEPORT);
+	}
+}
+
+static void stateStep(int state, int step, float dt);
+enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_DESTRUCTOR };
+
+static void revealCamera(int ri)
+{
+	Reveal* r = &M.reveals[ri];
+	const TanmFrame* f = r->set >= 0 ? &M.sets[r->set].data.frames[animatorFrame(&r->anim)] : NULL;
+	if (f && f->anchorCount > 1) {
+		const TanmAnchor* a = &M.sets[r->set].data.anchors[f->anchorFirst];
+		H.lerpTimer = 0;
+		H.lerpX0 = r->x + a[0].x;
+		H.lerpY0 = r->y + a[0].y;
+		H.lerpX1 = r->x + a[1].x;
+		H.lerpY1 = r->y + a[1].y;
+	}
+}
+
+static int revealAnchorCount(const Reveal* r)
+{
+	return r->set >= 0 ? M.sets[r->set].data.frames[animatorFrame(&r->anim)].anchorCount : 0;
+}
+
+static void stateStep(int state, int step, float dt)
+{
+	switch (state) {
+	case ST_REVEAL_PATHS:
+		if (step == STEP_CONSTRUCTOR) {
+			if (S.pathHead < S.pathTail) {
+				C.target = -1; // (RemoveTarget(vehicle))
+				C.followX = C.followY = 0;
+				int ri = S.paths[S.pathHead];
+				camTarget(1 + ri);
+				camUpdate(0);
+				H.timer = 0.5f;
+				if (revealAnchorCount(&M.reveals[ri]) > 1)
+					revealCamera(ri);
+			} else {
+				S.totalPaths = 0;
+			}
+		} else if (step == STEP_TICK) {
+			if (!fadedIn())
+				break;
+			if (S.totalPaths == 0) {
+				change(ST_REVEAL_WAYPOINT);
+				break;
+			}
+			if (S.pathHead >= S.pathTail)
+				break;
+			H.timer -= dt;
+			if (H.timer > 0)
+				break;
+			int ri = S.paths[S.pathHead];
+			Reveal* r = &M.reveals[ri];
+			r->anim.paused = false;
+			if (r->anim.visible) {
+				if (!r->anim.cycleOnLastFrame || r->anim.finished) {
+					C.target = -1;
+					S.pathHead++;
+					if (S.pathHead < S.pathTail) {
+						int next = S.paths[S.pathHead];
+						camTarget(1 + next);
+						H.timer = 1;
+						if (revealAnchorCount(&M.reveals[next]) > 1)
+							revealCamera(next);
+					} else {
+						change(ST_REVEAL_WAYPOINT);
+					}
+				} else if (revealAnchorCount(r) > 1) {
+					H.lerpTimer += dt;
+					float dur = animCurrentDuration(&r->anim), p = dur > 0 ? clampf(H.lerpTimer / dur, 0, 1) : 1;
+					r->camX = H.lerpX0 + (H.lerpX1 - H.lerpX0) * p;
+					r->camY = H.lerpY0 + (H.lerpY1 - H.lerpY0) * p;
+				}
+			} else {
+				r->active = true;
+				if (r->anim.cycleOnLastFrame) {
+					animatorReplay(&r->anim);
+					r->anim.visible = true;
+					if (r->set >= 0)
+						animLoadAnimSheets(&M.sets[r->set].view, r->anim.anim);
+				}
+			}
+		}
+		break;
+	case ST_REVEAL_WAYPOINT:
+		if (step == STEP_CONSTRUCTOR) {
+			for (int i = 0; i < S.toReveal.count; i++)
+				startReveal(&M.wp[S.toReveal.items[i]]);
+			H.timer = 1.5f;
+		} else if (step == STEP_TICK) {
+			H.timer -= dt;
+			if (H.timer > 0)
+				break;
+			int revealed = -1;
+			for (int i = 0; i < S.toReveal.count && revealed < 0; i++)
+				if (M.wp[S.toReveal.items[i]].kind == WP_LEVEL)
+					revealed = S.toReveal.items[i];
+			for (int i = 0; i < S.toReveal.count && revealed < 0; i++)
+				if (M.wp[S.toReveal.items[i]].kind == WP_SECTOR)
+					revealed = S.toReveal.items[i];
+			if (revealed >= 0) {
+				float x, y;
+				directionVector(findDirTo(V.current, revealed, false), &x, &y);
+				if (vehicleStartMove(x, y, false)) {
+					updateWaypointInfo();
+					H.autoDest = revealed;
+					change(ST_VEHICLE_AUTO_MOVING);
+					break;
+				}
+			}
+			change(ST_VEHICLE);
+		} else if (step == STEP_DESTRUCTOR) {
+			if (S.totalPaths > 0) {
+				camTarget(0);
+				C.followX = kCameraOffsetX;
+				C.followY = kCameraOffsetY;
+			}
+			S.justCompletedWp = -1;
+			S.toReveal.count = 0;
+			M.justCompleted = 0;
+		}
+		break;
+	case ST_VEHICLE:
+		if (step == STEP_CONSTRUCTOR) {
+			camTarget(0);
+			updateCameraLimits();
+			updateWaypointInfo();
+		} else if (step == STEP_DESTRUCTOR) {
+			if (H.next != ST_WAITING_FOR_PLAYERS)
+				H.header = H.overview = false;
+		}
+		break;
+	case ST_VEHICLE_AUTO_MOVING:
+		if (step == STEP_CONSTRUCTOR) {
+			if (!audioCurrentMusic()[0]) // (!IsMusicPlaying)
+				playMusic();
+			camTarget(0);
+			updateCameraLimits();
+			updateWaypointInfo();
+		} else if (step == STEP_TICK) {
+			if (C.target != 0)
+				camTarget(0);
+			updateCameraLimits();
+			updateWaypointInfo();
+			C.followMaxSpeed = 600;
+			C.followX = kCameraOffsetX;
+			C.followY = kCameraOffsetY;
+			if (vehicleMoving())
+				break;
+			if (V.current == H.autoDest) {
+				playMusic();
+				change(ST_VEHICLE);
+				break;
+			}
+			float x, y;
+			directionVector(findDirTo(V.current, H.autoDest, false), &x, &y);
+			if (vehicleStartMove(x, y, false))
+				updateWaypointInfo();
+		} else if (step == STEP_DESTRUCTOR) {
+			H.header = H.overview = false;
+			H.autoDest = -1;
+		}
+		break;
+	case ST_TELEPORT:
+		if (step == STEP_CONSTRUCTOR) {
+			vehiclePlay("Teleport", false);
+		} else if (step == STEP_TICK && V.anim.finished) {
+			V.visible = false;
+			change(ST_TELEPORT_FADE);
+		}
+		break;
+	case ST_TELEPORT_FADE:
+		if (step == STEP_CONSTRUCTOR) {
+			fadeTo(1, 0.5f);
+		} else if (step == STEP_TICK) {
+			if (fadedOut()) {
+				V.visible = true;
+				vehicleSetup(H.transitionDest);
+				updateCameraLimits();
+				C.forceReset = true;
+				fadeTo(0, 0.5f);
+			} else if (fadedIn()) {
+				if (!V.visible) {
+					vehicleSetup(H.transitionDest);
+					updateCameraLimits();
+					C.forceReset = true;
+				}
+				playMusic();
+				change(ST_VEHICLE);
+			}
+		}
+		break;
+	}
+}
+
+// WorldMap.StateVehicle's tick (the input's: the pan, the moves, accept)
+static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
+{
+	if (S.stackCount > 0) {
+		change(S.stack[0]);
+		memmove(S.stack, S.stack + 1, sizeof(S.stack[0]) * (size_t)--S.stackCount);
+		return;
+	}
+	if (C.target != 0)
+		camTarget(0);
+	updateCameraLimits();
+	if (held & KEY_R) { // (MenuActionRB: the camera panned)
+		if (down & KEY_R) {
+			H.panX = C.curFollowX;
+			H.panY = C.curFollowY;
+		}
+		H.header = H.overview = false;
+		H.panning = true;
+		C.followMaxSpeed = 9999;
+		H.panX += ix * kPanSpeed * dt;
+		H.panY += -iy * kPanSpeed * dt;
+		// (the limits less half the screen each side, around the vehicle; no further down than the usual offset)
+		float lx = C.limits[0] + CAMERA_FRAME_W / 2, ly = C.limits[1] + CAMERA_FRAME_H / 2;
+		float lw = C.limits[2] - CAMERA_FRAME_W, lh = C.limits[3] - CAMERA_FRAME_H;
+		float rx = lx - V.x, ry = ly - V.y;
+		ry = fminf(kCameraOffsetY, ry);
+		H.panX = H.panX < rx ? rx : H.panX > rx + lw ? rx + lw : H.panX;
+		H.panY = H.panY < ry ? ry : H.panY > ry + lh ? ry + lh : H.panY;
+		C.followX = H.panX;
+		C.followY = H.panY;
+		return;
+	}
+	H.panning = false;
+	updateWaypointInfo();
+	C.followMaxSpeed = 600;
+	C.followX = kCameraOffsetX;
+	C.followY = kCameraOffsetY;
+	if (!vehicleMoving()) {
+		if (vehicleStartMove(ix, iy, false)) {
+			updateWaypointInfo();
+			return;
+		}
+	}
+	if (down & KEY_A)
+		interact();
+}
+
+static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
+{
+	if (H.next >= 0) {
+		int next = H.next;
+		H.next = -1;
+		stateStep(H.state, STEP_DESTRUCTOR, dt);
+		H.previous = H.state;
+		H.state = next;
+		stateStep(H.state, STEP_CONSTRUCTOR, dt);
+	}
+	if (H.state == ST_VEHICLE)
+		vehicleStateTick(dt, down, held, ix, iy);
+	else if (H.state == ST_WAIT_FOR_POPUP) {
+		if (down & KEY_A) { // (ConfirmedExitPopup: the level the vehicle's at saved as the last played)
+			if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
+				SaveGame* s = saveGet();
+				snprintf(s->lastStagePlayed, sizeof(s->lastStagePlayed), "%s", M.wp[V.current].stage);
+				saveWrite();
+			}
+			mapHudPopup(false);
+			H.result = WORLDMAP_LEAVE;
+			H.leaving = true;
+			fadeTo(1, 1);
+			audioStopMusic(1);
+		} else if (down & KEY_B) {
+			mapHudPopup(false);
+			change(ST_VEHICLE);
+		}
+	} else {
+		stateStep(H.state, STEP_TICK, dt);
+	}
+	// The accept button over the vehicle; the buttons; leaving (B where it can be left)
+	H.accept = H.state == ST_VEHICLE && !(held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]) && !H.leaving;
+	H.buttons = H.state != ST_WAIT_FOR_POPUP;
+	bool canLeave = H.state != ST_TELEPORT && H.state != ST_TELEPORT_FADE && H.state != ST_REVEAL_WAYPOINT &&
+	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP;
+	if (canLeave && H.next < 0 && !H.leaving && (down & KEY_B)) {
+		mapHudPopup(true);
+		change(ST_WAIT_FOR_POPUP);
+	}
+}
+
+// ---- Drawing ----
+
+static StageActor gActors[MAX_WP * 5 + MAX_REVEALS + 2];
+
+static void addActor(int* n, int set, const Animator* a, float x, float y, float z, bool flip, const char* layer)
+{
+	if (set < 0 || !a->visible || *n >= (int)(sizeof(gActors) / sizeof(gActors[0])))
+		return;
+	StageActor* s = &gActors[(*n)++];
+	memset(s, 0, sizeof(*s));
+	s->set = &M.sets[set].view;
+	s->frame = animatorFrame(a);
+	s->x = x;
+	s->y = y;
+	s->z = z;
+	s->flipX = flip;
+	s->layer = layer;
+}
+
+static void draw(C3D_RenderTarget* top, Stage* st)
+{
+	int n = 0;
+	int dots = loadSet("anim/Menu/WorldMap/Dots/Dots.anm");
+	for (int k = 0; k < M.wpCount; k++) {
+		Waypoint* w = &M.wp[k];
+		if (!w->active)
+			continue;
+		if (w->animVisible)
+			addActor(&n, dots, &w->anim, w->x, w->y, 0, false, NULL);
+		for (int i = 0; i < w->markerCount; i++) // (Render: the markers over it, at its priority)
+			addActor(&n, w->markers[i].set, &w->markers[i].anim, w->x + w->markers[i].ox, w->y + 0.01f * (float)(i + 1),
+			         -w->markers[i].oy + 0.01f * (float)(i + 1), false, NULL);
+	}
+	for (int i = 0; i < M.revealCount; i++)
+		if (M.reveals[i].active)
+			addActor(&n, M.reveals[i].set, &M.reveals[i].anim, M.reveals[i].x, M.reveals[i].y, 0, false, M.reveals[i].layer);
+	if (V.visible)
+		addActor(&n, V.set, &V.anim, V.x, V.y, 0, V.flipped, M.vehicleLayer);
+	float viewX = floorf(C.x + VIEW_X), viewY = floorf(C.y + VIEW_Y);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	gfxSet3D(false);
+	const uint8_t* bg = st->hdr->bgColor;
+	C2D_TargetClear(top, C2D_Color32(bg[0], bg[1], bg[2], 255));
+	C2D_SceneBegin(top);
+	stageDraw(st, viewX, viewY, C.x + CAMERA_FRAME_W / 2.0f, C.y + CAMERA_FRAME_H / 2.0f, gActors, n);
+	MapHudView v = {
+		.header = H.header, .overview = H.overview, .buttons = H.buttons, .accept = H.accept,
+		.acceptX = V.x - viewX, .acceptY = V.y - viewY,
+	};
+	mapHudDraw(&v);
+	if (H.fade > 0)
+		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(H.fade, 1))));
+	C3D_FrameEnd(0);
+	animNextFrame();
+}
+
+// ---- The run ----
+
+static void freeAll(Stage* st, bool stageLoaded)
+{
+	if (stageLoaded)
+		stageFree(st);
+	freeSets();
+	mapHudClose();
+}
+
+int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCompleted, int* stage)
+{
+	memset(&M, 0, sizeof(M));
+	memset(&S, 0, sizeof(S));
+	memset(&V, 0, sizeof(V));
+	memset(&C, 0, sizeof(C));
+	memset(&H, 0, sizeof(H));
+	consoleClear();
+	printf("Loading...\n");
+	M.justCompleted = justCompleted;
+	stageSetAnimSetLender(NULL); // (the map's decorations: its own sets)
+	Stage st;
+	bool stageOk = stageLoad(&st, "stage/WorldMap.stg");
+	if (stageOk) // (the decorations' sets in now: the city's map is one frame bigger than the screen)
+		stageLoadAnimSets(&st);
+	bool hudOk = mapHudOpen(choice->animProject, choice->palette);
+	bool dataOk = loadData();
+	if (!stageOk || !hudOk || !dataOk) {
+		consoleClear();
+		printf("\x1b[31mThe world map's data is missing (rebuild\nthe data):%s%s%s\x1b[0m\n\nPress B.\n",
+		       stageOk ? "" : "\n stage/WorldMap.stg", hudOk ? "" : "\n menu/WorldMap.mnu (or Frontend.txt)",
+		       dataOk ? "" : "\n worldmap.txt");
+		playlogNote("world map: missing data (stage %d, menu %d, worldmap.txt %d)", stageOk, hudOk, dataOk);
+		freeAll(&st, stageOk);
+		while (aptMainLoop()) {
+			hidScanInput();
+			if (hidKeysDown() & (KEY_B | KEY_START))
+				return WORLDMAP_LEAVE;
+			gspWaitForVBlank();
+		}
+		return WORLDMAP_QUIT;
+	}
+	audioInit();
+	audioLoadBank("Menu");
+	// Init: the waypoints and pieces linked; each waypoint locked, the vehicle's set
+	updateLinks();
+	for (int k = 0; k < M.wpCount; k++)
+		resetWaypoint(&M.wp[k]);
+	V.set = loadSet("anim/Menu/WorldMap/TurtleVan/TurtleVan.anm");
+	if (V.set >= 0)
+		animatorInit(&V.anim, &M.sets[V.set].data);
+	V.visible = true;
+	V.current = -1;
+	V.lastPiece = -1;
+	for (int i = 0; i < M.revealCount; i++) // (BasicAnimatedGameObject.Reset, not active: hidden)
+		M.reveals[i].anim.visible = false;
+	// PostReset: the camera's offset, Setup (SetupWorldMap, SetupReveals, SetupVehicle), the paths to reveal at their
+	// start (the camera on their first anchor), the waypoints to reveal hidden; StateVehicle
+	C.followMaxSpeed = 60;
+	C.followAccel = 400;
+	C.target = -1;
+	H.panX = kCameraOffsetX;
+	H.panY = kCameraOffsetY;
+	H.lastInfo = -2;
+	H.next = -1;
+	H.autoDest = -1;
+	setupWorldMap();
+	setupReveals();
+	setupVehicle();
+	for (int i = S.pathHead; i < S.pathTail; i++) {
+		Reveal* r = &M.reveals[S.paths[i]];
+		if (r->anim.cycleOnLastFrame) {
+			animatorSetFrame(&r->anim, 0);
+			r->anim.paused = true;
+		}
+		const TanmFrame* f = r->set >= 0 ? &M.sets[r->set].data.frames[animatorFrame(&r->anim)] : NULL;
+		r->camX = r->x + (f && f->anchorCount > 0 ? M.sets[r->set].data.anchors[f->anchorFirst].x : 0);
+		r->camY = r->y + (f && f->anchorCount > 0 ? M.sets[r->set].data.anchors[f->anchorFirst].y : 0);
+	}
+	for (int i = 0; i < S.toReveal.count; i++)
+		M.wp[S.toReveal.items[i]].active = false;
+	if (S.totalPaths > 0)
+		S.stack[S.stackCount++] = ST_REVEAL_PATHS;
+	H.state = ST_VEHICLE;
+	stateStep(ST_VEHICLE, STEP_CONSTRUCTOR, 0);
+	C.followX = kCameraOffsetX;
+	C.followY = kCameraOffsetY;
+	C.forceReset = true;
+	camUpdate(0);
+	// (the context's fade in, its music)
+	H.fade = 1;
+	fadeTo(0, 0.5f);
+	playMusic();
+	consoleClear();
+	H.result = WORLDMAP_QUIT;
+	while (aptMainLoop()) {
+		hidScanInput();
+		u32 down = hidKeysDown(), held = hidKeysHeld();
+		// (MenuMove's direction: the D-pad, else the circle pad)
+		float ix = (held & KEY_DRIGHT ? 1.0f : 0) - (held & KEY_DLEFT ? 1.0f : 0);
+		float iy = (held & KEY_DUP ? 1.0f : 0) - (held & KEY_DDOWN ? 1.0f : 0);
+		if (ix == 0 && iy == 0) {
+			circlePosition cp;
+			hidCircleRead(&cp);
+			float cx = (float)cp.dx / 156.0f, cy = (float)cp.dy / 156.0f, len = sqrtf(cx * cx + cy * cy);
+			if (len > 0.3f) {
+				ix = cx / len;
+				iy = cy / len;
+			}
+		} else if (ix != 0 && iy != 0) {
+			ix *= 0.70710678f;
+			iy *= 0.70710678f;
+		}
+		if (H.leaving || H.fade > 0.99f)
+			down = held = 0, ix = iy = 0;
+		// The scene's objects, the camera, the HUD
+		for (int k = 0; k < M.wpCount; k++)
+			tickWaypoint(&M.wp[k], FRAME_TIME);
+		vehicleTick(FRAME_TIME);
+		for (int i = 0; i < M.revealCount; i++)
+			if (M.reveals[i].active)
+				animatorTick(&M.reveals[i].anim, FRAME_TIME);
+		stageUpdate(&st, FRAME_TIME);
+		camUpdate(FRAME_TIME);
+		hudTick(FRAME_TIME, down, held, ix, iy);
+		mapHudTick(FRAME_TIME);
+		audioTick(FRAME_TIME);
+		if (H.fade < H.fadeTarget)
+			H.fade = fminf(H.fadeTarget, H.fade + H.fadeSpeed * FRAME_TIME);
+		else if (H.fade > H.fadeTarget)
+			H.fade = fmaxf(H.fadeTarget, H.fade - H.fadeSpeed * FRAME_TIME);
+		draw(top, &st);
+		if (H.leaving && H.fade >= 1)
+			break;
+	}
+	if (H.result == WORLDMAP_STAGE)
+		*stage = H.stage;
+	audioStopMusic(0);
+	freeAll(&st, true);
+	audioExit();
+	return H.result;
+}

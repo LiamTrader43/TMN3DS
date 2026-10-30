@@ -1,4 +1,5 @@
 #include "cutscene.h"
+#include "challenge.h"
 
 #include "exotic.h"
 
@@ -616,6 +617,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 		sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
 		sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
 		sceneBroadcast(s, NULL, MSG_LEVEL_COMPLETE, NULL);
+		challengesLevelCompleted(s); // (and the stage's challenges)
 	}
 }
 

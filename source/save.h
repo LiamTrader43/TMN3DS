@@ -1,0 +1,58 @@
+// Story mode's save (SaveGame: the story part of the game's save, in the port's own format on the SD card).
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#define SAVE_MAX_HEROES 16 // (CharacterManager's characters)
+#define SAVE_MAX_LEVELS 20 // (StageList's stages)
+#define SAVE_MAX_IDS    16 // (a stage's challenges, cameos or collectibles)
+#define SAVE_NAME_LEN   16
+
+typedef struct {
+	uint8_t b[16];
+} SaveGuid;
+
+// SaveGameLevelInfo: a stage played in story mode
+typedef struct {
+	char     stage[SAVE_NAME_LEN]; // StageName (StageData.Name: "Stage01")
+	int32_t  completionCount;
+	float    bestTime;             // SaveGame.INVALID_TIME (-1): none
+	uint8_t  challengeCount, cameoCount, collectibleCount, reserved;
+	SaveGuid challenges[SAVE_MAX_IDS], cameos[SAVE_MAX_IDS], collectibles[SAVE_MAX_IDS];
+} SaveLevelInfo;
+
+// HeroInfo (story mode's part): a character's score and power level, by its internal name
+typedef struct {
+	char    name[SAVE_NAME_LEN];
+	int32_t score, powerLevel;
+	uint8_t endingViewed, reserved[3];
+} SaveHero;
+
+typedef struct {
+	char          magic[4];
+	uint32_t      version;
+	int32_t       storyDifficulty;       // SaveGame.StoryDifficulty (0 easy, 1 normal, 2 hard)
+	int32_t       hasSeenHowToPlayStory;
+	char          lastStagePlayed[SAVE_NAME_LEN];
+	SaveGuid      lastVisitedWaypoint;
+	int32_t       heroCount, levelCount;
+	SaveHero      heroes[SAVE_MAX_HEROES];
+	SaveLevelInfo levels[SAVE_MAX_LEVELS];
+} SaveGame;
+
+// The save, read from the SD card at the first use (a fresh one if there's none)
+SaveGame* saveGet(void);
+// Writes it to the SD card (SaveSystem's RequestSave); false if it couldn't
+bool saveWrite(void);
+// SaveGame.ResetStory: the stages' progress and the story's settings (the heroes' power levels stay)
+void saveResetStory(SaveGame* s);
+// SaveGame.ResetHeroProgression: every hero back to a score and power level of 0
+void saveResetHeroes(SaveGame* s);
+// The hero of that internal name (added if it isn't there yet; NULL if there's no room)
+SaveHero* saveHero(SaveGame* s, const char* name);
+// SaveGame.GetLevelInfo / GetOrCreateLevelInfo
+SaveLevelInfo* saveLevelInfo(SaveGame* s, const char* stage);
+SaveLevelInfo* saveLevelInfoOrCreate(SaveGame* s, const char* stage);
+// Whether a list of a level's GUIDs has one, and adding one (false if it was there or there's no room)
+bool saveHasGuid(const SaveGuid* list, int count, const SaveGuid* g);
+bool saveAddGuid(SaveGuid* list, uint8_t* count, const SaveGuid* g);

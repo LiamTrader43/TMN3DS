@@ -1,4 +1,5 @@
 #include "frontend.h"
+#include "save.h"
 
 #include <3ds.h>
 #include <math.h>
@@ -6,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 
 #include "anim.h"
 #include "audio.h"
@@ -25,7 +27,7 @@
 #define MAX_SETS   128 // (preloaded: the menus' sets and each character's portrait in each palette row)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
-#define MAX_STRINGS 160 // (the menus' and the pause menu's)
+#define MAX_STRINGS 200 // (the menus', the pause menu's and story mode's)
 #define MAX_DIALOGS 12
 #define MAX_PANELS 6
 
@@ -960,10 +962,12 @@ static int runTitle(C3D_RenderTarget* top)
 static const char* const kDifficultyIds[3] = { "mnuEasy", "mnuNormal", "mnuHard" }; // (DifficultyItems)
 
 // MainMenuStates the port has: the main menu, the difficulty select (Arcade's Start Game's) and the options
-enum { MAIN_MENU_MAIN, MAIN_MENU_DIFFICULTY, MAIN_MENU_OPTIONS };
+enum { MAIN_MENU_MAIN, MAIN_MENU_DIFFICULTY, MAIN_MENU_OPTIONS, MAIN_MENU_START_GAME, MAIN_MENU_RESET_GAME };
 
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle);
 static void mainMenuReset(void);
+static bool gMainMenuStoryNew; // (story mode picked: a new story, else Continue)
+static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected);
 
 // ---- The character select (CharacterSelect, its panel 0: the player's CharacterSelectionPanel) ----
 
@@ -1005,6 +1009,9 @@ static bool validPalette(const FeChar* ch, int id)
 	return true;
 }
 
+// The character select's game mode: story's (the heroes' power levels shown), else arcade's
+static bool gSelectStory;
+
 // CharacterSelectionPanel.UpdateCharacterSelection (the menu's mode)
 static void panelUpdateSelection(FeMenu* m, Panel* p)
 {
@@ -1013,9 +1020,22 @@ static void panelUpdateSelection(FeMenu* m, Panel* p)
 	snprintf(c[p->name].text, sizeof(c[0].text), "%s", ch->fullName);
 	c[p->name].textColor = ch->menuColor;
 	if (p->powerLevel >= 0)
-		c[p->powerLevel].visible = false; // (arcade: no power level)
+		c[p->powerLevel].visible = false;
 	if (p->powerValue >= 0)
 		c[p->powerValue].visible = false;
+	int shield = p->powerLevel >= 0 ? m->menu.controls[p->powerLevel].parent : -1; // (_powerLevel.Parent.Visible)
+	if (gSelectStory && p->powerLevel >= 0 && p->powerValue >= 0 && shield >= 0 && c[shield].visible) {
+		// UpdatePowerLevel (story): the shield in the character's color, the hero's power level its number's frame
+		c[p->powerLevel].visible = true;
+		ctlPlay(&c[p->powerLevel], "Shieldshadow");
+		c[p->powerLevel].color = ch->menuColor;
+		c[p->powerValue].visible = true;
+		const SaveHero* hero = saveHero(saveGet(), ch->internalName);
+		if (c[p->powerValue].set >= 0) {
+			animatorSetFrame(&c[p->powerValue].anim, hero ? hero->powerLevel : 0);
+			c[p->powerValue].anim.paused = true;
+		}
+	}
 	if (p->lock >= 0)
 		c[p->lock].visible = false; // (UpdateLock: every character unlocked)
 	char path[96];
@@ -1414,7 +1434,7 @@ static void preloadAll(C3D_RenderTarget* top)
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 	C3D_FrameEnd(0);
 	static const char* const kMenus[][2] = {
-		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait" }, // (runTitle's and runMainMenu's)
+		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait" }, // (runTitle's and runMainMenu's)
 		{ "CharacterSelect", NULL },
 	};
 	for (unsigned k = 0; k < sizeof(kMenus) / sizeof(kMenus[0]); k++) {
@@ -1457,6 +1477,28 @@ static void preloadAll(C3D_RenderTarget* top)
 	}
 }
 
+int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out)
+{
+	consoleClear();
+	if (!loadFrontendData()) {
+		freeFrontendData();
+		return aptMainLoop() ? 0 : -1;
+	}
+	audioInit();
+	audioLoadBank("Menu");
+	loadGlyph(&gButtonA, "ButtonA");
+	loadGlyph(&gButtonB, "ButtonB");
+	gSelectStory = true;
+	int r = runCharacterSelect(top, out);
+	audioStopMusic(0);
+	freeGlyph(&gButtonA);
+	freeGlyph(&gButtonB);
+	freeAllSets();
+	freeFrontendData();
+	audioExit();
+	return r < 0 ? -1 : r == 1 ? 1 : 0;
+}
+
 Ending* frontendTakeIntro(void)
 {
 	Ending* e = gIntro;
@@ -1490,6 +1532,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	consoleClear();
 	bool ok = false;
 	out->difficulty = 1;
+	out->story = out->storyNew = false;
 	mainMenuReset();
 	for (bool title = true;;) {
 		if (boot) {
@@ -1509,7 +1552,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 				break;
 			out->difficulty = 1; // (Arcade, Start Game: Normal selected)
 		}
-		int r = runMainMenu(top, &out->difficulty, title ? MAIN_MENU_MAIN : MAIN_MENU_DIFFICULTY, title);
+		int r = runMainMenu(top, &out->difficulty, title ? MAIN_MENU_MAIN : out->story ? MAIN_MENU_START_GAME : MAIN_MENU_DIFFICULTY, title);
 		if (r < 0)
 			break;
 		if (r == 2) { // (Exit: the app closes)
@@ -1519,7 +1562,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		title = r == 0;
 		if (title)
 			continue;
+		out->story = r == 3; // (story mode's: a new story, or Continue)
+		out->storyNew = out->story && gMainMenuStoryNew;
 		// (the character select's cancel: back to the main menu's context, its difficulty list)
+		gSelectStory = out->story;
 		r = runCharacterSelect(top, out);
 		if (r < 0)
 			break;
@@ -1744,13 +1790,151 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 	return result;
 }
 
+// ---- The game over in story mode (GameOverMenu.Reset outside arcade: GameOver with its list) ----
+
+static const char* const kStoryGameOverIds[4] = { "mnuGameOverRetry", "mnuGameOverGoToMap", "mnuGameOverSelectHero",
+                                                  "mnuGameOverQuitToMenu" }; // (GameOverMenuItems)
+static struct {
+	int      list, selection;
+	int      cursorSet, stripesSet;
+	uint32_t cursorFrame, stripesFrame;
+} gStoryGameOver;
+
+// GameOverMenuSelection: its items Offset (0, 28) apart, the "Right" cursor CursorOffset (200, -6) from the selected
+// one (GetMenuSelectionColor) and the "Right" stripes (200, -7) from the others; TextSelectionItems (upper case,
+// BigAppleEmboss in TextSelected when selected, else BigAppleOutline in TextDeselected, outlined black)
+static void drawStoryGameOverList(FeMenu* m, int i, float x, float y)
+{
+	(void)m;
+	if (i != gStoryGameOver.list)
+		return;
+	if (gStoryGameOver.cursorSet >= 0)
+		animDrawFrameColored(&gSets[gStoryGameOver.cursorSet].view, 0, gStoryGameOver.cursorFrame, floorf(x + 200),
+		                     floorf(y - 6 + 28.0f * (float)gStoryGameOver.selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
+	for (int k = 0; k < 4; k++) {
+		float iy = y + 28.0f * (float)k;
+		bool selected = k == gStoryGameOver.selection;
+		if (!selected && gStoryGameOver.stripesSet >= 0)
+			animDrawFrame(&gSets[gStoryGameOver.stripesSet].view, 0, gStoryGameOver.stripesFrame, floorf(x + 200),
+			              floorf(iy - 7), DEPTH, false);
+		drawMenuItem(str(kStoryGameOverIds[k]), x, iy, 0, selected);
+	}
+}
+
+int frontendStoryGameOver(C3D_RenderTarget* top)
+{
+	if (!loadFrontendData()) {
+		freeFrontendData();
+		return aptMainLoop() ? 1 : -1;
+	}
+	srand((unsigned)svcGetSystemTick()); // (the game over line's pick)
+	audioLoadBank("Menu");
+	loadGlyph(&gButtonA, "ButtonA");
+	loadGlyph(&gButtonB, "ButtonB");
+	int result = -1;
+	FeMenu* m = menuOpen("GameOver", NULL);
+	gMenus[0] = m;
+	if (m) {
+		FeCtl* c = m->ctl;
+		float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
+		m->drawSelection = drawStoryGameOverList;
+		gStoryGameOver.selection = 0;
+		gStoryGameOver.cursorSet = loadListAnimNamed("anim/Menu/Common/Cursor/Cursor.anm", "Right",
+		                                             &gStoryGameOver.cursorFrame);
+		gStoryGameOver.stripesSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Right",
+		                                              &gStoryGameOver.stripesFrame);
+		int header = find(m, "Header", -1), footer = find(m, "Footer", -1);
+		if (header >= 0) {
+			c[header].dx = -ox;
+			c[header].dy = -oy;
+		}
+		if (footer >= 0) {
+			c[footer].dx = ox;
+			c[footer].dy = oy;
+		}
+		int continueGroup = find(m, "ContinueGroup", -1), gameOverGroup = find(m, "GameOverGroup", -1);
+		gStoryGameOver.list = find(m, "GameOverMenuSelection", -1);
+		int title = find(m, "MenuTitle", -1);
+		if (title >= 0)
+			snprintf(c[title].text, sizeof(c[0].text), "%s", str("mnuGameOver"));
+		// (the list's right end, its cursor's, at the 3DS screen's right edge: 40 px left of the game screen's place)
+		if (gStoryGameOver.list >= 0)
+			c[gStoryGameOver.list].dx = ox;
+		for (int i = 0; i < m->count; i++)
+			if (!strcmp(m->menu.controls[i].type, "NinePatchControl"))
+				c[i].visible = false;
+		if (continueGroup >= 0)
+			c[continueGroup].visible = false;
+		if (gameOverGroup >= 0)
+			c[gameOverGroup].visible = true;
+		bool playedGameOver = false;
+		float delayGameOverSound = 0.5f;
+		Fade fade = { 1, 0, 1 }; // (SwitchToContext: a second's fade in)
+		bool leaving = false;
+		while (aptMainLoop()) {
+			hidScanInput();
+			u32 down = leaving || fade.level > 0 ? 0 : hidKeysDown();
+			if (down & KEY_UP) { // (MoveUp / MoveDown: wrapping)
+				gStoryGameOver.selection = (gStoryGameOver.selection + 3) % 4;
+			} else if (down & KEY_DOWN) {
+				gStoryGameOver.selection = (gStoryGameOver.selection + 1) % 4;
+			} else if (down & KEY_A) { // (AcceptGameOverSelection: its context, 1 s black)
+				leaving = true;
+				fadeTo(&fade, 1, 1);
+				audioStopMusic(1);
+			}
+			// GameOverMenu.Tick: half a second into Game Over, its music and a random hero's line
+			if (delayGameOverSound > 0 && !playedGameOver) {
+				delayGameOverSound -= FRAME_TIME;
+				if (delayGameOverSound <= 0) {
+					playedGameOver = true;
+					audioPlayMusic("MISC_Game_Over", "", false, false, 1);
+					static const char* const kLines[] = { "VO\\Leo\\GameOver", "VO\\Michelangelo\\GameOver",
+					                                       "VO\\Raphael\\GameOver", "VO\\Donatello\\GameOver" };
+					playSound(kLines[rand() % 4]);
+				}
+			}
+			fadeTick(&fade, FRAME_TIME);
+			menuTick(m, FRAME_TIME);
+			audioTick(FRAME_TIME);
+			frameBegin(top);
+			menuDraw(m, ox, oy);
+			drawButtonPrompts(false); // (ActiveButtons: Accept)
+			frameEnd(&fade);
+			if (leaving && fade.level >= 1) {
+				result = gStoryGameOver.selection;
+				break;
+			}
+		}
+	}
+	gMenus[0] = NULL;
+	menuClose(m);
+	freeGlyph(&gButtonA);
+	freeGlyph(&gButtonB);
+	freeAllSets();
+	freeFrontendData();
+	audioFreeBanks();
+	return result;
+}
+
 // ---- The pause menu (MainHUD's PauseMenu: one player in arcade) ----
 
 // MainHUD.States: Paused, Options, MovesList, and the return to main menu's Popup
 enum { PAUSE_STATE_PAUSED, PAUSE_STATE_OPTIONS, PAUSE_STATE_MOVE_LIST, PAUSE_STATE_POPUP };
-// PauseMenuSelection, arcade (Leave and ReturnToMap hidden), then the port's own: the debug menu
-enum { PAUSE_ITEM_RESUME, PAUSE_ITEM_OPTIONS, PAUSE_ITEM_MOVE_LIST, PAUSE_ITEM_RETURN, PAUSE_ITEM_DEBUG, PAUSE_ITEM_COUNT };
-static const char* const kPauseIds[4] = { "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu" };
+// PauseMenuSelection (Leave hidden: one player; ReturnToMap only in story mode), then the port's own: the debug menu
+enum { PAUSE_ITEM_RESUME, PAUSE_ITEM_OPTIONS, PAUSE_ITEM_MOVE_LIST, PAUSE_ITEM_MAP, PAUSE_ITEM_RETURN, PAUSE_ITEM_DEBUG,
+       PAUSE_ITEM_COUNT };
+static const char* const kPauseIds[5] = { "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMap",
+                                          "mnuReturnToMainMenu" };
+// The items shown, in order (their PAUSE_ITEM_*): how many
+static int pauseItems(bool story, int* items)
+{
+	int n = 0;
+	for (int k = 0; k < PAUSE_ITEM_COUNT; k++)
+		if (k != PAUSE_ITEM_MAP || story)
+			items[n++] = k;
+	return n;
+}
 // Options.SetupOptions (PauseMenu), the 3DS's: the volumes and the shaking
 enum { OPTION_MASTER, OPTION_MUSIC, OPTION_SOUND, OPTION_VOICE, OPTION_SHAKING, OPTION_COUNT };
 static const char* const kOptionIds[OPTION_COUNT] = { "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume",
@@ -1896,6 +2080,20 @@ static void drawGlyph(const ButtonGlyph* g, float x, float y)
 	drawGlyphRect(g, 0, 0, (float)g->w, (float)g->h, floorf(x), floorf(y), (float)g->w, (float)g->h);
 }
 
+// A NinePatch (StretchMiddle) of a glyph, `margin` px corners, over (x, y, w, h)
+static void drawNinePatch(const ButtonGlyph* g, float margin, float x, float y, float w, float h)
+{
+	if (!g->ok)
+		return;
+	const float mg = margin;
+	float tw = (float)g->w - 2 * mg, th = (float)g->h - 2 * mg, cw = w - 2 * mg, ch = h - 2 * mg;
+	float sx[3] = { 0, mg, mg + tw }, sw[3] = { mg, tw, mg }, dx[3] = { x, x + mg, x + mg + cw }, dw[3] = { mg, cw, mg };
+	float sy[3] = { 0, mg, mg + th }, sh[3] = { mg, th, mg }, dy[3] = { y, y + mg, y + mg + ch }, dh[3] = { mg, ch, mg };
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			drawGlyphRect(g, sx[c], sy[r], sw[c], sh[r], dx[c], dy[r], dw[c], dh[r]);
+}
+
 // Whether the text at p starts one of GameFont's codes (FindActionCode, FindColorCode, FindIconCode: their lengths'
 // checks as theirs)
 static bool isCode(const char* p)
@@ -2031,13 +2229,15 @@ static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 		if (focus && gPause.cursorCenterSet >= 0)
 			animDrawFrameColored(&gSets[gPause.cursorCenterSet].view, 0, gPause.cursorCenter, floorf(cx),
 			                     floorf(y - 6 + 24.0f * (float)gPause.selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
-		for (int k = 0; k < PAUSE_ITEM_COUNT; k++) {
+		int items[PAUSE_ITEM_COUNT], count = pauseItems(gPause.info.story, items);
+		for (int k = 0; k < count; k++) {
 			float iy = y + 24.0f * (float)k;
 			bool selected = k == gPause.selection;
 			if (!selected && gPause.stripesCenterSet >= 0)
 				animDrawFrame(&gSets[gPause.stripesCenterSet].view, 0, gPause.stripesCenter, floorf(cx), floorf(iy - 7),
 				              DEPTH, false);
-			drawMenuItem(k == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[k]), cx, iy, 1, selected && focus);
+			drawMenuItem(items[k] == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[items[k]]), cx, iy, 1,
+			             selected && focus);
 		}
 	} else if (i == gPause.optionsList) {
 		drawOptionsRows(x, y, gPause.optionSelection, gPause.cursorLeftSet, gPause.cursorLeft, gPause.stripesLeftSet,
@@ -2380,17 +2580,19 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 	} else if (down & KEY_START) { // (MenuPause: unpaused, from any of them)
 		return PAUSE_RESUME;
 	} else if (gPause.state == PAUSE_STATE_PAUSED) {
+		int items[PAUSE_ITEM_COUNT], count = pauseItems(info->story, items);
 		if (down & KEY_UP) {
-			gPause.selection = (gPause.selection + PAUSE_ITEM_COUNT - 1) % PAUSE_ITEM_COUNT;
+			gPause.selection = (gPause.selection + count - 1) % count;
 		} else if (down & KEY_DOWN) {
-			gPause.selection = (gPause.selection + 1) % PAUSE_ITEM_COUNT;
+			gPause.selection = (gPause.selection + 1) % count;
 		} else if (down & KEY_B) {
 			return PAUSE_RESUME;
 		} else if (down & KEY_A) {
-			switch (gPause.selection) {
+			switch (items[gPause.selection % count]) {
 			case PAUSE_ITEM_RESUME:    return PAUSE_RESUME;
 			case PAUSE_ITEM_OPTIONS:   pauseChangeState(PAUSE_STATE_OPTIONS); break;
 			case PAUSE_ITEM_MOVE_LIST: pauseChangeState(PAUSE_STATE_MOVE_LIST); break;
+			case PAUSE_ITEM_MAP:       return PAUSE_MAP; // (OnReturnToMap: the world map at once)
 			case PAUSE_ITEM_RETURN:    pauseChangeState(PAUSE_STATE_POPUP); break;
 			case PAUSE_ITEM_DEBUG:     return PAUSE_DEBUG;
 			}
@@ -2465,14 +2667,19 @@ void pauseDraw(void)
 // Start Game opens it, StateOptions; the main menu's sky, corners and portraits under them. Its MenuTitle is hidden
 // from Init on, only its text changes) ----
 
-// MainMenuItems the port has: Arcade, Options and Exit (not Story, Survival, How To Play or Achievements)
-enum { MAIN_ITEM_ARCADE, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT, MAIN_ITEM_COUNT };
-static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuArcadeMode", "mnuOptions", "mnuExit" };
+// MainMenuItems the port has: Story, Arcade, Options and Exit (not Survival, How To Play or Achievements)
+enum { MAIN_ITEM_STORY, MAIN_ITEM_ARCADE, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT, MAIN_ITEM_COUNT };
+static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuStoryMode", "mnuArcadeMode", "mnuOptions", "mnuExit" };
+// StartGameItems and ResetGameItems (story mode's)
+static const char* const kStartGameIds[2] = { "mnuContinue", "mnuNewGame" };
+static const char* const kResetGameIds[2] = { "mnuResetStory", "mnuResetStoryAndCharacters" };
 
 static struct {
 	int         state;
-	int         mainSelection, difficultySelection, optionSelection;
-	int         mainList, difficultyList, optionsList;
+	int         mainSelection, difficultySelection, optionSelection, startSelection, resetSelection;
+	int         mainList, difficultyList, optionsList, startList, resetList;
+	bool        story;          // GameInfo.GameMode: Story (the start game, reset and difficulty lists are its)
+	bool        continueEnabled; // (StartGameSelection's Continue: a save with stages in it)
 	int         cursorSet, stripesSet, cursorLeftSet, stripesLeftSet;
 	uint32_t    cursorFrame, stripesFrame, cursorLeft, stripesLeft;
 	ButtonGlyph arrowLeft, arrowRight;
@@ -2508,6 +2715,11 @@ static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
 	(void)m;
 	if (i == gMainMenu.mainList)
 		drawRightList(x, y, kMainItemIds, MAIN_ITEM_COUNT, gMainMenu.mainSelection);
+	else if (i == gMainMenu.startList) // (Continue disabled without a story saved: TextDisabled, here skipped over)
+		drawRightList(x, y, kStartGameIds + (gMainMenu.continueEnabled ? 0 : 1), gMainMenu.continueEnabled ? 2 : 1,
+		              gMainMenu.startSelection);
+	else if (i == gMainMenu.resetList)
+		drawRightList(x, y, kResetGameIds, 2, gMainMenu.resetSelection);
 	else if (i == gMainMenu.difficultyList)
 		drawRightList(x, y, kDifficultyIds, 3, gMainMenu.difficultySelection);
 	else if (i == gMainMenu.optionsList)
@@ -2524,8 +2736,8 @@ static void mainMenuChangeState(FeMenu* m, int state)
 		gOptionsChanged = false;
 	}
 	gMainMenu.state = state;
-	const char* const groups[3] = { "MainMenuGroup", "DifficultyGroup", "OptionsGroup" };
-	for (int k = 0; k < 3; k++) {
+	const char* const groups[5] = { "MainMenuGroup", "DifficultyGroup", "OptionsGroup", "StartGameGroup", "ResetGameGroup" };
+	for (int k = 0; k < 5; k++) {
 		int g = find(m, groups[k], -1);
 		if (g >= 0)
 			m->ctl[g].visible = k == state;
@@ -2537,6 +2749,12 @@ static void mainMenuChangeState(FeMenu* m, int state)
 		gMainMenu.optionSelection = 0;
 		gOptionsChanged = false;
 	}
+	if (state == MAIN_MENU_START_GAME) { // (Continue disabled without stages in the save; ResetSelection)
+		gMainMenu.continueEnabled = saveGet()->levelCount > 0;
+		gMainMenu.startSelection = 0;
+	}
+	if (state == MAIN_MENU_RESET_GAME)
+		gMainMenu.resetSelection = 0;
 }
 
 // Easing.Back.EaseOut
@@ -2551,7 +2769,8 @@ static float easeOutBack(double p)
 // character select (the main menu's context again: a second's fade in, the music at once).
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle)
 {
-	FeMenu* m = menuOpen("MainMenu", "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait");
+	FeMenu* m = menuOpen("MainMenu",
+	                     "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait");
 	gMenus[0] = m;
 	if (!m)
 		return aptMainLoop() ? 0 : -1;
@@ -2559,6 +2778,8 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	m->drawSelection = drawMainMenuSelection;
 	gMainMenu.mainList = find(m, "MainMenuSelection", -1);
+	gMainMenu.startList = find(m, "StartGameSelection", -1);
+	gMainMenu.resetList = find(m, "ResetGameSelection", -1);
 	gMainMenu.difficultyList = find(m, "DifficultySelection", -1);
 	gMainMenu.optionsList = find(m, "OptionsSelection", -1);
 	gMainMenu.difficultySelection = *difficulty;
@@ -2601,6 +2822,10 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	}
 	gMainMenu.state = -1;
 	mainMenuChangeState(m, state);
+	// (the reset's Popup, OkBack: opened as it's asked for)
+	FeMenu* popup = NULL;
+	ButtonGlyph popupWindow = { 0 };
+	int popupDialog = -1, popupBox = -1, popupFor = -1; // (popupFor: the reset item it confirms, -1: none shown)
 	Fade fade = { 1, 0, fromTitle ? 2.0f : 1.0f };
 	bool music = false, leaving = false;
 	int result = -1, leaveResult = 0;
@@ -2615,13 +2840,36 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
 			music = true;
 		}
+		if (!leaving && fade.level <= 0 && popupFor >= 0) {
+			// ConfirmedResetGamePopup / ConfirmedResetHeroProgressionPopup: accepted, the save reset (the heroes' power
+			// levels too for the second), then the difficulty (Normal selected); else back to the reset list's first item
+			if (down & KEY_A) {
+				playSound("Menus\\MainMenu_Confirm");
+				SaveGame* s = saveGet();
+				saveResetStory(s);
+				if (popupFor == 1)
+					saveResetHeroes(s);
+				saveWrite();
+				gMainMenu.difficultySelection = 1;
+				mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+				popupFor = -1;
+			} else if (down & KEY_B) {
+				playSound("Menus\\MainMenu_Back");
+				gMainMenu.resetSelection = 0;
+				popupFor = -1;
+			}
+			down = 0;
+		}
 		if (!leaving && fade.level <= 0) {
 			// (SelectionMenuControl.MoveUp / MoveDown: wrapping, its MoveSound; Accept: its ConfirmSound; Cancel: the
 			// menu's CancelSound)
 			int* sel = gMainMenu.state == MAIN_MENU_MAIN ? &gMainMenu.mainSelection
-			         : gMainMenu.state == MAIN_MENU_DIFFICULTY ? &gMainMenu.difficultySelection : &gMainMenu.optionSelection;
+			         : gMainMenu.state == MAIN_MENU_DIFFICULTY ? &gMainMenu.difficultySelection
+			         : gMainMenu.state == MAIN_MENU_START_GAME ? &gMainMenu.startSelection
+			         : gMainMenu.state == MAIN_MENU_RESET_GAME ? &gMainMenu.resetSelection : &gMainMenu.optionSelection;
 			int count = gMainMenu.state == MAIN_MENU_MAIN ? MAIN_ITEM_COUNT : gMainMenu.state == MAIN_MENU_DIFFICULTY ? 3
-			                                                                                                       : OPTION_COUNT;
+			          : gMainMenu.state == MAIN_MENU_START_GAME ? (gMainMenu.continueEnabled ? 2 : 1)
+			          : gMainMenu.state == MAIN_MENU_RESET_GAME ? 2 : OPTION_COUNT;
 			if (down & KEY_UP) {
 				*sel = (*sel + count - 1) % count;
 				playSound("Menus\\MainMenu_Move");
@@ -2633,7 +2881,11 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			} else if (down & KEY_A) {
 				playSound("Menus\\MainMenu_Confirm");
 				if (gMainMenu.state == MAIN_MENU_MAIN) {
-					if (gMainMenu.mainSelection == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
+					if (gMainMenu.mainSelection == MAIN_ITEM_STORY) { // (GameMode Story: StartGame)
+						gMainMenu.story = true;
+						mainMenuChangeState(m, MAIN_MENU_START_GAME);
+					} else if (gMainMenu.mainSelection == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
+						gMainMenu.story = false;
 						gMainMenu.difficultySelection = 1;
 						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
 					} else if (gMainMenu.mainSelection == MAIN_ITEM_OPTIONS) {
@@ -2646,10 +2898,43 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					}
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY) { // (DifficultySetting, SwitchToContext(CharacterSelect, 1 s))
 					*difficulty = gMainMenu.difficultySelection;
+					if (gMainMenu.story) { // (the save's StoryDifficulty; a new story)
+						saveGet()->storyDifficulty = gMainMenu.difficultySelection;
+						gMainMenuStoryNew = true;
+					}
 					leaving = true;
-					leaveResult = 1;
+					leaveResult = gMainMenu.story ? 3 : 1;
 					fadeTo(&fade, 1, 1);
 					audioStopMusic(1);
+				} else if (gMainMenu.state == MAIN_MENU_START_GAME) {
+					bool cont = gMainMenu.continueEnabled && gMainMenu.startSelection == 0;
+					if (cont) { // (Continue: the save's difficulty, the character select)
+						*difficulty = saveGet()->storyDifficulty;
+						gMainMenuStoryNew = false;
+						leaving = true;
+						leaveResult = 3;
+						fadeTo(&fade, 1, 1);
+						audioStopMusic(1);
+					} else if (saveGet()->levelCount == 0) { // (New Game, nothing saved: the difficulty)
+						gMainMenu.difficultySelection = 1;
+						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+					} else { // (New Game over a saved story: ResetGame)
+						mainMenuChangeState(m, MAIN_MENU_RESET_GAME);
+					}
+				} else if (gMainMenu.state == MAIN_MENU_RESET_GAME) {
+					// (the reset's popup: mnuResetStoryPrompt, or mnuResetPowerLevelsPrompt for the power levels too)
+					if (!popup) {
+						popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
+						loadGlyph(&popupWindow, "WindowNinePatch");
+						popupDialog = popup ? find(popup, "DialogControl", -1) : -1;
+						popupBox = popup ? find(popup, "ColoredBoxControl", -1) : -1;
+						if (popupBox >= 0)
+							popup->ctl[popupBox].visible = false;
+					}
+					if (popup && popupDialog >= 0)
+						setDialogText(popup, popupDialog,
+						              str(gMainMenu.resetSelection == 0 ? "mnuResetStoryPrompt" : "mnuResetPowerLevelsPrompt"));
+					popupFor = gMainMenu.resetSelection;
 				}
 			} else if (down & KEY_B) {
 				playSound("Menus\\MainMenu_Back");
@@ -2658,6 +2943,10 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					leaveResult = 0;
 					fadeTo(&fade, 1, 0.5f);
 					audioStopMusic(0.5f);
+				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY && gMainMenu.story) { // (story's: StartGame)
+					mainMenuChangeState(m, MAIN_MENU_START_GAME);
+				} else if (gMainMenu.state == MAIN_MENU_RESET_GAME) {
+					mainMenuChangeState(m, MAIN_MENU_START_GAME);
 				} else { // (the options, the difficulty select (Arcade's menu, here the main menu): the main menu)
 					mainMenuChangeState(m, MAIN_MENU_MAIN);
 				}
@@ -2679,6 +2968,21 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		audioTick(FRAME_TIME);
 		frameBegin(top);
 		menuDraw(m, ox, oy);
+		if (popupFor >= 0 && popup) {
+			// Popup.Show: the overlay, then the window the text box's width (264) and its lines' height (12 each, 32
+			// more) centered on the screen, the text 8 px down in it
+			int lines = popupDialog >= 0 && popup->ctl[popupDialog].dialog ? popup->ctl[popupDialog].dialog->lineCount : 1;
+			float w = 264, h = (float)(lines * 12 + 32);
+			float wx = roundf(((float)HUD_W - w) / 2), wy = roundf(((float)HUD_H - h) / 2);
+			if (popupDialog >= 0) {
+				popup->ctl[popupDialog].dx = wx - popup->menu.controls[popupDialog].x;
+				popup->ctl[popupDialog].dy = wy + 8 - popup->menu.controls[popupDialog].y;
+			}
+			if (popupBox >= 0)
+				C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(popup->menu.controls[popupBox].boxColor));
+			drawNinePatch(&popupWindow, 6, ox + wx, oy + wy, w, h);
+			menuDraw(popup, ox, oy);
+		}
 		drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
 		frameEnd(&fade);
 		if (leaving && fade.level >= 1) {
@@ -2689,8 +2993,286 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
 	freeGlyph(&gMainMenu.arrowLeft);
 	freeGlyph(&gMainMenu.arrowRight);
-	gMenus[0] = NULL;
+	freeGlyph(&popupWindow);
+	gMenus[0] = gMenus[1] = NULL;
+	menuClose(popup);
 	menuClose(m);
 	freeUnusedSets();
 	return result;
+}
+
+// ---- The world map's HUD (WorldMap's menu, Menu/Project/WorldMap: the episode header, the level overview, the
+// player's panel, the buttons and the accept button over the vehicle; the leave popup) ----
+
+static struct {
+	FeMenu*     m;
+	FeMenu*     popup;
+	ButtonGlyph buttonR, window;
+	int         header, episodeNumber, episodeTitle, overview, challengesValue, collectiblesValue, bestTime, bestTimeValue;
+	int         buttons, buttonPan, footer, sideOverview, sideReveal, accept, acceptButton, panel, characterSelect;
+	int         popupDialog, popupBox;
+	bool        popupOpen;
+} gMap;
+
+// Shows or hides a control (-1: none)
+static void mapShow(int i, bool visible)
+{
+	if (i >= 0)
+		gMap.m->ctl[i].visible = visible;
+}
+
+static void mapText(int i, const char* text)
+{
+	if (i >= 0)
+		snprintf(gMap.m->ctl[i].text, sizeof(gMap.m->ctl[i].text), "%s", text);
+}
+
+bool mapHudOpen(const char* animProject, int palette)
+{
+	memset(&gMap, 0, sizeof(gMap));
+	if (!loadFrontendData()) {
+		freeFrontendData();
+		return false;
+	}
+	loadGlyph(&gButtonA, "ButtonA");
+	loadGlyph(&gButtonB, "ButtonB");
+	loadGlyph(&gMap.buttonR, "ButtonRB");
+	loadGlyph(&gMap.window, "WindowNinePatch");
+	FeMenu* m = gMap.m = gMenus[0] = menuOpen("WorldMap", NULL);
+	gMap.popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
+	if (!m) {
+		mapHudClose();
+		return false;
+	}
+	gMap.header = find(m, "Header", -1);
+	gMap.episodeNumber = find(m, "EpisodeNumber", -1);
+	gMap.episodeTitle = find(m, "EpisodeTitle", -1);
+	gMap.overview = find(m, "StoryLevelOverview", -1);
+	gMap.challengesValue = find(m, "StoryChallengesValue", -1);
+	gMap.collectiblesValue = find(m, "StoryCollectiblesSecretsValue", -1);
+	gMap.bestTime = find(m, "StoryBestTime", -1);
+	gMap.bestTimeValue = find(m, "StoryBestTimeValue", -1);
+	gMap.buttons = find(m, "ButtonsGroup", -1);
+	gMap.buttonPan = find(m, "ButtonPan", -1);
+	gMap.footer = find(m, "Footer", -1);
+	gMap.sideOverview = find(m, "SideMissionOverview", -1);
+	gMap.sideReveal = find(m, "SideMissionReveal", -1);
+	gMap.accept = find(m, "AcceptGroup", -1);
+	gMap.acceptButton = find(m, "AcceptButtonControl", -1);
+	gMap.characterSelect = find(m, "CharacterSelect", -1);
+	gMap.panel = find(m, "Panel0", -1);
+	// Init / PostReset: the header, the overviews and the reveal hidden; the side missions, the Turtle Lair and the
+	// online search aren't the port's (their buttons hidden). One player: Panel0 only, as it's ready (its character
+	// group shown, no join prompt, no arrows).
+	mapShow(gMap.header, false);
+	mapShow(gMap.episodeNumber, false);
+	mapShow(gMap.overview, false);
+	mapShow(gMap.sideOverview, false);
+	mapShow(gMap.sideReveal, false);
+	mapShow(find(m, "ButtonFindPlayers", -1), false);
+	mapShow(find(m, "ButtonEnterLair", -1), false);
+	mapShow(gMap.accept, false);
+	for (int k = 1; k < MAX_PANELS; k++) {
+		char name[8];
+		snprintf(name, sizeof(name), "Panel%d", k);
+		mapShow(find(m, name, -1), false);
+	}
+	if (gMap.panel >= 0) {
+		mapShow(find(m, "PressToJoin", gMap.panel), false);
+		int group = find(m, "CharacterSelectGroup", gMap.panel);
+		mapShow(group, true);
+		mapShow(find(m, "OnlineName", group), false);
+		mapShow(find(m, "ArrowLeft", group), false);
+		mapShow(find(m, "ArrowRight", group), false);
+		mapShow(find(m, "ArrowsPalette", group), false);
+		mapShow(find(m, "PaletteSquare", group), false);
+		// CharacterSelectionPanel.UpdateCharacterSelection (WorldMap): the character's panel in its palette, its full
+		// name, its power level (the value's frame, paused)
+		const FeChar* ch = NULL;
+		for (int i = 0; i < gCharCount && !ch; i++)
+			if (!strcmp(gChars[i].animProject, animProject))
+				ch = &gChars[i];
+		int panel = find(m, "CharacterPanel", group);
+		if (ch && panel >= 0) {
+			char path[128], anim[40];
+			snprintf(path, sizeof(path), "anim/Menu/WorldMap/PlayerPanels/%s/%s.anm", ch->internalName, ch->internalName);
+			ctlSetSet(&m->ctl[panel], path, palette);
+			snprintf(anim, sizeof(anim), "Panel%s", ch->internalName);
+			for (char* p = anim + 5; *p; p++)
+				*p = (char)tolower((unsigned char)*p);
+			ctlPlay(&m->ctl[panel], anim);
+		}
+		mapText(find(m, "CharacterName", group), ch ? ch->fullName : "");
+		int value = find(m, "PowerValue", group);
+		const SaveHero* hero = ch ? saveHero(saveGet(), ch->internalName) : NULL; // (Save.Heroes[...].PowerLevel)
+		if (value >= 0 && m->ctl[value].set >= 0) {
+			animatorSetFrame(&m->ctl[value].anim, hero ? hero->powerLevel : 0);
+			m->ctl[value].anim.paused = true;
+		}
+	}
+	if (gMap.popup) {
+		gMap.popupDialog = find(gMap.popup, "DialogControl", -1);
+		gMap.popupBox = find(gMap.popup, "ColoredBoxControl", -1);
+		if (gMap.popupBox >= 0)
+			gMap.popup->ctl[gMap.popupBox].visible = false;
+		if (gMap.popupDialog >= 0)
+			setDialogText(gMap.popup, gMap.popupDialog, str("mnuConfirmExitWorldMap"));
+	}
+	return true;
+}
+
+void mapHudLevel(int stage, const char* challenges, const char* collectibles, const char* bestTime)
+{
+	if (!gMap.m)
+		return;
+	// WorldMap.UpdateLevelOverview: the episode's number (lvlEpisodeNumber with it) and its name, the challenges done
+	// at this difficulty, the cameos and collectibles found, the best time if there's one
+	char text[64], id[24];
+	const char* format = str("lvlEpisodeNumber");
+	const char* at = strstr(format, "{0}");
+	if (at)
+		snprintf(text, sizeof(text), "%.*s%02d%s", (int)(at - format), format, stage, at + 3);
+	else
+		snprintf(text, sizeof(text), "%s", format);
+	mapText(gMap.episodeNumber, text);
+	snprintf(id, sizeof(id), "lvlEpisodeName%02d", stage);
+	mapText(gMap.episodeTitle, str(id));
+	mapText(gMap.challengesValue, challenges);
+	mapText(gMap.collectiblesValue, collectibles);
+	mapShow(gMap.bestTime, bestTime != NULL);
+	mapShow(gMap.bestTimeValue, bestTime != NULL);
+	mapText(gMap.bestTimeValue, bestTime ? bestTime : "");
+}
+
+void mapHudTick(float dt)
+{
+	if (gMap.m)
+		menuTick(gMap.m, dt);
+}
+
+// ButtonControl.Render (left aligned): the action's button, then its text (upper case) with a drop shadow under it
+static void mapDrawButton(const ButtonGlyph* g, int i, float ox, float oy)
+{
+	const MenuControlData* d = &gMap.m->menu.controls[i];
+	const GameFont* f = font(d->font);
+	if (!g->ok || !f)
+		return;
+	char text[64];
+	snprintf(text, sizeof(text), "%s", d->text);
+	upper(text);
+	float x = ox + d->x, y = oy + d->y;
+	float tx = x + (float)g->w + kTextOffset[0], ty = y + kTextOffset[1];
+	if (d->dropShadowOffset[0] != 0 || d->dropShadowOffset[1] != 0)
+		menuDrawTextAligned(f, text, tx + d->dropShadowOffset[0], ty + d->dropShadowOffset[1], 0, 1,
+		                    menuColor(d->dropShadowColor), menuColor(d->outlineColor));
+	menuDrawTextAligned(f, text, tx, ty, 0, 1, menuColor(d->textColor), menuColor(d->outlineColor));
+	float th = (float)fontGlyphHeight(f, 'A');
+	float by = (float)(int)((float)g->h / 4.0f) + kButtonOffset[1] - ceilf((th - (float)g->h) / 2.0f);
+	drawGlyph(g, x, floorf(y + by) - (float)g->h - 1);
+}
+
+// Draws a control and what's in it (the shown ones) dx, dy from their places
+static void mapDrawPart(int part, float dx, float dy)
+{
+	FeMenu* m = gMap.m;
+	if (part < 0 || !shown(m, part))
+		return;
+	// (its NinePatchControls, the window's: WindowNinePatch, 8 px margins, Size as the box; under what's in them)
+	for (int i = 0; i < m->count; i++)
+		if ((i == part || menuIsInside(&m->menu, i, part)) && shown(m, i) &&
+		    !strcmp(m->menu.controls[i].type, "NinePatchControl")) {
+			const MenuControlData* d = &m->menu.controls[i];
+			drawNinePatch(&gMap.window, 8, d->x + dx + m->ctl[i].dx + (float)d->box[0], d->y + dy + m->ctl[i].dy + (float)d->box[1],
+			              (float)d->box[2], (float)d->box[3]);
+		}
+	bool* keep = malloc((size_t)m->count);
+	if (!keep)
+		return;
+	// (the menu's draw, with everything but the part and the controls it's in hidden for it)
+	for (int i = 0; i < m->count; i++) {
+		keep[i] = m->ctl[i].visible;
+		bool mine = i == part || menuIsInside(&m->menu, i, part);
+		bool above = false;
+		for (int k = part, guard = 0; k >= 0 && guard < 16 && !above; k = m->menu.controls[k].parent, guard++)
+			above = k == i;
+		if (mine) {
+			m->ctl[i].dx += dx;
+			m->ctl[i].dy += dy;
+		} else if (!above) {
+			m->ctl[i].visible = false;
+		}
+	}
+	menuDraw(m, 0, 0);
+	for (int i = 0; i < m->count; i++) {
+		m->ctl[i].visible = keep[i];
+		if (i == part || menuIsInside(&m->menu, i, part)) {
+			m->ctl[i].dx -= dx;
+			m->ctl[i].dy -= dy;
+		}
+	}
+	free(keep);
+}
+
+void mapHudDraw(const MapHudView* v)
+{
+	FeMenu* m = gMap.m;
+	if (!m)
+		return;
+	// The game's 480x270 screen on the 3DS's 400x240: the parts at its left and top edges stay there, the ones at its
+	// right and bottom move in to the 3DS screen's
+	const float right = (float)(SCREEN_W - HUD_W), bottom = (float)(SCREEN_H - HUD_H);
+	mapShow(gMap.header, v->header);
+	mapShow(gMap.episodeNumber, v->header);
+	mapShow(gMap.overview, v->overview);
+	mapShow(gMap.buttons, v->buttons);
+	mapDrawPart(gMap.footer, right, bottom);
+	mapDrawPart(gMap.header, 0, 0);
+	mapDrawPart(gMap.overview, 0, 0);
+	mapDrawPart(gMap.characterSelect, right, 0);
+	if (v->buttons && gMap.buttonPan >= 0)
+		mapDrawButton(&gMap.buttonR, gMap.buttonPan, right, bottom);
+	if (v->accept && gMap.accept >= 0 && gMap.acceptButton >= 0 && gButtonA.ok) {
+		// (AcceptGroup at the vehicle's screen position, its button in it centered: no text)
+		const MenuControlData* g = &m->menu.controls[gMap.accept];
+		const MenuControlData* b = &m->menu.controls[gMap.acceptButton];
+		float x = v->acceptX + (b->x - g->x) - (float)((int)((float)gButtonA.w + 2) / 2);
+		float y = v->acceptY + (b->y - g->y);
+		float by = (float)(int)((float)gButtonA.h / 4.0f) + kButtonOffset[1];
+		drawGlyph(&gButtonA, x, floorf(y + by) - (float)gButtonA.h - 1);
+	}
+	if (gMap.popupOpen && gMap.popup) {
+		// Popup.Show (OkBack): the overlay, then the window the text box's width (264) and its lines' height (12 each,
+		// 32 more) centered on the screen, the text 8 px down in it; the prompts
+		FeMenu* p = gMap.popup;
+		int d = gMap.popupDialog;
+		int lines = d >= 0 && p->ctl[d].dialog ? p->ctl[d].dialog->lineCount : 1;
+		float w = 264, h = (float)(lines * 12 + 32);
+		float wx = roundf(((float)HUD_W - w) / 2), wy = roundf(((float)HUD_H - h) / 2);
+		float ox = right / 2, oy = bottom / 2;
+		if (d >= 0) {
+			p->ctl[d].dx = wx - p->menu.controls[d].x;
+			p->ctl[d].dy = wy + 8 - p->menu.controls[d].y;
+		}
+		if (gMap.popupBox >= 0)
+			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(p->menu.controls[gMap.popupBox].boxColor));
+		drawNinePatch(&gMap.window, 6, ox + wx, oy + wy, w, h); // (the popup's: 6 px margins)
+		menuDraw(p, ox, oy);
+		drawPrompts(true, true);
+	}
+}
+
+void mapHudPopup(bool open) { gMap.popupOpen = open; }
+
+void mapHudClose(void)
+{
+	gMenus[0] = gMenus[1] = NULL;
+	menuClose(gMap.m);
+	menuClose(gMap.popup);
+	freeGlyph(&gButtonA);
+	freeGlyph(&gButtonB);
+	freeGlyph(&gMap.buttonR);
+	freeGlyph(&gMap.window);
+	freeAllSets();
+	freeFrontendData();
+	memset(&gMap, 0, sizeof(gMap));
 }

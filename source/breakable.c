@@ -1,4 +1,5 @@
 #include "breakable.h"
+#include "challenge.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -730,7 +731,10 @@ static void processAttackResult(Character* c, Scene* s, const AttackResult* r, b
 	Breakable* b = B(c);
 	if (r->result == RESULT_HURT || r->result == RESULT_KNOCKDOWN || r->result == RESULT_JUGGLE) {
 		if (charIsDead(c)) {
-			// (Message 41, TossBreak, for a thrown enemy breaking it: only the story's challenges listen.)
+			// (message 41, TossBreak, for a thrown enemy breaking it: the stage's challenges)
+			const SceneObject* by = r->damage.valid ? r->damage.owner : NULL;
+			if (by && by->kind == OBJ_ENEMY && ((const Character*)by)->isThrownByOpponent)
+				challengesTossBreak(s, c->obj.name);
 			c->currentHit = c->pendingHit;
 			changeState(b, s, BREAKABLE_PRE_DEATH);
 		} else {

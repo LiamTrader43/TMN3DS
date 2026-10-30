@@ -38,3 +38,9 @@ void hudDrawOverlay(Hud* h, Scene* s, struct Player* pl, float drawX, float draw
 // ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, or X, the special's) shows its pressed
 // look for a moment wherever a prompt shows it.
 void hudButtonsPressed(Hud* h, bool a, bool x);
+// Story mode (MainHUD on message 30): a challenge completed or failed, its text, shown at the screen's bottom left
+// (queued behind one showing)
+void hudChallengeUpdate(Hud* h, bool completed, const char* text);
+// Story mode (MainHUD on message 34): a power level up's reward (its description and details, either may be empty),
+// with the character's portrait (its LevelComplete set, palette row), queued behind one showing
+void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details);

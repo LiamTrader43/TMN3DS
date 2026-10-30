@@ -10,6 +10,7 @@
 
 #include "autoscroll.h"
 #include "breakable.h"
+#include "challenge.h"
 #include "enemy.h"
 #include "fx.h"
 #include "hazard.h"
@@ -205,7 +206,13 @@ static bool shouldRiseKick(Player* p)
 }
 // (Specials and taunts aren't ported yet: their buttons aren't read, so these never fire. The game also
 // consumes these buffers when asking.)
-static bool shouldSpecialAttack(Player* p, bool clear) { return isActionBufferActive(p, BUFFER_SPECIAL, clear); }
+bool playerInRadicalMode(const Player* p) { return p->radicalModeTimer > 0; }
+
+// Player.ShouldSpecialAttack (not in radical mode: its buffer kept)
+static bool shouldSpecialAttack(Player* p, bool clear)
+{
+	return p->radicalModeTimer <= 0 && isActionBufferActive(p, BUFFER_SPECIAL, clear);
+}
 static bool shouldTaunt(Player* p) { return isActionBufferActive(p, BUFFER_TAUNT, true); }
 
 // Player.UpdateActionBackBuffers: a press is remembered for a moment, and held attack/special buttons
@@ -512,7 +519,7 @@ static bool whirlwindFXIs(const Player* p, const char* anim)
 static void setNinjaPowerStacks(Player* p, int value)
 {
 	if (!playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER) || p->c.state == 74 || p->ninjaPowerStacks < value)
-		p->ninjaPowerStacks = value < 0 ? 0 : value > 1 ? 1 : value; // (GamePlayerInfo.MaxNPStacks in Arcade: 1)
+		p->ninjaPowerStacks = value < 0 ? 0 : value > p->maxNPStacks ? p->maxNPStacks : value; // (Clamp(0, MaxNPStacks))
 }
 
 // Player.TryStartAttack: attacks that use ninja power need a stack (or infinite ninja power).
@@ -544,17 +551,25 @@ static void doGroundImpact(Player* p, const float reach[2], float freezeDuration
 static bool specialPorted(const Player* p, int state)
 {
 	switch (state) {
-	case PLAYER_STATE_SPECIAL_ATTACK:
-	case PLAYER_STATE_SUPER_DIVE_KICK:
-	case PLAYER_STATE_SUPER_FLYING_KICK: return true;
+	case PLAYER_STATE_SPECIAL_ATTACK:    return true;
+	case PLAYER_STATE_SUPER_DIVE_KICK:   return p->unlockedSpecialAir;   // (_hasUnlockedSpecialAttackAir)
+	case PLAYER_STATE_SUPER_FLYING_KICK: return p->unlockedSpecialDodge; // (_hasUnlockedSpecialAttackDodge)
 	default:                             return false;
 	}
 }
 
-// Character.StartAttack for an attack slot (Player.StartAttack adds nothing outside radical mode).
+// Player.StartAttack: Character.StartAttack, then in radical mode its damage multiplied (RadicalModeDmgMultiplier)
+static void playerStartAttack(Player* p, const AttackStats* attack, int homing, bool checkHoming)
+{
+	charStartAttack(&p->c, S(p), attack, homing, checkHoming);
+	if (p->radicalModeTimer > 0 && p->c.currentAttackDamage.valid)
+		p->c.currentAttackDamage.damage *= gSettings.radicalModeDmgMultiplier;
+}
+
+// Player.StartAttack for an attack slot
 static void startAttack(Player* p, int slot)
 {
-	charStartAttack(&p->c, S(p), slot >= 0 && slot < TCHR_ATTACK_COUNT ? p->attackStats[slot] : NULL, HOMING_NORMAL, true);
+	playerStartAttack(p, slot >= 0 && slot < TCHR_ATTACK_COUNT ? p->attackStats[slot] : NULL, HOMING_NORMAL, true);
 }
 
 static void stopAttack(Player* p, bool isContinuingAttack)
@@ -577,7 +592,7 @@ static Vec3 startAttackAndAim(Player* p, int homing, float impulseSpeed, bool se
 	Character* t = p->c.homingTarget[homing];
 	if (t && !charIsFacing(&p->c, &t->obj))
 		p->c.homingTarget[homing] = t = NULL;
-	charStartAttack(&p->c, S(p), p->c.currentAttack, homing, t == NULL);
+	playerStartAttack(p, p->c.currentAttack, homing, t == NULL);
 	t = p->c.homingTarget[homing]; // (StartAttack may have found one)
 	Vec3 result = { 1.0f * hValue(p), 0.0f * hValue(p), 0.0f * hValue(p) };
 	const AttackStats* a = p->c.currentAttack;
@@ -693,12 +708,29 @@ static bool checkSpecialAttack(Ctx* c, bool inRecoveryOnly)
 	return false;
 }
 
-// Player.CheckRadicalMode (radical mode isn't ported yet; with its button unread this consumes nothing and
-// reports no change).
+// Player.CanUseRadicalMode: unlocked (story mode, power level 8), every ninja power bar full (GameSettings'
+// MaxNinjaPowerStacks), not already in it, not with infinite ninja power
+static bool canUseRadicalMode(const Player* p)
+{
+	return p->unlockedRadicalMode && !playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER) &&
+	       p->ninjaPowerStacks == gSettings.maxNinjaPowerStacks && p->radicalModeTimer <= 0;
+}
+
+// Player.CheckRadicalMode: a taunt with radical mode there to use, on the ground, between attacks (or in an attack's
+// recovery)
 static bool checkRadicalMode(Ctx* c, bool inRecoveryOnly)
 {
-	(void)inRecoveryOnly;
-	shouldTaunt(c->p);
+	Player* p = c->p;
+	if (shouldTaunt(p) && canUseRadicalMode(p)) {
+		int st = p->c.attackState;
+		bool between = inRecoveryOnly ? st == ATTACK_RECOVERY
+		                              : (st == ATTACK_RECOVERY || st == ATTACK_NONE || !p->c.currentAttackDamage.valid ||
+		                                 p->c.currentAttackDamage.hasHit);
+		if (!charIsFrozen(&p->c) && isOnGround(p) && between) {
+			changeState(c, PLAYER_STATE_RADICAL_MODE_START);
+			return true;
+		}
+	}
 	return false;
 }
 
@@ -1301,10 +1333,11 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 		p->underlayOver = false;
 	superFlyingKickOnAnimationEvent(p, event);
 	if (!strcmp(event, "SpecialFlash")) {
-		// (Not in radical mode, which isn't ported.)
-		p->trailActive = true;
-		flashStartColor(&p->c.flash, FLASH_MODE_TRAIL, p->pf->specialFlashColor, 0, gSettings.specialFlashInterval,
-		                gSettings.specialFlashIntervalTimeVisible);
+		if (!p->radicalModeTrailActive) { // (radical mode's trail and flash kept)
+			p->trailActive = true;
+			flashStartColor(&p->c.flash, FLASH_MODE_TRAIL, p->pf->specialFlashColor, 0, gSettings.specialFlashInterval,
+			                gSettings.specialFlashIntervalTimeVisible);
+		}
 	} else if (!strcmp(event, "SpecialHold")) {
 		if (p->specialActivationCanHoldFrame)
 			charSetPaused(&p->c, true);
@@ -1337,8 +1370,7 @@ static void checkIdleInputs(Ctx* c, float dt, bool canGoIdle)
 		if (tryStartAttack(p, TCHR_ATTACK_STATIONARY1))
 			changeState(c, PLAYER_STATE_STATIONARY_ATTACK);
 	} else if (shouldTaunt(p)) {
-		// (Radical mode isn't unlocked in Arcade.)
-		changeState(c, PLAYER_STATE_TAUNT);
+		changeState(c, canUseRadicalMode(p) ? PLAYER_STATE_RADICAL_MODE_START : PLAYER_STATE_TAUNT);
 	} else {
 		if (checkHeavyAttack(c, dt, false, false) || checkSpecialAttack(c, false))
 			return;
@@ -1440,7 +1472,7 @@ static void stateWalk(Ctx* c, int step, float dt)
 			return;
 		}
 		if (shouldTaunt(p)) {
-			changeState(c, PLAYER_STATE_TAUNT); // (radical mode isn't unlocked in Arcade)
+			changeState(c, canUseRadicalMode(p) ? PLAYER_STATE_RADICAL_MODE_START : PLAYER_STATE_TAUNT);
 			return;
 		}
 		if (!onGround(p)) {
@@ -1557,8 +1589,11 @@ static void stateSprint(Ctx* c, int step, float dt)
 				changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
 			return;
 		}
-		if (shouldTaunt(p))
+		if (shouldTaunt(p)) {
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 			return;
+		}
 		if (isDoingRoomExit(p) && shouldJump(p)) {
 			changeState(c, PLAYER_STATE_JUMP);
 			return;
@@ -1726,6 +1761,8 @@ static void stateJump(Ctx* c, int step, float dt)
 			    tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK))
 				changeState(c, PLAYER_STATE_SUPER_DIVE_KICK);
 		} else if (shouldTaunt(p)) {
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 		} else if (currentJumpHeight(p) > ch->diveKickMinHeight && !p->isSuperJump && shouldAttack(p)) {
 			startJumpAttack(c);
 		} else if (currentJumpHeight(p) > ch->flyingGuillotineMinHeight && p->isSuperJump && !p->isDoubleJump &&
@@ -1801,6 +1838,8 @@ static void stateFall(Ctx* c, int step, float dt)
 			if (specialPorted(p, PLAYER_STATE_SUPER_DIVE_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK))
 				changeState(c, PLAYER_STATE_SUPER_DIVE_KICK);
 		} else if (shouldTaunt(p)) {
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 		} else if (!p->isSuperJump && shouldAttack(p)) {
 			startJumpAttack(c);
 		} else if (p->isSuperJump && shouldAttack(p)) {
@@ -1931,8 +1970,9 @@ static void baseStateAttack(Ctx* c, int step, float dt, bool enableInterruptWith
 		}
 		if (isOnGround(p)) {
 			bool groundAttack = !isInAerialAttack(p) && inDeliveryOrRecovery;
-			if ((groundAttack && canContinue) && shouldTaunt(p)) {
-				// (radical mode isn't ported yet)
+			if ((groundAttack && canContinue) && shouldTaunt(p) && canUseRadicalMode(p)) {
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
+				return;
 			}
 			bool special = canContinue && shouldSpecialAttack(p, true);
 			if (groundAttack && special) {
@@ -1942,7 +1982,7 @@ static void baseStateAttack(Ctx* c, int step, float dt, bool enableInterruptWith
 			}
 		} else {
 			bool airAttack = isInAerialAttack(p) && inDeliveryOrRecovery;
-			bool special = canContinue && shouldSpecialAttack(p, true); // (Arcade unlocks the air special)
+			bool special = canContinue && p->unlockedSpecialAir && shouldSpecialAttack(p, true);
 			if (airAttack && special) {
 				if (specialPorted(p, PLAYER_STATE_SUPER_DIVE_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK))
 					changeState(c, PLAYER_STATE_SUPER_DIVE_KICK);
@@ -2088,6 +2128,7 @@ static void stateHeavySwingCharging(Ctx* c, int step, float dt)
 				fx->obj.pos = fxChildPosition(fx);
 			}
 		}
+		challengesPlayerAction(S(p), "HeavySwing"); // (BaseStateHeavySwingCharging's playerActionName: message 31)
 		p->forceHeavyAttackFullyCharged = false;
 		break;
 	case STEP_TICK: {
@@ -2122,6 +2163,8 @@ static void stateHeavySwingCharging(Ctx* c, int step, float dt)
 					playAnimation(p, a->animLoop, false, 1);
 					setAttackSlot(p, TCHR_ATTACK_HEAVY_SWING_CHARGED);
 					p->c.currentAttackDamage = damageInfoGenerate(p->c.currentAttack, &p->c.obj);
+					if (p->radicalModeTimer > 0)
+						p->c.currentAttackDamage.damage *= gSettings.radicalModeDmgMultiplier;
 					if (p->heavySwingChargeFX)
 						fxPlay(p->heavySwingChargeFX, "Hold");
 					Vec3 pos = p->c.obj.pos;
@@ -2455,6 +2498,8 @@ static void stateBackflip(Ctx* c, int step, float dt)
 				changeState(c, PLAYER_STATE_SUPER_FLYING_KICK);
 			}
 		} else if (shouldTaunt(p)) {
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 		} else if (!aerialBackflip && !onGround(p)) {
 			changeState(c, PLAYER_STATE_FALL);
 		} else if (p->c.anim.finished) {
@@ -2504,6 +2549,8 @@ static void stateRoundOff(Ctx* c, int step, float dt)
 			if (specialPorted(p, PLAYER_STATE_SUPER_FLYING_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_FLYING_KICK))
 				changeState(c, PLAYER_STATE_SUPER_FLYING_KICK);
 		} else if (shouldTaunt(p)) {
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 		} else if (!onGround(p)) {
 			changeState(c, PLAYER_STATE_FALL);
 		} else if (p->c.anim.finished && !doSprintCheck(c, moving)) {
@@ -2729,7 +2776,7 @@ static void stateTaunt(Ctx* c, int step, float dt)
 		if (!onGround(p)) {
 			changeState(c, PLAYER_STATE_FALL);
 		} else if (p->c.anim.finished) {
-			if (p->ninjaPowerStacks == 0) // (not in radical mode)
+			if (p->radicalModeTimer <= 0 && p->ninjaPowerStacks == 0)
 				setNP(p, gSettings.maxNP);
 			if (!doSprintCheck(c, moving))
 				selectMovementState(c, true);
@@ -2750,7 +2797,7 @@ static void stateTaunt(Ctx* c, int step, float dt)
 static void startSpecialActivation(Player* p)
 {
 	Scene* s = S(p);
-	// (Message 31, PlayerAction: only the story's challenges listen.)
+	challengesPlayerAction(s, "SpecialAttack"); // (message 31, PlayerAction: the stage's challenges)
 	if (s->freezeFrameDuration <= 0) {
 		Vec3 pos = p->c.obj.pos;
 		float ox = p->c.obj.flipped ? -p->pf->specialFlashOffset[0] : p->pf->specialFlashOffset[0];
@@ -2783,13 +2830,247 @@ static void stopSpecialActivation(Player* p)
 	p->specialSparkFX = NULL;
 }
 
+// ---- Radical mode: its start (StateRadicalModeStart), MainHUD's RadicalModeHUD (the cinematic holding the scene),
+// OnRadicalModeStarted ----
+
+const AnimSet* (*gPlayerSetLoader)(const char* path);
+
+#define RADICAL_FLASH_SET "anim/FX/RadicalMode/RadicalMode.anm"
+
+// CharacterInfo's radical mode flash: TintedFlashAnimation(Flash, its cycle / 10, the base color, then times 1 + its
+// intensity * .2, .4, .6, .8, 1, .8, .6, .4, .2) (XNA's Color * float: each channel, alpha too, truncated, at most 255)
+static void buildRadicalModeFlash(Player* p)
+{
+	const LvlPlayerFields* f = p->pf;
+	static const float k[10] = { 0, 0.2f, 0.4f, 0.6f, 0.8f, 1.0f, 0.8f, 0.6f, 0.4f, 0.2f };
+	for (int i = 0; i < 10; i++)
+		for (int ch = 0; ch < 4; ch++) {
+			float v = i == 0 ? (float)f->radicalModeFlashBaseColor[ch]
+			                 : (float)f->radicalModeFlashBaseColor[ch] * (1.0f + f->radicalModeFlashIntensity * k[i]);
+			p->radicalModeFlashColors[i][ch] = v >= 255.0f ? 255 : (uint8_t)(int)v;
+		}
+	p->radicalModeFlash = (FlashAnim){ f->radicalModeFlashCycleDuration / 10.0f, FLASH_MODE_FLASH, 10, p->radicalModeFlashColors };
+	p->radicalModeFlashBuilt = true;
+}
+
+// Player.OnRadicalModeStarted (the cinematic over): its trail (kept on), its tinted flash looping, its time, and back
+// to idle (or falling)
+static void onRadicalModeStarted(Player* p)
+{
+	Ctx c = ctxOf(p);
+	p->radicalModeTrailActive = true;
+	if (!p->radicalModeFlashBuilt)
+		buildRadicalModeFlash(p);
+	charStartTintedFlash(&p->c, &p->radicalModeFlash, FLASH_LOOP);
+	p->actionBuffers[BUFFER_TAUNT] = 0;
+	p->radicalModeTimer = gSettings.radicalModeTime;
+	changeState(&c, isOnGround(p) ? PLAYER_STATE_IDLE : PLAYER_STATE_FALL);
+}
+
+// AnimatedObject2d.CurrentTimeInAnimation: its frames before this one, and this one's time gone
+static float radicalTimeInAnimation(const Animator* a)
+{
+	if (!a->set || a->anim < 0)
+		return 0;
+	const TanmAnim* an = &a->set->anims[a->anim];
+	float t = 0;
+	for (int i = 0; i < a->frame; i++)
+		t += a->set->frames[an->firstFrame + i].duration;
+	if (a->cycleOnLastFrame && a->finished && a->paused) // (held on its last frame: that one counted whole too)
+		t += a->set->frames[an->firstFrame + a->frame].duration;
+	return t + a->set->frames[an->firstFrame + a->frame].duration - a->delay;
+}
+
+static void radicalHudChangeState(Player* p, Scene* s, int state);
+
+// RadicalModeHUD.StopRadicalMode: the player's radical mode on, the scene going again
+static void radicalHudStop(Player* p, Scene* s)
+{
+	onRadicalModeStarted(p);
+	s->freezeFrameDuration = 0;
+	radicalHudChangeState(p, s, 0);
+}
+
+static void radicalHudChangeState(Player* p, Scene* s, int state)
+{
+	__typeof__(p->radicalHud)* r = &p->radicalHud;
+	r->state = state;
+	if (state == 1) {
+		// StateRadicalModeStart's constructor: the player drawn by the HUD (its RadicalModeStart on the ground, else its
+		// frame held) at its place, the trails hidden, the first one 0.06 s away
+		r->backgroundProgress = 0;
+		animatorStop(&r->flash);
+		animatorInit(&r->player, p->c.anim.set);
+		if (r->instigatorOnGround) {
+			int a = animFind(p->c.anim.set, "RadicalModeStart");
+			if (a >= 0)
+				animatorSetAnim(&r->player, a);
+		} else {
+			animatorSetAnim(&r->player, p->c.anim.anim);
+			animatorSetFrame(&r->player, p->c.anim.frame);
+			r->player.paused = true;
+		}
+		r->playerX = p->c.obj.pos.x + p->c.animOffset.x;
+		r->playerY = (p->c.obj.pos.y + p->c.animOffset.y) - (p->c.obj.pos.z + p->c.animOffset.z);
+		r->playerFlipped = p->c.obj.flipped;
+		for (int k = 0; k < 3; k++) {
+			r->trailProgress[k] = 0;
+			r->trailVisible[k] = false;
+			animatorInit(&r->trails[k], p->c.anim.set);
+		}
+		r->trailStartDelay = 0.06f;
+		r->trailIndexToStart = 0;
+	} else if (state == 2) {
+		// StateRadicalModeFlash's constructor: its RadicalModeEnd (on the ground), the flash (Fx<character>) from its start
+		if (r->instigatorOnGround) {
+			int a = animFind(p->c.anim.set, "RadicalModeEnd");
+			if (a >= 0)
+				animatorSetAnim(&r->player, a);
+		}
+		if (r->flashSet) {
+			animatorReplay(&r->flash);
+			char name[40];
+			snprintf(name, sizeof(name), "Fx%s", p->pf->internalName);
+			int a = animFind(r->flashSet, name);
+			if (a >= 0)
+				animatorSetAnim(&r->flash, a);
+			r->flash.visible = true;
+			r->flash.paused = false;
+		}
+		r->backgroundProgress = 0;
+	}
+}
+
+// RadicalModeHUD.StartRadicalMode: its tints in the character's colors, the scene held (3 s at most), its start
+static void radicalHudStart(Player* p, Scene* s)
+{
+	__typeof__(p->radicalHud)* r = &p->radicalHud;
+	const LvlPlayerFields* f = p->pf;
+	const uint8_t* starts[3] = { f->radicalModeStartColor1, f->radicalModeStartColor2, f->radicalModeStartColor3 };
+	for (int k = 0; k < 3; k++) {
+		flashStop(&r->trailFlash[k]);
+		r->trailFlash[k].interruptible = true;
+		flashStartColor(&r->trailFlash[k], FLASH_MODE_TRAIL, starts[k], 0, 0, 0);
+	}
+	flashStop(&r->flashFlash);
+	r->flashFlash.interruptible = true;
+	flashStartColor(&r->flashFlash, FLASH_MODE_TRAIL, f->radicalModeFlashBaseColor, 0, 0, 0);
+	if (!r->flashSet && gPlayerSetLoader)
+		r->flashSet = gPlayerSetLoader(RADICAL_FLASH_SET);
+	if (r->flashSet && r->flash.set != r->flashSet)
+		animatorInit(&r->flash, r->flashSet);
+	r->instigatorOnGround = isOnGround(p);
+	s->freezeFrameDuration = 3.0f;
+	radicalHudChangeState(p, s, 1);
+}
+
+// RadicalModeHUD.Tick, its states' ticks
+static void radicalHudTick(Player* p, Scene* s, float dt)
+{
+	__typeof__(p->radicalHud)* r = &p->radicalHud;
+	if (r->state == 1) {
+		if (r->backgroundProgress < 1) {
+			r->backgroundProgress += dt / 0.12f;
+			r->backgroundShown = r->backgroundProgress < 1 ? r->backgroundProgress : 1;
+		}
+		if (r->trailStartDelay > 0) {
+			r->trailStartDelay -= dt;
+			if (r->trailStartDelay <= 0) {
+				int k = r->trailIndexToStart;
+				r->trailProgress[k] = 1;
+				r->trailVisible[k] = true;
+				animatorSetAnim(&r->trails[k], r->player.anim);
+				if (!r->instigatorOnGround) {
+					animatorSetFrame(&r->trails[k], r->player.frame);
+					r->trails[k].paused = true;
+				}
+				r->trailIndexToStart++;
+				if (r->trailIndexToStart < 3)
+					r->trailStartDelay = 0.06f;
+			}
+		}
+		for (int k = 0; k < 3; k++) {
+			flashTick(&r->trailFlash[k], dt);
+			if (!(r->trailProgress[k] > 0))
+				continue;
+			r->trailProgress[k] -= dt / 0.39f;
+			if (r->trailProgress[k] > 0) {
+				if (r->instigatorOnGround)
+					animatorTick(&r->trails[k], dt);
+			} else {
+				r->trailVisible[k] = false;
+				if (k == 2) {
+					radicalHudChangeState(p, s, 2);
+					break;
+				}
+			}
+		}
+	} else if (r->state == 2) {
+		flashTick(&r->flashFlash, dt);
+		if (r->backgroundProgress > 0) {
+			r->backgroundProgress -= dt / 0.3f;
+			r->backgroundShown = r->backgroundProgress > 0 ? r->backgroundProgress : 0;
+			if (r->backgroundProgress <= 0) {
+				radicalHudStop(p, s);
+				return;
+			}
+		}
+		// (the background fades back out from 0.27 s before the flash's end; no flash: at once)
+		if (r->backgroundProgress <= 0 &&
+		    (!r->flashSet || radicalTimeInAnimation(&r->flash) > animCurrentDuration(&r->flash) - 0.3f + 0.03f))
+			r->backgroundProgress = 1;
+	}
+}
+
+// RadicalModeHUD.TickFromPlayerFreezeFrame: its tick, then its flash's and its player's animations
+static void radicalHudTickFromPlayerFreezeFrame(Player* p, Scene* s, float dt)
+{
+	__typeof__(p->radicalHud)* r = &p->radicalHud;
+	radicalHudTick(p, s, dt);
+	if (r->flashSet)
+		animatorTick(&r->flash, dt);
+	if (r->player.set)
+		animatorTick(&r->player, dt);
+}
+
+// State 74: radical mode's start. Once the scene isn't held: the ninja power spent, the player hidden (the HUD draws
+// it), its sound, the HUD's cinematic.
+static void stateRadicalModeStart(Ctx* c, int step, float dt)
+{
+	(void)dt;
+	Player* p = c->p;
+	Scene* s = S(p);
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		p->radicalModeWaitingToActivate = true;
+		break;
+	case STEP_TICK:
+		if (p->radicalModeWaitingToActivate && s->freezeFrameDuration <= 0) {
+			setNinjaPowerStacks(p, 0);
+			p->c.anim.visible = false;
+			p->c.shadowVisible = false;
+			scenePlaySound(s, "VO\\RadicalModeActivate");
+			radicalHudStart(p, s);
+			p->radicalModeWaitingToActivate = false;
+		}
+		break;
+	case STEP_DESTRUCTOR:
+		p->c.anim.visible = true;
+		p->c.shadowVisible = true;
+		break;
+	}
+}
+
 // Player.TickFreezeFrame: while the scene holds, the input still buffers; during its own special's activation
 // the player keeps animating (holding its animation's last frame), shakes, and dims the screen.
 static void playerTickFreezeFrame(Player* p, Scene* s, float dt)
 {
 	Ctx c = ctxOf(p);
 	updateActionBackBuffers(&c, dt);
-	if (p->specialActivationFreezeFrameActive) { // (or the radical mode HUD's instigator: not ported)
+	bool radicalHud = p->radicalHud.state != 0; // (RadicalModeHUD.Instigator == this)
+	if (radicalHud)
+		p->actionBuffers[BUFFER_TAUNT] = 0;
+	if (p->specialActivationFreezeFrameActive || radicalHud) {
 		if (p->vfxLayer.visible)
 			animatorTick(&p->vfxLayer, dt);
 		flashTick(&p->c.flash, dt);
@@ -2819,6 +3100,8 @@ static void playerTickFreezeFrame(Player* p, Scene* s, float dt)
 		if (p->specialSparkFX && p->specialSparkFX->obj.active)
 			p->specialSparkFX->obj.vt->tick(&p->specialSparkFX->obj, s, dt);
 	}
+	if (radicalHud)
+		radicalHudTickFromPlayerFreezeFrame(p, s, dt);
 	if (s->freezeFrameDuration <= 0) {
 		if (p->specialActivationFreezeFrameActive)
 			stopSpecialActivation(p);
@@ -2855,7 +3138,7 @@ static void tickTrail(Player* p, float dt)
 		int slot = p->trailItemCount < cap ? (p->trailItemFirst + p->trailItemCount++) % cap : p->trailItemFirst++ % cap;
 		p->trailItemFirst %= cap;
 		memset(&p->trailItems[slot], 0, sizeof(p->trailItems[slot]));
-		if (p->trailActive) {
+		if (p->trailActive || p->radicalModeTrailActive) {
 			const Character* c = &p->c;
 			p->trailItems[slot].visible = c->anim.visible;
 			p->trailItems[slot].x = c->obj.pos.x + c->animOffset.x;
@@ -2874,17 +3157,26 @@ int playerTrailGhosts(const Player* p, PlayerTrailGhost* out, int max)
 	int count = 0, n = 0;
 	for (int i = 0; i < p->trailItemCount; i++)
 		count += p->trailItems[(p->trailItemFirst + i) % cap].visible;
-	// TintedFlashMotionTrailFilter: the trail color for the newest, 60% of it for the oldest
+	// TintedFlashMotionTrailFilter: its colors from the newest to the oldest (the special's: its trail color, then 60%
+	// of it; radical mode's: its three)
 	const uint8_t* c = p->pf->specialTrailColor;
+	const uint8_t* radical[3] = { p->pf->radicalModeTrailColor1, p->pf->radicalModeTrailColor2, p->pf->radicalModeTrailColor3 };
+	int colors = p->radicalModeTrailActive ? 3 : 2;
 	for (int i = 0, k = 0; i < p->trailItemCount && n < max; i++) {
 		const __typeof__(p->trailItems[0])* it = &p->trailItems[(p->trailItemFirst + i) % cap];
 		if (!it->visible)
 			continue;
-		int idx = (int)((float)k / (float)count * 2.0f);
-		idx = 1 - (idx < 0 ? 0 : idx > 1 ? 1 : idx);
-		float f = idx ? 0.6f : 1.0f;
-		out[n++] = (PlayerTrailGhost){ it->frame, it->x, it->y, it->flipped,
-		                               { (uint8_t)(c[0] * f), (uint8_t)(c[1] * f), (uint8_t)(c[2] * f), (uint8_t)(c[3] * f) } };
+		int idx = (int)((float)k / (float)count * (float)colors);
+		idx = colors - 1 - (idx < 0 ? 0 : idx > colors - 1 ? colors - 1 : idx);
+		PlayerTrailGhost g = { it->frame, it->x, it->y, it->flipped, { 0 } };
+		if (p->radicalModeTrailActive) {
+			memcpy(g.color, radical[idx], 4);
+		} else {
+			float f = idx ? 0.6f : 1.0f;
+			for (int ch = 0; ch < 4; ch++)
+				g.color[ch] = (uint8_t)(c[ch] * f);
+		}
+		out[n++] = g;
 		k++;
 	}
 	return n;
@@ -3058,6 +3350,8 @@ static void doGroundImpact(Player* p, const float reach[2], float freezeDuration
 			res.valid = true;
 			res.victim = o;
 			res.damage = damageInfoGenerate(p->c.currentAttack, &p->c.obj);
+			if (p->radicalModeTimer > 0)
+				res.damage.damage *= gSettings.radicalModeDmgMultiplier;
 			res.result = RESULT_UNAFFECTED;
 			charBlockIncomingAttack(t, s, &res);
 		} else {
@@ -3065,6 +3359,8 @@ static void doGroundImpact(Player* p, const float reach[2], float freezeDuration
 			if (dx * dx + dy * dy < rr && o->pos.z < p->c.obj.pos.z + gSettings.superDiveKickGroundImpactHeight &&
 			    ellipseCollide(p->c.obj.pos.x, p->c.obj.pos.y, reach[0], reach[1], o->pos.x, o->pos.y, 1.0, 1.0)) {
 				DamageInfo d = damageInfoGenerate(p->c.currentAttack, &p->c.obj);
+				if (p->radicalModeTimer > 0)
+					d.damage *= gSettings.radicalModeDmgMultiplier;
 				// A shield breaker on a Zorax's or Triceraton Enforcer's shield: the shield takes the blow first
 				if (p->c.currentAttack && p->c.currentAttack->isShieldBreaker && enemyIsShieldActive(e)) {
 					AttackResult res = { 0 };
@@ -3369,7 +3665,7 @@ static void stateSuperFlyingKickMondo(Ctx* c, int step, float dt)
 		p->c.currentAttack = pre; // CurrentPlayerAttack = _superFlyingKickPreAttack
 		charResetSpeed(&p->c);
 		p->specialActivationCanHoldFrame = true;
-		charStartAttack(&p->c, S(p), pre, HOMING_SUPER, false);
+		playerStartAttack(p, pre, HOMING_SUPER, false);
 		startSpecialActivation(p);
 		p->trailActive = true;
 		p->superFlyingKickAttack1LoopedOnce = false;
@@ -4272,7 +4568,7 @@ static void stateSuperFlyingKickSplinter(Ctx* c, int step, float dt)
 		}
 		if (p->c.anim.finished) {
 			if (animIs(p, "SpecialFlyingKickStartup")) {
-				charStartAttack(&p->c, S(p), p->c.currentAttack, HOMING_SUPER, false);
+				playerStartAttack(p, p->c.currentAttack, HOMING_SUPER, false);
 				playAnimation(p, "SpecialFlyingKickEnd", false, 1);
 				animatorSetAnim(&p->vfxLayer, animFind(p->vfxLayer.set, "SpecialFlyingKickFxEnd"));
 				charStartFreeze(&p->c, 0.1f, false);
@@ -4333,7 +4629,7 @@ static void stateSuperFlyingKickKarai(Ctx* c, int step, float dt)
 		p->specialActivationCanHoldFrame = true;
 		playAnimation(p, p->c.currentAttack->anim, false, 1);
 		p->sfkShotCount = 0x7fffffff; // (int.MaxValue until she lands)
-		charStartAttack(&p->c, S(p), p->c.currentAttack, HOMING_SUPER, false);
+		playerStartAttack(p, p->c.currentAttack, HOMING_SUPER, false);
 		p->trailActive = true;
 		break;
 	case STEP_TICK: {
@@ -4398,7 +4694,7 @@ static void stateSuperDiveKickUsagi(Ctx* c, int step, float dt)
 		charResetSpeed(&p->c);
 		p->trailActive = true;
 		p->specialActivationCanHoldFrame = true;
-		charStartAttack(&p->c, S(p), p->c.currentAttack, HOMING_NORMAL, true);
+		playerStartAttack(p, p->c.currentAttack, HOMING_NORMAL, true);
 		startSpecialActivation(p);
 		p->groundImpactVictimCount = 0;
 		p->c.localTimer = 5;
@@ -5050,10 +5346,11 @@ static void cvtStopGrabReaction(Character* ch, Scene* s, int reason)
 	startGrabRecovery(p);
 }
 
-// Player.StartGrabReaction: held by an enemy. (Message 39, PlayerGrabbed: only the story's challenges listen.)
+// Player.StartGrabReaction: held by an enemy (message 39, PlayerGrabbed: the stage's challenges count it)
 static void cvtStartGrabReaction(Character* ch, Scene* s, Character* attacker)
 {
 	charStartGrabReaction(ch, s, attacker);
+	challengesPlayerGrabbed(s);
 	Ctx c = ctxOf((Player*)ch);
 	changeState(&c, PLAYER_STATE_GRAB_REACTION);
 }
@@ -5122,7 +5419,7 @@ void playerStartWhipGrab(Player* p, struct Enemy* attacker, const AttackStats* a
 static void startSpecialGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, float delay, int repetitions,
                              uint8_t state)
 {
-	// (message 39 only counts for challenges)
+	challengesPlayerGrabbed(S(p)); // (message 39)
 	p->recurringDamage = damageInfoGenerate(attack, &((Character*)attacker)->obj);
 	// (the hit a knockdown out of it starts from: new AttackResultEx(this, damage))
 	p->c.pendingHit = (AttackResult){ .valid = true, .victim = &p->c.obj, .damage = p->recurringDamage, .result = RESULT_UNAFFECTED };
@@ -5282,6 +5579,7 @@ static int updateRecurringDamage(Ctx* c, float dt, bool doDamage)
 }
 
 static bool shouldRollReaction(Player* p);
+static void startRollReaction(Ctx* c);
 
 bool playerCanCurrentlyBeGrabbedForBigGrab(const Player* p)
 {
@@ -5292,7 +5590,7 @@ bool playerCanCurrentlyBeGrabbedForBigGrab(const Player* p)
 void playerStartRatKingGrab(Player* p, struct Enemy* attacker, const AttackStats* attack, int swingCount)
 {
 	p->ratKingSwingCount = swingCount;
-	// (message 39 only counts for challenges; its recurring damage never ends by time)
+	challengesPlayerGrabbed(S(p)); // (message 39; its recurring damage never ends by time)
 	p->recurringDamage = damageInfoGenerate(attack, &((Character*)attacker)->obj);
 	p->c.pendingHit = (AttackResult){ .valid = true, .victim = &p->c.obj, .damage = p->recurringDamage, .result = RESULT_UNAFFECTED };
 	p->c.grabInstigator = (Character*)attacker;
@@ -5320,7 +5618,7 @@ void playerEndRatKingGrab(Player* p, const DamageInfo* dmg)
 void playerStartMouserModel3Grab(Player* p, struct Enemy* attacker, const AttackStats* attack, int swingCount)
 {
 	p->ratKingSwingCount = swingCount; // (_ratKingSwingCount)
-	// (message 39 only counts for challenges; its recurring damage never ends by time)
+	challengesPlayerGrabbed(S(p)); // (message 39; its recurring damage never ends by time)
 	p->recurringDamage = damageInfoGenerate(attack, &((Character*)attacker)->obj);
 	p->c.pendingHit = (AttackResult){ .valid = true, .victim = &p->c.obj, .damage = p->recurringDamage, .result = RESULT_UNAFFECTED };
 	p->c.grabInstigator = (Character*)attacker;
@@ -5364,7 +5662,7 @@ void playerEndMouserModel3Grab(Player* p, const DamageInfo* dmg)
 
 void playerStartSuperShredderGrab(Player* p, struct Enemy* attacker, const AttackStats* attack)
 {
-	// (message 39 only counts for challenges; its recurring damage never ends by time)
+	challengesPlayerGrabbed(S(p)); // (message 39; its recurring damage never ends by time)
 	p->recurringDamage = damageInfoGenerate(attack, &((Character*)attacker)->obj);
 	p->c.pendingHit = (AttackResult){ .valid = true, .victim = &p->c.obj, .damage = p->recurringDamage, .result = RESULT_UNAFFECTED };
 	p->c.grabInstigator = (Character*)attacker;
@@ -5615,7 +5913,7 @@ static void stateThrown(Ctx* c, int step, float dt)
 				charStartThrownBounce(ch, s);
 				playAnimation(p, charIsDead(ch) ? "KnockdownKoBounce" : "KnockdownBounce", false, 1);
 			} else if (shouldRollReaction(p)) {
-				changeState(c, PLAYER_STATE_ROLL); // (StartWakeUpRoll)
+				startRollReaction(c); // (StartWakeUpRoll)
 			} else if (ch->anim.finished) {
 				changeState(c, charIsDead(ch) ? PLAYER_STATE_KO : PLAYER_STATE_GET_UP); // (no one to revive it)
 			}
@@ -5939,7 +6237,7 @@ static void stateBurntReaction(Ctx* c, int step, float dt)
 	case STEP_TICK:
 		charUpdateNormalHit(ch, ch->scene, dt);
 		if (animIs(p, "HitstunBurntEnd") && shouldRollReaction(p)) {
-			changeState(c, PLAYER_STATE_ROLL); // (StartEscapeRoll)
+			startRollReaction(c); // (StartEscapeRoll)
 			break;
 		}
 		if (ch->anim.finished) {
@@ -6114,12 +6412,13 @@ static void stateElectrocutedReaction(Ctx* c, int step, float dt)
 				selectMovementState(c, true);
 		} else if (!charIsDead(ch)) {
 			if (shouldRollReaction(p)) {
-				changeState(c, PLAYER_STATE_ROLL); // escape roll
+				startRollReaction(c); // escape roll
 			} else if (shouldSpecialAttack(p, true)) {
 				if (specialPorted(p, PLAYER_STATE_SPECIAL_ATTACK) && tryStartAttack(p, TCHR_ATTACK_SPECIAL))
 					changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
 			} else if (shouldTaunt(p)) {
-				// (radical mode isn't ported yet)
+				if (canUseRadicalMode(p))
+					changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 			}
 		}
 		break;
@@ -6180,7 +6479,7 @@ static void stateSquished(Ctx* c, int step, float dt)
 }
 
 // Player.StateFallInHole: down a manhole or a pit, then back up at the climb-out position (a pit's damage taken
-// then). (Message 37 to everyone: only the challenges listen.)
+// then). (Message 37 to everyone: the stage's challenges.)
 static void stateFallInHole(Ctx* c, int step, float dt)
 {
 	Player* p = c->p;
@@ -6188,6 +6487,7 @@ static void stateFallInHole(Ctx* c, int step, float dt)
 	Scene* s = S(p);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
+		challengesPlayerFellInPit(s);
 		ch->canBeHurt = false;
 		charResetSpeed(ch);
 		ch->collideWithBoundaryX = false;
@@ -6275,8 +6575,11 @@ static void stateGrab(Ctx* c, int step, float dt)
 				t->obj.pos = (Vec3){ p->c.obj.pos.x, p->c.obj.pos.y - 1.0f, p->c.obj.pos.z };
 				DamageInfo dmg = damageInfoGenerate(suplex ? p->suplexAttack : p->shoulderThrowAttack, &p->c.obj);
 				dmg.depth = charVulnBoxDepth(t);
+				if (p->radicalModeTimer > 0)
+					dmg.damage *= gSettings.radicalModeDmgMultiplier;
 				if (suplex) {
 					enemyStartSuplexed(e, s, p->c.obj.flipped ? -1.0f : 1.0f, &dmg);
+					challengesThrown(s, p->shoulderThrowAttack->name); // (message 28, CharacterThrown)
 					p->c.syncedReactionTarget = t;
 					changeState(c, PLAYER_STATE_SUPLEX);
 				} else {
@@ -6285,7 +6588,7 @@ static void stateGrab(Ctx* c, int step, float dt)
 					enemyStartThrown(e, s, &p->c, (Vec3){ p->c.obj.pos.x, p->c.obj.pos.y - 0.1f, p->c.obj.pos.z }, dir,
 					                 a->knockdownHorizontalImpulse, a->knockdownVerticalImpulse, p->pf->impulseFactors,
 					                 (Impulse){ 0, 0 }, &dmg);
-					// (Message 28, CharacterThrown: only the story's challenges listen.)
+					challengesThrown(s, a->name); // (message 28, CharacterThrown: the stage's challenges)
 					changeState(c, PLAYER_STATE_THROW);
 				}
 				break;
@@ -6298,6 +6601,8 @@ static void stateGrab(Ctx* c, int step, float dt)
 				if (d.y < 0) {
 					DamageInfo dmg = damageInfoGenerate(p->flingSlamAttack, &p->c.obj);
 					dmg.depth = charVulnBoxDepth(t);
+					if (p->radicalModeTimer > 0)
+						dmg.damage *= gSettings.radicalModeDmgMultiplier;
 					if (hasCustomSlam(p)) // (Player.HasCustomSlam: Mona and Karai)
 						enemyStartCustomSlammed(e, s, &dmg,
 						                        p->chr->kind == TCHR_KIND_KARAI ? p->pf->isSlamVictimHittingOthers : true);
@@ -6383,6 +6688,10 @@ static void stateGrabAttack(Ctx* c, int step, float dt, const AttackStats* attac
 		setAttackSlot(p, -1);
 		p->c.currentAttack = attack;
 		playAnimation(p, attack->anim, false, 1);
+		if (st == PLAYER_STATE_SLAM) // (Player.StateSlam / StateToss: message 31)
+			challengesPlayerAction(S(p), "FlingSlam");
+		else if (st == PLAYER_STATE_TOSS)
+			challengesPlayerAction(S(p), "FlingToss");
 		if (st == PLAYER_STATE_THROW)
 			p->enemiesThrown++;
 		if (st == PLAYER_STATE_THROW || st == PLAYER_STATE_SUPLEX)
@@ -6431,6 +6740,7 @@ static void stateSlamMona(Ctx* c, int step, float dt)
 		setAttackSlot(p, -1);
 		p->c.currentAttack = p->flingSlamAttack;
 		playAnimation(p, p->flingSlamAttack->anim, false, 1);
+		challengesPlayerAction(S(p), "FlingSlam"); // (Mona.StateSlam: message 31)
 		break;
 	case STEP_TICK: {
 		startSprintCheck(c);
@@ -6498,6 +6808,7 @@ static void stateSlamKarai(Ctx* c, int step, float dt)
 		p->c.currentAttack = p->flingSlamAttack;
 		playAnimation(p, p->flingSlamAttack->anim, false, 1);
 		repositionFlingSlamSyncTarget(p);
+		challengesPlayerAction(S(p), "FlingSlam"); // (Karai.StateSlam: message 31)
 		break;
 	case STEP_TICK:
 		if (animIs(p, p->flingSlamAttack->anim)) {
@@ -6562,6 +6873,11 @@ static void stateKO(Ctx* c, int step, float dt)
 		playerClearStatusEffects(p);
 		if (s->difficulty != 0) // (kept on easy)
 			setNinjaPowerStacks(p, 0);
+		p->radicalModeTimer = 0;
+		p->radicalModeTrailActive = false;
+		p->radicalModeWaitingToActivate = false;
+		if (ch->flash.active && (ch->flash.anim == &p->radicalModeFlash || ch->flash.anim == &p->infiniteNinjaPowerFlash))
+			flashStop(&ch->flash);
 		// (off a hover board: falling away)
 		playAnimation(p, charHasFlyingVehicle(ch) ? "KnockdownFall" : ch->previousState == 63 ? "KnockdownKoBounce" : "KnockdownKo",
 		              false, 1);
@@ -6667,6 +6983,7 @@ static void runState(Ctx* c, uint8_t state, int step, float dt)
 			stateSpecialAttackKarai(c, step, dt);
 		break;
 	case PLAYER_STATE_TAUNT:                stateTaunt(c, step, dt); break;
+	case PLAYER_STATE_RADICAL_MODE_START:   stateRadicalModeStart(c, step, dt); break;
 	case PLAYER_STATE_CUTSCENE:             stateCutscene(c, step, dt); break;
 	case PLAYER_STATE_LEVEL_CELEBRATION:    stateLevelCelebration(c, step, dt); break;
 	case PLAYER_STATE_SUPER_DIVE_KICK:      stateSuperDiveKickFor(c, step, dt); break;
@@ -6734,9 +7051,17 @@ static void clearActionBackBuffers(Player* p)
 static bool shouldRollReaction(Player* p) { return !charIsDead(&p->c) && shouldBackflip(p); }
 static bool shouldQuickStand(Player* p) { return !charIsDead(&p->c) && !p->isDoingQuickStand && shouldJump(p); }
 
+// Player.StartRollReaction (StartEscapeRoll and StartWakeUpRoll): message 31, then the roll
+static void startRollReaction(Ctx* c)
+{
+	challengesPlayerAction(S(c->p), "EscapeRoll");
+	changeState(c, PLAYER_STATE_ROLL);
+}
+
 static void startQuickStand(Ctx* c)
 {
 	Player* p = c->p;
+	challengesPlayerAction(S(p), "QuickStand"); // (message 31)
 	if (animIs(p, "KnockdownDown"))
 		playAnimation(p, "KnockdownGetup", false, gSettings.quickStandAnimationSpeedMultiplier);
 	else
@@ -6802,12 +7127,13 @@ static void stateHurt(Ctx* c, int step, float dt)
 			if (!doSprintCheck(c, moving))
 				selectMovementState(c, true);
 		} else if (shouldRollReaction(p)) {
-			changeState(c, PLAYER_STATE_ROLL); // escape roll
+			startRollReaction(c); // escape roll
 		} else if (shouldSpecialAttack(p, true)) {
 			if (specialPorted(p, PLAYER_STATE_SPECIAL_ATTACK) && tryStartAttack(p, TCHR_ATTACK_SPECIAL))
 				changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
 		} else if (shouldTaunt(p)) {
-			// (radical mode isn't ported yet)
+			if (canUseRadicalMode(p))
+				changeState(c, PLAYER_STATE_RADICAL_MODE_START);
 		}
 		break;
 	}
@@ -6899,7 +7225,7 @@ static void stateKnockdownFall(Ctx* c, int step, float dt)
 			return;
 		}
 		if (p->knockdownEscapeRollWindowTimer > 0 && shouldRollReaction(p))
-			changeState(c, PLAYER_STATE_ROLL); // escape roll
+			startRollReaction(c); // escape roll
 		p->knockdownEscapeRollWindowTimer -= dt;
 		if (isOnGround(p)) {
 			if (!ch->hasSpawnedLandingDust) {
@@ -6921,7 +7247,7 @@ static void stateKnockdownFall(Ctx* c, int step, float dt)
 				break;
 			}
 			if (shouldRollReaction(p)) {
-				changeState(c, PLAYER_STATE_ROLL); // wake-up roll
+				startRollReaction(c); // wake-up roll
 				return;
 			}
 			if (!ch->anim.finished)
@@ -6962,7 +7288,7 @@ static void stateGetUp(Ctx* c, int step, float dt)
 		bool moving = !isZero(getDirection(c));
 		updateSprintCheck(p, dt, moving);
 		if (shouldRollReaction(p)) {
-			changeState(c, PLAYER_STATE_ROLL); // wake-up roll
+			startRollReaction(c); // wake-up roll
 			return;
 		}
 		if (shouldQuickStand(p)) {
@@ -7257,7 +7583,10 @@ static void onLevelCompleted(Player* p, Scene* s)
 	s->levelCompleteStreak = p->longestStreak;
 	s->levelCompleteKOs = p->enemiesDefeated;
 	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
-	playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
+	if (s->story) // (a point reward for each life left)
+		playerIncrementScore(p, gSettings.levelCompleteScorePerLifeReward * p->lifeCount);
+	else
+		playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
 	if (p->enemiesDefeated > 0)
 		playerIncrementScore(p, gSettings.specialRewardScoreBonus);
 	p->shouldCelebrate = true;
@@ -7476,6 +7805,11 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	charVehicleReset(&p->c); // (Character.Reset: its starting ride, and its effects allowed)
 	// The player's health lives in its player info: an arcade game starts with the game's starting HP.
 	p->c.maxHP = gSettings.startingMaxHP > 0 ? gSettings.startingMaxHP : 1;
+	p->maxNPStacks = 1; // (an arcade game's: GamePlayerInfo.StartGame)
+	p->powerLevel = 0;
+	p->unlockedSpecialAir = p->unlockedSpecialDodge = true; // (Player.LoadPlayerInfo in Arcade)
+	p->unlockedRadicalMode = false;
+	p->powerLevelUps = 0;
 	{
 		// (an arcade game's: CharacterSelectionPanel sets the lives for the difficulty)
 		int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
@@ -7488,6 +7822,10 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.visible = true;
 	p->attackButtonForceReleaseHold = p->specialButtonForceReleaseHold = true;
 	p->smallBiteGrabTimer = 0; // (Player.Reset)
+	p->radicalModeTimer = 0;
+	p->radicalModeTrailActive = p->radicalModeWaitingToActivate = false;
+	memset(&p->radicalHud, 0, sizeof(p->radicalHud)); // (MainHUD's RadicalModeHUD.Reset: hidden)
+	p->radicalHud.backgroundShown = 1; // (its box as the menu has it: its color)
 	p->damageOnLand = false;
 	p->landDamage = 0;
 	p->smallBiteImmediateFromSpawn = false;
@@ -7642,7 +7980,16 @@ static void playerTick(Player* p, float dt)
 		if (p->comboPointsExpirationTimer <= 0)
 			setComboPoints(p, 0);
 	}
-	if (p->smallBiteGrabTimer > 0) // (after the radical mode's, not ported)
+	if (p->radicalModeTimer > 0) { // (its end: the trail and the flash stop; meanwhile the flash kept going)
+		p->radicalModeTimer -= dt;
+		if (p->radicalModeTimer <= 0) {
+			p->radicalModeTrailActive = false;
+			flashStop(&p->c.flash);
+		} else if (!p->c.flash.active && p->radicalModeFlashBuilt) {
+			charStartTintedFlash(&p->c, &p->radicalModeFlash, FLASH_LOOP);
+		}
+	}
+	if (p->smallBiteGrabTimer > 0)
 		p->smallBiteGrabTimer -= dt;
 
 	if (isOnGround(p) && !charIsDead(&p->c) && !(p->c.state == 62 || p->c.state == 63)) {
@@ -7781,7 +8128,7 @@ static void startNinjaPowerGainFX(Player* p)
 // The NP setter: Player.UpdateNinjaPowerStacks (Arcade: one stack at most).
 static void setNP(Player* p, int np)
 {
-	const int maxNP = gSettings.maxNP, maxStacks = 1; // (GamePlayerInfo.MaxNPStacks in Arcade)
+	const int maxNP = gSettings.maxNP, maxStacks = p->maxNPStacks; // (GamePlayerInfo.MaxNPStacks)
 	p->np = np;
 	if (p->ninjaPowerStacks == maxStacks) {
 		p->np = 0;
@@ -7798,7 +8145,7 @@ static void setNP(Player* p, int np)
 void playerIncreaseCombo(Player* p, bool increaseNP)
 {
 	setComboPoints(p, p->comboPoints + 1);
-	if (increaseNP) // (not in radical mode)
+	if (increaseNP && p->radicalModeTimer <= 0)
 		setNP(p, p->np + 1);
 }
 
@@ -7810,11 +8157,87 @@ void playerStartReviveFlashFX(Player* p)
 
 // Player.IncrementScore and the Score setter (arcade mode): kept within 0 to 999999, and a life for every
 // ArcadeScoreForLife points crossed (IncreaseLifeCount; lives stay within 99).
+// Player.IncreaseLifeCount (the LifeCount setter keeps it within 99)
+static void increaseLifeCount(Player* p)
+{
+	if (p->lifeCount < 99)
+		p->lifeCount++;
+	p->hudOneUpTimer = 0.8f;
+}
+
+// Player.UpdatePowerLevel (story mode): each power level the score has reached, in turn, its reward and unlock
+static void updatePowerLevel(Player* p)
+{
+	while (p->powerLevel < gSettings.powerLevelCount) {
+		const LvlPowerLevel* pl = &gSettings.powerLevels[p->powerLevel];
+		if (pl->scoreCost > p->score)
+			break;
+		switch (pl->type) {
+		case POWER_LEVEL_EXTRA_H_P: // (GamePInfo.MaxHP and HP, neither clamped)
+			p->c.maxHP += pl->amount;
+			p->c.hp += pl->amount;
+			break;
+		case POWER_LEVEL_EXTRA_N_P:
+			if (p->maxNPStacks < gSettings.maxNinjaPowerStacks)
+				p->maxNPStacks++;
+			break;
+		case POWER_LEVEL_EXTRA_LIFE:
+			increaseLifeCount(p);
+			break;
+		}
+		// (SendMessageAll(34, PowerLevelUpMessageExtraInfo): the HUD's popup)
+		if (p->powerLevelUps < (int)(sizeof(p->powerLevelUpTypes) / sizeof(p->powerLevelUpTypes[0]))) {
+			p->powerLevelUpTypes[p->powerLevelUps][0] = (uint8_t)pl->type;
+			p->powerLevelUpTypes[p->powerLevelUps][1] = (uint8_t)pl->bonusType;
+			p->powerLevelUps++;
+		}
+		switch (pl->bonusType) {
+		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
+		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
+		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
+		}
+		p->powerLevel++;
+	}
+}
+
+void playerSetStoryProgress(Player* p, int powerLevel, int score)
+{
+	p->powerLevel = powerLevel;
+	p->score = score;
+	// GamePlayerInfo.GetPowerLevelBonuses and ApplyStoryStats
+	int extraHP = 0, extraNPStacks = 0, extraLives = 0;
+	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = false;
+	for (int i = 1; i <= powerLevel && i <= gSettings.powerLevelCount; i++) {
+		const LvlPowerLevel* pl = &gSettings.powerLevels[i - 1];
+		if (pl->type == POWER_LEVEL_EXTRA_LIFE)
+			extraLives += pl->amount;
+		else if (pl->type == POWER_LEVEL_EXTRA_N_P)
+			extraNPStacks++;
+		else if (pl->type == POWER_LEVEL_EXTRA_H_P)
+			extraHP += pl->amount;
+		// (Player.LoadPlayerInfo: the unlocks of the power levels it has)
+		switch (pl->bonusType) {
+		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
+		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
+		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
+		}
+	}
+	p->c.maxHP = gSettings.startingMaxHP + extraHP;
+	int stacks = extraNPStacks + 1, maxStacks = gSettings.maxNinjaPowerStacks;
+	p->maxNPStacks = stacks < 1 ? 1 : stacks > maxStacks ? maxStacks : stacks;
+	p->lifeCount = gSettings.startingLifeCount + extraLives;
+	p->c.hp = p->c.maxHP; // (StartLevel)
+}
+
 void playerIncrementScore(Player* p, int value)
 {
 	int old = p->score;
 	int now = old + value;
 	p->score = now < 0 ? 0 : now > 999999 ? 999999 : now;
+	if (S(p)->story) { // (the Score setter: the hero's power level, story mode's only reward)
+		updatePowerLevel(p);
+		return;
+	}
 	float per = (float)gSettings.arcadeScoreForLife;
 	if (per > 0 && (int)((float)now / per) > (int)((float)old / per) && p->lifeCount < 99) {
 		p->lifeCount++;
@@ -7878,6 +8301,7 @@ const char* playerStateName(int state)
 	case 20:                                return "BackKickAttack";
 	case PLAYER_STATE_SPECIAL_ATTACK:       return "SpecialAttack";
 	case PLAYER_STATE_TAUNT:                return "Taunt";
+	case PLAYER_STATE_RADICAL_MODE_START:   return "RadicalModeStart";
 	case PLAYER_STATE_SUPER_DIVE_KICK:      return "SuperDiveKick";
 	case PLAYER_STATE_SUPER_FLYING_KICK:    return "SuperFlyingKick";
 	case PLAYER_STATE_SHOULDER_BASH:        return "ShoulderBashAttack";

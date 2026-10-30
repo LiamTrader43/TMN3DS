@@ -41,7 +41,21 @@ typedef struct Pickup {
 	bool             isPartyForm;
 	int              previousPlayerCount;
 	float            morphTimer;
+	// Story mode's CameoPickup and SideMissionCollectible: their post-pickup and celebration message
+	bool             postPickupStarted;
+	float            postPickupTimer;
 } Pickup;
+
+// Story mode's save, for its cameos and collectibles (CameoPickup / SideMissionCollectible, by kind and GUID): whether
+// it was found already (it's gone from the start), and finding it (SaveGame.OnSideMissionCameoFreed /
+// OnSideMissionCollectiblePickUp). NULL: none (never found).
+extern bool (*gPickupStoryFound)(int kind, const uint8_t guid[16]);
+extern void (*gPickupStoryFind)(int kind, const uint8_t guid[16]);
+// A collected cameo's or collectible's celebration message (its StateCollected Render): its text, alpha and where
+// (game coordinates: centered at x, its bottom at y), clamped as the game does to the camera's frame at (camX, camY),
+// the text measuring textW x textH; false when there's none
+bool pickupCelebration(const Pickup* p, float camX, float camY, float textW, float textH, const char** text,
+                       float* alpha, float* x, float* y);
 
 void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const AnimSet* set, Scene* s);
 // RigidBody.Tick for a pickup: its displacement and its passive push (the scroll's, once) move it, against the

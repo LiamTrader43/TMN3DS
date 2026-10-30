@@ -57,6 +57,8 @@ switch (args[1])
     case "cutscene": LevelExport.RunCutscene(args[2], Path.GetFullPath(args[3])); break;
     case "credits": LevelExport.RunCredits(Path.GetFullPath(args[2])); break;
     case "strings": LevelExport.RunStrings(Path.GetFullPath(args[2]), args.Skip(3)); break;
+    case "story": LevelExport.RunStory(contentDir, Path.GetFullPath(args[2]), args.Skip(3)); break;
+    case "worldmap": LevelExport.RunWorldMap(contentDir, Path.GetFullPath(args[2])); break;
     case "dialoglines": LevelExport.RunDialogLines(args[2]); break;
     case "random": RandomTrace.Run(Path.GetFullPath(args[2])); break;
     case "intros": ExportIntros(contentDir, Path.GetFullPath(args.Length > 2 ? args[2] : "intros.json")); break;

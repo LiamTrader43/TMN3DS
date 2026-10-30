@@ -14,7 +14,8 @@ Usage:
     py tools/pack_sounds.py <gameDir> <romfsDir> <level.json> [<levelName>]
 
 Environment: SOUND_CACHE=<dir> (the encodings kept there and reused), SKIP_CHARACTER_BANKS=1 (only the level's bank),
-STAGE_JSON (the stage's scene: its music), EXTRA_CUTSCENES=A,B (cutscenes the level ends with: their sounds too).
+STAGE_JSON (the stage's scene: its music), EXTRA_CUTSCENES=A,B (cutscenes the level ends with: their sounds too),
+STORY_LEVEL_JSON (the level's story mode export: its objects' sounds in the level's bank too, the story's own objects').
 
 sounds.bin (little endian): "TSND", u32 soundCount, groupCount, channelCount, stringsSize; then
   channels: u32 name, f32 volume, i32 maxSounds, i32 playOnlyIfFree
@@ -367,6 +368,11 @@ def main():
     for n in filter(None, os.environ.get("EXTRA_CUTSCENES", "").split(",")):
         level["standaloneCutscenes"].append(json.load(open(os.path.join(EXTRACTED, "cutscenes", n + ".json"),
                                                            encoding="utf-8")))
+    story_json = os.environ.get("STORY_LEVEL_JSON")
+    if story_json:  # (one bank for both modes: the story's objects' sounds with the arcade's)
+        story = json.load(open(story_json, encoding="utf-8"))
+        level["objects"] = level["objects"] + story["objects"]
+        level["pools"] = level["pools"] + story["pools"]
     names = set(sounds_by) | set(groups_by)
     banks = find_sound_names(level, os.path.join(EXTRACTED, "anims"), names)
     # (a character's bank leaves out only what every level's bank has, the code's sounds: the same banks whichever

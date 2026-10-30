@@ -168,6 +168,7 @@ struct Character {
 	const CharacterVT* cvt;
 	const CharClass*   cls;
 	Scene*             scene;     // for animation events
+	const char*        className; // an enemy's GetType().Name (the level object's type: story mode's challenges)
 
 	// AnimatedGameObject
 	Animator anim;

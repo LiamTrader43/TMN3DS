@@ -22,7 +22,16 @@ for scn in extracted/scene/Stage_*.scn; do
 	stg=$(ls romfs/stage/Stage/$stage/*.stg 2>/dev/null | sort | head -1)
 	[ -n "$stg" ] || continue
 	env=""
+	lvl="$stage"
 	case "$name" in
+		storyrad*) # (story mode with radical mode used (SCNRADICAL=1 when recorded): power level, score 2000)
+			pl=${name#storyrad}
+			env="SCNSTORY=1 SCNSEED=1 SCNPL=$pl SCNSCORE=2000"
+			lvl="${stage}_story" ;;
+		storyp*) # (story mode: the level's story export; the hero's power level, its score 2000 from level 10)
+			pl=${name#storyp}
+			env="SCNSTORY=1 SCNSEED=1 SCNPL=$pl SCNSCORE=$([ "$pl" -ge 10 ] && echo 2000 || echo 0)"
+			lvl="${stage}_story" ;;
 		l99*) env="SCNLIVES=99 SCNSEED=3" ;;
 		d0) env="SCNLIVES=99 SCNSEED=1 SCNDIFF=0" ;;
 		d2) env="SCNLIVES=99 SCNSEED=1 SCNDIFF=2" ;;
@@ -31,7 +40,7 @@ for scn in extracted/scene/Stage_*.scn; do
 		s3c) env="SCNSEED=3" ;;
 		s*) env="SCNSEED=${name#s}" ;;
 	esac
-	echo "$base|$env tools/scene_test/scene_test.exe romfs $stg romfs/level/$stage.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
+	echo "$base|$env tools/scene_test/scene_test.exe romfs $stg romfs/level/$lvl.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
 done
 xargs -P 8 -I{} sh -c 'line="{}"; name=${line%%|*}; cmd=${line#*|}; echo "$name: $(eval env $cmd 2>&1 | tail -1)"' < "$jobs"
 rm -f "$jobs"

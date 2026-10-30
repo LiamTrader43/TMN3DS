@@ -21,6 +21,11 @@ enum { PICKUP_IDLE, PICKUP_COLLECTED, PICKUP_HELD_BY_NPC, PARTY_WAIT_FOR_GAME_LO
 #define STEAM_BLINK_INTERVAL    0.05f
 
 static const LvlPickup* D(const Pickup* p) { return p->data; }
+static bool isCameo(const Pickup* p) { return D(p)->kind == PICKUP_CAMEO_PICKUP; }
+static bool isCollectible(const Pickup* p) { return D(p)->kind == PICKUP_SIDE_MISSION_COLLECTIBLE; }
+
+bool (*gPickupStoryFound)(int kind, const uint8_t guid[16]);
+void (*gPickupStoryFind)(int kind, const uint8_t guid[16]);
 static bool isBox(const Pickup* p) { return D(p)->kind <= PICKUP_BOX_PICKUP && D(p)->kind != PICKUP_CAMEO_PICKUP &&
                                             D(p)->kind != PICKUP_SIDE_MISSION_COLLECTIBLE; }
 static bool isParty(const Pickup* p) { return D(p)->kind == PICKUP_PARTY_PIZZA; }
@@ -67,6 +72,7 @@ static bool canPickup(const Pickup* p, const Player* pl)
 		return pl && playerCanBeHealed(pl);
 	case PICKUP_SCORE_PICKUP:
 	case PICKUP_STATUS_EFFECT_PIZZA:
+	case PICKUP_SIDE_MISSION_COLLECTIBLE:
 		return pl && !charIsDead(&pl->c);
 	default:
 		return true;
@@ -118,8 +124,23 @@ static void applyPickupEffect(Pickup* p)
 		if (canPickup(p, pl))
 			playerAddStatusEffect(pl, D(p)->statusEffectType, true, D(p)->statusEffectDuration);
 		break;
+	case PICKUP_CAMEO_PICKUP: // (CameoPickup: freed, in the save, and its points)
+		if (gPickupStoryFind)
+			gPickupStoryFind(D(p)->kind, D(p)->storyId);
+		for (int i = 0; i < p->scene->playerCount; i++) {
+			Player* q = p->scene->players[i];
+			if (q->c.obj.active)
+				playerIncrementScoreWithPopup(q, gSettings.cameoFoundScoreReward, gSettings.scorePopupFormat);
+			else // (GamePlayerInfo.Score)
+				playerIncrementScore(q, gSettings.cameoFoundScoreReward);
+		}
+		break;
+	case PICKUP_SIDE_MISSION_COLLECTIBLE: // (SideMissionCollectible: picked up, in the save)
+		if (gPickupStoryFind)
+			gPickupStoryFind(D(p)->kind, D(p)->storyId);
+		break;
 	default:
-		break; // (cameos and collectibles: their screens aren't ported)
+		break;
 	}
 }
 
@@ -379,11 +400,133 @@ static void stateCollected(Pickup* p, int step, float dt)
 	}
 }
 
+// CameoPickup.StateCollected: its pickup animation, the voice-over, collected at once (not killed: it stays, turning to
+// face a player nearby, its celebration message showing)
+static void cameoStateCollected(Pickup* p, int step, float dt)
+{
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		setAnim(&p->anim, D(p)->storyPickupAnim);
+		p->postPickupStarted = false;
+		p->postPickupTimer = 0;
+		p->localTimer = -0.5f;
+		stateCollected(p, step, dt); // (Pickup's: _localTimer 0 again)
+		scenePlaySound(p->scene, D(p)->voiceOverOnPickup);
+		completePickup(p, true);
+		break;
+	case STEP_TICK:
+		p->localTimer += dt;
+		if (p->postPickupStarted) {
+			// (the first player active, not KO (IsDead), within 128 px: faced when more than 32 px away along X)
+			int count = 0;
+			float zx = 0;
+			for (int i = 0; i < p->scene->playerCount; i++) {
+				const Character* c = &p->scene->players[i]->c;
+				float dx = c->obj.pos.x - p->obj.pos.x, dy = c->obj.pos.y - p->obj.pos.y;
+				if (c->obj.active && !charIsDead(c) && sqrtf(dx * dx + dy * dy) < 128.0f) {
+					zx += c->obj.pos.x;
+					count++;
+					break;
+				}
+			}
+			zx /= (float)count;
+			if (zx - p->obj.pos.x < -32.0f || zx - p->obj.pos.x > 32.0f)
+				p->obj.flipped = zx < p->obj.pos.x;
+		} else {
+			int pick = animFind(p->anim.set, D(p)->storyPickupAnim);
+			if (pick < 0 || (p->anim.anim == pick && p->anim.finished)) {
+				p->postPickupStarted = true;
+				int post = animFind(p->anim.set, D(p)->storyPostPickupAnim);
+				if (post >= 0 && p->anim.anim != post)
+					animatorSetAnim(&p->anim, post);
+			}
+		}
+		break;
+	}
+}
+
+// SideMissionCollectible.StateCollected: over the player that took it, its pickup animation, then the post-pickup
+// one for PostPickupDuration (blinking out at the end), then collected (and gone: KillOnPickup)
+static void collectibleStateCollected(Pickup* p, int step, float dt)
+{
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		if (D(p)->storyPickupAnim[0])
+			setAnim(&p->anim, D(p)->storyPickupAnim);
+		p->postPickupStarted = false;
+		p->postPickupTimer = 0;
+		p->localTimer = -0.5f;
+		stateCollected(p, step, dt); // (Pickup's: _localTimer 0 again)
+		if (p->targetPlayer)
+			scenePlaySound(p->scene, D(p)->voiceOverOnPickup);
+		break;
+	case STEP_TICK:
+		if (p->postPickupStarted) {
+			p->localTimer += dt;
+			float dur = D(p)->postPickupDuration;
+			if (p->postPickupTimer - (dur - 0.15f) > 0)
+				p->visible = fmod((double)p->postPickupTimer, 0.03999999910593033) < 0.019999999552965164;
+			if (p->postPickupTimer <= dur) {
+				p->postPickupTimer += dt;
+				if (p->postPickupTimer > dur) {
+					completePickup(p, true);
+					break;
+				}
+			}
+		} else {
+			int pick = D(p)->storyPickupAnim[0] ? animFind(p->anim.set, D(p)->storyPickupAnim) : -1;
+			if (pick < 0 || (p->anim.anim == pick && p->anim.finished)) {
+				p->postPickupStarted = true;
+				int post = D(p)->storyPostPickupAnim[0] ? animFind(p->anim.set, D(p)->storyPostPickupAnim) : -1;
+				if (post >= 0)
+					animatorSetAnim(&p->anim, post);
+			}
+		}
+		if (p->targetPlayer) { // (CELEBRATION_Y_RENDER_OFFSET: 72 px over the player)
+			p->obj.pos = p->targetPlayer->c.obj.pos;
+			p->obj.pos.z += 72.0f;
+			sceneInvalidate(p->scene, &p->obj);
+		}
+		break;
+	}
+}
+
+bool pickupCelebration(const Pickup* p, float camX, float camY, float textW, float textH, const char** text,
+                       float* alpha, float* x, float* y)
+{
+	if ((!isCameo(p) && !isCollectible(p)) || p->state != PICKUP_COLLECTED || !p->obj.active || !D(p)->celebrationMessage[0])
+		return false;
+	// (in over 0.3 s, out over 0.3 s after 4 s, cubed)
+	float lo = p->localTimer / 0.3f, hi = (p->localTimer - 4.0f) / 0.3f;
+	float num = (lo < 0 ? 0 : lo > 1 ? 1 : lo) - (hi < 0 ? 0 : hi > 1 ? 1 : hi);
+	num = num * num * num;
+	// (the animation's first frame's rect top, where the object is drawn: 4 px over it, sliding 8 px in)
+	int anim = p->anim.anim < 0 ? 0 : p->anim.anim;
+	const TanmFrame* f = &p->anim.set->frames[p->anim.set->anims[anim].firstFrame];
+	float top = (float)f->rectY + (p->obj.pos.y - p->obj.pos.z);
+	float px = floorf(p->obj.pos.x), py = floorf(top - 4.0f + 8.0f * (1.0f - num));
+	// (Vector2.Clamp: within the camera's frame, 8 px in)
+	float minX = textW / 2 + 8 + camX, minY = textH + 8 + camY, maxX = 480.0f + textW / 2 + 8 + camX,
+	      maxY = 270.0f - 8 + camY;
+	*x = px < minX ? minX : px > maxX ? maxX : px;
+	*y = py < minY ? minY : py > maxY ? maxY : py;
+	*text = D(p)->celebrationMessage;
+	*alpha = num;
+	return true;
+}
+
 static void runState(Pickup* p, uint8_t st, int step, float dt)
 {
 	switch (st) {
 	case PICKUP_IDLE:
 		pickupStateIdle(p, step, dt);
+		// CameoPickup.StateIdle (after Pickup's): once it can be picked up, the local player's at once
+		if (isCameo(p) && step == STEP_TICK && !p->pickupDisabled) {
+			if (!p->targetPlayer && p->scene->playerCount > 0)
+				p->targetPlayer = p->scene->players[0];
+			if (p->targetPlayer)
+				changeState(p, PICKUP_COLLECTED);
+		}
 		if (isBox(p))
 			boxStateIdle(p, step, dt);
 		if (isParty(p))
@@ -392,7 +535,12 @@ static void runState(Pickup* p, uint8_t st, int step, float dt)
 			flyingStateIdle(p, step);
 		break;
 	case PICKUP_COLLECTED:
-		stateCollected(p, step, dt);
+		if (isCameo(p))
+			cameoStateCollected(p, step, dt);
+		else if (isCollectible(p))
+			collectibleStateCollected(p, step, dt);
+		else
+			stateCollected(p, step, dt);
 		break;
 	case PARTY_WAIT_FOR_GAME_LOAD:
 		if (step == STEP_CONSTRUCTOR) {
@@ -469,10 +617,17 @@ static void pickupReset(SceneObject* o, Scene* s)
 		setAnim(&p->anim, D(p)->unopenedIdleAnim);
 		p->wasVisibleOnScreen = false;
 	}
-	// CameoPickup.Reset and SideMissionCollectible.Reset in an arcade game: gone (story mode's collectables).
-	if (D(p)->kind == PICKUP_CAMEO_PICKUP || D(p)->kind == PICKUP_SIDE_MISSION_COLLECTIBLE) {
-		o->active = false;
-		sceneInvalidate(s, o);
+	// CameoPickup.Reset and SideMissionCollectible.Reset: their idle animation; gone in an arcade game, and in story
+	// mode once found (the save's)
+	if (isCameo(p) || isCollectible(p)) {
+		if (isCameo(p) || D(p)->storyIdleAnim[0])
+			setAnim(&p->anim, D(p)->storyIdleAnim);
+		p->postPickupStarted = false;
+		p->postPickupTimer = 0;
+		if (!s->story || (gPickupStoryFound && gPickupStoryFound(D(p)->kind, D(p)->storyId))) {
+			o->active = false;
+			sceneInvalidate(s, o);
+		}
 	}
 }
 

@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 4
+#define LVL_VERSION 7
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -634,6 +634,15 @@ typedef struct {
 	LvlFlash superJumpFlash;
 	LvlFlash whirlwindFlash;
 	LvlFlash infiniteNinjaPowerFlash;
+	uint8_t  radicalModeStartColor1[4];
+	uint8_t  radicalModeStartColor2[4];
+	uint8_t  radicalModeStartColor3[4];
+	uint8_t  radicalModeFlashBaseColor[4];
+	uint8_t  radicalModeTrailColor1[4];
+	uint8_t  radicalModeTrailColor2[4];
+	uint8_t  radicalModeTrailColor3[4];
+	float    radicalModeFlashCycleDuration;
+	float    radicalModeFlashIntensity;
 	char     startLassoGrabSound[48];
 	char     startBurntReactionSound[48];
 	char     startElectrifiedReactionSound[48];
@@ -701,7 +710,7 @@ typedef struct {
 	float    superFlyingKickSmallHitShakeIntensity[2];
 	float    superFlyingKickStartupVerticalSpeed;
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 5976, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 6012, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -735,6 +744,34 @@ typedef struct {
 	int32_t  endBlockCount;
 } LvlCamBlock;
 _Static_assert(sizeof(LvlCamBlock) == 76, "LvlCamBlock layout");
+
+typedef struct {
+	int32_t  scoreCost;
+	int32_t  type;
+	int32_t  bonusType;
+	int32_t  amount;
+} LvlPowerLevel;
+_Static_assert(sizeof(LvlPowerLevel) == 16, "LvlPowerLevel layout");
+
+typedef struct {
+	int32_t  difficulty;
+	uint8_t  id[16];
+	int32_t  type;
+	int32_t  count;
+	char     item1[32];
+	char     item2[32];
+	char     title[96];
+	char     completed[96];
+	char     failed[96];
+} LvlChallenge;
+_Static_assert(sizeof(LvlChallenge) == 380, "LvlChallenge layout");
+
+typedef struct {
+	int32_t  kind;
+	char     a[32];
+	char     b[48];
+} LvlChallengePair;
+_Static_assert(sizeof(LvlChallengePair) == 84, "LvlChallengePair layout");
 
 typedef struct {
 	float    gravityAcceleration;
@@ -899,6 +936,8 @@ typedef struct {
 	float    completionPreAnimDelay;
 	int32_t  levelCompleteScorePerLifeReward;
 	int32_t  specialRewardScoreBonus;
+	float    radicalModeTime;
+	float    radicalModeDmgMultiplier;
 	int32_t  arcadeLevelCompleteScoreReward[3];
 	int32_t  arcadeScoreForLife;
 	int32_t  arcadeStartingLifeCount[3];
@@ -966,8 +1005,38 @@ typedef struct {
 	char     scorePopupFormat[32];
 	uint8_t  enforcerShieldDamageTintShaderColor[4];
 	uint8_t  enforcerShieldDamageTextureModulateColor[4];
+	int32_t  maxNinjaPowerStacks;
+	int32_t  challengeCompleteScoreReward;
+	int32_t  cameoFoundScoreReward;
+	int32_t  discoverCameoScoreReward;
+	char     powerLevelUpSound[32];
+	uint8_t  challengeTitleColorCompleted[4];
+	uint8_t  challengeTitleOutlineColorCompleted[4];
+	uint8_t  challengeDescriptionColorCompleted[4];
+	uint8_t  challengeDescriptionOutlineColorCompleted[4];
+	uint8_t  challengeTitleColorFailed[4];
+	uint8_t  challengeTitleOutlineColorFailed[4];
+	uint8_t  challengeDescriptionColorFailed[4];
+	uint8_t  challengeDescriptionOutlineColorFailed[4];
+	int32_t  powerLevelCount;
+	LvlPowerLevel powerLevels[12];
+	int32_t  challengeCount;
+	LvlChallenge challenges[9];
+	int32_t  challengePairCount;
+	LvlChallengePair challengePairs[192];
+	char     challengeCompletedTitle[32];
+	char     challengeFailedTitle[32];
+	char     powerLevelUpHP[48];
+	char     powerLevelUpNP[48];
+	char     powerLevelUpLife[48];
+	char     powerLevelUpAir[64];
+	char     powerLevelUpAirDesc[96];
+	char     powerLevelUpDodge[64];
+	char     powerLevelUpDodgeDesc[96];
+	char     powerLevelUpRadical[64];
+	char     powerLevelUpRadicalDesc[96];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 3008, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 23536, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -1700,8 +1769,15 @@ typedef struct {
 	char     openingSteamAnim[32];
 	int32_t  statusEffectType;
 	float    statusEffectDuration;
+	uint8_t  storyId[16];
+	char     storyIdleAnim[32];
+	char     storyPickupAnim[32];
+	char     storyPostPickupAnim[32];
+	float    postPickupDuration;
+	char     voiceOverOnPickup[48];
+	char     celebrationMessage[64];
 } LvlPickup;
-_Static_assert(sizeof(LvlPickup) == 428, "LvlPickup layout");
+_Static_assert(sizeof(LvlPickup) == 656, "LvlPickup layout");
 
 typedef struct {
 	char     animSet[96];
@@ -2346,6 +2422,12 @@ typedef struct {
 	LvlCharClass       cls;
 	LvlBreakableFields b;
 } LvlBreakable;
+
+enum { CHALLENGE_DEFEAT_ENEMIES, CHALLENGE_DEFEAT_ENEMIES_USING_ATTACK, CHALLENGE_PERFORM_ACTIONS, CHALLENGE_LEVEL_UNHARMED, CHALLENGE_LEVEL_NO_SPECIAL, CHALLENGE_LEVEL_NO_FALLING_IN_PIT, CHALLENGE_TOSS_ENEMIES_IN_PIT, CHALLENGE_PLAYER_GRABBED, CHALLENGE_HURT_FROM, CHALLENGE_TOSS_BREAK, CHALLENGE_COUNT, CHALLENGE_INVALID };
+
+enum { POWER_LEVEL_NONE, POWER_LEVEL_EXTRA_N_P, POWER_LEVEL_EXTRA_H_P, POWER_LEVEL_EXTRA_LIFE, POWER_LEVEL_CHARACTER_UNLOCK };
+
+enum { POWER_BONUS_NONE, POWER_BONUS_SPECIAL_ATTACK_AIR, POWER_BONUS_SPECIAL_ATTACK_DODGE, POWER_BONUS_RADICAL_MODE };
 
 enum { STRAT_NONE, STRAT_WAIT, STRAT_FALL, STRAT_FALL_IN_PLACE, STRAT_FALL_IN_PLACE_BLIMP, STRAT_KNOCKDOWN_IN_PLACE, STRAT_RUN_IN, STRAT_RUN_IN_JUMP_KICK, STRAT_GROUND_POUND, STRAT_KATANA_DOWN_STAB, STRAT_MOUSER_HOOKED, STRAT_RUN_IN_DYNAMITE, STRAT_RUN_IN_CHARGE, STRAT_JUMP, STRAT_RUN_IN_ATTACK, STRAT_RUN_IN_SHOOT, STRAT_RUN_IN_WAIT, STRAT_WAIT_AND_WALK_IN_DOWNWARDS, STRAT_JUMP_TO_POSITION, STRAT_JUMP_TO_POSITION_AND_ATTACK, STRAT_JUMP_THROUGH_TO_POSITION, STRAT_WAIT_AND_ATTACK, STRAT_WAIT_AND_WALK_IN_DOWNWARDS_AND_ATTACK, STRAT_RUN_IN_UPWARD, STRAT_RUN_IN_BLOCK_AND_WAIT, STRAT_APPEAR, STRAT_MOUSER_HOP_IN, STRAT_KUNAI_JUMP_THROW, STRAT_KUNAI_JUMP_TO_POSITION_THROW, STRAT_BILLBOARD, STRAT_KITE_IN, STRAT_STONE_WARRIOR_JUMP_FROM_PIT, STRAT_SPAWN_ANIM_WITH_COORDINATOR, STRAT_CHARGE_IMMEDIATE_FROM_SPAWN };
 

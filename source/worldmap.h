@@ -1,0 +1,15 @@
+// Story mode's world map (WorldMap, the HUD of the scene 2d\Level\Scene2d\WorldMap): the van drives between the
+// stages' waypoints along the map's paths, the paths and waypoints a stage completed for the first time unlocks
+// revealed in turn; the level overview of the stage it's at; A plays it.
+#pragma once
+#include <citro2d.h>
+
+#include "frontend.h"
+
+enum { WORLDMAP_STAGE, WORLDMAP_LEAVE, WORLDMAP_QUIT };
+
+// Runs the world map for the player's character (choice). justCompleted: the stage (1-16) just completed
+// (GameInfo.HasJustCompletedCurrentLevel: its first completion reveals what it unlocks), 0 for none.
+// WORLDMAP_STAGE: a stage picked (*stage, 1-16); WORLDMAP_LEAVE: the map left (B, confirmed: to the character
+// select); WORLDMAP_QUIT: the app is closing.
+int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCompleted, int* stage);

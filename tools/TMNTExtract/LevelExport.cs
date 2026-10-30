@@ -78,6 +78,185 @@ static class LevelExport
     }
 
     // Some LocIDs' English text (the menus' strings the port needs), as a JSON object
+    // Story mode's data: the power levels (PowerLevels\PowerLevels), each stage's challenges per difficulty (their
+    // English texts as ChallengeInfo.GetChallengeTitle / GetChallengeCompleteTitle / GetChallengeFailTitle make them),
+    // cameos and side mission collectibles (StageData\StagesData), and the English strings `ids`.
+    public static void RunStory(string contentDir, string outPath, IEnumerable<string> ids)
+    {
+        var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
+            Paris.Engine.System.Localisation.LocManager.LOCMANAGER_ROOT_PATH + "English", true);
+        var locById = new Dictionary<string, string>();
+        foreach (var row in loc) if (row.Count >= 2) locById[row[0]] = row[1];
+        string S(string id) => locById.TryGetValue(id, out var s) ? s : "";
+        var pls = (Paris.Game.System.Progression.PowerLevelList)GameData.LoadPbn(Path.Combine(contentDir, "PowerLevels", "PowerLevels.zpbn"));
+        var stages = (Paris.Game.System.StageList)GameData.LoadPbn(Path.Combine(contentDir, "StageData", "StagesData.zpbn"));
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginObject();
+        w.Key("powerLevels"); w.BeginArray();
+        foreach (var pl in pls.Items)
+        {
+            w.BeginObject();
+            w.Key("level"); w.Value(pl.PowerLevel);
+            w.Key("scoreCost"); w.Value(pl.ScoreCost);
+            w.Key("type"); w.Value(pl.Type.ToString());
+            w.Key("bonusType"); w.Value(pl.BonusType.ToString());
+            w.Key("amount"); w.Value(pl.Amount);
+            w.Key("characterUnlock"); w.Value(pl.CharacterUnlock ?? "");
+            w.Key("unlocksId"); w.Value(pl.Unlocks?.ID ?? "");
+            w.Key("unlocks"); w.Value(S(pl.Unlocks?.ID ?? ""));
+            w.EndObject();
+        }
+        w.EndArray();
+        w.Key("stages"); w.BeginArray();
+        foreach (var st in stages.Items)
+        {
+            st.Setup(); // (EpisodeNumber from its name)
+            w.BeginObject();
+            w.Key("name"); w.Value(st.Name);
+            w.Key("index"); w.Value(st.Index);
+            w.Key("episode"); w.Value(st.EpisodeNumber);
+            w.Key("debugOnly"); w.Value(st.IsDebugOnly);
+            w.Key("challenges"); w.BeginArray();
+            foreach (var list in new[] { st.ChallengesEasy, st.ChallengesMedium, st.ChallengesHard })
+            {
+                w.BeginArray();
+                foreach (var c in list)
+                {
+                    string type = c.Type.ToString();
+                    string enemy = S("mnuChallengeEnemies" + c.ChallengeItemName1 + "Name");
+                    string action1 = S("mnuChallenge" + c.ChallengeItemName1 + "Name"), action2 = S("mnuChallenge" + c.ChallengeItemName2 + "Name");
+                    string Fmt(string id, bool fail)
+                    {
+                        string f = S(id);
+                        switch (c.Type)
+                        {
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.DefeatEnemies:
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.DefeatEnemiesUsingAttack:
+                                return fail ? "" : string.Format(f, c.Count, enemy, action2);
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.HurtFrom:
+                                return string.Format(f, c.Count, action1);
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.TossBreak:
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.PerformActions:
+                                return fail ? "" : string.Format(f, c.Count, action1);
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.TossEnemiesInPit:
+                                return fail ? "" : string.Format(f, c.Count);
+                            case Paris.Game.Actor.ChallengeInfo.ChallengeType.PlayerGrabbed:
+                                return string.Format(f, c.Count);
+                            default:
+                                return f;
+                        }
+                    }
+                    w.BeginObject();
+                    w.Key("id"); w.Value(c.Id.ToString());
+                    w.Key("type"); w.Value(type);
+                    w.Key("count"); w.Value(c.Count);
+                    w.Key("item1"); w.Value(c.ChallengeItemName1 ?? "");
+                    w.Key("item2"); w.Value(c.ChallengeItemName2 ?? "");
+                    w.Key("title"); w.Value(Fmt("mnuChallenge" + type + "Title", false));
+                    w.Key("completed"); w.Value(Fmt("mnuChallenge" + type + "Completed", false));
+                    w.Key("failed"); w.Value(Fmt("mnuChallenge" + type + "Fail", true));
+                    w.EndObject();
+                }
+                w.EndArray();
+            }
+            w.EndArray();
+            w.Key("cameos"); w.BeginArray();
+            foreach (var cm in st.CameoPickups)
+            {
+                w.BeginObject();
+                w.Key("id"); w.Value(cm.ID.ToString());
+                w.Key("cameo"); w.Value(cm.Cameo.ToString());
+                w.EndObject();
+            }
+            w.EndArray();
+            w.Key("collectibles"); w.BeginArray();
+            foreach (var cl in st.SideMissionCollectibles)
+            {
+                w.BeginObject();
+                w.Key("id"); w.Value(cl.ID.ToString());
+                w.Key("collectible"); w.Value(cl.Collectible.ToString());
+                w.EndObject();
+            }
+            w.EndArray();
+            w.EndObject();
+        }
+        w.EndArray();
+        w.Key("strings"); w.BeginObject();
+        foreach (var id in ids)
+        {
+            w.Key(id); w.Value(S(id));
+        }
+        w.EndObject();
+        w.EndObject();
+        File.WriteAllText(outPath, sb.ToString());
+    }
+
+    // Story mode's world map (GameSettings.GameContextWorldMap's scene, its HUD WorldMap): the scene for the stage
+    // packer (StageExport) and every object of it, its properties (waypoints, paths, the vehicle, the camera...), the
+    // game set up as for a stage (its HUD's menus need the input and fonts).
+    public static void RunWorldMap(string contentDir, string outDir)
+    {
+        var all = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        PlayerTrace.InitGameGlobals();
+        Paris.Engine.Data.EngineSettings.Singleton.GameLoaded();
+        Paris.Game.Data.GameSettings.Singleton.GameLoaded();
+        var renderer = new Paris.Engine.Graphics.Renderer(GameData.Graphics.GraphicsDevice, true, GameData.Game.Window);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", all).SetValue(renderer, GameData.Graphics);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_game", all).SetValue(renderer, GameData.Game);
+        renderer.Init();
+        try { renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList); } catch { }
+        new Paris.System.Input.InputManager().Init();
+        var actions = new Paris.System.Input.InputActionManager();
+        actions.Load(Paris.Engine.Data.EngineSettings.Singleton.ActionSets);
+        actions.Init();
+        actions.Reset();
+        string scenePath = Paris.Game.Data.GameSettings.Singleton.GameContextWorldMap;
+        Directory.CreateDirectory(Path.Combine(outDir, Path.GetDirectoryName(scenePath)));
+        StageExport.Export(contentDir, scenePath, Path.Combine(outDir, scenePath + ".json"));
+        var scene = (Scene2d)GameData.LoadPbn(Path.Combine(contentDir, scenePath + ".zpbn"));
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginObject();
+        w.Key("scene"); w.Value(scenePath);
+        w.Key("objects"); w.BeginArray();
+        foreach (var god in scene.GameObject2dList)
+        {
+            var go = god.GameObject;
+            if (go == null) continue;
+            w.BeginObject();
+            w.Key("type"); w.Value(go.GetType().Name);
+            w.Key("baseTypes"); w.BeginArray();
+            for (var bt = go.GetType().BaseType; bt != null && bt != typeof(object); bt = bt.BaseType) w.Value(bt.Name);
+            w.EndArray();
+            w.Key("template"); w.Value(god.GameObjectTemplate);
+            w.Key("props"); Dump(w, go, 0, true);
+            w.EndObject();
+        }
+        w.EndArray();
+        w.Key("groups"); w.BeginObject();
+        var indexOf = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        int oi = 0;
+        foreach (var god in scene.GameObject2dList)
+            if (god.GameObject != null) indexOf[god.GameObject] = oi++;
+        foreach (var g in scene.Groups)
+        {
+            w.Key(g.Name); w.BeginObject();
+            w.Key("type"); w.Value(g.Type.ToString());
+            w.Key("members"); w.BeginArray();
+            foreach (var m in g.Members)
+            {
+                var data = scene.GetGameObjectDataByID(m.Key);
+                w.Value(data?.GameObject != null && indexOf.TryGetValue(data.GameObject, out int idx) ? idx : -1);
+            }
+            w.EndArray(); w.EndObject();
+        }
+        w.EndObject();
+        w.EndObject();
+        File.WriteAllText(Path.Combine(outDir, "worldmap.json"), sb.ToString());
+        Console.WriteLine($"{scenePath}: {oi} objects");
+    }
+
     public static void RunStrings(string outPath, IEnumerable<string> ids)
     {
         var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
@@ -145,6 +324,8 @@ static class LevelExport
         w.BeginObject();
         w.Key("stage"); w.Value(stageIndex);
         w.Key("scene"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.ScenePaths[sceneIndex]);
+        // (SCNSTORY=1: exported in story mode, its objects as Scene2d.Init leaves them in a story game)
+        w.Key("gameMode"); w.Value(Paris.Game.GameInfo.Singleton.GameMode.ToString());
         // The stage's voice lines (Stage.Reset's generic intro line, GameContextManager's title card one)
         w.Key("skipGenericIntroVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
         w.Key("titleCardVO"); w.Value(Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
@@ -260,6 +441,18 @@ static class LevelExport
             if (ch?.ShortName != null && !ch.ShortName.IsEmpty) hudIds.Add(ch.ShortName.ID);
         foreach (var god in scene.GameObject2dList)
             if (god.GameObject is Paris.Game.Actor.Boss boss && boss.HUDName != null && !boss.HUDName.IsEmpty) hudIds.Add(boss.HUDName.ID);
+        // (story mode's cameos' and collectibles' celebration messages: their format and names)
+        hudIds.Add("mnuCollectibleFound");
+        foreach (var god in scene.GameObject2dList)
+        {
+            if (god.GameObject is Paris.Game.Actor.CameoPickup cp)
+            {
+                if (cp.UICelebrationMessage != null && !cp.UICelebrationMessage.IsEmpty) hudIds.Add(cp.UICelebrationMessage.ID);
+                if (cp.UICelebrationName != null && !cp.UICelebrationName.IsEmpty) hudIds.Add(cp.UICelebrationName.ID);
+            }
+            else if (god.GameObject is Paris.Game.Actor.SideMissionCollectible sm && sm.UICelebrationName != null && !sm.UICelebrationName.IsEmpty)
+                hudIds.Add(sm.UICelebrationName.ID);
+        }
         foreach (var id in hudIds)
             if (textIds.Add(id)) { w.Key(id); w.Value(locById.TryGetValue(id, out var s2) ? s2 : ""); }
         w.EndObject();

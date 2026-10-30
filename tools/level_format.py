@@ -11,6 +11,10 @@ Field types:
 import struct
 
 ENUMS = {
+    "ChallengeType": ["DefeatEnemies", "DefeatEnemiesUsingAttack", "PerformActions", "LevelUnharmed", "LevelNoSpecial",
+                      "LevelNoFallingInPit", "TossEnemiesInPit", "PlayerGrabbed", "HurtFrom", "TossBreak", "Count", "Invalid"],
+    "PowerLevelUnlockType": ["None", "ExtraNP", "ExtraHP", "ExtraLife", "CharacterUnlock"],
+    "BonusPowerLevelUnlockType": ["None", "SpecialAttackAir", "SpecialAttackDodge", "RadicalMode"],
     "DamageType": ["Normal", "Burn", "Freeze", "Electric", "Squished", "Spinning", "Hole", "RatKingGrab", "Dizzy", "Slip",
                    "PokeTrigger", "PokeDamage", "Stomach", "NoKO", "NoKOGrabAntic", "ParadoxCrystalFreeze"],
     "HitDirectionReaction": ["FacingDir", "InvFacingDir", "RelativeToPivot", "DisplacementDirection", "VictimBackwards",
@@ -995,6 +999,13 @@ PLAYER_FIELDS = [
     ("specialFlashColor", "@specialFlashColor", "rgba"), ("specialTrailColor", "@specialTrailColor", "rgba"),
     ("reviveFlash", "@reviveFlash", "flash"), ("superJumpFlash", "@superJumpFlash", "flash"),
     ("whirlwindFlash", "@whirlwindFlash", "flash"), ("infiniteNinjaPowerFlash", "@infiniteNinjaPowerFlash", "flash"),
+    # (radical mode's: its start's three trail colors, its flash's base color and cycle, its trail's three colors)
+    ("radicalModeStartColor1", "@radicalModeStartColor1", "rgba"), ("radicalModeStartColor2", "@radicalModeStartColor2", "rgba"),
+    ("radicalModeStartColor3", "@radicalModeStartColor3", "rgba"), ("radicalModeFlashBaseColor", "@radicalModeFlashBaseColor", "rgba"),
+    ("radicalModeTrailColor1", "@radicalModeTrailColor1", "rgba"), ("radicalModeTrailColor2", "@radicalModeTrailColor2", "rgba"),
+    ("radicalModeTrailColor3", "@radicalModeTrailColor3", "rgba"),
+    ("radicalModeFlashCycleDuration", "@radicalModeFlashCycleDuration", "f"),
+    ("radicalModeFlashIntensity", "@radicalModeFlashIntensity", "f"),
     ("startLassoGrabSound", "StartLassoGrabSound", "s48"), ("startBurntReactionSound", "StartBurntReactionSound", "s48"),
     ("startElectrifiedReactionSound", "StartElectrifiedReactionSound", "s48"),
     ("startFrozenReactionSound", "StartFrozenReactionSound", "s48"),
@@ -1110,6 +1121,12 @@ PICKUP_FIELDS = [
     ("openingSteamAnim", "@openingSteamAnim", "s32"),
     # StatusEffectPizza: the status effect it gives (Player.StatusEffectTypes; Count: none) and for how long
     ("statusEffectType", "@statusEffectType", "i"), ("statusEffectDuration", "StatusEffectDuration", "f"),
+    # Story mode's CameoPickup and SideMissionCollectible: the object's GUID (the save's record of it), its animations,
+    # how long the collectible's post-pickup lasts, its voice-over and its celebration message (English, formatted)
+    ("storyId", "@storyId", "guid"), ("storyIdleAnim", "@storyIdleAnim", "s32"),
+    ("storyPickupAnim", "@storyPickupAnim", "s32"), ("storyPostPickupAnim", "@storyPostPickupAnim", "s32"),
+    ("postPickupDuration", "PostPickupDuration", "f"), ("voiceOverOnPickup", "VoiceOverOnPickup", "s48"),
+    ("celebrationMessage", "@celebrationMessage", "s64"),
 ]
 
 # AnimatedSpawnCoordinator: the scenery an enemy spawns through (a window it breaks, a bush), playing its
@@ -1246,7 +1263,17 @@ ROOM_EXIT_FIELDS = [
 # Record types other records hold arrays of ("arr:<name>:<count>")
 # A level object's index (-1: none)
 INDEX_FIELDS = [("index", "@index", "i")]
-SUBSTRUCTS = {"LvlIndex": INDEX_FIELDS, "LvlScrollLayer": SCROLL_LAYER_FIELDS, "LvlLayerChange": LAYER_CHANGE_FIELDS,
+# PowerLevelStats (PowerLevels\PowerLevels, story mode's power levels: 1 on)
+POWER_LEVEL_FIELDS = [("scoreCost", "scoreCost", "i"), ("type", "type", "enum:PowerLevelUnlockType"),
+                      ("bonusType", "bonusType", "enum:BonusPowerLevelUnlockType"), ("amount", "amount", "i")]
+# ChallengeInfo (story mode: the stage's, every difficulty's) and its English texts (TMNTExtract story)
+CHALLENGE_FIELDS = [("difficulty", "difficulty", "i"), ("id", "id", "guid"), ("type", "type", "enum:ChallengeType"),
+                    ("count", "count", "i"), ("item1", "item1", "s32"), ("item2", "item2", "s32"),
+                    ("title", "title", "s96"), ("completed", "completed", "s96"), ("failed", "failed", "s96")]
+# The settings' challenge string pairs a stage's challenges use: kind 0 DefeatChallengeEnemiesGroups (a group, an
+# enemy class), 1 DefeatChallengeAttacksGroups (a group, an attack), 2 ChallengeHurtFromType ("a;b")
+CHALLENGE_PAIR_FIELDS = [("kind", "kind", "i"), ("a", "a", "s32"), ("b", "b", "s48")]
+SUBSTRUCTS = {"LvlChallenge": CHALLENGE_FIELDS, "LvlChallengePair": CHALLENGE_PAIR_FIELDS, "LvlPowerLevel": POWER_LEVEL_FIELDS, "LvlIndex": INDEX_FIELDS, "LvlScrollLayer": SCROLL_LAYER_FIELDS, "LvlLayerChange": LAYER_CHANGE_FIELDS,
               "LvlRoomExitStep": ROOM_EXIT_STEP_FIELDS, "LvlCurveKey": CURVE_KEY_FIELDS, "LvlBlimpSpawn": BLIMP_SPAWN_FIELDS,
               "LvlFrogDrop": FROG_DROP_FIELDS}
 
@@ -1572,6 +1599,7 @@ SETTINGS_FIELDS = [
     ("completionPreAnimDelay", "CompletionPreAnimDelay", "f"),
     ("levelCompleteScorePerLifeReward", "LevelCompleteScorePerLifeReward", "i"),
     ("specialRewardScoreBonus", "SpecialRewardScoreBonus", "i"),
+    ("radicalModeTime", "RadicalModeTime", "f"), ("radicalModeDmgMultiplier", "RadicalModeDmgMultiplier", "f"),
     # Arcade mode (the port's): the level's reward, a life every so many points, the lives and continues to start with
     ("arcadeLevelCompleteScoreReward", "ArcadeLevelCompleteScoreReward", "difi"),
     ("arcadeScoreForLife", "ArcadeScoreForLife", "i"),
@@ -1643,10 +1671,34 @@ SETTINGS_FIELDS = [
     # EnforcerShield.Render: a damaged shield's tint (drawing)
     ("enforcerShieldDamageTintShaderColor", "EnforcerShieldDamageTintShaderColor", "rgba"),
     ("enforcerShieldDamageTextureModulateColor", "EnforcerShieldDamageTextureModulateColor", "rgba"),
+    # Story mode: the power levels' stats, the level's rewards, the challenges' popups
+    ("maxNinjaPowerStacks", "MaxNinjaPowerStacks", "i"),
+    ("challengeCompleteScoreReward", "ChallengeCompleteScoreReward", "i"),
+    ("cameoFoundScoreReward", "CameoFoundScoreReward", "i"),
+    ("discoverCameoScoreReward", "DiscoverCameoScoreReward", "i"),
+    ("powerLevelUpSound", "PowerLevelUpSound", "s32"),
+    ("challengeTitleColorCompleted", "ChallengeTitleColorCompleted", "rgba"),
+    ("challengeTitleOutlineColorCompleted", "ChallengeTitleOutlineColorCompleted", "rgba"),
+    ("challengeDescriptionColorCompleted", "ChallengeDescriptionColorCompleted", "rgba"),
+    ("challengeDescriptionOutlineColorCompleted", "ChallengeDescriptionOutlineColorCompleted", "rgba"),
+    ("challengeTitleColorFailed", "ChallengeTitleColorFailed", "rgba"),
+    ("challengeTitleOutlineColorFailed", "ChallengeTitleOutlineColorFailed", "rgba"),
+    ("challengeDescriptionColorFailed", "ChallengeDescriptionColorFailed", "rgba"),
+    ("challengeDescriptionOutlineColorFailed", "ChallengeDescriptionOutlineColorFailed", "rgba"),
+    ("powerLevelCount", "@powerLevelCount", "i"), ("powerLevels", "@powerLevels", "arr:LvlPowerLevel:12"),
+    ("challengeCount", "@challengeCount", "i"), ("challenges", "@challenges", "arr:LvlChallenge:9"),
+    ("challengePairCount", "@challengePairCount", "i"), ("challengePairs", "@challengePairs", "arr:LvlChallengePair:192"),
+    ("challengeCompletedTitle", "@challengeCompletedTitle", "s32"), ("challengeFailedTitle", "@challengeFailedTitle", "s32"),
+    # (MainHUD's power level up popup: each reward's English text, buttons as the port's)
+    ("powerLevelUpHP", "@powerLevelUpHP", "s48"), ("powerLevelUpNP", "@powerLevelUpNP", "s48"),
+    ("powerLevelUpLife", "@powerLevelUpLife", "s48"), ("powerLevelUpAir", "@powerLevelUpAir", "s64"),
+    ("powerLevelUpAirDesc", "@powerLevelUpAirDesc", "s96"), ("powerLevelUpDodge", "@powerLevelUpDodge", "s64"),
+    ("powerLevelUpDodgeDesc", "@powerLevelUpDodgeDesc", "s96"), ("powerLevelUpRadical", "@powerLevelUpRadical", "s64"),
+    ("powerLevelUpRadicalDesc", "@powerLevelUpRadicalDesc", "s96"),
 ]
 
 SIZES = {"flash": 12 + 256 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,
-         "s64": 64, "s96": 96, "attack": 4}
+         "s64": 64, "s96": 96, "attack": 4, "guid": 16}
 
 
 def size_of(t):
@@ -1688,6 +1740,8 @@ def c_decl(name, t):
         return f"Range    {name};"
     if t == "rect":
         return f"Rect     {name};"
+    if t == "guid":
+        return f"uint8_t  {name}[16];"
     if t.startswith("s"):
         return f"char     {name}[{t[1:]}];"
     raise ValueError(t)
@@ -1770,6 +1824,8 @@ def pack(fields, values, attack_index):
         elif t == "rect":
             v = v or [0, 0, 0, 0]
             out += struct.pack("<4i", *[int(x) for x in v])
+        elif t == "guid":  # (a GUID's string, its hex digits in order)
+            out += bytes.fromhex(v.replace("-", "")) if v else bytes(16)
         elif t.startswith("s"):
             n = int(t[1:])
             b = (v or "").encode("utf-8")
@@ -1780,6 +1836,10 @@ def pack(fields, values, attack_index):
     return out
 
 
+# The format's version: the header's LVL_VERSION, and what tools/pack_level.py writes in each level (the game won't read
+# a level of another)
+LVL_VERSION = 7
+
 HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:/tmn3ds/levels/*.lvl). Don't edit.
 #pragma once
 #include <stdint.h>
@@ -1787,7 +1847,7 @@ HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 4
+#define LVL_VERSION {version}
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -1919,7 +1979,7 @@ PLAYER_CLASS_HEADER = """typedef struct {
 
 
 def gen_header():
-    parts = [HEADER]
+    parts = [HEADER.replace("{version}", str(LVL_VERSION))]
     parts.append(gen_struct("LvlAttack", ATTACK_FIELDS))
     parts.append(gen_struct("LvlCharClass", CHAR_FIELDS))
     parts.append(gen_struct("LvlCurveKey", CURVE_KEY_FIELDS))
@@ -1931,6 +1991,9 @@ def gen_header():
                  "int32_t        attacks[7]; // default, attack2, finisher, jumpKick, groundPound, counterPunch, melee\n"
                  "\tint32_t        slammedAttack, suplexedAttack, thrownAttack;\n} LvlEnemy;")
     parts.append(gen_struct("LvlCamBlock", CAMBLOCK_FIELDS))
+    parts.append(gen_struct("LvlPowerLevel", POWER_LEVEL_FIELDS))
+    parts.append(gen_struct("LvlChallenge", CHALLENGE_FIELDS))
+    parts.append(gen_struct("LvlChallengePair", CHALLENGE_PAIR_FIELDS))
     parts.append(gen_struct("LvlSettings", SETTINGS_FIELDS))
     parts.append(gen_struct("LvlFX", FX_FIELDS))
     parts.append(gen_struct("LvlBasicAnim", BASICANIM_FIELDS))
@@ -1977,7 +2040,8 @@ def gen_header():
                   "AttackTargetType": "ATTACK_TARGET_", "SpawnShape": "SPAWN_SHAPE_", "BreakableDeathState": "BREAKABLE_EVENT_",
               "VehicleType": "VEHICLE_", "AutoScrollTypes": "AUTOSCROLL_TYPE_",
               "AutoScrollTransitionAxis": "TRANSITION_AXIS_", "RoomExitAction": "ROOM_EXIT_",
-              "CurveContinuity": "CURVE_", "CurveLoopType": "CURVE_LOOP_"}[e]
+              "CurveContinuity": "CURVE_", "CurveLoopType": "CURVE_LOOP_", "PowerLevelUnlockType": "POWER_LEVEL_", "ChallengeType": "CHALLENGE_",
+              "BonusPowerLevelUnlockType": "POWER_BONUS_"}[e]
         import re
         names = [prefix + re.sub(r"(?<!^)(?=[A-Z])", "_", m).upper() for m in members]
         parts.append("enum { " + ", ".join(names) + " };")

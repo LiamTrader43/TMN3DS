@@ -234,6 +234,8 @@ struct Scene {
 	int                 spawnPointIndex[SCENE_MAX_SPAWN_POINTS];
 	Vec3                spawnPoints[SCENE_MAX_SPAWN_POINTS];
 	int                 difficulty;                  // Difficulty: 0 easy, 1 normal, 2 hard
+	bool                story;                       // GameInfo.GameMode: Story (else Arcade)
+	struct Challenges*  challenges;                  // story mode: the stage's challenges (challenge.h), or NULL
 	// A boss's outro is over: the HUD's level completion screen is due, then this post-credit cutscene.
 	bool                levelCompletionRequested;
 	const char*         postCreditCutscene;

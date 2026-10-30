@@ -540,6 +540,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		// Its frame's rectangle once its set is loaded (Stage 5's train behind the platform reaches a screen and more
 		// from its origin), until then anything near the view
 		const Animator* an = &st->animators[i];
+		if (!an->set && st->animSets[a->set].blob) // (its set in already, for another piece: its frame known)
+			animSetFor(st, i);
 		const TanmFrame* fr = an->set ? &an->set->frames[animatorFrame(an)] : NULL;
 		if (fr && fr->rectW > 0 && fr->rectH > 0) {
 			float left = (a->flags & TSTG_FLIP_H) ? x - fr->rectX - fr->rectW : x + fr->rectX, top = y + fr->rectY;

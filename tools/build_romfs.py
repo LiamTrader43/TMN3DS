@@ -92,13 +92,13 @@ def run_script(argv):
 FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline", "NutshellNewsEmboss",
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
-         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits"]
+         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
-MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,Portrait,TitleScreen", "CharacterSelect",
-              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle",
+MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,TitleScreen", "CharacterSelect",
+              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
-              "SpecialAttackReminder"]
+              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
 MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
@@ -106,6 +106,14 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
          "SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin",
          "HomerunSwing"]
+# Story mode's strings (TMNTExtract story writes them into story.json with the power levels and challenges)
+STORY_STRINGS = ["mnuChallengeInProgress", "mnuChallengeCompleted", "mnuChallengeFailed", "mnuChallengeCompletedTitle",
+                 "mnuChallengeFailedTitle", "mnuChallengeUpdateTitle", "mnuPowerLevelUp", "mnuPowerLevelUpHPreward",
+                 "mnuPowerLevelUpNinjaPowerreward", "mnuPowerLevelUpLifereward", "mnuPowerLevelUpAirSpecial",
+                 "mnuPowerLevelUpAirSpecialDesc", "mnuPowerLevelUpBackflipSpecial", "mnuPowerLevelUpBackflipSpecialDesc",
+                 "mnuPowerLevelUpRadicalMode", "mnuPowerLevelUpRadicalModeDesc", "mnuStoryMode", "mnuContinue",
+                 "mnuNewGame", "mnuArcadeMode"]
+
 # The game's strings (LocIDs) the port shows, by the file TMNTExtract writes them to
 STRINGS = {
     "FrontendStrings": ["chr" + c for c in CHARACTERS] + [
@@ -118,6 +126,12 @@ STRINGS = {
         "optnShakingEffects", "mnuOn", "mnuOff", "mnuMoveTeamAttackDetail", "mnuConfirm", "mnuBack"] + [
         "mnuMove" + m + k for m in MOVES for k in ("Name", "Details", "ExtraInfo")],
     "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS],
+    # Story mode's menus: the main menu's, the pause menu's and the game over's
+    "StoryStrings": ["mnuStoryMode", "mnuContinue", "mnuNewGame", "mnuStartGame", "mnuReturnToMap", "mnuGameOverRetry",
+                     "mnuGameOverGoToMap", "mnuGameOverSelectHero", "mnuGameOverQuitToMenu", "mnuResetStoryPrompt",
+                     "mnuChallenges", "mnuCollectibles", "mnuWorldMap", "mnuResetStory", "mnuResetStoryAndCharacters",
+                     "lvlEpisodeNumber", "mnuBestTime", "mapPan", "mapTurtleLair", "mnuConfirmExitWorldMap",
+                     "mnuSideMission", "mnuResetPowerLevelsPrompt"] + ["lvlEpisodeName%02d" % n for n in range(1, 17)],
 }
 # The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines)
 MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
@@ -125,7 +139,7 @@ MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_M
                "VO\\TitleScreen"] + ["VO\\%s\\Selected" % c for c in CHARACTERS] + [
                "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")]
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
-              "MISC_Game_Over"]
+              "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X"]
 
 
 class BuildError(Exception):
@@ -233,12 +247,13 @@ class Build:
     def stage_list(self):
         return [s for s in json.load(open(self.ext("stagelist.json"), encoding="utf-8")) if s["Index"] > 0]
 
-    def level_parts(self, n):
+    def level_parts(self, n, folder="level"):
+        """A stage's level export: its first room's file and its other rooms' (folder level_story: story mode's)"""
         name = "Stage_%02d" % n
-        parts = [self.ext("level", name + ".json")]
+        parts = [self.ext(folder, name + ".json")]
         k = 2
-        while os.path.exists(self.ext("level", "%s_part%d.json" % (name, k))):
-            parts.append(self.ext("level", "%s_part%d.json" % (name, k)))
+        while os.path.exists(self.ext(folder, "%s_part%d.json" % (name, k))):
+            parts.append(self.ext(folder, "%s_part%d.json" % (name, k)))
             k += 1
         return parts
 
@@ -323,7 +338,8 @@ def step_export(b):
     # The lists the rest is planned from, then everything else at once
     b.parallel([b.extract_job("stage list", "stagelist", b.ext("stagelist.json")),
                 b.extract_job("intros", "intros", b.ext("intros.json")),
-                b.extract_job("sound list", "sounds", b.ext("audio", "sounds.json"))], EXPORT_WORKERS)
+                b.extract_job("sound list", "sounds", b.ext("audio", "sounds.json")),
+                b.extract_job("story", "story", b.ext("story.json"), *STORY_STRINGS)], EXPORT_WORKERS)
     jobs = [b.extract_job("animations", "anims", b.ext("anims")),
             b.extract_job("stages", "stages", b.ext("stages")),
             b.extract_job("credits", "credits", b.ext("credits.json"))]
@@ -333,6 +349,11 @@ def step_export(b):
         for k in range(len(st["ScenePaths"])):
             name = "Stage_%02d%s.json" % (n, "" if k == 0 else "_part%d" % (k + 1))
             jobs.append(dict(b.extract_job(name[:-5], "level", n, b.ext("level", name), k), cost=8))
+            # (story mode's: the level as a story game starts it, its own objects in, the arcade's out)
+            jobs.append(dict(b.extract_job(name[:-5] + " story", "level", n, b.ext("level_story", name), k,
+                                           env={"SCNSTORY": "1"}), cost=8))
+    # The story mode's world map: its scene (for pack_stages) and its waypoints, paths and zones (for pack_worldmap)
+    jobs.append(b.extract_job("world map", "worldmap", b.ext("worldmap")))
     jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json")) for f in FONTS]
     jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in MENUS]
     jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in STRINGS.items()]
@@ -346,10 +367,10 @@ def step_export(b):
     shutil.rmtree(trace, ignore_errors=True)
 
 
-def merged_level(b, n):
+def merged_level(b, n, folder="level"):
     """A stage's level, its rooms' objects, pools and cutscenes as one (the sounds it needs): the first room's file,
-    or a merged copy in the work folder"""
-    parts = b.level_parts(n)
+    or a merged copy in the work folder (folder level_story: story mode's)"""
+    parts = b.level_parts(n, folder)
     if len(parts) == 1:
         return parts[0]
     merged = json.load(open(parts[0], encoding="utf-8"))
@@ -360,7 +381,7 @@ def merged_level(b, n):
         merged.setdefault("cutscenes", {}).update(d.get("cutscenes") or {})
         for k, v in (d.get("characterInfo") or {}).items():
             merged.setdefault("characterInfo", {}).setdefault(k, v)
-    path = b.ext("level", "Stage_%02d_merged.json.tmp" % n)
+    path = b.ext(folder, "Stage_%02d_merged.json.tmp" % n)
     json.dump(merged, open(path, "w", encoding="utf-8"))
     return path
 
@@ -382,7 +403,8 @@ def step_pack(b):
         n = st["Index"]
         name = "Stage_%02d" % n
         first = sorted(f for f in os.listdir(os.path.join(scenes, name)) if f.endswith(".json"))[0]
-        env = {"STAGE_JSON": os.path.join(scenes, name, first), "SOUND_CACHE": cache}
+        env = {"STAGE_JSON": os.path.join(scenes, name, first), "SOUND_CACHE": cache,
+               "STORY_LEVEL_JSON": merged_level(b, n, "level_story")}
         if i > 0:
             env["SKIP_CHARACTER_BANKS"] = "1"
         if st["IsLastLevel"]:  # (the last stage ends with the story ending and the pizza party: their sounds with it)
@@ -402,6 +424,9 @@ def step_pack(b):
     # The opening video and its sound, and the logo screen's picture and sounds before it
     jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
     jobs.append(b.pack_job("logos", "pack_logos.py", b.game, b.out, cost=1, env={"SOUND_CACHE": cache}))
+    # The world map: its scene as a stage (stage/WorldMap.stg), its objects (worldmap.txt)
+    jobs.append(b.pack_job("world map stage", "pack_stages.py", b.game, b.ext("worldmap"), b.out, "Scene2d", cost=2))
+    jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
              b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *MENU_PACKS),
              b.pack_job("buttons", "pack_buttons.py", b.game, b.out, b.ext("fonts")),
@@ -411,9 +436,10 @@ def step_pack(b):
     try:
         b.parallel(jobs, PACK_WORKERS)
     finally:
-        for f in os.listdir(b.ext("level")):
-            if f.endswith("_merged.json.tmp"):
-                os.remove(b.ext("level", f))
+        for d in ("level", "level_story"):
+            for f in os.listdir(b.ext(d)):
+                if f.endswith("_merged.json.tmp"):
+                    os.remove(b.ext(d, f))
 
 
 def step_levels(b):
@@ -426,6 +452,9 @@ def step_levels(b):
         parts = b.level_parts(st["Index"])
         jobs.append(b.pack_job("level %d" % st["Index"], "pack_level.py", parts[0],
                                os.path.join(b.out, "level", "Stage_%02d.lvl" % st["Index"]), *parts[1:]))
+        story = b.level_parts(st["Index"], "level_story")
+        jobs.append(b.pack_job("story level %d" % st["Index"], "pack_level.py", story[0],
+                               os.path.join(b.out, "level", "Stage_%02d_story.lvl" % st["Index"]), *story[1:]))
     jobs += [b.pack_job("attacks", "pack_attacks.py", b.ext("level", "Stage_01.json"), os.path.join(b.out, "attacks.bin")),
              b.pack_job("characters", "pack_characters.py", b.ext("characters"), b.out),
              b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out)]
@@ -454,7 +483,7 @@ def run(b, first=None, only=None, progress=None):
         steps = steps[keys.index(first):]
     os.makedirs(b.out, exist_ok=True)
     # (TMNTExtract writes into folders that are there)
-    for d in ("audio", "level", "menu", "fonts", "cutscenes", "characters"):
+    for d in ("audio", "level", "level_story", "worldmap", "menu", "fonts", "cutscenes", "characters"):
         os.makedirs(b.ext(d), exist_ok=True)
     started = time.time()
     b.log("(%d jobs at once exporting, %d packing)" % (EXPORT_WORKERS, PACK_WORKERS))

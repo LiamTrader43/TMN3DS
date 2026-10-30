@@ -17,6 +17,7 @@
 
 #include "../../include/stage_format.h"
 #include "../../source/camblock.h"
+#include "../../source/challenge.h"
 #include "../../source/enemy.h"
 #include "../../source/player.h"
 #include "../../source/settings.h"
@@ -639,6 +640,10 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	for (uint32_t k = 0; k < lh->playerClassCount; k++)
 		if (!strcmp(classes[k].name, gChr->name))
 			playerSetClass(&gPlayer, &classes[k]);
+	// (SCNSTORY: the hero's power level SCNPL and score SCNSCORE, as the oracle's save had them)
+	if (s->story)
+		playerSetStoryProgress(&gPlayer, getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0,
+		                       getenv("SCNSCORE") ? atoi(getenv("SCNSCORE")) : 0);
 	if (gCarrying)
 		playerApplyCarry(&gPlayer, &gCarry);
 	playerLinkMessages(&gPlayer);
@@ -667,6 +672,7 @@ static const char* stateName(const SceneObject* o, int state)
 
 int main(int argc, char** argv)
 {
+	gPlayerSetLoader = loadSetForCutscene; // (radical mode's flash)
 	if (argc < 7) {
 		fprintf(stderr, "usage: scene_test <romfsDir> <stage.stg> <level.lvl> <character> <trace.scn> <trace.rng> [frames] [-v]\n");
 		return 2;
@@ -685,6 +691,8 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	const LvlObject* objs = (const LvlObject*)(lvl + lh->objectsOffset);
+	// (SCNSTORY=1: a story mode game, as the game's GameMode: the level given its story mode export)
+	bool story = getenv("SCNSTORY") && atoi(getenv("SCNSTORY"));
 	const LvlEnemy* enemies = (const LvlEnemy*)(lvl + lh->enemiesOffset);
 	const LvlCamBlock* blocks = (const LvlCamBlock*)(lvl + lh->camBlocksOffset);
 	const LvlWave* waves = (const LvlWave*)(lvl + lh->wavesOffset);
@@ -740,6 +748,14 @@ int main(int argc, char** argv)
 		sceneInit(&gScenes[rm], &gCams[rm], &gMaps[rm], &attacks);
 		if (getenv("SCNDIFF")) // (0 easy, 1 normal, 2 hard)
 			gScenes[rm].difficulty = atoi(getenv("SCNDIFF"));
+		gScenes[rm].story = story;
+	}
+	// (story mode: GameInfo.StartStage's challenges, the difficulty's, none completed before: a fresh save)
+	static Challenges challenges;
+	if (story) {
+		challengesStart(&challenges, &gSettings, getenv("SCNDIFF") ? atoi(getenv("SCNDIFF")) : 1, NULL);
+		for (int rm = 0; rm < gRoomCount; rm++)
+			gScenes[rm].challenges = &challenges;
 	}
 	int room = 0;
 	Scene* sc = &gScenes[0];

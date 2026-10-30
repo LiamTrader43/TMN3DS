@@ -10,6 +10,7 @@
 
 #include "autoscroll.h"
 #include "breakable.h"
+#include "challenge.h"
 #include "hazard.h"
 #include "camblock.h"
 #include "cutscene.h"
@@ -3352,6 +3353,9 @@ static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 				extern void playerRewardKO(Player * p, int score);
 				playerRewardKO(owner, F(e)->scoreReward);
 			}
+			// (message 29, ChallengeAttack: the stage's challenges count it)
+			if (s->challenges && d && d->valid)
+				challengesEnemyDefeated(s, c, c->className, d->attack ? d->attack->name : NULL);
 		}
 	}
 	return hurt;
@@ -4671,8 +4675,12 @@ static void enemyVisibility(SceneObject* o, Scene* s)
 	// NonPlayerCharacter.OnMovedOutsideScene: fallen into a pit, it's killed (EnemySpawn.CanDieInPits: a kite-in
 	// one only once in combat)
 	bool canDieInPits = !isWingnut(e) && (isPlainEnemy(e) || e->strategy != STRAT_KITE_IN || e->spawnState == SPAWN_COMBAT);
-	if (o->active && o->pos.z <= -128 && canDieInPits && !isInStateKO(c))
-		changeState(e, s, KO_STATE);
+	if (o->active && o->pos.z <= -128 && canDieInPits) {
+		if (c->isThrownByOpponent || isInStateKnockdown(c)) // (message 38: the stage's challenges)
+			challengesEnemyInPit(s);
+		if (!isInStateKO(c))
+			changeState(e, s, KO_STATE);
+	}
 }
 
 static void enemyMessage(SceneObject* o, Scene* s, SceneObject* sender, int message, const void* param)
@@ -4763,6 +4771,7 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 	e->data = data;
 	charClassFromLevel(&e->cls, &data->cls);
 	Character* c = C(e);
+	c->className = obj->type; // (GetType().Name: the challenges' enemy groups)
 	c->obj.vt = &enemyObjVT;
 	c->obj.kind = OBJ_ENEMY;
 	c->obj.name = obj->name;

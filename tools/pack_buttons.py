@@ -24,7 +24,9 @@ BUTTONS = {n: "Global\\Controller\\Switch\\" + n for n in ("ButtonA", "ButtonA_S
                                                            # (the pause menu's move list: the port's other buttons,
                                                            # Y attack, L taunt, the D-pad)
                                                            "ButtonY", "ButtonLB", "ButtonArrowLeft", "ButtonArrowRight",
-                                                           "ButtonArrowUp", "ButtonArrowDown")}
+                                                           "ButtonArrowUp", "ButtonArrowDown",
+                                                           # (the world map's camera pan: R)
+                                                           "ButtonRB")}
 # The move list's icons between buttons, the options' value arrows, the popups' window (a nine-patch)
 BUTTONS.update({n: "Menu\\Icons\\" + n for n in ("Comma", "Dash", "Plus", "PwrLvl3", "PwrLvl6", "PwrLvl8")})
 BUTTONS.update({n: "HUD\\" + n for n in ("ArrowLeft", "ArrowRight")})

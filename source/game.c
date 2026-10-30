@@ -57,7 +57,9 @@
 #include "stage.h"
 #include "roomexit.h"
 #include "stageroom.h"
+#include "challenge.h"
 #include "frontend.h"
+#include "save.h"
 #include "viewers.h"
 #include "../include/level_format.h"
 
@@ -67,6 +69,108 @@
 static int gPlayerPalette = DEFAULT_PALETTE;
 // GameInfo.DifficultySetting (picked at the main menu): 0 easy, 1 normal, 2 hard
 static int gDifficulty = 1;
+// GameInfo.GameMode: Story (a stage from the world map), else Arcade
+static bool gStory;
+// Story mode: the hero playing (its HeroInfo in the save: the player's score and power level are its)
+static SaveHero* gStoryHero;
+// Story mode: the stage's name (StageData.Name: "StageNN") and its challenges
+static char       gStoryStage[16];
+static Challenges gChallenges;
+
+// SaveGame.IsSideMissionCameoFreed / IsSideMissionCollectiblePickedUp (by its GUID, in any stage's record)
+static bool storyPickupFound(int kind, const uint8_t guid[16])
+{
+	const SaveGame* s = saveGet();
+	for (int i = 0; i < s->levelCount; i++) {
+		const SaveLevelInfo* l = &s->levels[i];
+		if (kind == PICKUP_CAMEO_PICKUP ? saveHasGuid(l->cameos, l->cameoCount, (const SaveGuid*)guid)
+		                                : saveHasGuid(l->collectibles, l->collectibleCount, (const SaveGuid*)guid))
+			return true;
+	}
+	return false;
+}
+
+// SaveGame.OnSideMissionCameoFreed / OnSideMissionCollectiblePickUp: in this stage's record, saved
+static void storyPickupFind(int kind, const uint8_t guid[16])
+{
+	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
+	if (!l)
+		return;
+	if (kind == PICKUP_CAMEO_PICKUP)
+		saveAddGuid(l->cameos, &l->cameoCount, (const SaveGuid*)guid);
+	else
+		saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid);
+	saveWrite();
+}
+
+// ChallengeInfo.CheckAlreadyCompleted: this stage's record has it
+static bool storyChallengeSaved(const uint8_t guid[16])
+{
+	const SaveLevelInfo* l = saveLevelInfo(saveGet(), gStoryStage);
+	return l && saveHasGuid(l->challenges, l->challengeCount, (const SaveGuid*)guid);
+}
+
+static Hud* gStoryHud; // (the HUD the challenges' popups go to)
+
+// Message 30 (ChallengeUpdate): completed, it's saved; either way, the HUD's popup
+static void storyChallengeUpdate(void* ctx, const Challenge* c, bool completed)
+{
+	(void)ctx;
+	if (completed) {
+		SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
+		if (l && saveAddGuid(l->challenges, &l->challengeCount, (const SaveGuid*)c->data->id))
+			saveWrite();
+	}
+	hudChallengeUpdate(gStoryHud, completed, completed ? c->data->completed : c->data->failed);
+}
+
+// MainHUD on message 34 (PowerLevelUp): a popup for the reward and one for the unlock, the character's portrait
+static void storyPowerLevelUps(Player* p, Hud* hud)
+{
+	for (int i = 0; i < p->powerLevelUps; i++) {
+		int type = p->powerLevelUpTypes[i][0], bonus = p->powerLevelUpTypes[i][1];
+		const char* desc = type == POWER_LEVEL_EXTRA_H_P ? gSettings.powerLevelUpHP
+		                 : type == POWER_LEVEL_EXTRA_N_P ? gSettings.powerLevelUpNP
+		                 : type == POWER_LEVEL_EXTRA_LIFE ? gSettings.powerLevelUpLife : NULL;
+		if (desc)
+			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, desc, "");
+		if (bonus == POWER_BONUS_SPECIAL_ATTACK_AIR)
+			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpAir, gSettings.powerLevelUpAirDesc);
+		else if (bonus == POWER_BONUS_SPECIAL_ATTACK_DODGE)
+			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpDodge,
+			                gSettings.powerLevelUpDodgeDesc);
+		else if (bonus == POWER_BONUS_RADICAL_MODE)
+			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpRadical,
+			                gSettings.powerLevelUpRadicalDesc);
+		if (desc || bonus) // (ShowPowerLevelUp's sound)
+			audioPlayName(gSettings.powerLevelUpSound);
+	}
+	p->powerLevelUps = 0;
+}
+
+// The hero's score and power level kept in the save (HeroInfo's are the player's in the game: always the same)
+static void storyKeepHero(const Player* p)
+{
+	if (!gStory || !gStoryHero)
+		return;
+	gStoryHero->score = p->score;
+	gStoryHero->powerLevel = p->powerLevel;
+}
+
+// MainHUD on message 74 in story mode: the stage's completion count up, its best time, saved (StageData.Name:
+// "StageNN")
+static void storyLevelCompleted(int stageNumber, float time)
+{
+	char name[16];
+	snprintf(name, sizeof(name), "Stage%02d", stageNumber);
+	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), name);
+	if (!l)
+		return;
+	l->completionCount++;
+	if (l->bestTime == -1 || l->bestTime > time) // (SaveGame.INVALID_TIME)
+		l->bestTime = time;
+	saveWrite();
+}
 // BasicAnimatedGameObject.ShaderPaletteIndex's default, for objects without their own.
 #define OBJECT_PALETTE 1
 // Effects and particles: AnimatedGameObject.Reset's CurrentAnimationTextureID (0).
@@ -2027,6 +2131,46 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 	}
 }
 
+// MainHUD's RadicalModeHUD.Render (radical mode's start, the scene held): its background (RadicalModeBackground,
+// black at 192, eased in and out), then (its start) the three trails' four copies each closing in on the player, in
+// their colors, the last first, then the player (its RadicalModeStart, or its frame held in the air); (its flash) the
+// player in the flash's color, then the flash (FX/RadicalMode's Fx<character>) over it
+static void drawRadicalModeHUD(const Player* p, float drawX, float drawY)
+{
+	const __typeof__(p->radicalHud)* r = &p->radicalHud;
+	if (r->state == 0)
+		return;
+	float bp = r->backgroundShown;
+	C2D_DrawRectSolid(0, 0, 0.86f, 400, 240, C2D_Color32(0, 0, 0, (u8)(int)(192.0f * bp))); // (Color.Lerp: truncated)
+	const AnimSet* set = r->player.set ? sheetSet(r->player.set, gPlayerPalette) : NULL;
+	if (!set)
+		return;
+	float x = r->playerX - drawX, y = r->playerY - drawY;
+	uint8_t color[4], mode;
+	C2D_ImageTint tint;
+	if (r->state == 1) {
+		static const float dirs[4][2] = { { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 } };
+		for (int k = 2; k >= 0; k--) {
+			if (!r->trailVisible[k] || !flashCurrent(&r->trailFlash[k], color, &mode))
+				continue;
+			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), 1.0f); // (Trail: the shape, flat)
+			float off = 48.0f * (r->trailProgress[k] > 0 ? r->trailProgress[k] : 0);
+			for (int l = 0; l < 4; l++)
+				animDrawFrameTinted(set, 0, animatorFrame(&r->trails[k]), floorf(x + off * dirs[l][0]),
+				                    floorf(y + off * dirs[l][1]), 0.86f, r->playerFlipped, &tint);
+		}
+		animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), 0.86f, r->playerFlipped);
+	} else {
+		if (flashCurrent(&r->flashFlash, color, &mode)) {
+			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), 1.0f);
+			animDrawFrameTinted(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), 0.86f, r->playerFlipped, &tint);
+		}
+		const AnimSet* fx = r->flashSet && r->flash.visible ? sheetSet(r->flashSet, OBJECT_PALETTE) : NULL;
+		if (fx)
+			animDrawFrame(fx, 0, animatorFrame(&r->flash), floorf(x), floorf(y), 0.86f, false);
+	}
+}
+
 // MainHUD at the level's end: the level complete message gives the completion screen its tally; once the boss's
 // outro is over it shows (when the player can), A has it disappear, then the post-credit cutscene plays.
 // The stage's end (message 75, GameInfo.OnEndStage): the screen fades to black over a second (the context
@@ -2127,6 +2271,10 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 		// (GameInfo.CurrentStageData.Index: the stage's number)
 		const char* n = strstr(stagePaths[stageIndex], "Stage_");
 		completionSetInfo(hud, &info, n ? atoi(n + 6) : 1);
+		if (s->story) { // (MainHUD on message 74 in story mode: the stage's completion count and best time saved)
+			storyKeepHero(pl);
+			storyLevelCompleted(n ? atoi(n + 6) : 1, s->levelCompleteTime);
+		}
 		audioPlayMusic(gSettings.completionMusic, "", false, false, 1); // (MainHUD on message 74)
 	}
 	if (s->levelCompletionRequested && canShowCompletionHUD(pl)) {
@@ -2193,7 +2341,8 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 	} else if (state == 9) {
 		gEndStageFade += FRAME_TIME;
 		if (gEndStageFade >= END_STAGE_FADE) {
-			state = gLastLevel ? 11 : gNextStage > 0 ? 10 : 7; // (11: the CreditsMenu)
+			// (11: the CreditsMenu; 16: story mode's world map, GameInfo.OnEndStage's)
+			state = gLastLevel ? 11 : gStory ? 16 : gNextStage > 0 ? 10 : 7;
 		}
 	} else if (state == 14) { // (OnGameOver: SwitchToContext(GameOverMenu, 1 s black))
 		gEndStageFade += FRAME_TIME;
@@ -3587,8 +3736,13 @@ static void sweepPrint(const SweepRow* rows, int count)
 	playlogFlush();
 }
 
-bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty)
+bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story)
 {
+	gStory = story != NULL;
+	if (story)
+		story->ended = STORY_END_QUIT;
+	gPickupStoryFound = story ? storyPickupFound : NULL; // (the save's cameos and collectibles)
+	gPickupStoryFind = story ? storyPickupFind : NULL;
 	consoleClear();
 	if (STEREO_3D_ON) // (else none: never in 3D)
 		gTopRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
@@ -3611,6 +3765,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	Hud* hud = hudCreate(&hudEnv);
 	audioInit(); // (without the DSP firmware the sounds' logic still runs, silently)
 	gPlaySoundHook = playSoundHook;
+	gPlayerSetLoader = dataSet; // (radical mode's flash)
 	gAudioHooks = &kAudioHooks;
 	char* const* stagePaths;
 	int stageCount = stageFindAll(&stagePaths);
@@ -3619,8 +3774,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	snprintf(bossTestStage, sizeof(bossTestStage), "Stage_%02d/", BOSS_TEST);
 	int stageIndex = findStageIndex(stagePaths, stageCount, bossTestStage);
 #else
-	int stageIndex = findStageIndex(stagePaths, stageCount, "Stage_01/");
-	playStoryIntro(top); // (a new arcade game: the story intro first)
+	int stageIndex;
+	if (story) { // (the world map's stage; a new story's first one after the story intro, CharacterSelect.StartLevel)
+		char want[16];
+		snprintf(want, sizeof(want), "Stage_%02d/", story->stage);
+		stageIndex = findStageIndex(stagePaths, stageCount, want);
+		if (story->intro)
+			playStoryIntro(top);
+	} else {
+		stageIndex = findStageIndex(stagePaths, stageCount, "Stage_01/");
+		playStoryIntro(top); // (a new arcade game: the story intro first)
+	}
 #endif
 	// The character picked (its animation folder, anim/Players/<animProject>/), in its palette
 	int character = 0;
@@ -3651,6 +3815,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	PauseMenu menu = { 0 }; // (the debug menu: from the pause menu's Debug item, or START with no stage loaded)
 	bool paused = false;    // (MainHUD.Paused: the pause menu open, the game not ticking)
 	float quitFade = -1;    // (the pause menu's return to the main menu: SwitchToContext's second of black)
+	bool quitToMap = false; // (story mode: to the world map instead, the pause menu's Return to Map)
 	bool lateLogStage = false; // (the playtest log takes late sheet loads: a stage playing, from its title card's end)
 	float oldStickX = 0, oldStickY = 0;
 	float tickMs = 0, tickMsMax = 0, cpuMs = 0, gpuMs = 0, cpuMsMax = 0, gpuMsMax = 0;
@@ -3720,7 +3885,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				bool levelThere;
 				int pausePreloaded = 0; // (for the log: 1 loaded now, -1 failed, 0 kept from before)
 				size_t pauseBytes = 0;
-				void* blob = readLevel(levelPath, &levelThere);
+				// (story mode: the level's story mode export, Stage_NN_story.lvl; its banks and copies the stage's own)
+				char storyPath[104];
+				if (gStory) {
+					snprintf(storyPath, sizeof(storyPath), "%.*s_story.lvl", (int)(strrchr(levelPath, '.') - levelPath),
+					         levelPath);
+				}
+				void* blob = readLevel(gStory ? storyPath : levelPath, &levelThere);
 				hasLevel = blob != NULL;
 				if (!blob && !levelThere) // (a stage without a level of its own: the settings' only)
 					blob = readLevel(SETTINGS_LEVEL, NULL);
@@ -3753,6 +3924,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					           stored ? stored->y : 0);
 					sceneInit(&gScenes[r], &gCams[r], &gMaps[r], &attacks);
 					gScenes[r].difficulty = gDifficulty;
+					gScenes[r].story = gStory;
 					gScenes[r].roomExit = onRoomExit;
 					gScenes[r].growPool = growPool;
 					gScenes[r].growPoolCtx = &gLevel;
@@ -3771,6 +3943,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
 						if (cls)
 							playerSetClass(pl, cls);
+						if (gStory) { // (the hero's power level and score: the save's)
+							SaveHero* h = saveHero(saveGet(), chr->name);
+							playerSetStoryProgress(pl, h ? h->powerLevel : 0, h ? h->score : 0);
+							gStoryHero = h;
+						}
 						if (gArcadeInfo.carry) {
 							pl->score = gArcadeInfo.score;
 							pl->lifeCount = gArcadeInfo.lives;
@@ -3846,6 +4023,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							const char* n = strstr(stagePaths[stageIndex], "Stage_");
 							for (int r = 0; r < gRoomsLoaded; r++)
 								gScenes[r].stageNumber = n ? atoi(n + 6) : 0;
+							// (story mode: GameInfo.StartStage's challenges, the save's completed ones completed)
+							if (gStory) {
+								snprintf(gStoryStage, sizeof(gStoryStage), "Stage%02d", n ? atoi(n + 6) : 0);
+								challengesStart(&gChallenges, &gSettings, gDifficulty, storyChallengeSaved);
+								gChallenges.onUpdate = storyChallengeUpdate;
+								gStoryHud = hud;
+								for (int r = 0; r < gRoomsLoaded; r++)
+									gScenes[r].challenges = &gChallenges;
+							}
 						}
 						hudStart(hud, scene, pl);
 						// The pause menu, its move list's too, so pausing loads nothing (in the linear heap: the
@@ -3862,6 +4048,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							}
 						}
 						dataUseVideoMemory(true);
+						if (gStory && pl->unlockedRadicalMode) // (radical mode's flash, with the level)
+							preloadAllSheets(dataSet("anim/FX/RadicalMode/RadicalMode.anm"), OBJECT_PALETTE);
 						animResetLateLoads(); // (from here on, a sheet loading is one the preload missed)
 						loaded = true;
 						consoleClear();
@@ -4016,13 +4204,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				quitFade = -1;
 				quit = true;
 				toTitle = true;
+				if (story) { // (the main menu, or the pause menu's Return to Map)
+					storyKeepHero(pl);
+					saveWrite();
+					story->ended = quitToMap ? STORY_END_MAP : STORY_END_MAIN_MENU;
+				}
 				continue;
 			}
 		} else if (paused) {
 			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
-			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
+			PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
 			int r = pauseUpdate(down, &info);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
 			gDisableCameraShake = !frontendShakingEnabled();
@@ -4030,8 +4223,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (r == PAUSE_RESUME) {
 				pauseClose();
 				paused = false;
-			} else if (r == PAUSE_QUIT) {
+			} else if (r == PAUSE_QUIT || r == PAUSE_MAP) {
 				quitFade = 0;
+				quitToMap = r == PAUSE_MAP;
 				audioStopMusic(1);
 			} else if (r == PAUSE_DEBUG) {
 				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
@@ -4044,7 +4238,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
-			PauseInfo info = { gArcadeSessionTime + scene->timeInStage, gDifficulty };
+			PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
 			// (without the preload, its sheets load as it opens: not late loads)
 			bool logging = animSetLateLogging(false);
 			const char* last;
@@ -4104,6 +4298,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
+				if (story) // (CreditsMenu in story mode: the main menu next)
+					story->ended = STORY_END_MAIN_MENU;
+				continue;
+			}
+			if (hudState == 16) { // (story mode: GameInfo.OnEndStage's world map)
+				playlogNote("stage complete, %.1f s", scene->timeInStage);
+				storyKeepHero(pl);
+				story->ended = STORY_END_COMPLETED;
+				quit = true;
 				continue;
 			}
 			if (hudState == 15) {
@@ -4118,6 +4321,16 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				freeSets();
 				loaded = stageLoaded = false;
 				audioFreeBanks();
+				if (story) { // (GameOverMenu in story mode: Retry, Go to Map, Select Hero or Quit to Menu)
+					storyKeepHero(pl);
+					saveWrite();
+					static const int kEnds[4] = { STORY_END_RETRY, STORY_END_MAP, STORY_END_SELECT_HERO,
+					                              STORY_END_MAIN_MENU };
+					int g = frontendStoryGameOver(top);
+					story->ended = g >= 0 && g < 4 ? kEnds[g] : STORY_END_QUIT;
+					quit = true;
+					continue;
+				}
 				int r = frontendGameOver(top, &gContinuesLeft);
 				if (r == 1) {
 					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
@@ -4285,6 +4498,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
 			hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0);
+			if (gStory) // (message 34's popups)
+				storyPowerLevelUps(pl, hud);
 			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
 		}
 
@@ -4314,6 +4529,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			drawEnemyWarnings(scene, drawX, drawY);
 			drawSpeechBubbles(scene, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
+			if (gPlayerIn)
+				drawRadicalModeHUD(pl, drawX, drawY);
 			// Player.RenderOverlay, then MainHUD's screen
 			if (gPlayerIn)
 				hudDrawOverlay(hud, scene, pl, drawX, drawY);

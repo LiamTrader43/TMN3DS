@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "breakable.h"
+#include "challenge.h"
 #include "camblock.h"
 #include "fx.h"
 #include "projectile.h"
@@ -1033,10 +1034,13 @@ bool attackResultDidDamage(const AttackResult* r)
 
 static void internalProcessAttackResult(Character* c, Scene* s, AttackResult* r, int prevHP)
 {
-	(void)prevHP;
+	int hpLoss = prevHP - c->hp; // (AttackResultExtraInfo.HPLoss, before the result's processed)
 	c->pendingHit = *r;
 	c->cvt->processAttackResult(c, s, r, true);
 	sceneBroadcast(s, &c->obj, MSG_ATTACK_RESULT, r);
+	if (s->challenges) // (and the stage's: its challenges)
+		challengesAttackResult(s, c->obj.kind == OBJ_PLAYER, hpLoss, r->damage.valid ? r->damage.damageType : 0,
+		                       r->damage.valid && r->damage.attack ? r->damage.attack->name : NULL);
 }
 
 void charProcessAttackResult(Character* c, Scene* s, const AttackResult* r, bool local)

@@ -15,12 +15,18 @@ typedef struct {
 	int  palette;         // the palette (texture row) picked
 	int  difficulty;      // the difficulty picked: 0 easy, 1 normal, 2 hard
 	bool exitGame;        // the main menu's Exit picked (frontendRun false): the app closes
+	bool story;           // story mode (the main menu's Story): else arcade
+	bool storyNew;        // a new story (its first stage after the story intro), else Continue (the world map)
 } FrontendChoice;
 
 // Runs the title screen, the main menu (Arcade: the difficulty select; Options; Exit; cancelling it goes back to the
 // title) and then the character select (cancelling it goes back to the difficulty select) until the player picks a
 // character; false if the app is closing or Exit was picked.
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out);
+
+// The character select alone (story mode's game over's Select Hero): 1 picked (out's character and palette), 0
+// cancelled, -1 the app is closing
+int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out);
 
 // The story intro frontendRun loaded with the menus (all its pictures in memory, NULL if there wasn't room for them
 // alongside the menus'): the caller plays and destroys it.
@@ -30,6 +36,9 @@ Ending* frontendTakeIntro(void);
 // *continuesLeft goes down), else Game Over. 1: continue (the stage again), 0: the game's over (to the title), -1: the
 // app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
+// The game over in story mode (GameOverMenu's GameOver state with its list): 0 Retry, 1 Go to Map, 2 Select Hero,
+// 3 Quit to Menu, -1 the app is closing. Loads the menus' sound bank (and frees the banks after).
+int frontendStoryGameOver(C3D_RenderTarget* top);
 
 // The options' settings (the volumes, the shaking) from sdmc:/3ds/TMN3DS/settings.cfg, applied (none: the audio's
 // defaults kept); the pause menu's and the main menu's Options save them there.
@@ -42,10 +51,11 @@ bool frontendShakingEnabled(void);
 // list's too) are loaded with the stage (pausePreload) and kept until pauseFree, so pausing loads nothing; without the
 // preload, they're loaded as it opens and freed as it closes.
 typedef struct {
-	float time;       // GameInfo.TimeInStage + ArcadeSessionTime
+	float time;       // GameInfo.TimeInStage (+ ArcadeSessionTime in arcade)
 	int   difficulty; // 0 easy, 1 normal, 2 hard
+	bool  story;      // story mode (its Return to Map item)
 } PauseInfo;
-enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG };
+enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG, PAUSE_MAP };
 bool pausePreload(const GameFont* (*fontSource)(const char* name));
 // The preload's sheets that didn't fit then, tried again (how many loaded)
 int  pauseRetrySheets(void);
@@ -60,3 +70,21 @@ int  pauseUpdate(u32 down, const PauseInfo* info);
 void pauseDraw(void);
 // Closed (preloaded: put away, still loaded)
 void pauseClose(void);
+
+// The world map's HUD (WorldMap's menu): the player's panel (its character in its palette, its power level from the
+// save), the episode header and the level overview over the level the vehicle's at, the camera pan button, the
+// accept button over the vehicle, and the leave popup. Loads the menus' data (mapHudClose frees it).
+typedef struct {
+	bool  header, overview; // the episode header, the level overview
+	bool  buttons;          // ButtonsGroup (Pan Camera)
+	bool  accept;           // AcceptGroup at (acceptX, acceptY) on the 3DS screen
+	float acceptX, acceptY;
+} MapHudView;
+bool mapHudOpen(const char* animProject, int palette);
+// The level overview's stage (1-16) and its values; bestTime NULL: none (hidden)
+void mapHudLevel(int stage, const char* challenges, const char* collectibles, const char* bestTime);
+void mapHudTick(float dt);
+void mapHudDraw(const MapHudView* v);
+// The leave popup ("Do you want to leave the World Map?", OkBack) shown or not
+void mapHudPopup(bool open);
+void mapHudClose(void);

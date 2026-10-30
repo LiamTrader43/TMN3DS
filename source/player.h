@@ -82,6 +82,7 @@ enum {
 	PLAYER_STATE_KO                       = 62,
 	PLAYER_STATE_CUTSCENE                 = 64,
 	PLAYER_STATE_LEVEL_CELEBRATION        = 73,
+	PLAYER_STATE_RADICAL_MODE_START       = 74,
 	PLAYER_STATE_WAIT_FOR_GAME_LOAD       = 89,
 	PLAYER_STATE_WALL_JUMP                = 90, // Mondo: WallJumpTransition
 	PLAYER_STATE_NONE                     = 255,
@@ -286,6 +287,37 @@ typedef struct Player {
 	float                grabReactionDuration;
 	int                  lifeCount;           // the player info's lives (an arcade game starts with the game's)
 	bool                 isKOAtRest;          // out of lives, down for good
+	// Story mode: the hero's power level (GamePlayerInfo.PowerLevel), GamePlayerInfo.MaxNPStacks, and the specials it
+	// has unlocked (Player.LoadPlayerInfo: arcade has the air and dodge ones, not radical mode)
+	int                  powerLevel, maxNPStacks;
+	bool                 unlockedSpecialAir, unlockedSpecialDodge, unlockedRadicalMode;
+	int                  powerLevelUps;       // (message 34, PowerLevelUp: the HUD's popups not shown yet)
+	uint8_t              powerLevelUpTypes[12][2]; // (each one's PowerLevelUnlockType and BonusPowerLevelUnlockType)
+	// Radical mode: its time left (IsInRadicalMode while above 0), its start waiting for the scene to unfreeze, its
+	// trail (the trail in its three colors, kept on), its tinted flash (CharacterInfo's colors: built at the start)
+	float                radicalModeTimer;
+	bool                 radicalModeWaitingToActivate, radicalModeTrailActive;
+	FlashAnim            radicalModeFlash;
+	uint8_t              radicalModeFlashColors[10][4];
+	bool                 radicalModeFlashBuilt;
+	// MainHUD's RadicalModeHUD, its instigator this player (one player): the cinematic that holds the scene while
+	// radical mode starts. State 0 hidden, 1 the start (three trails close in on the player), 2 the flash.
+	struct {
+		int            state;
+		float          backgroundProgress;          // (its background box's color: 0 clear to 1 its color)
+		float          backgroundShown;             // (the box's color as last set: only the ticks set it)
+		float          trailProgress[3], trailStartDelay;
+		int            trailIndexToStart;
+		bool           trailVisible[3];
+		bool           instigatorOnGround;          // (at its start: the player's RadicalModeStart, else its held frame)
+		float          playerX, playerY;            // (the player's screen position at its start: the world's, here)
+		bool           playerFlipped;
+		Animator       player;                      // RadicalModePlayer (the player's animation set)
+		Animator       trails[3];                   // (each trail's four copies: the same animator)
+		Animator       flash;                       // RadicalModeFlash (FX/RadicalMode: Fx<character>)
+		const AnimSet* flashSet;
+		TintedFlash    trailFlash[3], flashFlash;   // (their trail-mode tints: the start colors, the flash's base color)
+	} radicalHud;
 
 	// What the HUD shows over the player (drawing only): the spawn ID bubble's and the 1-UP's timers, the score
 	// popups, and the grab reaction's and the special attack reminder's prompts.
@@ -327,6 +359,12 @@ typedef struct Player {
 // the player itself, which its animators call back), in scene `s` (which it joins). Its attacks come from
 // the game's attack list. Like the game, the player then waits to be spawned. random may be NULL to use
 // the scene's random generator.
+// Animation sets by path (data only), for the player's own extras (radical mode's flash, FX/RadicalMode): the game's or
+// the harness's loader; NULL: none (radical mode's start then ends as soon as it starts).
+extern const AnimSet* (*gPlayerSetLoader)(const char* path);
+// IsInRadicalMode
+bool playerInRadicalMode(const Player* p);
+
 void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* settings, const AnimSet* set,
                 const AttackList* attacks, Scene* s, PlayerRandomFn random, void* randomCtx);
 
@@ -389,8 +427,12 @@ bool playerIsInDiveKick(const Player* p);
 Vec3 playerGroundPosition(const Player* p, const Scene* s);
 void playerIncreaseCombo(Player* p, bool increaseNP);
 void playerRewardKO(Player* p, int score);
-// Player.IncrementScore: the score goes up (a life for every ArcadeScoreForLife points crossed).
+// Player.IncrementScore: the score goes up (arcade: a life for every ArcadeScoreForLife points crossed; story: the
+// power levels its total reaches, UpdatePowerLevel).
 void playerIncrementScore(Player* p, int value);
+// A story mode game's player (GamePlayerInfo.ApplyStoryStats and Player.LoadPlayerInfo): the hero's power level and
+// score from the save; its health, ninja power stacks and lives from the power levels it has, and its unlocks.
+void playerSetStoryProgress(Player* p, int powerLevel, int score);
 // Player.IncrementScore with its popup (Player.SpawnScorePopup: "+{0} Pts." over the player).
 void playerIncrementScoreWithPopup(Player* p, int value, const char* format);
 // Player.AddStatusEffect (a duration, or none: lasting) and HasStatusEffect

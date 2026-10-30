@@ -203,6 +203,16 @@ struct Hud {
 	// The balloon minigame's title and count down (BalloonMiniGameTitle: only loaded on a stage with the minigame)
 	int   balloonTitle, balloonCountDown;
 	bool  balloonLevel;
+	// Story mode's popups: a challenge's update (ChallengeUpdateGroup) and a power level up (PowerLevelUpStripe),
+	// each with its queue
+	int   chGroup, chTitle, chBadge, chText;
+	float chTimer, chAnimTimer;
+	struct { bool completed; char text[96]; } chQueue[6];
+	int   chQueued;
+	int   plStripe, plTitle, plDetails, plDesc, plPlayer;
+	float plTimer, plAnimTimer;
+	struct { char character[24]; int palette; char desc[64], details[96]; } plQueue[12];
+	int   plQueued;
 	// Over the player
 	const AnimSet* spawnIDSet;
 	const AnimSet* oneUpSet;
@@ -744,6 +754,19 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->balloonTitle = menuFind(&h->hud.menu, "BalloonMiniGameTitle", -1);
 	h->balloonCountDown = menuFind(&h->hud.menu, "BalloonMiniGameCountdown", h->balloonTitle);
 	h->balloonLevel = false;
+	h->chGroup = menuFind(&h->hud.menu, "ChallengeUpdateGroup", -1);
+	h->chTitle = menuFind(&h->hud.menu, "ChallengeUpdateTitle", h->chGroup);
+	h->chBadge = menuFind(&h->hud.menu, "ChallengeUpdateBadge", h->chGroup);
+	h->chText = menuFind(&h->hud.menu, "ChallengeUpdateText", h->chGroup);
+	h->chTimer = h->chAnimTimer = 0;
+	h->chQueued = 0;
+	h->plStripe = menuFind(&h->hud.menu, "PowerLevelUpStripe", -1);
+	h->plTitle = menuFind(&h->hud.menu, "PowerLevelUpTitle", h->plStripe);
+	h->plDetails = menuFind(&h->hud.menu, "PowerLevelUpDetails", h->plStripe);
+	h->plDesc = menuFind(&h->hud.menu, "PowerLevelUpDesc", h->plStripe);
+	h->plPlayer = menuFind(&h->hud.menu, "PowerLevelPlayer", h->plStripe);
+	h->plTimer = h->plAnimTimer = 0;
+	h->plQueued = 0;
 	for (int i = 0; s && i < s->objectCount; i++)
 		h->balloonLevel |= balloonCoordinatorIs(s->objects[i]);
 	initControls(h, &h->hud, h->ctls);
@@ -859,6 +882,8 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 		h->boss[b].boss = NULL;
 	}
 	setVisible(h, h->balloonTitle, false); // (MainHUD.Init/Reset)
+	setVisible(h, h->chGroup, false);
+	setVisible(h, h->plStripe, false);
 	// (the character's panel, set up once the player is in: preloaded now)
 	if (pl && pl->pf) {
 		char path[96];
@@ -1038,7 +1063,20 @@ static void panelTickReady(Hud* h, Player* pl, float dt)
 	} else if (effectFinished(&h->comboLoss)) {
 		setVisible(h, h->comboPoints, false);
 	}
-	setVisible(h, h->radicalPrompt, false); // (no radical mode)
+	// The radical mode prompt: in radical mode, its text's hue swinging (WithHue), shown steadily, then for its last 5 s
+	// blinking (faster for its last 0.35 s)
+	if (h->radicalPrompt >= 0 && pl->radicalModeTimer > 0) {
+		float t = pl->radicalModeTimer;
+		u32 orig = menuColor(data(s, h->radicalPrompt)->textColor);
+		int hh, ss, vv;
+		toHSV(orig, &hh, &ss, &vv);
+		s->c[h->radicalPrompt].color = fromHSV((int)((sin((double)(t * 10.0f)) * 0.3 + 0.699999988079071) * (double)hh), ss, vv,
+		                                       ca(orig));
+		setVisible(h, h->radicalPrompt,
+		           t >= 5.0f || (t >= 0.35f && fmodf(t, 0.6f) < 0.3f) || (t < 0.35f && fmodf(t, 0.048f) < 0.024f));
+	} else {
+		setVisible(h, h->radicalPrompt, false);
+	}
 	if (h->special[0] >= 0)
 		shakeTickOffset(&h->ninjaPowerWarningShake, &s->c[h->special[0]], dt);
 }
@@ -1322,12 +1360,17 @@ static void bossMessages(Hud* h, Scene* s)
 	}
 }
 
+static void tickChallengeUpdate(Hud* h, float dt);
+static void tickPowerLevelUp(Hud* h, float dt);
+
 void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
 {
 	(void)cam;
 	(void)busy;
 	if (!h || !h->ok || !pl)
 		return;
+	tickChallengeUpdate(h, dt); // (MainHUD.TickChallengeUpdate / TickPowerLevelUp: story mode's popups)
+	tickPowerLevelUp(h, dt);
 	// The panel (CharacterSelectionPanel.Tick)
 	if (h->panelState == 0 && pl->c.obj.active)
 		panelReady(h, pl);
@@ -1535,6 +1578,180 @@ static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy
 	drawChildren(h, s, i, ox, oy);
 }
 
+// ---- Story mode's popups ----
+
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+// Easing.Sine.EaseInOut
+static float sineEaseInOut(float p) { return (float)(-0.5 * (cos(3.14159265358979323846 * (double)p) - 1.0)); }
+
+// MainHUD.ShowChallengeUpdate: the title (its prompt), the challenge's text after it, the badge (Completed or Failed)
+// under the text's start; 5 s, sliding up 8 px over 0.3 s, fading in over 0.24 s and out over the last 0.16 s
+static void showChallengeUpdate(Hud* h, bool completed, const char* text)
+{
+	if (h->chGroup < 0)
+		return;
+	setVisible(h, h->chGroup, true);
+	if (h->chTitle >= 0) {
+		const uint8_t* c = completed ? gSettings.challengeTitleColorCompleted : gSettings.challengeTitleColorFailed;
+		const uint8_t* o = completed ? gSettings.challengeTitleOutlineColorCompleted : gSettings.challengeTitleOutlineColorFailed;
+		h->hud.c[h->chTitle].color = settingColor(c);
+		h->hud.c[h->chTitle].outline = settingColor(o);
+		snprintf(h->hud.c[h->chTitle].text, sizeof(h->hud.c[0].text), "%s",
+		         completed ? gSettings.challengeCompletedTitle : gSettings.challengeFailedTitle);
+	}
+	if (h->chText >= 0) {
+		const uint8_t* c = completed ? gSettings.challengeDescriptionColorCompleted : gSettings.challengeDescriptionColorFailed;
+		const uint8_t* o = completed ? gSettings.challengeDescriptionOutlineColorCompleted
+		                             : gSettings.challengeDescriptionOutlineColorFailed;
+		h->hud.c[h->chText].color = settingColor(c);
+		h->hud.c[h->chText].outline = settingColor(o);
+		snprintf(h->hud.c[h->chText].text, sizeof(h->hud.c[0].text), "%s", text);
+		setVisible(h, h->chText, text[0] != 0);
+	}
+	if (h->chBadge >= 0) {
+		setAnim(&h->hud.c[h->chBadge], completed ? "Completed" : "Failed");
+		setVisible(h, h->chBadge, true);
+	}
+	h->chTimer = 5.0f;
+	h->chAnimTimer = 0;
+}
+
+void hudChallengeUpdate(Hud* h, bool completed, const char* text)
+{
+	if (!h || !h->ok)
+		return;
+	if (h->chTimer > 0) { // (_challengeUpdateQueue)
+		if (h->chQueued < (int)(sizeof(h->chQueue) / sizeof(h->chQueue[0]))) {
+			h->chQueue[h->chQueued].completed = completed;
+			snprintf(h->chQueue[h->chQueued].text, sizeof(h->chQueue[0].text), "%s", text);
+			h->chQueued++;
+		}
+		return;
+	}
+	showChallengeUpdate(h, completed, text);
+}
+
+static void tickChallengeUpdate(Hud* h, float dt)
+{
+	if (!(h->chTimer > 0) || h->chGroup < 0)
+		return;
+	h->chTimer -= dt;
+	h->chAnimTimer += dt;
+	float dy = sineEaseInOut(1.0f - clamp01(h->chAnimTimer / 0.3f)) * 8.0f;
+	float a = clamp01(h->chAnimTimer / 0.24f) * clamp01(h->chTimer / 0.16f);
+	const Menu* m = &h->hud.menu;
+	if (h->chTitle >= 0) {
+		h->hud.c[h->chTitle].y = m->controls[h->chTitle].y + dy;
+		h->hud.c[h->chTitle].color = withAlpha(h->hud.c[h->chTitle].color | 0xFF000000, a);
+		h->hud.c[h->chTitle].outline = withAlpha(h->hud.c[h->chTitle].outline | 0xFF000000, a);
+	}
+	if (h->chText >= 0) { // (after the title, 20 px on; the badge 8 px right of its start less 20, 4 px up)
+		const GameFont* f = h->chTitle >= 0 ? fontOf(h, &h->hud, h->chTitle) : NULL;
+		float tw = f && h->chTitle >= 0 ? fontMeasureWidth(f, h->hud.c[h->chTitle].text) : 0;
+		h->hud.c[h->chText].x = (h->chTitle >= 0 ? h->hud.c[h->chTitle].x : 0) + tw + 20.0f;
+		h->hud.c[h->chText].y = m->controls[h->chText].y + dy;
+		h->hud.c[h->chText].color = withAlpha(h->hud.c[h->chText].color | 0xFF000000, a);
+		h->hud.c[h->chText].outline = withAlpha(h->hud.c[h->chText].outline | 0xFF000000, a);
+		if (h->chBadge >= 0) {
+			h->hud.c[h->chBadge].x = h->hud.c[h->chText].x + 8.0f - 20.0f;
+			h->hud.c[h->chBadge].y = h->hud.c[h->chText].y - 4.0f;
+			h->hud.c[h->chBadge].animColor = withAlpha(0xFFFFFFFF, a);
+		}
+	}
+	if (h->hud.c[h->chBadge >= 0 ? h->chBadge : 0].set && h->chBadge >= 0)
+		animatorTick(&h->hud.c[h->chBadge].anim, dt);
+	if (h->chTimer <= 0) {
+		setVisible(h, h->chGroup, false);
+		if (h->chQueued > 0) {
+			bool completed = h->chQueue[0].completed;
+			char text[96];
+			snprintf(text, sizeof(text), "%s", h->chQueue[0].text);
+			memmove(&h->chQueue[0], &h->chQueue[1], (size_t)(--h->chQueued) * sizeof(h->chQueue[0]));
+			showChallengeUpdate(h, completed, text);
+		}
+	}
+}
+
+// MainHUD.GetCurrentPowerLevelUpShownTime: shorter with more queued
+static float powerLevelUpShownTime(const Hud* h) { return h->plQueued > 3 ? 1.0f : h->plQueued > 1 ? 2.5f : 5.0f; }
+
+// MainHUD.ShowPowerLevelUp: the stripe, its title, the reward's description and details, the character's portrait
+static void showPowerLevelUp(Hud* h, const char* character, int palette, const char* desc, const char* details)
+{
+	if (h->plStripe < 0)
+		return;
+	setVisible(h, h->plStripe, true);
+	if (h->plPlayer >= 0) {
+		HudCtl* c = &h->hud.c[h->plPlayer];
+		char path[96], anim[40];
+		snprintf(path, sizeof(path), "anim/Menu/LevelComplete/%s/%s.anm", character, character);
+		snprintf(anim, sizeof(anim), "%sportrait", character);
+		c->set = character[0] ? h->env.dataSet(path) : NULL;
+		c->palette = palette;
+		if (c->set) {
+			animatorInit(&c->anim, c->set);
+			setAnim(c, anim);
+		}
+		setVisible(h, h->plPlayer, c->set != NULL);
+	}
+	if (h->plDesc >= 0)
+		snprintf(h->hud.c[h->plDesc].text, sizeof(h->hud.c[0].text), "%s", desc);
+	if (h->plDetails >= 0) {
+		snprintf(h->hud.c[h->plDetails].text, sizeof(h->hud.c[0].text), "%s", details);
+		setVisible(h, h->plDetails, details[0] != 0);
+	}
+	setVisible(h, h->plDesc, true);
+	h->plTimer = powerLevelUpShownTime(h);
+	h->plAnimTimer = 0;
+}
+
+void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details)
+{
+	if (!h || !h->ok)
+		return;
+	if (h->plStripe >= 0 && h->hud.c[h->plStripe].visible) { // (_powerLevelUpQueue)
+		if (h->plQueued < (int)(sizeof(h->plQueue) / sizeof(h->plQueue[0]))) {
+			snprintf(h->plQueue[h->plQueued].character, sizeof(h->plQueue[0].character), "%s", character);
+			h->plQueue[h->plQueued].palette = palette;
+			snprintf(h->plQueue[h->plQueued].desc, sizeof(h->plQueue[0].desc), "%s", description);
+			snprintf(h->plQueue[h->plQueued].details, sizeof(h->plQueue[0].details), "%s", details);
+			h->plQueued++;
+		}
+		return;
+	}
+	showPowerLevelUp(h, character, palette, description, details);
+}
+
+static void tickPowerLevelUp(Hud* h, float dt)
+{
+	if (!(h->plTimer > 0) || h->plStripe < 0)
+		return;
+	h->plTimer -= dt;
+	h->plAnimTimer += dt;
+	float dy = sineEaseInOut(1.0f - clamp01(h->plAnimTimer / 0.3f)) * 8.0f;
+	float a = clamp01(h->plAnimTimer / 0.24f) * clamp01(h->plTimer / 0.16f);
+	const Menu* m = &h->hud.menu;
+	int parts[5] = { h->plStripe, h->plTitle, h->plDesc, h->plDetails, h->plPlayer };
+	for (int k = 0; k < 5; k++) {
+		int i = parts[k];
+		if (i < 0)
+			continue;
+		HudCtl* c = &h->hud.c[i];
+		c->y = m->controls[i].y + dy;
+		c->color = withAlpha(menuColor(m->controls[i].textColor), a);
+		c->outline = withAlpha(menuColor(m->controls[i].outlineColor), a);
+		c->animColor = withAlpha(0xFFFFFFFF, a);
+	}
+	if (h->plTimer <= 0) {
+		setVisible(h, h->plStripe, false);
+		if (h->plQueued > 0) {
+			typeof(h->plQueue[0]) q = h->plQueue[0];
+			memmove(&h->plQueue[0], &h->plQueue[1], (size_t)(--h->plQueued) * sizeof(h->plQueue[0]));
+			showPowerLevelUp(h, q.character, q.palette, q.desc, q.details);
+		}
+	}
+}
+
 void hudDraw(Hud* h, Scene* s, Player* pl)
 {
 	(void)s;
@@ -1542,6 +1759,12 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 	if (!h || !h->ok)
 		return;
 	const CtlSet* hs = &h->hud;
+	// Story mode's popups: the power level up's on the game screen, centered; the challenge's at the 3DS screen's
+	// bottom left (the game's is at its own)
+	if (h->plStripe >= 0)
+		drawControl(h, hs, h->plStripe, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
+	if (h->chGroup >= 0)
+		drawControl(h, hs, h->chGroup, 0, (float)(SCREEN_H - HUD_H));
 	// The panel: the screen's top left (the game's is there too)
 	if (h->panel >= 0)
 		drawControl(h, hs, h->panel, 0, 0);

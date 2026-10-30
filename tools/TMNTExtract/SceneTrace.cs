@@ -11,6 +11,21 @@ using Paris.System.Input;
 // blocks, attacks), with a scripted player, as a test oracle for TMN3DS's enemies and combat. The intro
 // cutscene is skipped the game's own way (a forced spawn position, as when restarting at a checkpoint),
 // and the game's random generator is seeded so runs are reproducible. Nothing here ships.
+// SCNRADICAL=1: a HUD for the scenes with only MainHUD's RadicalModeHUD (on the HUD menu's controls): the player's
+// radical mode needs it (StateRadicalModeStart goes back to idle without one), and it drives the mode's freeze frame.
+class RecorderHUD : Paris.Engine.Scene.HUD.GameHUD, Paris.Game.HUD.IHUDWithRadicalModeHUD
+{
+    readonly Paris.Game.HUD.RadicalModeHUD _radical = new Paris.Game.HUD.RadicalModeHUD();
+    public Paris.Game.HUD.RadicalModeHUD RadicalModeHUD => _radical;
+
+    public RecorderHUD(Paris.Engine.GameMenu menu)
+    {
+        _radical.Setup(menu);
+        _radical.Init();
+        _radical.Reset();
+    }
+}
+
 static class SceneTrace
 {
     const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -54,6 +69,11 @@ static class SceneTrace
                 }
             }
             scene.Init();
+            if (Environment.GetEnvironmentVariable("SCNRADICAL") == "1")
+            {
+                var menu = cm.LoadContent<Paris.Engine.GameMenu>("Menu\\Project\\HUD", false, true);
+                typeof(Scene2d).GetProperty("HUD", All).SetValue(scene, new RecorderHUD(menu));
+            }
             room.ScenePath = scenePath;
             rooms[scenePath] = room;
             scene.SceneID = (byte)scenes.Count;
@@ -113,6 +133,26 @@ static class SceneTrace
         info.SelectedCharacter = (byte)characters.FindIndex(c => string.Equals(c.ActorTemplate, @"Player\" + character, StringComparison.OrdinalIgnoreCase));
         // An arcade game: fixed starting stats (story mode's come from the save's power level).
         gameInfo.GameMode = Paris.Game.GameMode.Arcade;
+        // SCNSTORY=1: a story mode game instead, with a save (a fresh one: SaveGame's constructor) whose hero has
+        // power level SCNPL and score SCNSCORE (0 unless set): its score, power levels, challenges and cameos count.
+        if (Environment.GetEnvironmentVariable("SCNSTORY") == "1")
+        {
+            gameInfo.GameMode = Paris.Game.GameMode.Story;
+            if (Paris.Game.System.Progression.PowerLevelList.Singleton == null) // (the game's startup loads it)
+                Paris.Game.System.Progression.PowerLevelList.Load();
+            var save = new Paris.Game.SaveGame(0);
+            // (the stats and achievements a save keeps: their lists aren't loaded here, and they're bookkeeping only;
+            // achievement updates read a few, so the save has blank ones)
+            Paris.Engine.StatsManagerBase.Singleton.CanUpdateStats = false;
+            var stats = new List<Paris.Engine.Stat>();
+            for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
+            typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
+            var hero = save.Heroes[info.SelectedCharacter];
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNPL"), out int pl)) hero.PowerLevel = pl;
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNSCORE"), out int score)) hero.Score = score;
+            info.Save = save;
+            Console.WriteLine($"story mode: power level {hero.PowerLevel}, score {hero.Score}");
+        }
         info.StartGame();
         var pm = Paris.Engine.System.PlayerManager.Singleton;
         ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);
@@ -220,7 +260,7 @@ static class SceneTrace
             try { stage.Tick(dt); }
             catch (Exception e)
             {
-                Console.WriteLine($"stopped at frame {f}: {e.GetType().Name} in {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name}");
+                Console.WriteLine($"stopped at frame {f}: {e.GetType().Name} in {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name}"); if (Environment.GetEnvironmentVariable("SCNSTACK") == "1") Console.WriteLine(e);
                 if (Environment.GetEnvironmentVariable("SCNSTACK") == "1") Console.WriteLine(e.StackTrace);
                 // The completion screen's tally and the score (the level complete rewards are in by now).
                 var pl = Scene2d.Active?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault();
@@ -288,6 +328,16 @@ static class SceneTrace
                         Console.WriteLine($"  f{f} PROJ {pj.Name} st {pf.CurrentState} pos ({pj.Position.X:F3} {pj.Position.Y:F3} {pj.Position.Z:F3}) spd {pd?.Speed} max {pd?.MaxSpeed} acc {pd?.Acceleration} body {pj.BodyComponent?.Position} mask {pj.BodyComponent?.CollisionMask} anim {pj.Animator?.CurrentAnimationName}:{pj.Animator?.CurrentFrameID}");
                     }
                 }
+            }
+            // SCNRADWATCH=frame SCNWATCHN=count: the player's state, animation, ninja power and radical mode each frame
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNRADWATCH"), out int radWatch) && f >= radWatch &&
+                f < radWatch + (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCHN"), out int radN) ? radN : 8))
+            {
+                var pl = Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.Player>().FirstOrDefault() as Paris.Game.Actor.Player;
+                var pfsm = pl == null ? null : (Paris.System.FSM.FSM)typeof(Paris.Engine.Actor2d).GetField("_fsm", All).GetValue(pl);
+                var rh = (Scene2d.Active.HUD as Paris.Game.HUD.IHUDWithRadicalModeHUD)?.RadicalModeHUD;
+                if (pl != null)
+                    Console.WriteLine($"  f{f} RAD st {pfsm.CurrentState} anim {pl.Animator.CurrentAnimationName}:{pl.Animator.CurrentFrameID} vis {pl.Animator.Visible} np {pl.NinjaPowerStackCount} rad {pl.RadicalModeTimer:F4} can {pl.CanUseRadicalMode} freeze {Scene2d.Active.FreezeFrameDuration:F4} hud {(rh?.IsOpen)} pos ({pl.Position.X:F3} {pl.Position.Y:F3} {pl.Position.Z:F3}) ground {pl.IsOnGround}");
             }
             if (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCH"), out int watch) && f >= watch &&
                 f < watch + (int.TryParse(Environment.GetEnvironmentVariable("SCNWATCHN"), out int watchN) ? watchN : 8))
@@ -531,6 +581,13 @@ static class SceneTrace
                     float d = Vector2.DistanceSquared(bm.Position2D, player.Position2D);
                     if (d < best) { best = d; target = bm; }
                 }
+            // SCNRADICAL=1: radical mode as soon as it can be used with an enemy near (a taunt with the bars full)
+            if (target != null && Environment.GetEnvironmentVariable("SCNRADICAL") == "1" && player.CanUseRadicalMode &&
+                Vector2.DistanceSquared(target.Position2D, player.Position2D) < 200 * 200)
+            {
+                for (int i = 0; i < 2; i++) _special.Enqueue((Vector2.Zero, PlayerTrace.ButtonTaunt));
+                return _special.Dequeue();
+            }
             // SCNTAUNT=1: with no enemy around and no ninja power stack, taunt now and then (it fills the bar).
             if (target == null && Environment.GetEnvironmentVariable("SCNTAUNT") == "1" && player.NinjaPowerStackCount == 0 &&
                 _rng.NextDouble() < 0.03)
