@@ -11,6 +11,7 @@
 
 #include "anim.h"
 #include "audio.h"
+#include "challenge.h"
 #include "data.h"
 #include "dialog.h"
 #include "font.h"
@@ -221,6 +222,8 @@ typedef struct FeMenu {
 	float  shiftX, shiftY;
 	// (a SelectionMenuControl: drawn by the screen that runs it, at its place)
 	void (*drawSelection)(struct FeMenu* m, int i, float x, float y);
+	// (a NinePatchControl: the same, with the window's texture it has)
+	void (*drawNinePatch)(struct FeMenu* m, int i, float x, float y);
 } FeMenu;
 
 static FeMenu* gMenus[2];
@@ -507,6 +510,7 @@ static void menuReset(FeMenu* m, const char* keep, const char* skip)
 	memset(m->ctl, 0, (size_t)(m->count ? m->count : 1) * sizeof(FeCtl));
 	m->shiftX = m->shiftY = 0;
 	m->drawSelection = NULL;
+	m->drawNinePatch = NULL;
 	menuSetup(m, keep, skip);
 }
 
@@ -555,6 +559,10 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 		}
 		if (m->drawSelection && !strcmp(d->type, "SelectionMenuControl")) {
 			m->drawSelection(m, i, x, y);
+			continue;
+		}
+		if (m->drawNinePatch && !strcmp(d->type, "NinePatchControl")) {
+			m->drawNinePatch(m, i, x, y);
 			continue;
 		}
 		if (c->set >= 0 && (i == m->clipA || i == m->clipB)) {
@@ -1949,6 +1957,16 @@ static const char* const kMoves[] = {
 #define MOVE_COUNT      ((int)(sizeof(kMoves) / sizeof(kMoves[0])))
 #define MOVE_LIST_SHOWN 4 // (MoveListSelection.MaxShownItems)
 #define PAUSE_LIST_MARGIN 20.0f // (the options' and the move list's left edge on the 3DS screen)
+// Story mode's pause on the 3DS's narrower screen (3DS coordinates). The game's: the list centered at x 116, its bars
+// from the screen's left edge to 228; the challenges' window at (232, 30), 240x208; the power level under the list.
+// Here: the window at the top right below the timer, 20 px narrower (its texts' boxes and its values' column with it)
+// and 16 px shorter at the bottom (clear of the button prompts); the list centered on what's left of the screen, its
+// bars ending 4 px before the window as the game's do; the power level centered under it at the screen's bottom.
+#define STORY_WINDOW_X        176.0f
+#define STORY_WINDOW_Y        24.0f
+#define STORY_WINDOW_NARROWER 20.0f
+#define STORY_WINDOW_SHORTER  16.0f
+#define STORY_LIST_X          88.0f
 #define MAX_INLINE      20
 #define SETTINGS_PATH   "sdmc:/3ds/TMN3DS/settings.cfg"
 
@@ -1967,12 +1985,17 @@ static struct {
 	uint32_t    cursorCenter, stripesCenter, cursorLeft, stripesLeft, stripe;
 	int         timer, timerText, timerTime, difficulty, difficultyValue, pauseTitle, optionsTitle, moveListTitle;
 	int         popupDialog, popupWindow, popupBox;
+	// (story mode's: ChallengesOverview, its challenges' texts and values, the secrets' value; PowerLevelBar, its title,
+	// its first icon (one player) and that icon's value)
+	int         challengesOverview, challengeText[3], challengeValue[3], secretsValue;
+	int         powerLevelBar, powerLevelTitle, powerLevel, powerLevelValue;
 	float       timerTextX;
 	ButtonGlyph window, arrowLeft, arrowRight;
 	struct { char name[24]; ButtonGlyph g; } inl[MAX_INLINE]; // (the move list's buttons and icons)
 	PauseInfo   info;
 	bool        open;
-	bool        kept; // (pausePreload's: the menus, their graphics and the frontend data stay loaded until pauseFree)
+	bool        kept;      // (pausePreload's: the menus, their graphics and the frontend data stay loaded until pauseFree)
+	bool        keptStory; // (story mode's layout loaded)
 } gPause;
 
 static void applyOptions(void)
@@ -2221,21 +2244,28 @@ static void drawOptionsRows(float x, float y, int selection, int cursorSet, uint
 static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 {
 	if (i == gPause.pauseList) {
-		// PauseSelection (arcade: centered on the screen's width, the "Center" cursor (0, -6) from the selected item
-		// in GetMenuSelectionColor and the "Center" stripes (0, -7) from the others, items Offset (0, 24) apart).
-		// Out of focus (under the popup): no cursor, nothing selected.
-		bool focus = gPause.state == PAUSE_STATE_PAUSED;
-		float cx = x - m->menu.controls[i].x + (float)HUD_W / 2;
-		if (focus && gPause.cursorCenterSet >= 0)
-			animDrawFrameColored(&gSets[gPause.cursorCenterSet].view, 0, gPause.cursorCenter, floorf(cx),
-			                     floorf(y - 6 + 24.0f * (float)gPause.selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
+		// PauseSelection: arcade, centered on the screen's width, the "Center" cursor (0, -6) from the selected item
+		// and the "Center" stripes (0, -7) from the others; story mode, at its place, the "Left" ones (-116, -6) and
+		// (-116, -7) (here: from where they end 4 px before the challenges' window). The cursor in
+		// GetMenuSelectionColor, items Offset (0, 24) apart. Out of focus (under the popup): no cursor, nothing
+		// selected.
+		bool focus = gPause.state == PAUSE_STATE_PAUSED, story = gPause.info.story;
+		float cx = story ? x : x - m->menu.controls[i].x + (float)HUD_W / 2, bx = cx;
+		int cursorSet = story ? gPause.cursorLeftSet : gPause.cursorCenterSet;
+		int stripesSet = story ? gPause.stripesLeftSet : gPause.stripesCenterSet;
+		uint32_t cursor = story ? gPause.cursorLeft : gPause.cursorCenter;
+		uint32_t stripes = story ? gPause.stripesLeft : gPause.stripesCenter;
+		if (story && cursorSet >= 0)
+			bx = STORY_WINDOW_X - 4 - (float)gSets[cursorSet].view.frames[cursor].rectW;
+		if (focus && cursorSet >= 0)
+			animDrawFrameColored(&gSets[cursorSet].view, 0, cursor, floorf(bx), floorf(y - 6 + 24.0f * (float)gPause.selection),
+			                     DEPTH, false, -1, MENU_TEXT_SELECTED);
 		int items[PAUSE_ITEM_COUNT], count = pauseItems(gPause.info.story, items);
 		for (int k = 0; k < count; k++) {
 			float iy = y + 24.0f * (float)k;
 			bool selected = k == gPause.selection;
-			if (!selected && gPause.stripesCenterSet >= 0)
-				animDrawFrame(&gSets[gPause.stripesCenterSet].view, 0, gPause.stripesCenter, floorf(cx), floorf(iy - 7),
-				              DEPTH, false);
+			if (!selected && stripesSet >= 0)
+				animDrawFrame(&gSets[stripesSet].view, 0, stripes, floorf(bx), floorf(iy - 7), DEPTH, false);
 			drawMenuItem(items[k] == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[items[k]]), cx, iy, 1,
 			             selected && focus);
 		}
@@ -2305,6 +2335,8 @@ static void pauseChangeState(int state)
 	showControl(gPause.pauseList, paused || popup);
 	showControl(gPause.timer, paused || popup);
 	showControl(gPause.difficulty, paused);
+	showControl(gPause.challengesOverview, gPause.info.story && (paused || popup));
+	showControl(gPause.powerLevelBar, gPause.info.story && (paused || popup));
 	showControl(gPause.optionsTitle, state == PAUSE_STATE_OPTIONS);
 	showControl(gPause.optionsList, state == PAUSE_STATE_OPTIONS);
 	showControl(gPause.moveListTitle, state == PAUSE_STATE_MOVE_LIST);
@@ -2317,17 +2349,19 @@ static void pauseChangeState(int state)
 		setDialogText(gPause.popup, gPause.popupDialog, str("mnuReturnToMainMenuWarning"));
 }
 
-// (not the parts the arcade's pause never shows: the story's, the custom game's, the power level)
-#define PAUSE_SKIP "DifficultyStory,ChallengesOverview,PowerLevelBar,CustomGameOverview"
-#define POPUP_SKIP "TitleSection"
+// (not the parts the arcade's pause never shows: the story's, the custom game's, the power level; story mode's: the
+// arcade's difficulty, the custom game's)
+#define PAUSE_SKIP       "DifficultyStory,ChallengesOverview,PowerLevelBar,CustomGameOverview"
+#define PAUSE_SKIP_STORY "DifficultyArcade,CustomGameOverview"
+#define POPUP_SKIP       "TitleSection"
 
 // The frontend data and the menus (the Pause menu and its Popup), their sets loaded
-static bool pauseLoad(const GameFont* (*fontSource)(const char* name))
+static bool pauseLoad(const GameFont* (*fontSource)(const char* name), bool story)
 {
 	gFontSource = fontSource;
 	if (!loadFrontendData())
 		return false;
-	gPause.m = gMenus[0] = menuOpenEx("Pause", NULL, PAUSE_SKIP);
+	gPause.m = gMenus[0] = menuOpenEx("Pause", NULL, story ? PAUSE_SKIP_STORY : PAUSE_SKIP);
 	if (!gPause.m)
 		return false;
 	gPause.popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
@@ -2359,16 +2393,31 @@ static void preloadRichText(const char* text)
 	}
 }
 
-bool pausePreload(const GameFont* (*fontSource)(const char* name))
+// PowerLevelBar's icon set for the character (Menu/Pause/PowerLevel/<InternalName>)
+static void powerLevelPath(const char* character, char* path, size_t max)
 {
-	if (gPause.kept)
+	snprintf(path, max, "anim/Menu/Pause/PowerLevel/%s/%s.anm", character, character);
+}
+
+bool pausePreload(const GameFont* (*fontSource)(const char* name), const PauseInfo* info)
+{
+	if (gPause.kept && gPause.keptStory == info->story)
 		return true;
 	pauseFree();
-	if (!pauseLoad(fontSource)) {
+	if (!pauseLoad(fontSource, info->story)) {
 		pauseFree();
 		return false;
 	}
+	gPause.keptStory = info->story;
 	pauseLoadGlyphs();
+	if (info->story && info->character && info->character[0]) { // (the player's power level icon, its palette)
+		char path[96];
+		powerLevelPath(info->character, path, sizeof(path));
+		int s = loadSet(path, info->palette);
+		int a = s >= 0 ? animFind(&gSets[s].data, info->character) : -1;
+		if (a >= 0)
+			animLoadAnimSheets(&gSets[s].view, a);
+	}
 	// (each control's sheets for the animation it opens on, and the lists' cursors and stripes, as its screens
 	// would draw them)
 	FeMenu* menus[2] = { gPause.m, gPause.popup };
@@ -2410,11 +2459,114 @@ int pauseRetrySheets(void)
 	return n;
 }
 
+// ChallengesBackground (a NinePatchControl: WindowNinePatch, 8 px margins, its Size; on the 3DS smaller, STORY_*)
+static void drawPauseNinePatch(FeMenu* m, int i, float x, float y)
+{
+	const MenuControlData* d = &m->menu.controls[i];
+	drawNinePatch(&gPause.window, 8, x + (float)d->box[0], y + (float)d->box[1], (float)d->box[2] - STORY_WINDOW_NARROWER,
+	              (float)d->box[3] - STORY_WINDOW_SHORTER);
+}
+
+// A control and what's in it drawn dx, dy further
+static void pauseMove(FeMenu* m, int part, float dx, float dy)
+{
+	for (int i = 0; part >= 0 && i < m->count; i++)
+		if (i == part || menuIsInside(&m->menu, i, part)) {
+			m->ctl[i].dx += dx;
+			m->ctl[i].dy += dy;
+		}
+}
+
+// Story mode's pause (MainHUD's Paused constructor in GameMode.Story): the challenges' window, each challenge's title
+// and status (GetChallengeStatusString: Completed, else its progress out of its count if it has one, else In Progress
+// or Failed), the secrets found of the stage's; UpdatePowerLevelBar for the one player: its first icon in the
+// character's set and palette at the bar's title, the icon's value on the power level's frame, paused. Laid out for
+// the 3DS screen (STORY_*), the difficulty 4 px into the window's width above it as the game's is.
+static void storyPauseSetup(FeMenu* m, const PauseInfo* info)
+{
+	FeCtl* c = m->ctl;
+	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
+	if (gPause.pauseList >= 0)
+		c[gPause.pauseList].dx = STORY_LIST_X - (ox + m->menu.controls[gPause.pauseList].x);
+	int window = find(m, "ChallengesBackground", gPause.challengesOverview);
+	if (window >= 0) {
+		const MenuControlData* w = &m->menu.controls[window];
+		pauseMove(m, gPause.challengesOverview, STORY_WINDOW_X - (ox + w->x), STORY_WINDOW_Y - (oy + w->y));
+		m->drawNinePatch = drawPauseNinePatch;
+		if (gPause.difficulty >= 0) {
+			c[gPause.difficulty].dx = STORY_WINDOW_X + 4 - (ox + m->menu.controls[gPause.difficulty].x);
+			c[gPause.difficulty].dy = -oy;
+		}
+		if (gPause.difficultyValue >= 0) {
+			c[gPause.difficultyValue].dx = gPause.difficulty >= 0 ? c[gPause.difficulty].dx : 0;
+			c[gPause.difficultyValue].dy = -oy;
+		}
+	}
+	const Challenges* ch = info->challenges;
+	for (int k = 0; k < 3; k++) {
+		char name[24];
+		snprintf(name, sizeof(name), "Challenge%d", k + 1);
+		int text = gPause.challengeText[k] = find(m, name, -1);
+		snprintf(name, sizeof(name), "Challenge%dValue", k + 1);
+		int value = gPause.challengeValue[k] = find(m, name, -1);
+		snprintf(name, sizeof(name), "Challenge%dBackground", k + 1);
+		pauseMove(m, find(m, name, -1), -STORY_WINDOW_NARROWER, 0); // (the values' column)
+		pauseMove(m, value, -STORY_WINDOW_NARROWER, 0);
+		if (text >= 0 && c[text].dialog)
+			c[text].dialog->boxW -= STORY_WINDOW_NARROWER;
+		if (!ch || k >= ch->count) // (none: the menu's own texts)
+			continue;
+		const Challenge* h = &ch->items[k];
+		char buf[128];
+		snprintf(buf, sizeof(buf), "%s:", h->data->title);
+		if (text >= 0)
+			setDialogText(m, text, buf);
+		if (value < 0)
+			continue;
+		if (h->completed)
+			snprintf(c[value].text, sizeof(c[0].text), "%s", str("mnuChallengeCompleted"));
+		else if (h->data->count > 0)
+			snprintf(c[value].text, sizeof(c[0].text), "%d/%d", (int)h->data->count - h->remaining, (int)h->data->count);
+		else
+			snprintf(c[value].text, sizeof(c[0].text), "%s", str(h->failed ? "mnuChallengeFailed" : "mnuChallengeInProgress"));
+	}
+	pauseMove(m, find(m, "SecretsBackground", -1), -STORY_WINDOW_NARROWER, 0);
+	gPause.secretsValue = find(m, "SecretsValue", -1);
+	pauseMove(m, gPause.secretsValue, -STORY_WINDOW_NARROWER, 0);
+	if (gPause.secretsValue >= 0)
+		snprintf(c[gPause.secretsValue].text, sizeof(c[0].text), "%d/%d", info->secretsFound, info->secretsTotal);
+	gPause.powerLevelTitle = find(m, "PowerLevelTitle", gPause.powerLevelBar);
+	gPause.powerLevel = find(m, "PowerLevel0", gPause.powerLevelBar);
+	gPause.powerLevelValue = gPause.powerLevel >= 0 ? find(m, "PowerLevelValue", gPause.powerLevel) : -1;
+	if (gPause.powerLevelTitle >= 0) {
+		float tx = m->menu.controls[gPause.powerLevelTitle].x;
+		pauseMove(m, gPause.powerLevelBar, STORY_LIST_X - (ox + tx), -oy);
+		for (int k = 1; k < 6; k++) {
+			char name[16];
+			snprintf(name, sizeof(name), "PowerLevel%d", k);
+			showControl(find(m, name, gPause.powerLevelBar), false);
+		}
+		if (gPause.powerLevel >= 0 && info->character && info->character[0]) {
+			char path[96];
+			powerLevelPath(info->character, path, sizeof(path));
+			ctlSetSet(&c[gPause.powerLevel], path, info->palette);
+			ctlPlay(&c[gPause.powerLevel], info->character);
+			pauseMove(m, gPause.powerLevel, tx - m->menu.controls[gPause.powerLevel].x, 0);
+		}
+		if (gPause.powerLevelValue >= 0 && c[gPause.powerLevelValue].set >= 0) {
+			animatorSetFrame(&c[gPause.powerLevelValue].anim, info->powerLevel);
+			c[gPause.powerLevelValue].anim.paused = true;
+		}
+	}
+}
+
 bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo* info)
 {
+	if (gPause.kept && gPause.keptStory != info->story) // (preloaded for the other mode: loaded as it opens)
+		pauseFree();
 	if (gPause.kept) {
 		// (preloaded: as it would open, the menus' controls from the start, its own state as cleared)
-		menuReset(gPause.m, NULL, PAUSE_SKIP);
+		menuReset(gPause.m, NULL, info->story ? PAUSE_SKIP_STORY : PAUSE_SKIP);
 		if (gPause.popup)
 			menuReset(gPause.popup, NULL, POPUP_SKIP);
 		gPause.state = PAUSE_STATE_PAUSED;
@@ -2422,7 +2574,7 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 		gPause.timerTextX = 0;
 	} else {
 		pauseFree();
-		if (!pauseLoad(fontSource)) {
+		if (!pauseLoad(fontSource, info->story)) {
 			pauseFree();
 			return false;
 		}
@@ -2445,8 +2597,10 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 	gPause.timer = find(m, "Timer", -1);
 	gPause.timerText = find(m, "TimerText", -1);
 	gPause.timerTime = find(m, "TimerTime", -1);
-	gPause.difficulty = find(m, "DifficultyArcade", -1);
-	gPause.difficultyValue = find(m, "DifficultyValueArcade", -1);
+	gPause.difficulty = find(m, info->story ? "DifficultyStory" : "DifficultyArcade", -1);
+	gPause.difficultyValue = find(m, info->story ? "DifficultyValueStory" : "DifficultyValueArcade", -1);
+	gPause.challengesOverview = find(m, "ChallengesOverview", -1);
+	gPause.powerLevelBar = find(m, "PowerLevelBar", -1);
 	gPause.popupDialog = p ? find(p, "DialogControl", -1) : -1;
 	gPause.popupWindow = p ? find(p, "Popup", -1) : -1;
 	gPause.popupBox = p ? find(p, "ColoredBoxControl", -1) : -1;
@@ -2502,6 +2656,8 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 	for (unsigned k = 0; k < sizeof(kTexts) / sizeof(kTexts[0]); k++)
 		if (kTexts[k].i >= 0)
 			snprintf(c[kTexts[k].i].text, sizeof(c[0].text), "%s", str(kTexts[k].id));
+	if (info->story)
+		storyPauseSetup(m, info);
 	if (gPause.difficulty >= 0 && gPause.difficultyValue >= 0) {
 		int dv = info->difficulty < 0 ? 0 : info->difficulty > 2 ? 2 : info->difficulty;
 		snprintf(c[gPause.difficultyValue].text, sizeof(c[0].text), "%s", str(kDifficultyIds[dv]));
@@ -2626,6 +2782,8 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 	menuTick(gPause.m, FRAME_TIME);
 	return PAUSE_OPEN;
 }
+
+bool pauseInPausedState(void) { return gPause.m && gPause.open && gPause.state == PAUSE_STATE_PAUSED; }
 
 void pauseDraw(void)
 {

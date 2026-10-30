@@ -13,3 +13,5 @@ enum { WORLDMAP_STAGE, WORLDMAP_LEAVE, WORLDMAP_QUIT };
 // WORLDMAP_STAGE: a stage picked (*stage, 1-16); WORLDMAP_LEAVE: the map left (B, confirmed: to the character
 // select); WORLDMAP_QUIT: the app is closing.
 int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCompleted, int* stage);
+// A stage's ("StageNN") cameos and collectibles, as its StageData counts them (worldmap.txt's T line; 0: none)
+int worldMapStageSecrets(const char* stage);

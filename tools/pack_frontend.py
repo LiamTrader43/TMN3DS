@@ -59,6 +59,11 @@ def main():
         seen = set()
         for o in json.load(open(os.path.join(ext, "menu", menu + ".json"), encoding="utf-8")):
             dialogs(menu, o, seen)
+    # (the pause menu's, HUD's PauseMenu: story mode's challenges)
+    seen = set()
+    for o in json.load(open(os.path.join(ext, "menu", "HUD.json"), encoding="utf-8")):
+        if o.get("Name") == "PauseMenu":
+            dialogs("Pause", o, seen)
     os.makedirs(os.path.join(romfs, "menu"), exist_ok=True)
     with open(os.path.join(romfs, "menu", "Frontend.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("".join("\t".join(l) + "\n" for l in lines))

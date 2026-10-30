@@ -926,8 +926,6 @@ def main():
         settings_values["@challenges"] = challenges
         settings_values["@challengePairCount"] = len(pairs)
         settings_values["@challengePairs"] = [{"kind": k, "a": a, "b": b} for k, a, b in pairs]
-        settings_values["@challengeCompletedTitle"] = story["strings"].get("mnuChallengeCompletedTitle", "")
-        settings_values["@challengeFailedTitle"] = story["strings"].get("mnuChallengeFailedTitle", "")
 
         def ui(sid):  # (the port's buttons for the game's actions: X the super attack, L the taunt)
             s = story["strings"].get(sid, "").strip()

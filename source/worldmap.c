@@ -2100,6 +2100,29 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 
 // ---- The run ----
 
+int worldMapStageSecrets(const char* stage)
+{
+	size_t size;
+	char* raw = dataReadFile("worldmap.txt", &size);
+	char* t = raw ? realloc(raw, size + 1) : NULL;
+	if (!t) {
+		free(raw);
+		return 0;
+	}
+	t[size] = 0;
+	int secrets = 0;
+	char* save = NULL;
+	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+		char* f[4];
+		if (line[0] == 'T' && fields(line, f, 4) >= 3 && !strcmp(f[1], stage)) {
+			secrets = atoi(f[2]);
+			break;
+		}
+	}
+	free(t);
+	return secrets;
+}
+
 static void freeAll(Stage* st, bool stageLoaded)
 {
 	if (stageLoaded)

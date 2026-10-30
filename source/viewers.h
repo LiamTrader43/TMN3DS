@@ -15,8 +15,9 @@ enum {
 	STORY_END_QUIT,        // the app is closing
 };
 typedef struct {
-	int  stage;  // its StageData index (Stage_NN)
-	bool intro;  // the story intro first (CharacterSelect.StartLevel: a new story's first stage)
+	int  stage;   // its StageData index (Stage_NN)
+	bool intro;   // the story intro first (CharacterSelect.StartLevel: a new story's first stage)
+	int  secrets; // its cameos and collectibles (StageData.CameoPickups and SideMissionCollectibles: the pause's count)
 	int  ended;  // out: STORY_END_*
 } GameStory;
 

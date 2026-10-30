@@ -239,6 +239,7 @@ bool gDisableCameraShake;
 void sceneReset(Scene* s)
 {
 	s->whipDelayCount = 0; // (GameInfo.SceneReset: GroupAttackDelayManager.Reset)
+	s->hudCutsceneActive = false; // (Scene2d.Reset: MainHUD.Reset)
 	s->disableCameraShake = gDisableCameraShake; // (and the shaking as the options have it)
 	memset(s->bubbles, 0, sizeof(s->bubbles)); // (the pooled speech bubbles back to their pool)
 	// (Scene2d.Reset: the spawner back to on (SpawnerEnabledOnStart), nothing disabling it, before the objects reset)
@@ -438,6 +439,8 @@ void sceneBroadcast(Scene* s, SceneObject* sender, int message, const void* para
 {
 	if (message < 0 || message >= 256)
 		return;
+	if (message == MSG_CUTSCENE_LOCK || message == MSG_CUTSCENE_UNLOCK) // (MainHUD's: linked to both)
+		s->hudCutsceneActive = message == MSG_CUTSCENE_LOCK;
 	for (int i = s->linkCount[message] - 1; i >= 0; i--) {
 		SceneObject* o = s->links[message][i];
 		if (!o->disposed && o->vt->message)

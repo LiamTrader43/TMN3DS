@@ -38,7 +38,9 @@ bool storyRun(C3D_RenderTarget* top, FrontendChoice* choice)
 		}
 		snprintf(save->lastStagePlayed, sizeof(save->lastStagePlayed), "Stage%02d", stage);
 		saveWrite();
-		GameStory gs = { .stage = stage, .intro = intro };
+		char name[16];
+		snprintf(name, sizeof(name), "Stage%02d", stage);
+		GameStory gs = { .stage = stage, .intro = intro, .secrets = worldMapStageSecrets(name) };
 		intro = false;
 		gameRun(top, choice->animProject, choice->palette, choice->difficulty, &gs);
 		switch (gs.ended) {

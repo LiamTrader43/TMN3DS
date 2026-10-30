@@ -242,6 +242,7 @@ struct Scene {
 	// GameInfo.TimeInStage (the game adds each unpaused frame), and GameInfo.CreateLevelCompleteInfo's tally when
 	// the level complete message went out (the player fills it).
 	float               timeInStage;
+	bool                hudCutsceneActive; // MainHUD._cutsceneActive: message 14 (a cutscene's lock) seen, 15 not since
 	char                music[48], musicIntro[48]; // Scene2d.Music, MusicIntro: the stage's music
 	int                 stageNumber;               // StageData.Index (the HUD's: 0 when unknown)
 	bool                levelCompleted;

@@ -1602,8 +1602,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 static C2D_TextBuf gTextBuf;
 
 // The game's fonts the cutscenes and the completion screen use (FontID names), loaded with the game.
+// (the last only in story mode: the pause menu's challenges' values)
 static const char* const kFontNames[] = { "HamatoYoshiOutline", "NutshellNewsOutline", "BigAppleEmboss",
-                                          "BigAppleOutline", "AverageJoe" };
+                                          "BigAppleOutline", "AverageJoe", "NutshellNewsEmboss" };
 static GameFont gFonts[sizeof(kFontNames) / sizeof(kFontNames[0])];
 
 // The HUD's Accept button glyph (tools/pack_buttons.py: the game's Switch A, Nintendo's layout like the 3DS's).
@@ -3736,6 +3737,23 @@ static void sweepPrint(const SweepRow* rows, int count)
 	playlogFlush();
 }
 
+// What the pause menu shows: the stage's time (arcade: the session's before it too) and the difficulty; story mode's
+// challenges, the stage's secrets found (the save's record of it) of its total, the player's character and power level
+static PauseInfo pauseInfo(const Scene* scene, const Player* pl, const GameStory* story)
+{
+	PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
+	if (gStory) {
+		const SaveLevelInfo* l = saveLevelInfo(saveGet(), gStoryStage);
+		info.challenges = &gChallenges;
+		info.secretsFound = l ? l->cameoCount + l->collectibleCount : 0;
+		info.secretsTotal = story ? story->secrets : 0;
+		info.character = pl->pf ? pl->pf->internalName : "";
+		info.palette = gPlayerPalette;
+		info.powerLevel = pl->powerLevel;
+	}
+	return info;
+}
+
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story)
 {
 	gStory = story != NULL;
@@ -3756,12 +3774,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		return false;
 	}
 	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
-		fontLoad(&gFonts[i], kFontNames[i]);
+		if (gStory || strcmp(kFontNames[i], "NutshellNewsEmboss"))
+			fontLoad(&gFonts[i], kFontNames[i]);
 	static CompletionHUD completionHUD;
 	completionLoad(&completionHUD);
 	loadButtonGlyphs();
 	loadSpeechBubbles();
-	static const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets };
+	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory };
 	Hud* hud = hudCreate(&hudEnv);
 	audioInit(); // (without the DSP firmware the sounds' logic still runs, silently)
 	gPlaySoundHook = playSoundHook;
@@ -4040,7 +4059,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						dataUseVideoMemory(false);
 						{
 							size_t before = linearSpaceFree();
-							if (!pausePreload(fontNamed))
+							PauseInfo info = pauseInfo(scene, pl, story);
+							if (!pausePreload(fontNamed, &info))
 								pausePreloaded = -1;
 							else if (linearSpaceFree() < before) {
 								pausePreloaded = 1;
@@ -4215,8 +4235,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
-			PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
+			PauseInfo info = pauseInfo(scene, pl, story);
 			int r = pauseUpdate(down, &info);
+			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
 			gDisableCameraShake = !frontendShakingEnabled();
 			scene->disableCameraShake = gDisableCameraShake;
@@ -4238,7 +4259,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
 		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
-			PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
+			PauseInfo info = pauseInfo(scene, pl, story);
 			// (without the preload, its sheets load as it opens: not late loads)
 			bool logging = animSetLateLogging(false);
 			const char* last;
@@ -4462,6 +4483,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						}
 					}
 				stageRoomsSwitch(from, scene, entrancePos);
+				hudRoomChanged(hud);
 				viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
 				{
 					char context[32];

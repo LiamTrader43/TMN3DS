@@ -116,6 +116,7 @@ typedef struct {
 	float          renderOffsetX; // RenderOffset (MenuObjectShake)
 	char           text[64];      // what a text control shows ("" for none)
 	u32            color, outline;
+	u32            shadow;        // DropShadowColor
 	float          scale;
 	const AnimSet* set;           // an animated control's (data)
 	Animator       anim;
@@ -168,7 +169,7 @@ struct Hud {
 	Gauge  gauges[MAX_GAUGE];
 	int    gaugeCount;
 	const GameFont* fonts[3]; // NutshellNewsOutline (popups), AverageJoe (buttons), BigAppleOutline
-	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[4]; // A, A pressed, X, X pressed
+	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[5]; // A, A pressed, X, X pressed, START
 	float  flashA, flashX;
 	// The panel's controls
 	int panel, group, characterPanel, score, lives, livesIcon, livesLost, characterName, hp, hpLow, mutationHP,
@@ -207,6 +208,8 @@ struct Hud {
 	// each with its queue
 	int   chGroup, chTitle, chBadge, chText;
 	float chTimer, chAnimTimer;
+	bool  inPausedState; // (MainHUD's Paused state entered: hudPausedTick's, cleared as the game goes on)
+	bool  reminderShown; // (_challengeLevelStartReminderShown)
 	struct { bool completed; char text[96]; } chQueue[6];
 	int   chQueued;
 	int   plStripe, plTitle, plDetails, plDesc, plPlayer;
@@ -318,6 +321,7 @@ static void resetControls(Hud* h, CtlSet* s)
 		t->scale = d->scale > 0 ? d->scale : 1;
 		t->color = menuColor(d->textColor);
 		t->outline = menuColor(d->outlineColor);
+		t->shadow = menuColor(d->dropShadowColor);
 		snprintf(t->text, sizeof(t->text), "%s", d->overrideString[0] ? d->overrideString : d->text);
 		t->animColor = e ? menuColor(e->startAnimColor) : kWhite;
 		t->flipped = e && (e->flags & MENU_FLIPPED);
@@ -657,6 +661,7 @@ Hud* hudCreate(const HudEnv* env)
 	loadGlyph(h, 1, "ButtonA_Selected");
 	loadGlyph(h, 2, "ButtonX");
 	loadGlyph(h, 3, "ButtonX_Selected");
+	loadGlyph(h, 4, "ButtonStart3DS");
 	return h;
 }
 
@@ -667,7 +672,7 @@ void hudDestroy(Hud* h)
 	menuFree(&h->hud.menu);
 	menuFree(&h->reminder.menu);
 	menuFree(&h->grab.menu);
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < 5; i++)
 		if (h->glyphs[i].ok)
 			C3D_TexDelete(&h->glyphs[i].tex);
 	free(h);
@@ -758,8 +763,9 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->chTitle = menuFind(&h->hud.menu, "ChallengeUpdateTitle", h->chGroup);
 	h->chBadge = menuFind(&h->hud.menu, "ChallengeUpdateBadge", h->chGroup);
 	h->chText = menuFind(&h->hud.menu, "ChallengeUpdateText", h->chGroup);
-	h->chTimer = h->chAnimTimer = 0;
+		h->chTimer = h->chAnimTimer = 0;
 	h->chQueued = 0;
+	h->reminderShown = false;
 	h->plStripe = menuFind(&h->hud.menu, "PowerLevelUpStripe", -1);
 	h->plTitle = menuFind(&h->hud.menu, "PowerLevelUpTitle", h->plStripe);
 	h->plDetails = menuFind(&h->hud.menu, "PowerLevelUpDetails", h->plStripe);
@@ -1362,6 +1368,9 @@ static void bossMessages(Hud* h, Scene* s)
 
 static void tickChallengeUpdate(Hud* h, float dt);
 static void tickPowerLevelUp(Hud* h, float dt);
+static void showChallengeUpdate(Hud* h, int kind, const char* text);
+// MainHUD.ShowChallengeUpdate's: the level's start reminder (no info), a challenge completed or failed
+enum { CHALLENGE_REMINDER, CHALLENGE_COMPLETED, CHALLENGE_FAILED };
 
 void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
 {
@@ -1369,6 +1378,12 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 	(void)busy;
 	if (!h || !h->ok || !pl)
 		return;
+	h->inPausedState = false;
+	if (s->timeInStage >= 0.5f && !s->hudCutsceneActive && !h->reminderShown) { // (ShowChallengeUpdate(null))
+		if (h->env.story)
+			showChallengeUpdate(h, CHALLENGE_REMINDER, "");
+		h->reminderShown = true;
+	}
 	tickChallengeUpdate(h, dt); // (MainHUD.TickChallengeUpdate / TickPowerLevelUp: story mode's popups)
 	tickPowerLevelUp(h, dt);
 	// The panel (CharacterSelectionPanel.Tick)
@@ -1479,14 +1494,25 @@ static void drawAnimated(const Hud* h, const HudCtl* c, float x, float y)
 		animDrawFrameColored(sheet, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, c->flipped, -1, c->animColor);
 }
 
-// A button prompt ("[action=...]" alone in a text): the button's glyph, centered on the text's place (GameFont.Render
-// and ButtonRender.Render: its top 'A'-height-centered against the text, then up by its height).
-static void drawButtonText(const Hud* h, const GameFont* f, const char* text, float x, float y, int alignment)
+// A text's "[action=...]": its button's glyph (the menus' pause: START; the super attack: X; else A, each flashing as
+// pressed)
+static int buttonGlyph(const Hud* h, const char* text)
 {
-	bool special = strstr(text, "SpecialAttack") != NULL;
-	int g = special ? (h->flashX > 0 ? 3 : 2) : (h->flashA > 0 ? 1 : 0);
-	if (!h->glyphs[g].ok)
-		g &= ~1;
+	const char* end = strchr(text, ']');
+	int n = end ? (int)(end - text) : (int)strlen(text);
+	char code[48];
+	snprintf(code, sizeof(code), "%.*s", n, text);
+	if (strstr(code, "MenuPause"))
+		return 4;
+	int g = strstr(code, "SpecialAttack") ? (h->flashX > 0 ? 3 : 2) : (h->flashA > 0 ? 1 : 0);
+	return h->glyphs[g].ok ? g : g & ~1;
+}
+
+// A button prompt ("[action=...]" alone in a text, or before it): the button's glyph, centered on the text's place
+// (GameFont.Render and ButtonRender.Render: its top 'A'-height-centered against the text, then up by its height;
+// Color.White with the text's alpha).
+static void drawButtonText(const Hud* h, const GameFont* f, int g, float x, float y, int alignment, u32 color)
+{
 	if (!h->glyphs[g].ok)
 		return;
 	int w = h->glyphs[g].w, hh = h->glyphs[g].h;
@@ -1502,7 +1528,9 @@ static void drawButtonText(const Hud* h, const GameFont* f, const char* text, fl
 		.top = 1.0f, .bottom = 1.0f - (float)hh / h->glyphs[g].tex.height,
 	};
 	C2D_Image img = { (C3D_Tex*)&h->glyphs[g].tex, &sub };
-	C2D_DrawImageAt(img, floorf(roundf(x)), top, DEPTH, NULL, 1.0f, 1.0f);
+	C2D_ImageTint tint;
+	C2D_AlphaImageTint(&tint, (float)(color >> 24) / 255.0f);
+	C2D_DrawImageAt(img, floorf(roundf(x)), top, DEPTH, color >> 24 == 0xFF ? NULL : &tint, 1.0f, 1.0f);
 }
 
 static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, float oy)
@@ -1515,19 +1543,35 @@ static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, floa
 		return;
 	float x = ox + c->x + c->renderOffsetX + (e ? e->textOffset[0] : 0);
 	float y = oy + c->y + (e ? e->textOffset[1] : 0);
+	const char* rest = c->text;
+	int g = -1;
 	if (!strncmp(c->text, "[action=", 8)) {
-		drawButtonText(h, f, c->text, x, y, d->alignment);
-		return;
+		g = buttonGlyph(h, c->text);
+		const char* end = strchr(c->text, ']');
+		rest = end ? end + 1 : "";
+		if (!rest[0]) {
+			drawButtonText(h, f, g, x, y, d->alignment, 0xFFFFFFFF);
+			return;
+		}
 	}
 	char text[64];
-	snprintf(text, sizeof(text), "%s", c->text);
+	snprintf(text, sizeof(text), "%s", rest);
 	if (e && e->textCase == 2)
 		for (char* p = text; *p; p++)
 			*p = (char)(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
-	if (d->dropShadowOffset[0] != 0 || d->dropShadowOffset[1] != 0)
-		menuDrawTextAligned(f, text, x + d->dropShadowOffset[0], y + d->dropShadowOffset[1], d->alignment, c->scale,
-		                    menuColor(d->dropShadowColor), kTransparent);
-	menuDrawTextAligned(f, text, x, y, d->alignment, c->scale, c->color, c->outline);
+	// (a button then text: left aligned, the text after the button's width; Renderer.DrawTextAlignedDropShadow: the
+	// shadow first, the button in it too, its outline the shadow's color when the text's is shown)
+	float gw = g >= 0 && h->glyphs[g].ok ? (float)h->glyphs[g].w : 0;
+	if (d->dropShadowOffset[0] != 0 || d->dropShadowOffset[1] != 0) {
+		float sx = x + d->dropShadowOffset[0], sy = y + d->dropShadowOffset[1];
+		if (g >= 0)
+			drawButtonText(h, f, g, sx, sy, 0, c->shadow);
+		menuDrawTextAligned(f, text, sx + gw, sy, g >= 0 ? 0 : d->alignment, c->scale, c->shadow,
+		                    c->outline >> 24 ? c->shadow : kTransparent);
+	}
+	if (g >= 0)
+		drawButtonText(h, f, g, x, y, 0, c->color);
+	menuDrawTextAligned(f, text, x + gw, y, g >= 0 ? 0 : d->alignment, c->scale, c->color, c->outline);
 }
 
 static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy);
@@ -1585,34 +1629,39 @@ static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 static float sineEaseInOut(float p) { return (float)(-0.5 * (cos(3.14159265358979323846 * (double)p) - 1.0)); }
 
 // MainHUD.ShowChallengeUpdate: the title (its prompt), the challenge's text after it, the badge (Completed or Failed)
-// under the text's start; 5 s, sliding up 8 px over 0.3 s, fading in over 0.24 s and out over the last 0.16 s
-static void showChallengeUpdate(Hud* h, bool completed, const char* text)
+// under the text's start, 5 s; the level's start reminder: the title alone in the update colors, 8 s. Sliding up 8 px
+// over 0.3 s, fading in over 0.24 s and out over the last 0.16 s.
+static void showChallengeUpdate(Hud* h, int kind, const char* text)
 {
 	if (h->chGroup < 0)
 		return;
+	bool reminder = kind == CHALLENGE_REMINDER, completed = kind == CHALLENGE_COMPLETED;
 	setVisible(h, h->chGroup, true);
 	if (h->chTitle >= 0) {
-		const uint8_t* c = completed ? gSettings.challengeTitleColorCompleted : gSettings.challengeTitleColorFailed;
-		const uint8_t* o = completed ? gSettings.challengeTitleOutlineColorCompleted : gSettings.challengeTitleOutlineColorFailed;
+		const uint8_t* c = reminder ? gSettings.challengeTitleColorUpdate
+		                 : completed ? gSettings.challengeTitleColorCompleted : gSettings.challengeTitleColorFailed;
+		const uint8_t* o = reminder ? gSettings.challengeTitleOutlineColorUpdate
+		                 : completed ? gSettings.challengeTitleOutlineColorCompleted
+		                             : gSettings.challengeTitleOutlineColorFailed;
 		h->hud.c[h->chTitle].color = settingColor(c);
 		h->hud.c[h->chTitle].outline = settingColor(o);
-		snprintf(h->hud.c[h->chTitle].text, sizeof(h->hud.c[0].text), "%s",
-		         completed ? gSettings.challengeCompletedTitle : gSettings.challengeFailedTitle);
 	}
-	if (h->chText >= 0) {
+	setVisible(h, h->chText, false);
+	setVisible(h, h->chBadge, false);
+	if (h->chText >= 0 && !reminder && text[0]) {
 		const uint8_t* c = completed ? gSettings.challengeDescriptionColorCompleted : gSettings.challengeDescriptionColorFailed;
 		const uint8_t* o = completed ? gSettings.challengeDescriptionOutlineColorCompleted
 		                             : gSettings.challengeDescriptionOutlineColorFailed;
 		h->hud.c[h->chText].color = settingColor(c);
 		h->hud.c[h->chText].outline = settingColor(o);
 		snprintf(h->hud.c[h->chText].text, sizeof(h->hud.c[0].text), "%s", text);
-		setVisible(h, h->chText, text[0] != 0);
+		setVisible(h, h->chText, true);
 	}
-	if (h->chBadge >= 0) {
+	if (h->chBadge >= 0 && !reminder) {
 		setAnim(&h->hud.c[h->chBadge], completed ? "Completed" : "Failed");
 		setVisible(h, h->chBadge, true);
 	}
-	h->chTimer = 5.0f;
+	h->chTimer = reminder ? 8.0f : 5.0f;
 	h->chAnimTimer = 0;
 }
 
@@ -1628,7 +1677,7 @@ void hudChallengeUpdate(Hud* h, bool completed, const char* text)
 		}
 		return;
 	}
-	showChallengeUpdate(h, completed, text);
+	showChallengeUpdate(h, completed ? CHALLENGE_COMPLETED : CHALLENGE_FAILED, text);
 }
 
 static void tickChallengeUpdate(Hud* h, float dt)
@@ -1644,19 +1693,28 @@ static void tickChallengeUpdate(Hud* h, float dt)
 		h->hud.c[h->chTitle].y = m->controls[h->chTitle].y + dy;
 		h->hud.c[h->chTitle].color = withAlpha(h->hud.c[h->chTitle].color | 0xFF000000, a);
 		h->hud.c[h->chTitle].outline = withAlpha(h->hud.c[h->chTitle].outline | 0xFF000000, a);
+		h->hud.c[h->chTitle].shadow = withAlpha(h->hud.c[h->chTitle].shadow | 0xFF000000, a);
 	}
-	if (h->chText >= 0) { // (after the title, 20 px on; the badge 8 px right of its start less 20, 4 px up)
-		const GameFont* f = h->chTitle >= 0 ? fontOf(h, &h->hud, h->chTitle) : NULL;
-		float tw = f && h->chTitle >= 0 ? fontMeasureWidth(f, h->hud.c[h->chTitle].text) : 0;
+	if (h->chText >= 0 && h->hud.c[h->chText].visible) { // (the title's width to its "]" (its button) on, 20 px
+		                                                     // more; the badge 8 px right of the text's start less 20,
+		                                                     // 4 px up)
+		float tw = 0;
+		if (h->chTitle >= 0 && !strncmp(h->hud.c[h->chTitle].text, "[action=", 8)) {
+			int g = buttonGlyph(h, h->hud.c[h->chTitle].text);
+			tw = h->glyphs[g].ok ? (float)h->glyphs[g].w : 0;
+		}
 		h->hud.c[h->chText].x = (h->chTitle >= 0 ? h->hud.c[h->chTitle].x : 0) + tw + 20.0f;
 		h->hud.c[h->chText].y = m->controls[h->chText].y + dy;
 		h->hud.c[h->chText].color = withAlpha(h->hud.c[h->chText].color | 0xFF000000, a);
 		h->hud.c[h->chText].outline = withAlpha(h->hud.c[h->chText].outline | 0xFF000000, a);
-		if (h->chBadge >= 0) {
+		h->hud.c[h->chText].shadow = withAlpha(h->hud.c[h->chText].shadow | 0xFF000000, a);
+	}
+	if (h->chBadge >= 0 && h->hud.c[h->chBadge].visible) {
+		if (h->chText >= 0) {
 			h->hud.c[h->chBadge].x = h->hud.c[h->chText].x + 8.0f - 20.0f;
 			h->hud.c[h->chBadge].y = h->hud.c[h->chText].y - 4.0f;
-			h->hud.c[h->chBadge].animColor = withAlpha(0xFFFFFFFF, a);
 		}
+		h->hud.c[h->chBadge].animColor = withAlpha(0xFFFFFFFF, a);
 	}
 	if (h->hud.c[h->chBadge >= 0 ? h->chBadge : 0].set && h->chBadge >= 0)
 		animatorTick(&h->hud.c[h->chBadge].anim, dt);
@@ -1750,6 +1808,32 @@ static void tickPowerLevelUp(Hud* h, float dt)
 			showPowerLevelUp(h, q.character, q.palette, q.desc, q.details);
 		}
 	}
+}
+
+void hudRoomChanged(Hud* h)
+{
+	if (!h || !h->ok)
+		return;
+	h->chTimer = h->chAnimTimer = 0;
+	h->chQueued = 0;
+	setVisible(h, h->chGroup, false);
+	h->plTimer = h->plAnimTimer = 0;
+	h->plQueued = 0;
+	setVisible(h, h->plStripe, false);
+	h->reminderShown = false;
+}
+
+void hudPausedTick(Hud* h, bool pausedState, float dt)
+{
+	if (!h || !h->ok)
+		return;
+	if (pausedState && !h->inPausedState && h->chTimer > 0.5f) { // (StatePaused's constructor)
+		h->chAnimTimer += h->chTimer - 0.5f;
+		h->chTimer = 0.5f;
+	}
+	h->inPausedState = pausedState;
+	tickChallengeUpdate(h, dt);
+	tickPowerLevelUp(h, dt);
 }
 
 void hudDraw(Hud* h, Scene* s, Player* pl)

@@ -107,12 +107,11 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin",
          "HomerunSwing"]
 # Story mode's strings (TMNTExtract story writes them into story.json with the power levels and challenges)
-STORY_STRINGS = ["mnuChallengeInProgress", "mnuChallengeCompleted", "mnuChallengeFailed", "mnuChallengeCompletedTitle",
-                 "mnuChallengeFailedTitle", "mnuChallengeUpdateTitle", "mnuPowerLevelUp", "mnuPowerLevelUpHPreward",
-                 "mnuPowerLevelUpNinjaPowerreward", "mnuPowerLevelUpLifereward", "mnuPowerLevelUpAirSpecial",
-                 "mnuPowerLevelUpAirSpecialDesc", "mnuPowerLevelUpBackflipSpecial", "mnuPowerLevelUpBackflipSpecialDesc",
-                 "mnuPowerLevelUpRadicalMode", "mnuPowerLevelUpRadicalModeDesc", "mnuStoryMode", "mnuContinue",
-                 "mnuNewGame", "mnuArcadeMode"]
+STORY_STRINGS = ["mnuChallengeInProgress", "mnuChallengeCompleted", "mnuChallengeFailed", "mnuPowerLevelUp",
+                 "mnuPowerLevelUpHPreward", "mnuPowerLevelUpNinjaPowerreward", "mnuPowerLevelUpLifereward",
+                 "mnuPowerLevelUpAirSpecial", "mnuPowerLevelUpAirSpecialDesc", "mnuPowerLevelUpBackflipSpecial",
+                 "mnuPowerLevelUpBackflipSpecialDesc", "mnuPowerLevelUpRadicalMode", "mnuPowerLevelUpRadicalModeDesc",
+                 "mnuStoryMode", "mnuContinue", "mnuNewGame", "mnuArcadeMode"]
 
 # The game's strings (LocIDs) the port shows, by the file TMNTExtract writes them to
 STRINGS = {
@@ -131,7 +130,8 @@ STRINGS = {
                      "mnuGameOverGoToMap", "mnuGameOverSelectHero", "mnuGameOverQuitToMenu", "mnuResetStoryPrompt",
                      "mnuChallenges", "mnuCollectibles", "mnuWorldMap", "mnuResetStory", "mnuResetStoryAndCharacters",
                      "lvlEpisodeNumber", "mnuBestTime", "mapPan", "mapTurtleLair", "mnuConfirmExitWorldMap",
-                     "mnuSideMission", "mnuResetPowerLevelsPrompt"] + ["lvlEpisodeName%02d" % n for n in range(1, 17)],
+                     "mnuSideMission", "mnuResetPowerLevelsPrompt", "mnuChallengeInProgress", "mnuChallengeCompleted",
+                     "mnuChallengeFailed"] + ["lvlEpisodeName%02d" % n for n in range(1, 17)],
 }
 # The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines)
 MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",

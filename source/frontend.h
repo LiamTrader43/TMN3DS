@@ -46,17 +46,26 @@ void frontendLoadSettings(void);
 // SettingsSaveGame.StaticShakingEnabled (Scene2d.DisableCameraShake its opposite)
 bool frontendShakingEnabled(void);
 
-// The pause menu (MainHUD's Paused, Options, MovesList and Popup states, arcade, one player), drawn over the paused
-// game with the game's fonts (fontSource). Plus the port's Debug menu item. Its menus and their graphics (the move
-// list's too) are loaded with the stage (pausePreload) and kept until pauseFree, so pausing loads nothing; without the
-// preload, they're loaded as it opens and freed as it closes.
+// The pause menu (MainHUD's Paused, Options, MovesList and Popup states, one player; story mode's with its challenges
+// and the power level), drawn over the paused game with the game's fonts (fontSource). Plus the port's Debug menu
+// item. Its menus and their graphics (the move list's too) are loaded with the stage (pausePreload) and kept until
+// pauseFree, so pausing loads nothing; without the preload, they're loaded as it opens and freed as it closes.
+struct Challenges;
 typedef struct {
 	float time;       // GameInfo.TimeInStage (+ ArcadeSessionTime in arcade)
 	int   difficulty; // 0 easy, 1 normal, 2 hard
-	bool  story;      // story mode (its Return to Map item)
+	bool  story;      // story mode (its Return to Map item, the story's layout)
+	// Story mode's: the stage's challenges (ChallengesOverview), its secrets found (the save's cameos and
+	// collectibles for it) of its total (StageData's), the player's character (CharacterInfo.InternalName), palette
+	// and power level (PowerLevelBar)
+	const struct Challenges* challenges;
+	int         secretsFound, secretsTotal;
+	const char* character;
+	int         palette, powerLevel;
 } PauseInfo;
 enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG, PAUSE_MAP };
-bool pausePreload(const GameFont* (*fontSource)(const char* name));
+// (info: the mode's layout and the story's power level icon, loaded with it)
+bool pausePreload(const GameFont* (*fontSource)(const char* name), const PauseInfo* info);
 // The preload's sheets that didn't fit then, tried again (how many loaded)
 int  pauseRetrySheets(void);
 // Everything the pause menu holds freed (the stage's end)
@@ -68,6 +77,8 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 int  pauseUpdate(u32 down, const PauseInfo* info);
 // Over the game's frame, before C3D_FrameEnd
 void pauseDraw(void);
+// Open in MainHUD's Paused state (not the options, the move list or the popup)
+bool pauseInPausedState(void);
 // Closed (preloaded: put away, still loaded)
 void pauseClose(void);
 

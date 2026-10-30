@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 7
+#define LVL_VERSION 8
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -1010,6 +1010,10 @@ typedef struct {
 	int32_t  cameoFoundScoreReward;
 	int32_t  discoverCameoScoreReward;
 	char     powerLevelUpSound[32];
+	uint8_t  challengeTitleColorUpdate[4];
+	uint8_t  challengeTitleOutlineColorUpdate[4];
+	uint8_t  challengeDescriptionColorUpdate[4];
+	uint8_t  challengeDescriptionOutlineColorUpdate[4];
 	uint8_t  challengeTitleColorCompleted[4];
 	uint8_t  challengeTitleOutlineColorCompleted[4];
 	uint8_t  challengeDescriptionColorCompleted[4];
@@ -1024,8 +1028,6 @@ typedef struct {
 	LvlChallenge challenges[9];
 	int32_t  challengePairCount;
 	LvlChallengePair challengePairs[192];
-	char     challengeCompletedTitle[32];
-	char     challengeFailedTitle[32];
 	char     powerLevelUpHP[48];
 	char     powerLevelUpNP[48];
 	char     powerLevelUpLife[48];
@@ -1036,7 +1038,7 @@ typedef struct {
 	char     powerLevelUpRadical[64];
 	char     powerLevelUpRadicalDesc[96];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 23536, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 23488, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
