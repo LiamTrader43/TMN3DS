@@ -5,11 +5,52 @@
 
 #include "data.h"
 
-#define SAVE_PATH    TMN_DATA_ROOT "story.sav"
-#define SAVE_VERSION 1
+// The save, and the new one written beside it before it takes its place: power lost or the app closed while saving
+// leaves the old save or the new one whole. Each ends with its CRC-32 (the first saves had none: still read).
+#define SAVE_PATH     TMN_DATA_ROOT "story.sav"
+#define SAVE_TMP_PATH TMN_DATA_ROOT "story.sav.tmp"
+#define SAVE_VERSION  1
 
 static SaveGame gSave;
 static bool     gLoaded;
+
+// CRC-32 (the zlib one)
+static uint32_t crc32(const void* data, size_t size)
+{
+	const uint8_t* p = data;
+	uint32_t c = 0xFFFFFFFFu;
+	for (size_t i = 0; i < size; i++) {
+		c ^= p[i];
+		for (int k = 0; k < 8; k++)
+			c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+	}
+	return ~c;
+}
+
+// A save file read whole into *s and checked (its CRC-32 after it, or with `crcNeeded` false none at all: the first
+// saves'); false if it isn't there or isn't whole (*s then holds whatever was read). (Read in place: a SaveGame is too
+// big for a second copy on the 3DS's 32 KB stack.)
+static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
+{
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return false;
+	uint32_t crc = 0;
+	bool ok = fread(s, 1, sizeof(*s), f) == sizeof(*s);
+	size_t crcSize = ok ? fread(&crc, 1, sizeof(crc), f) : 0;
+	ok = ok && fgetc(f) == EOF;
+	fclose(f);
+	ok = ok && (crcSize == sizeof(crc) ? crc == crc32(s, sizeof(*s)) : crcSize == 0 && !crcNeeded);
+	return ok && !memcmp(s->magic, "TSAV", 4) && s->version == SAVE_VERSION && s->heroCount >= 0 &&
+	       s->heroCount <= SAVE_MAX_HEROES && s->levelCount >= 0 && s->levelCount <= SAVE_MAX_LEVELS;
+}
+
+// The new save in the old one's place (the SD card's rename doesn't replace a file)
+static bool replaceSave(void)
+{
+	remove(SAVE_PATH);
+	return rename(SAVE_TMP_PATH, SAVE_PATH) == 0;
+}
 
 void saveResetStory(SaveGame* s)
 {
@@ -42,27 +83,29 @@ SaveGame* saveGet(void)
 	if (gLoaded)
 		return &gSave;
 	gLoaded = true;
-	saveReset(&gSave);
-	FILE* f = fopen(SAVE_PATH, "rb");
-	if (!f)
-		return &gSave;
-	SaveGame s;
-	bool ok = fread(&s, 1, sizeof(s), f) == sizeof(s) && !memcmp(s.magic, "TSAV", 4) && s.version == SAVE_VERSION &&
-	          s.heroCount >= 0 && s.heroCount <= SAVE_MAX_HEROES && s.levelCount >= 0 && s.levelCount <= SAVE_MAX_LEVELS;
-	fclose(f);
-	if (ok)
-		gSave = s;
+	// (a whole new save still beside the old one, its swap cut off: the newest, put in its place now; else the save;
+	// else a fresh one)
+	if (readSave(SAVE_TMP_PATH, &gSave, true))
+		replaceSave();
+	else if (!readSave(SAVE_PATH, &gSave, false))
+		saveReset(&gSave);
 	return &gSave;
 }
 
 bool saveWrite(void)
 {
 	SaveGame* s = saveGet();
-	FILE* f = fopen(SAVE_PATH, "wb");
+	FILE* f = fopen(SAVE_TMP_PATH, "wb");
 	if (!f)
 		return false;
-	bool ok = fwrite(s, 1, sizeof(*s), f) == sizeof(*s);
-	return fclose(f) == 0 && ok;
+	uint32_t crc = crc32(s, sizeof(*s));
+	bool ok = fwrite(s, 1, sizeof(*s), f) == sizeof(*s) && fwrite(&crc, 1, sizeof(crc), f) == sizeof(crc);
+	ok = fclose(f) == 0 && ok;
+	if (!ok) { // (the old save kept)
+		remove(SAVE_TMP_PATH);
+		return false;
+	}
+	return replaceSave();
 }
 
 SaveHero* saveHero(SaveGame* s, const char* name)
