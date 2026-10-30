@@ -209,6 +209,7 @@ def main():
     # Each room's stage file's anims by name (tools/TMNTExtract stages: where the stage file has each decoration)
     decor = [defaultdict(list) for _ in level["rooms"]]
     tex_decor = [defaultdict(list) for _ in level["rooms"]]  # (and its static images, the same way)
+    tex_sprites = [[] for _ in level["rooms"]]  # (each room's static images in its stage file's order: its sprites')
     for r, rm in enumerate(level["rooms"]):
         path = os.path.join(EXTRACTED, "stages", rm["scene"].replace("\\", "/") + ".json")
         if os.path.exists(path):
@@ -219,6 +220,7 @@ def main():
             for t in doc["textures"]:
                 if t["common"].get("name"):
                     tex_decor[r][t["common"]["name"]].append(t["common"]["pos"])
+                tex_sprites[r].append((t["common"].get("name") or "", t["common"]["pos"]))
 
     def fade_colors(p, own):
         """An object's color and its triggered fade's (white by default); the port fades the alpha only"""
@@ -699,7 +701,11 @@ def main():
             kind, data = 30, len(textures)
             values = dict(p)
             values["TextureColor"], values["TriggeredColor"] = fade_colors(p, "TextureColor")
-            values["@decorPos"] = decor_pos(o, p, tex_decor)
+            # (its sprite: the one of its name at its decoration's place, else the first there)
+            dp = decor_pos(o, p, tex_decor)
+            at = [i for i, (_, pos) in enumerate(tex_sprites[o["room"]]) if pos == dp]
+            named = [i for i in at if tex_sprites[o["room"]][i][0] == (p.get("Name") or "")]
+            values["@stageSprite"] = named[0] if named else at[0] if at else -1
             textures.append(lf.pack(lf.TEXTURE_FIELDS, values, attack_index))
         elif o["type"] in lf.ENUMS["PickupKind"]:
             kind, data = 14, len(pickups)
@@ -923,7 +929,7 @@ def main():
     for sec in sections:
         offsets.append(pos)
         pos += len(sec)
-    hdr = struct.pack("<II", lf_magic(), 4)  # (LVL_VERSION)
+    hdr = struct.pack("<II", lf_magic(), 5)  # (LVL_VERSION)
     hdr += struct.pack("<II", 0, 0)  # attacks live in attacks.bin
     hdr += struct.pack("<II", len(objects), offsets[0])
     hdr += struct.pack("<II", len(enemies), offsets[1])

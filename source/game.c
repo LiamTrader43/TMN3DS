@@ -3427,21 +3427,17 @@ static void linkStageAnims(Level* L, Stage* st, int room)
 			break;
 		}
 	}
-	// The triggered fades: a texture's (its static image, at the same place) and a fading BasicAnim's that the stage
-	// still draws (its anim, wherever the stage file has it, parallax and all) are drawn with the object's alpha.
+	// The triggered fades: a texture's (its static image: the stage sprite the packer found for it) and a fading
+	// BasicAnim's that the stage still draws (its anim, wherever the stage file has it, parallax and all) are drawn
+	// with the object's alpha.
 	memset(st->spriteAlpha, 0, st->hdr->spriteCount * sizeof(*st->spriteAlpha));
 	memset(st->animAlpha, 0, st->hdr->animCount * sizeof(*st->animAlpha));
 	for (int k = L->roomFirst[room]; k < L->roomFirst[room] + L->roomObjects[room]; k++) {
 		if (objs[k].kind == LVL_OBJ_TEXTURE) {
 			const TextureObject* t = &L->textures[objs[k].data];
-			for (uint32_t i = 0; i < st->hdr->spriteCount; i++) {
-				const TstgSprite* sp = &st->sprites[i];
-				if (!st->spriteAlpha[i] && sp->x == t->data->decorPos[0] && sp->y == t->data->decorPos[1] &&
-				    sp->z == t->data->decorPos[2]) {
-					st->spriteAlpha[i] = &t->alpha;
-					break;
-				}
-			}
+			int i = t->data->stageSprite;
+			if (i >= 0 && (uint32_t)i < st->hdr->spriteCount && !st->spriteAlpha[i])
+				st->spriteAlpha[i] = &t->alpha;
 		} else if (objs[k].kind == LVL_OBJ_BASICANIM) {
 			const BasicAnim* ba = &L->basicAnims[objs[k].data];
 			if (!ba->data || ba->fade.own == ba->fade.triggered)

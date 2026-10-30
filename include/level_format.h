@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 4
+#define LVL_VERSION 5
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -1007,9 +1007,9 @@ _Static_assert(sizeof(LvlBasicAnim) == 268, "LvlBasicAnim layout");
 typedef struct {
 	uint8_t  textureColor[4];
 	uint8_t  triggeredColor[4];
-	float    decorPos[3];
+	int32_t  stageSprite;
 } LvlTexture;
-_Static_assert(sizeof(LvlTexture) == 20, "LvlTexture layout");
+_Static_assert(sizeof(LvlTexture) == 12, "LvlTexture layout");
 
 typedef struct {
 	int32_t  firstCast;
