@@ -306,37 +306,47 @@ static const uint8_t* stageSheetPalette(const Stage* st, int sheet)
 // Renderer.DrawTexture with a color of alpha a below 1 (an object's: a triggered fade's, an AnimColor's): the whole
 // color times a, its alpha too (FNA's Color * float, each channel truncated), through premultiplied blending. So the
 // image adds its colors times t a (t: a texel's alpha) and leaves what's behind times 1 - t a²: more of it than an
-// alpha of a would. Drawn here in two passes of the same image: what's behind darkened (alpha a² a texel), then the
-// colors added (alpha a).
-typedef struct {
-	C2D_ImageTint darken, add;
-} TextureFade;
+// alpha of a would. Drawn here in one pass: a tint of alpha a (citro2d's stages leave the color c and t a), then
+// texture stage 4 (citro2d's spare, a pass-through it sets once) makes that c t a and t a a (the vertex color's alpha,
+// the tint's, again), blended ONE, ONE_MINUS_SRC_ALPHA. Faded draws one after another share the stage and blending.
+static bool gFading;
 
 // alpha: the color's (a byte over 255). False when it's drawn as it is (opaque); *hidden: not at all (0)
-static bool textureFade(float alpha, TextureFade* f, bool* hidden)
+static bool fadeTint(float alpha, C2D_ImageTint* tint, bool* hidden)
 {
 	int a8 = (int)(alpha * 255.0f + 0.5f);
 	*hidden = a8 <= 0;
 	if (a8 <= 0 || a8 >= 255)
 		return false;
-	float a = (float)a8 / 255.0f;
-	int rgb = (int)(255.0f * a), alpha8 = (int)((float)a8 * a);
-	C2D_PlainImageTint(&f->darken, C2D_Color32(255, 255, 255, (u8)alpha8), 0);
-	C2D_PlainImageTint(&f->add, C2D_Color32(255, 255, 255, (u8)rgb), 0);
+	C2D_PlainImageTint(tint, C2D_Color32(255, 255, 255, (u8)a8), 0);
 	return true;
 }
 
-// The passes' blending (1: darken, 2: add; 0: back to the usual alpha blending)
-static void textureFadePass(int pass)
+static void fadeBegin(void)
 {
+	if (gFading)
+		return;
 	C2D_Flush();
-	if (pass == 1)
-		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (pass == 2)
-		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE, GPU_SRC_ALPHA, GPU_ONE);
-	else
-		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
-		               GPU_ONE_MINUS_SRC_ALPHA);
+	C3D_TexEnv* e = C3D_GetTexEnv(4);
+	C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, 0);
+	C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, 0);
+	C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_PRIMARY_COLOR, 0);
+	C3D_TexEnvOpAlpha(e, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA, 0);
+	C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+	gFading = true;
+}
+
+// (back to the pass-through and the usual alpha blending)
+static void fadeEnd(void)
+{
+	if (!gFading)
+		return;
+	C2D_Flush();
+	C3D_TexEnvInit(C3D_GetTexEnv(4));
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+	               GPU_ONE_MINUS_SRC_ALPHA);
+	gFading = false;
 }
 
 static void drawImage(const Stage* st, const TstgImage* img, float left, float top, uint8_t flags,
@@ -605,37 +615,41 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			float top = s->y - s->originY + (s->y + s->originY - cy) * s->parallaxY;
 			// (its object's color: a triggered fade's alpha, as Renderer.DrawTexture has it)
 			const float* alpha = st->spriteAlpha[items[k].index];
-			TextureFade fade;
+			C2D_ImageTint fade;
 			bool hidden = false;
-			if (alpha && textureFade(*alpha, &fade, &hidden)) {
-				textureFadePass(1);
-				drawImage(st, &st->images[s->image], left - viewX, top - viewY, s->flags, &fade.darken);
-				textureFadePass(2);
-				drawImage(st, &st->images[s->image], left - viewX, top - viewY, s->flags, &fade.add);
-				textureFadePass(0);
-			} else if (!hidden) {
-				drawImage(st, &st->images[s->image], left - viewX, top - viewY, s->flags, NULL);
-			}
+			bool faded = alpha && fadeTint(*alpha, &fade, &hidden);
+			if (hidden)
+				continue;
+			if (faded)
+				fadeBegin();
+			else
+				fadeEnd();
+			drawImage(st, &st->images[s->image], left - viewX, top - viewY, s->flags, faded ? &fade : NULL);
 		} else if (items[k].kind == 1) {
 			const TstgAnim* a = &st->anims[items[k].index];
 			const Animator* an = &st->animators[items[k].index];
 			float x = a->x + (a->x - cx) * a->parallaxX, y = a->y + (a->y - cy) * a->parallaxY;
 			const float* alpha = st->animAlpha[items[k].index];
-			TextureFade fade;
+			C2D_ImageTint fade;
 			bool hidden = false;
-			if (alpha && textureFade(*alpha, &fade, &hidden)) {
-				textureFadePass(1);
-				animDrawFrameTinted(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
-				                    &fade.darken);
-				textureFadePass(2);
-				animDrawFrameTinted(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
-				                    &fade.add);
-				textureFadePass(0);
-			} else if (!hidden) {
-				animDrawFrame(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H);
-			}
+			bool faded = alpha && fadeTint(*alpha, &fade, &hidden);
+			if (hidden)
+				continue;
+			if (faded)
+				fadeBegin();
+			else
+				fadeEnd();
+			animDrawFrameTinted(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
+			                    faded ? &fade : NULL);
 		} else if (items[k].kind == 2) {
 			const StageActor* ac = &actors[items[k].index];
+			// (a BasicAnim's faded color: its frame as Renderer.DrawTexture draws it; its other parts as usual)
+			C2D_ImageTint fade;
+			bool fadeHidden = false;
+			bool faded = ac->colorFade && !ac->tinted && ac->alpha > 0 && ac->alpha < 1 &&
+			             fadeTint(ac->alpha, &fade, &fadeHidden);
+			if (!faded || ac->hidden || ac->clipped || ac->ghostCount || ac->underlaySet || ac->overlaySet)
+				fadeEnd();
 			// Trail.Render: the afterimages, before (under) the character
 			for (int g = 0; g < ac->ghostCount; g++) {
 				C2D_ImageTint gt;
@@ -652,11 +666,6 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			else if (ac->alpha > 0 && ac->alpha < 1)
 				C2D_PlainImageTint(&tint, C2D_Color32f(1, 1, 1, ac->alpha), 0);
 			bool useTint = ac->tinted || (ac->alpha > 0 && ac->alpha < 1);
-			// (a BasicAnim's faded color: its frame in Renderer.DrawTexture's two passes)
-			TextureFade fade;
-			bool fadeHidden = false;
-			bool faded = ac->colorFade && !ac->tinted && ac->alpha > 0 && ac->alpha < 1 &&
-			             textureFade(ac->alpha, &fade, &fadeHidden);
 			float scale = ac->scale > 0 ? ac->scale : 1;
 			if (ac->tinted && ac->flashMode)
 				animBeginFlash(ac->tint, ac->tintBlend);
@@ -667,21 +676,19 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				animDrawFrameRect(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->clipL - viewX,
 				                  ac->clipT - viewY, ac->clipR - viewX, ac->clipB - viewY);
 			else if (!ac->hidden) {
-				for (int pass = faded ? 1 : 0; pass <= (faded ? 2 : 0); pass++) {
-					const C2D_ImageTint* t = faded ? (pass == 1 ? &fade.darken : &fade.add) : useTint ? &tint : NULL;
-					if (faded)
-						textureFadePass(pass);
-					if (scale != 1)
-						animDrawFrameScaled(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
-						                    scale, t);
-					else if (ac->flipY || ac->rotation != 0)
-						animDrawFrameEx(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
-						                ac->flipY, ac->rotation, t);
-					else
-						animDrawFrameTinted(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, t);
-				}
+				const C2D_ImageTint* t = faded ? &fade : useTint ? &tint : NULL;
 				if (faded)
-					textureFadePass(0);
+					fadeBegin();
+				if (scale != 1)
+					animDrawFrameScaled(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                    scale, t);
+				else if (ac->flipY || ac->rotation != 0)
+					animDrawFrameEx(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                ac->flipY, ac->rotation, t);
+				else
+					animDrawFrameTinted(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, t);
+				if (ac->overlaySet || ac->vfxSet || ac->underlaySet)
+					fadeEnd();
 			}
 			if (ac->overlaySet && !ac->overlayBehind)
 				animDrawFrameScaled(ac->overlaySet, 0, ac->overlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
@@ -694,13 +701,17 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
 				              ac->flipX);
 		} else if (items[k].kind == 4) {
+			fadeEnd();
 			const uint8_t* c = items[k].index ? st->foregroundColor : st->backgroundColor;
 			C2D_DrawRectSolid(0, 0, 0.5f, SCREEN_W, SCREEN_H, C2D_Color32(c[0], c[1], c[2], c[3]));
 		} else if (items[k].kind == 5) {
+			fadeEnd();
 			const StageActor* ac = &actors[items[k].index];
 			animDrawFrame(ac->boardSet, 0, ac->boardFrame, ac->boardX - viewX, ac->boardY - viewY, 0.5f, ac->boardFlipX);
 		} else {
+			fadeEnd();
 			drawShadow(&actors[items[k].index], viewX, viewY);
 		}
 	}
+	fadeEnd();
 }
