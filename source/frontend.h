@@ -83,19 +83,47 @@ bool pauseInPausedState(void);
 void pauseClose(void);
 
 // The world map's HUD (WorldMap's menu): the player's panel (its character in its palette, its power level from the
-// save), the episode header and the level overview over the level the vehicle's at, the camera pan button, the
-// accept button over the vehicle, and the leave popup. Loads the menus' data (mapHudClose frees it).
+// save), the episode header and the level or side mission overview over the waypoint the vehicle's at, the camera
+// pan button, the accept button over the vehicle, the side mission reveal and the leave popup. Loads the menus' data
+// (mapHudClose frees it).
 typedef struct {
-	bool  header, overview; // the episode header, the level overview
-	bool  buttons;          // ButtonsGroup (Pan Camera)
-	bool  accept;           // AcceptGroup at (acceptX, acceptY) on the 3DS screen
+	bool  header, overview;  // the episode header, the level overview
+	bool  sideOverview;      // the side mission overview
+	bool  buttons;           // ButtonsGroup (Pan Camera)
+	bool  accept;            // AcceptGroup at (acceptX, acceptY) on the 3DS screen
 	float acceptX, acceptY;
+	bool  reveal;            // SideMissionReveal
+	bool  revealPrompt;      // with its accept prompt (ButtonDisplay's Accept)
 } MapHudView;
 bool mapHudOpen(const char* animProject, int palette);
 // The level overview's stage (1-16) and its values; bestTime NULL: none (hidden)
 void mapHudLevel(int stage, const char* challenges, const char* collectibles, const char* bestTime);
+// WorldMap.UpdateSideMissionOverview: the header's "Special Request", the side mission's (its NPCName's) title and
+// overview
+void mapHudSideMission(const char* npc);
+// The side mission reveal's side mission: unlocked (the reveal's own title, its reveal description) or ready (its
+// title, its ready description); its picture (a cameo's set, romfs path: its Idle from the start)
+void mapHudReveal(const char* npc, bool ready, const char* imageSet);
 void mapHudTick(float dt);
 void mapHudDraw(const MapHudView* v);
 // The leave popup ("Do you want to leave the World Map?", OkBack) shown or not
 void mapHudPopup(bool open);
 void mapHudClose(void);
+
+// SideMissionMenu (Menu/Project/SideMission) over the world map, for the map's character (mapHudOpen's): the side
+// mission's NPC asking for its collectibles, those found counted up, and once they're all there its reward (points to
+// the character's score, the side mission completed: saved). Loads its data (sideMenuClose frees it).
+typedef struct {
+	const char* npc;           // WorldMapSideMissionWaypoint.NPCName
+	const char* collectible;   // CollectibleName (CollectiblesTypeNeeded)
+	int         found, needed; // its collectibles found (GetNumberOfPickupType), all of them (CollectibleList's)
+	int         reward;        // RewardPoints
+	bool        completed;     // IsSideMissionCompleted
+	uint8_t     id[16];        // the side mission's
+} SideMissionInfo;
+// SetSideMissionInfo (the menu loaded); false if it couldn't load
+bool sideMenuOpen(const SideMissionInfo* info);
+// Its tick with the buttons pressed (A accept, B cancel); true once it's hidden (closed by the player)
+bool sideMenuTick(float dt, u32 down);
+void sideMenuDraw(void);
+void sideMenuClose(void);

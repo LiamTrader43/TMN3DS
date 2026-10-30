@@ -1,5 +1,6 @@
 #include "save.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -9,7 +10,9 @@
 // leaves the old save or the new one whole. Each ends with its CRC-32 (the first saves had none: still read).
 #define SAVE_PATH     TMN_DATA_ROOT "story.sav"
 #define SAVE_TMP_PATH TMN_DATA_ROOT "story.sav.tmp"
-#define SAVE_VERSION  1
+#define SAVE_VERSION  2
+// (version 1's: the save without the side missions)
+#define SAVE_V1_SIZE  offsetof(SaveGame, revealedCameoCount)
 
 static SaveGame gSave;
 static bool     gLoaded;
@@ -27,22 +30,30 @@ static uint32_t crc32(const void* data, size_t size)
 	return ~c;
 }
 
-// A save file read whole into *s and checked (its CRC-32 after it, or with `crcNeeded` false none at all: the first
-// saves'); false if it isn't there or isn't whole (*s then holds whatever was read). (Read in place: a SaveGame is too
-// big for a second copy on the 3DS's 32 KB stack.)
+// A save file read whole into *s and checked: its version's size (a version 1 save's, without the side missions:
+// theirs then fresh, none done), its CRC-32 after it (or with `crcNeeded` false none at all: the first saves'); false
+// if it isn't there or isn't whole (*s then holds whatever was read). (Read in place: a SaveGame is too big for a
+// second copy on the 3DS's 32 KB stack.)
 static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
 {
 	FILE* f = fopen(path, "rb");
 	if (!f)
 		return false;
+	memset(s, 0, sizeof(*s));
 	uint32_t crc = 0;
-	bool ok = fread(s, 1, sizeof(*s), f) == sizeof(*s);
+	const size_t head = offsetof(SaveGame, storyDifficulty);
+	bool ok = fread(s, 1, head, f) == head && !memcmp(s->magic, "TSAV", 4) &&
+	          (s->version == 1 || s->version == SAVE_VERSION);
+	size_t size = ok && s->version == 1 ? SAVE_V1_SIZE : sizeof(*s);
+	ok = ok && fread((uint8_t*)s + head, 1, size - head, f) == size - head;
 	size_t crcSize = ok ? fread(&crc, 1, sizeof(crc), f) : 0;
 	ok = ok && fgetc(f) == EOF;
 	fclose(f);
-	ok = ok && (crcSize == sizeof(crc) ? crc == crc32(s, sizeof(*s)) : crcSize == 0 && !crcNeeded);
-	return ok && !memcmp(s->magic, "TSAV", 4) && s->version == SAVE_VERSION && s->heroCount >= 0 &&
-	       s->heroCount <= SAVE_MAX_HEROES && s->levelCount >= 0 && s->levelCount <= SAVE_MAX_LEVELS;
+	ok = ok && (crcSize == sizeof(crc) ? crc == crc32(s, size) : crcSize == 0 && !crcNeeded);
+	s->version = SAVE_VERSION;
+	return ok && s->heroCount >= 0 && s->heroCount <= SAVE_MAX_HEROES && s->levelCount >= 0 &&
+	       s->levelCount <= SAVE_MAX_LEVELS && s->revealedCameoCount <= SAVE_MAX_IDS &&
+	       s->completedSideCount <= SAVE_MAX_IDS && s->redeemableCount <= SAVE_MAX_IDS;
 }
 
 // The new save in the old one's place (the SD card's rename doesn't replace a file)
@@ -58,6 +69,10 @@ void saveResetStory(SaveGame* s)
 	memset(s->levels, 0, sizeof(s->levels));
 	memset(s->lastStagePlayed, 0, sizeof(s->lastStagePlayed));
 	memset(&s->lastVisitedWaypoint, 0, sizeof(s->lastVisitedWaypoint));
+	s->revealedCameoCount = s->completedSideCount = s->redeemableCount = 0;
+	memset(s->revealedCameos, 0, sizeof(s->revealedCameos));
+	memset(s->completedSide, 0, sizeof(s->completedSide));
+	memset(s->redeemable, 0, sizeof(s->redeemable));
 	s->storyDifficulty = 1; // (Difficulty.Normal)
 }
 
@@ -155,4 +170,14 @@ bool saveAddGuid(SaveGuid* list, uint8_t* count, const SaveGuid* g)
 		return false;
 	list[(*count)++] = *g;
 	return true;
+}
+
+void saveRemoveGuid(SaveGuid* list, uint8_t* count, const SaveGuid* g)
+{
+	for (int i = 0; i < *count; i++)
+		if (!memcmp(&list[i], g, sizeof(*g))) {
+			memmove(&list[i], &list[i + 1], sizeof(*g) * (size_t)(*count - i - 1));
+			(*count)--;
+			return;
+		}
 }

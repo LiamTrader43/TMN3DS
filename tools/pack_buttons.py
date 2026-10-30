@@ -33,6 +33,8 @@ BUTTONS.update({n: "HUD\\" + n for n in ("ArrowLeft", "ArrowRight")})
 BUTTONS["WindowNinePatch"] = "Menu\\Window\\WindowNinePatch"
 # SpeechBubbleFX's bubble (a nine-patch) and its tip
 BUTTONS.update({n: "Menu\\SpeechBubbleRounded\\" + n for n in ("BubbleRoundedNinePatch", "BubbleRoundedTip")})
+# The side mission menu's speech bubble (a nine-patch) and its tip
+BUTTONS.update({n: "Menu\\SpeechBubble\\" + n for n in ("BubbleNinePatch", "BubbleTip_Bottom")})
 
 
 # The 3DS's START button (ButtonStart3DS: the menus' MenuStart / MenuPause; the game's Switch glyph is its +): the

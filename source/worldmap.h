@@ -1,6 +1,7 @@
 // Story mode's world map (WorldMap, the HUD of the scene 2d\Level\Scene2d\WorldMap): the van drives between the
 // stages' waypoints along the map's paths, the paths and waypoints a stage completed for the first time unlocks
-// revealed in turn; the level overview of the stage it's at; A plays it.
+// revealed in turn; the level overview of the stage it's at; A plays it. The side missions: revealed once their
+// cameos are found, their overview, their menu (A), their reward once their collectibles are all found.
 #pragma once
 #include <citro2d.h>
 
@@ -15,3 +16,7 @@ enum { WORLDMAP_STAGE, WORLDMAP_LEAVE, WORLDMAP_QUIT };
 int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCompleted, int* stage);
 // A stage's ("StageNN") cameos and collectibles, as its StageData counts them (worldmap.txt's T line; 0: none)
 int worldMapStageSecrets(const char* stage);
+// SaveGame.OnSideMissionCollectiblePickUp's side mission part, in a stage (the collectible already in the save, which
+// the caller writes): its type's collectibles all found, the side mission asking for them redeemable (its "ready"
+// reveal on the world map next time). Reads worldmap.txt.
+void worldMapCollectibleFound(const uint8_t id[16]);

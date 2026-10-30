@@ -1,8 +1,10 @@
 // Story mode's world map: WorldMap (the HUD), WorldMapWaypoint and its kinds, WorldMapPathPiece, WorldMapPathLink,
 // WorldMapVehicle and WorldMapCamera, from worldmap.txt (tools/pack_worldmap.py) over the scene stage/WorldMap.stg.
 //
-// Not the port's: the side missions (their waypoints unlock with their cameos found, as the game's, but their menu,
-// reveals and icons aren't there), the Turtle Lair, the blimp zones (the map has none), online play.
+// The side missions with them: their reveals (StateRevealAvailableSideMission / StateRevealRedeemableSideMission),
+// overview, "complete but not claimed" icons and SideMissionMenu (frontend.c's sideMenu*), through StateFadeToState.
+//
+// Not the port's: the Turtle Lair, the blimp zones (the map has none), online play.
 #include "worldmap.h"
 
 #include <3ds.h>
@@ -26,6 +28,7 @@
 #define MAX_SETS    24
 #define MAX_STAGES  20
 #define MAX_CAMEOS  32
+#define MAX_COLLECTIBLES 48
 #define MAX_LIST    64
 #define VIEW_X      ((CAMERA_FRAME_W - 400) / 2) // (the 3DS's 400x240 in the middle of the game's 480x270)
 #define VIEW_Y      ((CAMERA_FRAME_H - 240) / 2)
@@ -82,6 +85,13 @@ typedef struct {
 	int      markerCount;
 	char     npcs[4][16];      // a side mission's NPCTypeNeeded
 	int      npcCount;
+	char     collectible[16];  // its CollectiblesTypeNeeded
+	int      reward;           // its RewardPoints
+	char     revealSet[96];    // its RevealAnimationPath (romfs path)
+	float    iconX, iconY;     // its IconCompleteButNotClaimedOffset
+	int      iconSet;          // its _iconCompleteButNotClaimed (the NPCs set's Notification; -1: none)
+	Animator icon;
+	bool     iconVisible;
 	Link     link[DIR_COUNT];  // PathLink
 	bool     linkLocked[DIR_COUNT];
 	int      state;
@@ -137,6 +147,8 @@ static struct {
 	int       stageCount;
 	struct { uint8_t id[16]; char type[16]; } cameos[MAX_CAMEOS];
 	int       cameoCount;
+	struct { uint8_t id[16]; char type[16]; } collectibles[MAX_COLLECTIBLES]; // (StageList.CollectibleList)
+	int       collectibleCount;
 	float     cityZone[4], dimXZone[4];
 	float     vehicleSpeed;
 	char      vehicleLayer[32];
@@ -260,6 +272,19 @@ static bool loadData(void)
 				for (char* c = strtok_r(f[14], ",", &ns); c && w->npcCount < 4; c = strtok_r(NULL, ",", &ns))
 					snprintf(w->npcs[w->npcCount++], sizeof(w->npcs[0]), "%s", c);
 			}
+			snprintf(w->collectible, sizeof(w->collectible), "%s", strcmp(f[15], "-") ? f[15] : "");
+			w->iconSet = -1;
+			if (n >= 20) {
+				w->reward = atoi(f[16]);
+				snprintf(w->revealSet, sizeof(w->revealSet), "%s", strcmp(f[17], "-") ? f[17] : "");
+				w->iconX = strtof(f[18], NULL);
+				w->iconY = strtof(f[19], NULL);
+			}
+			if (w->kind == WP_SIDE) { // (Init: the NPCs set for its icon)
+				w->iconSet = loadSet("anim/Menu/WorldMap/NPCs/NPCs.anm");
+				if (w->iconSet >= 0)
+					animatorInit(&w->icon, &M.sets[w->iconSet].data);
+			}
 		} else if (f[0][0] == 'P' && n >= 10 && M.pieceCount < MAX_PIECES) {
 			Piece* p = &M.pieces[M.pieceCount++];
 			memset(p, 0, sizeof(*p));
@@ -304,6 +329,9 @@ static bool loadData(void)
 		} else if (f[0][0] == 'C' && n >= 3 && M.cameoCount < MAX_CAMEOS) {
 			parseGuid(f[1], M.cameos[M.cameoCount].id);
 			snprintf(M.cameos[M.cameoCount++].type, sizeof(M.cameos[0].type), "%s", f[2]);
+		} else if (f[0][0] == 'K' && n >= 3 && M.collectibleCount < MAX_COLLECTIBLES) {
+			parseGuid(f[1], M.collectibles[M.collectibleCount].id);
+			snprintf(M.collectibles[M.collectibleCount++].type, sizeof(M.collectibles[0].type), "%s", f[2]);
 		}
 	}
 	free(t);
@@ -332,19 +360,78 @@ static bool levelCompleted(const char* stage)
 	return l && l->completionCount > 0;
 }
 
-// SaveGame.GetNumberOfCameoType (with the ones to reveal: the port has no reveal, the types found are revealed)
-static int cameosOfType(const char* type)
+// Whether a stage's record has the cameo (SaveGame.OnSideMissionCameoFreed's) or the collectible
+static bool foundInLevels(const uint8_t id[16], bool cameo)
+{
+	const SaveGame* s = saveGet();
+	for (int l = 0; l < s->levelCount; l++)
+		if (cameo ? saveHasGuid(s->levels[l].cameos, s->levels[l].cameoCount, (const SaveGuid*)id)
+		          : saveHasGuid(s->levels[l].collectibles, s->levels[l].collectibleCount, (const SaveGuid*)id))
+			return true;
+	return false;
+}
+
+// SaveGame.GetNumberOfCameoType (revealed: UnlockedSideMissionNPCs) / GetNumberOfCameoTypeToReveal (not revealed:
+// UnlockedSideMissionNPCsToReveal): the type's cameos found, shown on the map or not yet
+static int cameosOfType(const char* type, bool revealed)
 {
 	int n = 0;
 	const SaveGame* s = saveGet();
-	for (int c = 0; c < M.cameoCount; c++) {
-		if (strcmp(M.cameos[c].type, type))
-			continue;
-		for (int l = 0; l < s->levelCount; l++)
-			if (saveHasGuid(s->levels[l].cameos, s->levels[l].cameoCount, (const SaveGuid*)M.cameos[c].id))
-				n++;
-	}
+	for (int c = 0; c < M.cameoCount; c++)
+		if (!strcmp(M.cameos[c].type, type) && foundInLevels(M.cameos[c].id, true) &&
+		    saveHasGuid(s->revealedCameos, s->revealedCameoCount, (const SaveGuid*)M.cameos[c].id) == revealed)
+			n++;
 	return n;
+}
+
+// SaveGame.OnCameoTypeRevealed: the type's cameos to reveal now revealed (if it has none revealed yet), saved
+static void cameoTypeRevealed(const char* type)
+{
+	if (cameosOfType(type, true) > 0)
+		return;
+	SaveGame* s = saveGet();
+	for (int c = 0; c < M.cameoCount; c++)
+		if (!strcmp(M.cameos[c].type, type) && foundInLevels(M.cameos[c].id, true))
+			saveAddGuid(s->revealedCameos, &s->revealedCameoCount, (const SaveGuid*)M.cameos[c].id);
+	saveWrite();
+}
+
+// SaveGame.GetNumberOfPickupType: the type's collectibles found; StageList.CollectibleList[type].Count: all of them
+static int collectiblesOfType(const char* type, bool found)
+{
+	int n = 0;
+	for (int c = 0; c < M.collectibleCount; c++)
+		if (!strcmp(M.collectibles[c].type, type) && (!found || foundInLevels(M.collectibles[c].id, false)))
+			n++;
+	return n;
+}
+
+// SaveGame.IsSideMissionCompleted / RedeemableSideMissionsToReveal.Contains
+static bool sideCompleted(const Waypoint* w)
+{
+	const SaveGame* s = saveGet();
+	return saveHasGuid(s->completedSide, s->completedSideCount, (const SaveGuid*)w->id);
+}
+
+static bool sideRedeemable(const Waypoint* w)
+{
+	const SaveGame* s = saveGet();
+	return saveHasGuid(s->redeemable, s->redeemableCount, (const SaveGuid*)w->id);
+}
+
+// WorldMapSideMissionWaypoint.NPCName: its one cameo type, or the group's name (the Neutrino kids, the Punk Frogs)
+static const char* npcName(const Waypoint* w)
+{
+	if (w->npcCount == 1)
+		return w->npcs[0];
+	if (w->npcCount > 1) {
+		const char* t = w->npcs[0];
+		if (!strcmp(t, "Dask") || !strcmp(t, "Kala") || !strcmp(t, "Zak"))
+			return "NeutrinoKid";
+		if (!strcmp(t, "Attila") || !strcmp(t, "Genghis") || !strcmp(t, "Napoleon") || !strcmp(t, "Rasputin"))
+			return "PunkFrog";
+	}
+	return "";
 }
 
 // ---- Lists (of object references) ----
@@ -555,20 +642,40 @@ static int enterEvent(const Waypoint* w)
 	return w->kind == WP_LEVEL ? ENTER_ALWAYS_STOP : w->kind == WP_VEHICLE ? ENTER_PASSTHROUGH : ENTER_PASSTHROUGH_IF_HIDDEN;
 }
 
-// CanInteract (a side mission's menu isn't the port's: nothing to do there)
-static bool canInteract(const Waypoint* w) { return w->kind == WP_LEVEL || w->kind == WP_SECTOR; }
+// CanInteract
+static bool canInteract(const Waypoint* w) { return w->kind == WP_LEVEL || w->kind == WP_SECTOR || w->kind == WP_SIDE; }
 
-static bool wasCompleted(const Waypoint* w) { return w->kind == WP_LEVEL && levelCompleted(w->stage); }
+static bool wasCompleted(const Waypoint* w)
+{
+	return (w->kind == WP_LEVEL && levelCompleted(w->stage)) || (w->kind == WP_SIDE && sideCompleted(w));
+}
 
-// CanBeUnlocked: a side mission once its cameos are all found
+// CanBeUnlocked: a side mission once its cameos are all found (revealed on the map or not yet)
 static bool canBeUnlocked(const Waypoint* w)
 {
 	if (w->kind != WP_SIDE)
 		return true;
 	for (int i = 0; i < w->npcCount; i++)
-		if (cameosOfType(w->npcs[i]) == 0)
+		if (cameosOfType(w->npcs[i], true) == 0 && cameosOfType(w->npcs[i], false) == 0)
 			return false;
 	return true;
+}
+
+// WorldMapSideMissionWaypoint.RefreshIcon: completed, its completed look; else its icon shown once its collectibles
+// are all found
+static void wpPlay(Waypoint* w, const char* name);
+
+static void refreshIcon(Waypoint* w)
+{
+	w->iconVisible = false;
+	if (sideCompleted(w)) {
+		wpPlay(w, "Completedsidemission");
+		return;
+	}
+	int total = collectiblesOfType(w->collectible, false);
+	w->iconVisible = w->iconSet >= 0 && total > 0 && collectiblesOfType(w->collectible, true) >= total;
+	if (w->iconVisible)
+		animLoadAnimSheets(&M.sets[w->iconSet].view, w->icon.anim);
 }
 
 static void wpPlay(Waypoint* w, const char* name)
@@ -652,6 +759,7 @@ static void setupUnlocked(Waypoint* w)
 	} else if (w->kind == WP_SIDE) {
 		wpPlay(w, "Sidemission");
 		playMarkers(w, "Idle");
+		refreshIcon(w);
 	}
 }
 
@@ -781,6 +889,10 @@ static void resetWaypoint(Waypoint* w)
 			w->markers[i].anim.visible = false;
 		}
 	w->animVisible = true;
+	if (w->iconSet >= 0) { // (its icon hidden)
+		animatorReset(&w->icon);
+		w->iconVisible = false;
+	}
 	setupLocked(w);
 	w->revealing = false;
 	wpPlay(w, w->kind == WP_LEVEL ? "Unlocked" : w->kind == WP_SECTOR ? "Transition" : w->kind == WP_VEHICLE ? "Blimp" : "Sidemission");
@@ -794,6 +906,8 @@ static void tickWaypoint(Waypoint* w, float dt)
 	for (int i = 0; i < w->markerCount; i++)
 		if (w->markers[i].set >= 0)
 			animatorTick(&w->markers[i].anim, dt);
+	if (w->iconSet >= 0)
+		animatorTick(&w->icon, dt);
 	bool markerFirst = w->markerCount > 0 && w->markers[0].set >= 0;
 	if (w->revealing && ((markerFirst && w->markers[0].anim.finished) || (!markerFirst && w->anim.finished)))
 		endReveal(w);
@@ -810,7 +924,44 @@ static struct {
 	int  justCompletedWp; // _waypointJustCompleted (-1: none)
 	int  stack[4];      // _statesStack
 	int  stackCount;
+	List available, redeemable; // _availableSideMissionsToReveal, _redeemableSideMissionsToReveal
 } S;
+
+static void stackState(int state)
+{
+	for (int i = 0; i < S.stackCount; i++)
+		if (S.stack[i] == state)
+			return;
+	if (S.stackCount < 4)
+		S.stack[S.stackCount++] = state;
+}
+
+// Setup's side missions (before SetupWorldMap): the ones whose collectibles are all found, to show on the map, then
+// the ones whose cameos are all found and none shown yet (each queuing its reveal state once)
+static void setupSideMissionReveals(void)
+{
+	for (int k = 0; k < M.wpCount; k++)
+		if (M.wp[k].kind == WP_SIDE && !listHas(&S.redeemable, k) && sideRedeemable(&M.wp[k])) {
+			listAdd(&S.redeemable, k);
+			stackState(ST_REVEAL_REDEEMABLE_SIDE_MISSION);
+		}
+	for (int k = 0; k < M.wpCount; k++) {
+		const Waypoint* w = &M.wp[k];
+		if (w->kind != WP_SIDE)
+			continue;
+		bool flag = w->npcCount > 0;
+		if (listHas(&S.available, k))
+			flag = false;
+		else
+			for (int i = 0; i < w->npcCount; i++)
+				if (cameosOfType(w->npcs[i], false) == 0)
+					flag = false;
+		if (flag) {
+			listAdd(&S.available, k);
+			stackState(ST_REVEAL_AVAILABLE_SIDE_MISSION);
+		}
+	}
+}
 
 static void getUnlockedFrom(int wi, List* toUnlock, List* paths, bool exclusively)
 {
@@ -1574,7 +1725,11 @@ static struct {
 	int   autoDest;      // _vehicleAutoDrivingDestination
 	int   transitionDest; // _destinationAfterTransition
 	int   lastInfo;      // _lastUpdateWaypointInfo (-2: none yet)
-	bool  header, overview, accept, panning, buttons;
+	int   afterFade;     // _nextState (StateFadeToState's)
+	int   sideWp;        // _sideMissionMenuInstigator (-1: none)
+	bool  header, overview, sideOverview, accept, panning, buttons;
+	bool  reveal, revealPrompt; // _sideMissionReveal shown; ButtonDisplay's Accept with it
+	u32   down;          // this frame's buttons pressed (the menu controller's IsJustTriggered)
 	float panX, panY;
 	float fade, fadeTarget, fadeSpeed; // ContextManager's fade (0 clear, 1 black)
 	int   result, stage;
@@ -1625,20 +1780,25 @@ static void updateLevelOverview(void)
 	mapHudLevel(atoi(stageNumber(w)), challenges, items, hasBest ? best : NULL);
 }
 
-// UpdateWaypointInfo
+// UpdateWaypointInfo (and UpdateSideMissionOverview: the header's "Special Request", the side mission's title and
+// overview)
 static void updateWaypointInfo(void)
 {
 	if (vehicleMoving()) {
-		H.header = H.overview = false;
+		H.header = H.overview = H.sideOverview = false;
 	} else {
 		H.overview = M.wp[V.current].kind == WP_LEVEL;
-		H.header = H.overview;
+		H.sideOverview = M.wp[V.current].kind == WP_SIDE;
+		H.header = H.overview || H.sideOverview;
 	}
 	if (V.current == H.lastInfo)
 		return;
 	if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
 		updateLevelOverview();
 		H.overview = true;
+	} else if (V.current >= 0 && M.wp[V.current].kind == WP_SIDE) {
+		mapHudSideMission(npcName(&M.wp[V.current]));
+		H.header = H.sideOverview = true;
 	}
 	H.lastInfo = V.current;
 }
@@ -1737,7 +1897,9 @@ static void setupVehicle(void)
 		}
 }
 
-// Interact: a level's waypoint saved as the last visited and its stage played; a sector transition's teleport
+// Interact: a level's waypoint saved as the last visited and its stage played; a sector transition's teleport; a side
+// mission's saved as the last visited and its menu (message 36: SetSideMissionInfo, then StateFadeToState into
+// StateSideMission)
 static void interact(void)
 {
 	if (vehicleMoving())
@@ -1755,7 +1917,34 @@ static void interact(void)
 	} else if (w->kind == WP_SECTOR && w->dest >= 0 && M.wp[w->dest].dimX != w->dimX) {
 		H.transitionDest = w->dest; // (GoToDimensionX / GoToCity)
 		change(ST_TELEPORT);
+	} else if (w->kind == WP_SIDE) {
+		SaveGame* s = saveGet();
+		memcpy(s->lastVisitedWaypoint.b, w->id, 16);
+		saveWrite();
+		H.sideWp = V.current;
+		H.afterFade = ST_SIDE_MISSION;
+		change(ST_FADE_TO_STATE);
 	}
+}
+
+// SetSideMissionInfo (the port's: with the menu's data loaded, behind the fade's black; the game's holds it all along)
+static bool openSideMission(void)
+{
+	const Waypoint* w = &M.wp[H.sideWp];
+	SideMissionInfo info = {
+		.npc = npcName(w), .collectible = w->collectible, .found = collectiblesOfType(w->collectible, true),
+		.needed = collectiblesOfType(w->collectible, false), .reward = w->reward, .completed = sideCompleted(w),
+	};
+	memcpy(info.id, w->id, 16);
+	return sideMenuOpen(&info);
+}
+
+// The reveal's side mission (StateRevealAvailableSideMission's title, else its own; its reveal or ready
+// description; its picture)
+static void showReveal(int wi, bool ready)
+{
+	const Waypoint* w = &M.wp[wi];
+	mapHudReveal(npcName(w), ready, w->revealSet);
 }
 
 static void stateStep(int state, int step, float dt);
@@ -1887,7 +2076,7 @@ static void stateStep(int state, int step, float dt)
 			updateWaypointInfo();
 		} else if (step == STEP_DESTRUCTOR) {
 			if (H.next != ST_WAITING_FOR_PLAYERS)
-				H.header = H.overview = false;
+				H.header = H.overview = H.sideOverview = false;
 		}
 		break;
 	case ST_VEHICLE_AUTO_MOVING:
@@ -1917,7 +2106,7 @@ static void stateStep(int state, int step, float dt)
 			if (vehicleStartMove(x, y, false))
 				updateWaypointInfo();
 		} else if (step == STEP_DESTRUCTOR) {
-			H.header = H.overview = false;
+			H.header = H.overview = H.sideOverview = false;
 			H.autoDest = -1;
 		}
 		break;
@@ -1950,6 +2139,98 @@ static void stateStep(int state, int step, float dt)
 			}
 		}
 		break;
+	case ST_REVEAL_AVAILABLE_SIDE_MISSION:
+	case ST_REVEAL_REDEEMABLE_SIDE_MISSION: {
+		// (each side mission for 3 s, A skipping it after the first 0.3; then the cameos shown, or the side mission no
+		// longer to show: saved. The game's PopFront returns the one taken out, shown again: with two, the first shows
+		// twice and the second is saved unseen.)
+		bool ready = state == ST_REVEAL_REDEEMABLE_SIDE_MISSION;
+		List* l = ready ? &S.redeemable : &S.available;
+		if (step == STEP_CONSTRUCTOR) {
+			H.reveal = true;
+			H.timer = 0;
+			if (l->count > 0) {
+				showReveal(l->items[0], ready);
+				H.timer = 3;
+			}
+			H.revealPrompt = false;
+		} else if (step == STEP_TICK) {
+			H.timer -= dt;
+			if (H.timer <= 2.7f) {
+				H.revealPrompt = true;
+				if (H.down & KEY_A)
+					H.timer = 0;
+			}
+			if (H.timer > 0)
+				break;
+			int popped = -1;
+			if (l->count > 0) {
+				Waypoint* w = &M.wp[l->items[0]];
+				if (ready) {
+					SaveGame* s = saveGet();
+					saveRemoveGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)w->id);
+					saveWrite();
+				} else {
+					for (int i = 0; i < w->npcCount; i++)
+						cameoTypeRevealed(w->npcs[i]);
+				}
+				popped = l->items[0];
+				memmove(l->items, l->items + 1, sizeof(l->items[0]) * (size_t)--l->count);
+			}
+			if (l->count <= 0) {
+				change(ST_VEHICLE);
+				break;
+			}
+			H.timer = 0;
+			if (popped >= 0) {
+				showReveal(popped, ready);
+				H.timer = 3;
+			}
+		} else if (step == STEP_DESTRUCTOR) {
+			SaveGame* s = saveGet();
+			if (ready && s->redeemableCount > 0) { // (the ones left all cleared)
+				s->redeemableCount = 0;
+				saveWrite();
+			}
+			l->count = 0;
+			H.reveal = H.revealPrompt = false;
+		}
+		break;
+	}
+	case ST_FADE_TO_STATE:
+		if (step == STEP_CONSTRUCTOR) {
+			fadeTo(1, 0.5f);
+			audioStopMusic(0.5f);
+		} else if (step == STEP_TICK) {
+			if (fadedOut()) {
+				// (the side mission menu's data in while it's black, out once it's gone)
+				if (H.afterFade == ST_SIDE_MISSION && !openSideMission())
+					H.afterFade = ST_VEHICLE;
+				else if (H.previous == ST_SIDE_MISSION)
+					sideMenuClose();
+				fadeTo(0, 0.5f);
+			} else if (fadedIn()) {
+				if (H.afterFade == ST_VEHICLE && !audioCurrentMusic()[0])
+					playMusic();
+				change(H.afterFade);
+			}
+		}
+		break;
+	case ST_SIDE_MISSION:
+		if (step == STEP_CONSTRUCTOR) {
+			audioPlayMusic("MISC_Side_Mission_Loop", "MISC_Side_Mission_Intro", true, true, 1);
+		} else if (step == STEP_TICK) {
+			if (sideMenuTick(dt, H.down)) { // (hidden: its waypoint's icon refreshed)
+				if (H.sideWp >= 0)
+					refreshIcon(&M.wp[H.sideWp]);
+				H.afterFade = ST_VEHICLE;
+				change(ST_FADE_TO_STATE);
+			}
+		} else if (step == STEP_DESTRUCTOR) {
+			H.sideWp = -1;
+			audioStopMusic(0);
+		}
+		break;
 	}
 }
 
@@ -1969,7 +2250,7 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 			H.panX = C.curFollowX;
 			H.panY = C.curFollowY;
 		}
-		H.header = H.overview = false;
+		H.header = H.overview = H.sideOverview = false;
 		H.panning = true;
 		C.followMaxSpeed = 9999;
 		H.panX += ix * kPanSpeed * dt;
@@ -2002,6 +2283,7 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 
 static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 {
+	H.down = down;
 	if (H.next >= 0) {
 		int next = H.next;
 		H.next = -1;
@@ -2034,8 +2316,10 @@ static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 	// The accept button over the vehicle; the buttons; leaving (B where it can be left)
 	H.accept = H.state == ST_VEHICLE && !(held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]) && !H.leaving;
 	H.buttons = H.state != ST_WAIT_FOR_POPUP;
+	// (the side mission reveals can be left: their states not among the game's CanLeave exceptions)
 	bool canLeave = H.state != ST_TELEPORT && H.state != ST_TELEPORT_FADE && H.state != ST_REVEAL_WAYPOINT &&
-	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP;
+	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP &&
+	                H.state != ST_FADE_TO_STATE && H.state != ST_SIDE_MISSION;
 	if (canLeave && H.next < 0 && !H.leaving && (down & KEY_B)) {
 		mapHudPopup(true);
 		change(ST_WAIT_FOR_POPUP);
@@ -2044,7 +2328,7 @@ static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 
 // ---- Drawing ----
 
-static StageActor gActors[MAX_WP * 5 + MAX_REVEALS + 2];
+static StageActor gActors[MAX_WP * 6 + MAX_REVEALS + 2];
 
 static void addActor(int* n, int set, const Animator* a, float x, float y, float z, bool flip, const char* layer)
 {
@@ -2074,6 +2358,8 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 		for (int i = 0; i < w->markerCount; i++) // (Render: the markers over it, at its priority)
 			addActor(&n, w->markers[i].set, &w->markers[i].anim, w->x + w->markers[i].ox, w->y + 0.01f * (float)(i + 1),
 			         -w->markers[i].oy + 0.01f * (float)(i + 1), false, NULL);
+		if (w->iconVisible) // (a side mission's icon after them)
+			addActor(&n, w->iconSet, &w->icon, w->x + w->iconX, w->y + 0.05f, -w->iconY + 0.05f, false, NULL);
 	}
 	for (int i = 0; i < M.revealCount; i++)
 		if (M.reveals[i].active)
@@ -2088,10 +2374,16 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 	C2D_SceneBegin(top);
 	stageDraw(st, viewX, viewY, C.x + CAMERA_FRAME_W / 2.0f, C.y + CAMERA_FRAME_H / 2.0f, gActors, n);
 	MapHudView v = {
-		.header = H.header, .overview = H.overview, .buttons = H.buttons, .accept = H.accept,
-		.acceptX = V.x - viewX, .acceptY = V.y - viewY,
+		.header = H.header, .overview = H.overview, .sideOverview = H.sideOverview, .buttons = H.buttons,
+		.accept = H.accept, .acceptX = V.x - viewX, .acceptY = V.y - viewY, .reveal = H.reveal,
+		.revealPrompt = H.revealPrompt,
 	};
 	mapHudDraw(&v);
+	// (the side mission menu over it: in its state, and in StateFadeToState's fade into it or out of it)
+	bool fadingIn = H.fadeTarget <= 0;
+	if (H.state == ST_SIDE_MISSION || (H.state == ST_FADE_TO_STATE &&
+	                                   ((fadingIn && H.afterFade == ST_SIDE_MISSION) || (!fadingIn && H.previous == ST_SIDE_MISSION))))
+		sideMenuDraw();
 	if (H.fade > 0)
 		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(H.fade, 1))));
 	C3D_FrameEnd(0);
@@ -2123,11 +2415,54 @@ int worldMapStageSecrets(const char* stage)
 	return secrets;
 }
 
+void worldMapCollectibleFound(const uint8_t id[16])
+{
+	size_t size;
+	char* raw = dataReadFile("worldmap.txt", &size);
+	char* t = raw ? realloc(raw, size + 1) : NULL;
+	if (!t) {
+		free(raw);
+		return;
+	}
+	t[size] = 0;
+	// (the collectibles' types, the side missions asking for each type: just these of the file, the collectibles' into
+	// the map's table: the map isn't running)
+	enum { MAX_SIDE = 8 };
+	struct { uint8_t id[16]; char type[16]; } side[MAX_SIDE];
+	int sideCount = 0;
+	char type[16] = "";
+	M.collectibleCount = 0;
+	char* save = NULL;
+	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+		char* f[24];
+		int n = fields(line, f, 24);
+		if (f[0][0] == 'K' && n >= 3 && M.collectibleCount < MAX_COLLECTIBLES) {
+			parseGuid(f[1], M.collectibles[M.collectibleCount].id);
+			snprintf(M.collectibles[M.collectibleCount].type, sizeof(type), "%s", f[2]);
+			if (!memcmp(M.collectibles[M.collectibleCount].id, id, 16))
+				snprintf(type, sizeof(type), "%s", f[2]);
+			M.collectibleCount++;
+		} else if (f[0][0] == 'W' && f[1][0] == 'M' && n >= 16 && sideCount < MAX_SIDE) {
+			parseGuid(f[3], side[sideCount].id);
+			snprintf(side[sideCount++].type, sizeof(type), "%s", f[15]);
+		}
+	}
+	free(t);
+	int total = collectiblesOfType(type, false);
+	if (type[0] && total > 0 && collectiblesOfType(type, true) >= total) {
+		SaveGame* s = saveGet(); // (OnSideMissionRedeemable: GameSettings.GetSideMissionID, the type's side mission)
+		for (int i = 0; i < sideCount; i++)
+			if (!strcmp(side[i].type, type))
+				saveAddGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)side[i].id);
+	}
+}
+
 static void freeAll(Stage* st, bool stageLoaded)
 {
 	if (stageLoaded)
 		stageFree(st);
 	freeSets();
+	sideMenuClose();
 	mapHudClose();
 }
 
@@ -2165,6 +2500,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	}
 	audioInit();
 	audioLoadBank("Menu");
+	audioLoadBank("SideMission"); // (the side mission menu's: only the map's)
 	// Init: the waypoints and pieces linked; each waypoint locked, the vehicle's set
 	updateLinks();
 	for (int k = 0; k < M.wpCount; k++)
@@ -2187,9 +2523,17 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	H.lastInfo = -2;
 	H.next = -1;
 	H.autoDest = -1;
+	H.sideWp = -1;
+	setupSideMissionReveals();
 	setupWorldMap();
+	for (int i = 0; i < S.available.count; i++) // (their waypoints revealed with the others)
+		M.wp[S.available.items[i]].state = JUST_UNLOCKED;
 	setupReveals();
 	setupVehicle();
+	for (int i = 0; i < S.available.count; i++) // (their pictures in now, behind the black)
+		showReveal(S.available.items[i], false);
+	for (int i = 0; i < S.redeemable.count; i++)
+		showReveal(S.redeemable.items[i], true);
 	for (int i = S.pathHead; i < S.pathTail; i++) {
 		Reveal* r = &M.reveals[S.paths[i]];
 		if (r->anim.cycleOnLastFrame) {
@@ -2203,7 +2547,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	for (int i = 0; i < S.toReveal.count; i++)
 		M.wp[S.toReveal.items[i]].active = false;
 	if (S.totalPaths > 0)
-		S.stack[S.stackCount++] = ST_REVEAL_PATHS;
+		stackState(ST_REVEAL_PATHS);
 	H.state = ST_VEHICLE;
 	stateStep(ST_VEHICLE, STEP_CONSTRUCTOR, 0);
 	C.followX = kCameraOffsetX;

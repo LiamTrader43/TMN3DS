@@ -55,7 +55,7 @@ def main():
         for c in o.get("children") or []:
             dialogs(menu, c, seen)
 
-    for menu in ("MainMenu", "CharacterSelect", "Popup"):
+    for menu in ("MainMenu", "CharacterSelect", "Popup", "WorldMap", "SideMission"):
         seen = set()
         for o in json.load(open(os.path.join(ext, "menu", menu + ".json"), encoding="utf-8")):
             dialogs(menu, o, seen)

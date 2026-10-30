@@ -92,13 +92,13 @@ def run_script(argv):
 FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline", "NutshellNewsEmboss",
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
-         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap"]
+         "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
 MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,TitleScreen", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
-              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup"]
+              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
 MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
@@ -106,6 +106,9 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
          "SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin",
          "HomerunSwing"]
+# Story mode's side missions: their NPCs (WorldMapSideMissionWaypoint.NPCName) and the collectibles they ask for
+SIDE_MISSION_NPCS = ["Burne", "Irma", "PunkFrog", "Vernon", "NeutrinoKid"]
+SIDE_MISSION_COLLECTIBLES = ["Headline", "SecretDiary", "DisgustingBug", "VHSTape", "CrystalShard"]
 # Story mode's strings (TMNTExtract story writes them into story.json with the power levels and challenges)
 STORY_STRINGS = ["mnuChallengeInProgress", "mnuChallengeCompleted", "mnuChallengeFailed", "mnuPowerLevelUp",
                  "mnuPowerLevelUpHPreward", "mnuPowerLevelUpNinjaPowerreward", "mnuPowerLevelUpLifereward",
@@ -131,15 +134,26 @@ STRINGS = {
                      "mnuChallenges", "mnuCollectibles", "mnuWorldMap", "mnuResetStory", "mnuResetStoryAndCharacters",
                      "lvlEpisodeNumber", "mnuBestTime", "mapPan", "mapTurtleLair", "mnuConfirmExitWorldMap",
                      "mnuSideMission", "mnuResetPowerLevelsPrompt", "mnuChallengeInProgress", "mnuChallengeCompleted",
-                     "mnuChallengeFailed"] + ["lvlEpisodeName%02d" % n for n in range(1, 17)],
+                     "mnuChallengeFailed"] + ["lvlEpisodeName%02d" % n for n in range(1, 17)] +
+                    # (the side missions': the world map's overview and reveals, SideMissionMenu's; its labels' text
+                    # comes with the menu)
+                    ["mnuNPC%sSideMission%s" % (n, k) for n in SIDE_MISSION_NPCS
+                     for k in ("Title", "Desc", "CompletedDesc", "Overview", "RevealDesc", "ReadyDesc")] +
+                    ["mnuNPC%sNamePlural" % c for c in SIDE_MISSION_COLLECTIBLES] +
+                    ["mnuFormatScore", "mnuRewardGainPoints"],
 }
 # The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines)
 MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
                "Menus\\MainMenu_Confirm", "Menus\\MainMenu_Move", "VO\\Leo\\CharacterSelect", "VO\\TitlePressStart",
                "VO\\TitleScreen"] + ["VO\\%s\\Selected" % c for c in CHARACTERS] + [
                "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")]
+# The world map's own bank: the side mission menu's sounds (its NPCs' lines: SideMissionMenu.FindAndPlayVO finds
+# Rasputin's for the Punk Frogs, Dask's for the Neutrino kids)
+SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
+    "VO\\%s\\Sidequest%s" % (n, k) for n in ("Burne", "Irma", "Rasputin", "Vernon", "Dask") for k in ("Intro", "Complete")]
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
-              "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X"]
+              "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X",
+              "MISC_Side_Mission_Loop:MISC_Side_Mission_Intro"]
 
 
 class BuildError(Exception):
@@ -427,6 +441,8 @@ def step_pack(b):
     # The world map: its scene as a stage (stage/WorldMap.stg), its objects (worldmap.txt)
     jobs.append(b.pack_job("world map stage", "pack_stages.py", b.game, b.ext("worldmap"), b.out, "Scene2d", cost=2))
     jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
+    jobs.append(b.pack_job("sounds SideMission", "pack_story_audio.py", b.game, b.out, "SideMission", cost=2,
+                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(SIDE_MISSION_SOUNDS), "NO_CREDITS": "1"}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
              b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *MENU_PACKS),
              b.pack_job("buttons", "pack_buttons.py", b.game, b.out, b.ext("fonts")),

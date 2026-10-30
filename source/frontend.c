@@ -28,8 +28,8 @@
 #define MAX_SETS   128 // (preloaded: the menus' sets and each character's portrait in each palette row)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
-#define MAX_STRINGS 200 // (the menus', the pause menu's and story mode's)
-#define MAX_DIALOGS 12
+#define MAX_STRINGS 256 // (the menus', the pause menu's and story mode's)
+#define MAX_DIALOGS 24
 #define MAX_PANELS 6
 
 // ---- Loaded data: animation sets (each in a palette row), fonts, Frontend.txt ----
@@ -59,7 +59,7 @@ static FeSet       gSets[MAX_SETS];
 static struct { char name[24]; GameFont font; bool tried; } gFonts[MAX_FONTS];
 static FeChar      gChars[MAX_CHARS];
 static int         gCharCount;
-static struct { char id[32]; char* text; } gStrings[MAX_STRINGS];
+static struct { char id[48]; char* text; } gStrings[MAX_STRINGS];
 static int         gStringCount;
 static FeDialogDef gDialogDefs[MAX_DIALOGS];
 static int         gDialogDefCount;
@@ -224,9 +224,12 @@ typedef struct FeMenu {
 	void (*drawSelection)(struct FeMenu* m, int i, float x, float y);
 	// (a NinePatchControl: the same, with the window's texture it has)
 	void (*drawNinePatch)(struct FeMenu* m, int i, float x, float y);
+	// (a MenuTextureControl: the same, with its texture)
+	void (*drawTexture)(struct FeMenu* m, int i, float x, float y);
+	bool   floatText; // (its FloatTextControls drawn as their text: the screen sets it; else they're drawn by hand)
 } FeMenu;
 
-static FeMenu* gMenus[2];
+static FeMenu* gMenus[3]; // (the screen's, a popup's, the side mission menu's over the world map)
 
 static void freeUnusedSets(void)
 {
@@ -237,7 +240,7 @@ static void freeUnusedSets(void)
 		    !strcmp(gSets[s].path, "anim/Menu/Common/Stripes/Stripes.anm"))
 			continue;
 		bool used = false;
-		for (int m = 0; m < 2 && !used; m++)
+		for (int m = 0; m < 3 && !used; m++)
 			for (int i = 0; gMenus[m] && i < gMenus[m]->count && !used; i++)
 				used = gMenus[m]->ctl[i].set == s;
 		if (used)
@@ -511,6 +514,8 @@ static void menuReset(FeMenu* m, const char* keep, const char* skip)
 	m->shiftX = m->shiftY = 0;
 	m->drawSelection = NULL;
 	m->drawNinePatch = NULL;
+	m->drawTexture = NULL;
+	m->floatText = false;
 	menuSetup(m, keep, skip);
 }
 
@@ -565,6 +570,10 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 			m->drawNinePatch(m, i, x, y);
 			continue;
 		}
+		if (m->drawTexture && !strcmp(d->type, "MenuTextureControl")) {
+			m->drawTexture(m, i, x, y);
+			continue;
+		}
 		if (c->set >= 0 && (i == m->clipA || i == m->clipB)) {
 			// The first of the slanted panels only (the empty panels' strip at (9, 28) in the game's coordinates: its
 			// rows 28 to 204, its right edge at 116.5 - (row - 28) / 4, mid-gap to the next one), in bands of 4
@@ -599,7 +608,7 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 			upper(buf);
 			menuDrawTitle(f, buf, x, y, d->alignment, d->scale > 0 ? d->scale : 1, withAlpha(c->textColor, c->alpha),
 			              withAlpha(c->textColor2, c->alpha), withAlpha(c->innerColor, c->alpha), withAlpha(c->outerColor, c->alpha));
-		} else if (!strcmp(d->type, "MenuTextControl")) {
+		} else if (!strcmp(d->type, "MenuTextControl") || (m->floatText && !strcmp(d->type, "FloatTextControl"))) {
 			char buf[128];
 			snprintf(buf, sizeof(buf), "%s", c->text);
 			int textCase = m->menu.ext ? m->menu.ext[i].textCase : 0;
@@ -2103,18 +2112,24 @@ static void drawGlyph(const ButtonGlyph* g, float x, float y)
 	drawGlyphRect(g, 0, 0, (float)g->w, (float)g->h, floorf(x), floorf(y), (float)g->w, (float)g->h);
 }
 
-// A NinePatch (StretchMiddle) of a glyph, `margin` px corners, over (x, y, w, h)
-static void drawNinePatch(const ButtonGlyph* g, float margin, float x, float y, float w, float h)
+// A NinePatch (StretchMiddle) of a glyph, its corners left, right, top and bottom px, over (x, y, w, h)
+static void drawNinePatchMargins(const ButtonGlyph* g, float l, float r, float t, float b, float x, float y, float w,
+                                 float h)
 {
 	if (!g->ok)
 		return;
-	const float mg = margin;
-	float tw = (float)g->w - 2 * mg, th = (float)g->h - 2 * mg, cw = w - 2 * mg, ch = h - 2 * mg;
-	float sx[3] = { 0, mg, mg + tw }, sw[3] = { mg, tw, mg }, dx[3] = { x, x + mg, x + mg + cw }, dw[3] = { mg, cw, mg };
-	float sy[3] = { 0, mg, mg + th }, sh[3] = { mg, th, mg }, dy[3] = { y, y + mg, y + mg + ch }, dh[3] = { mg, ch, mg };
-	for (int r = 0; r < 3; r++)
+	float tw = (float)g->w - l - r, th = (float)g->h - t - b, cw = w - l - r, ch = h - t - b;
+	float sx[3] = { 0, l, l + tw }, sw[3] = { l, tw, r }, dx[3] = { x, x + l, x + l + cw }, dw[3] = { l, cw, r };
+	float sy[3] = { 0, t, t + th }, sh[3] = { t, th, b }, dy[3] = { y, y + t, y + t + ch }, dh[3] = { t, ch, b };
+	for (int row = 0; row < 3; row++)
 		for (int c = 0; c < 3; c++)
-			drawGlyphRect(g, sx[c], sy[r], sw[c], sh[r], dx[c], dy[r], dw[c], dh[r]);
+			drawGlyphRect(g, sx[c], sy[row], sw[c], sh[row], dx[c], dy[row], dw[c], dh[row]);
+}
+
+// The same, `margin` px corners
+static void drawNinePatch(const ButtonGlyph* g, float margin, float x, float y, float w, float h)
+{
+	drawNinePatchMargins(g, margin, margin, margin, margin, x, y, w, h);
 }
 
 // Whether the text at p starts one of GameFont's codes (FindActionCode, FindColorCode, FindIconCode: their lengths'
@@ -3168,9 +3183,18 @@ static struct {
 	ButtonGlyph buttonR, window;
 	int         header, episodeNumber, episodeTitle, overview, challengesValue, collectiblesValue, bestTime, bestTimeValue;
 	int         buttons, buttonPan, footer, sideOverview, sideReveal, accept, acceptButton, panel, characterSelect;
+	int         sideDescription, revealTitle, revealDescription, revealImage, revealShadow;
 	int         popupDialog, popupBox;
 	bool        popupOpen;
+	char        hero[24]; // the map's character (CharacterInfo.InternalName: its HeroInfo in the save)
 } gMap;
+
+// (its NinePatchControls, the window's: WindowNinePatch, 8 px margins, Size as the box)
+static void mapNinePatch(FeMenu* m, int i, float x, float y)
+{
+	const MenuControlData* d = &m->menu.controls[i];
+	drawNinePatch(&gMap.window, 8, x + (float)d->box[0], y + (float)d->box[1], (float)d->box[2], (float)d->box[3]);
+}
 
 // Shows or hides a control (-1: none)
 static void mapShow(int i, bool visible)
@@ -3215,6 +3239,12 @@ bool mapHudOpen(const char* animProject, int palette)
 	gMap.footer = find(m, "Footer", -1);
 	gMap.sideOverview = find(m, "SideMissionOverview", -1);
 	gMap.sideReveal = find(m, "SideMissionReveal", -1);
+	gMap.sideDescription = find(m, "SideMissionDescription", gMap.sideOverview);
+	gMap.revealTitle = find(m, "SideMissionRevealTitle", gMap.sideReveal);
+	gMap.revealDescription = find(m, "SideMissionRevealDescription", gMap.sideReveal);
+	gMap.revealImage = find(m, "SideMissionRevealImage", gMap.sideReveal);
+	gMap.revealShadow = find(m, "SideMissionNPCShadow", gMap.sideReveal);
+	m->drawNinePatch = mapNinePatch;
 	gMap.accept = find(m, "AcceptGroup", -1);
 	gMap.acceptButton = find(m, "AcceptButtonControl", -1);
 	gMap.characterSelect = find(m, "CharacterSelect", -1);
@@ -3250,6 +3280,7 @@ bool mapHudOpen(const char* animProject, int palette)
 		for (int i = 0; i < gCharCount && !ch; i++)
 			if (!strcmp(gChars[i].animProject, animProject))
 				ch = &gChars[i];
+		snprintf(gMap.hero, sizeof(gMap.hero), "%s", ch ? ch->internalName : "");
 		int panel = find(m, "CharacterPanel", group);
 		if (ch && panel >= 0) {
 			char path[128], anim[40];
@@ -3302,6 +3333,42 @@ void mapHudLevel(int stage, const char* challenges, const char* collectibles, co
 	mapText(gMap.bestTimeValue, bestTime ? bestTime : "");
 }
 
+void mapHudSideMission(const char* npc)
+{
+	if (!gMap.m)
+		return;
+	char id[64];
+	mapText(gMap.episodeNumber, str("mnuSideMission"));
+	snprintf(id, sizeof(id), "mnuNPC%sSideMissionTitle", npc);
+	mapText(gMap.episodeTitle, str(id));
+	snprintf(id, sizeof(id), "mnuNPC%sSideMissionOverview", npc);
+	if (gMap.sideDescription >= 0)
+		setDialogText(gMap.m, gMap.sideDescription, str(id));
+}
+
+void mapHudReveal(const char* npc, bool ready, const char* imageSet)
+{
+	if (!gMap.m)
+		return;
+	char id[64];
+	snprintf(id, sizeof(id), "mnuNPC%sSideMissionTitle", npc);
+	if (gMap.revealTitle >= 0) // (mnuNPCSideMissionRevealTitle: its own text)
+		mapText(gMap.revealTitle, ready ? str(id) : gMap.m->menu.controls[gMap.revealTitle].text);
+	snprintf(id, sizeof(id), ready ? "mnuNPC%sSideMissionReadyDesc" : "mnuNPC%sSideMissionRevealDesc", npc);
+	if (gMap.revealDescription >= 0)
+		setDialogText(gMap.m, gMap.revealDescription, str(id));
+	if (gMap.revealImage >= 0 && imageSet && imageSet[0]) { // (AnimationPath, then its Idle replayed)
+		FeCtl* c = &gMap.m->ctl[gMap.revealImage];
+		ctlSetSet(c, imageSet, 1);
+		ctlPlay(c, "Idle");
+		animatorReplay(&c->anim);
+	}
+	if (gMap.revealShadow >= 0 && gMap.m->ctl[gMap.revealShadow].set >= 0) {
+		FeCtl* c = &gMap.m->ctl[gMap.revealShadow];
+		animLoadAnimSheets(&gSets[c->set].view, c->anim.anim);
+	}
+}
+
 void mapHudTick(float dt)
 {
 	if (gMap.m)
@@ -3335,14 +3402,6 @@ static void mapDrawPart(int part, float dx, float dy)
 	FeMenu* m = gMap.m;
 	if (part < 0 || !shown(m, part))
 		return;
-	// (its NinePatchControls, the window's: WindowNinePatch, 8 px margins, Size as the box; under what's in them)
-	for (int i = 0; i < m->count; i++)
-		if ((i == part || menuIsInside(&m->menu, i, part)) && shown(m, i) &&
-		    !strcmp(m->menu.controls[i].type, "NinePatchControl")) {
-			const MenuControlData* d = &m->menu.controls[i];
-			drawNinePatch(&gMap.window, 8, d->x + dx + m->ctl[i].dx + (float)d->box[0], d->y + dy + m->ctl[i].dy + (float)d->box[1],
-			              (float)d->box[2], (float)d->box[3]);
-		}
 	bool* keep = malloc((size_t)m->count);
 	if (!keep)
 		return;
@@ -3382,13 +3441,19 @@ void mapHudDraw(const MapHudView* v)
 	mapShow(gMap.header, v->header);
 	mapShow(gMap.episodeNumber, v->header);
 	mapShow(gMap.overview, v->overview);
+	mapShow(gMap.sideOverview, v->sideOverview);
+	mapShow(gMap.sideReveal, v->reveal);
 	mapShow(gMap.buttons, v->buttons);
 	mapDrawPart(gMap.footer, right, bottom);
 	mapDrawPart(gMap.header, 0, 0);
 	mapDrawPart(gMap.overview, 0, 0);
+	mapDrawPart(gMap.sideOverview, 0, 0);
 	mapDrawPart(gMap.characterSelect, right, 0);
 	if (v->buttons && gMap.buttonPan >= 0)
 		mapDrawButton(&gMap.buttonR, gMap.buttonPan, right, bottom);
+	mapDrawPart(gMap.sideReveal, right / 2, bottom / 2); // (over everything: in the middle of the screen)
+	if (v->revealPrompt)
+		drawPrompts(true, false);
 	if (v->accept && gMap.accept >= 0 && gMap.acceptButton >= 0 && gButtonA.ok) {
 		// (AcceptGroup at the vehicle's screen position, its button in it centered: no text)
 		const MenuControlData* g = &m->menu.controls[gMap.accept];
@@ -3433,4 +3498,366 @@ void mapHudClose(void)
 	freeAllSets();
 	freeFrontendData();
 	memset(&gMap, 0, sizeof(gMap));
+}
+
+// ---- The side mission menu (SideMissionMenu: Menu/Project/SideMission, over the world map) ----
+
+enum { SM_HIDDEN, SM_IDLE, SM_COUNTDOWN, SM_DELAY_CELEBRATE, SM_CELEBRATE, SM_COMPLETE };
+
+#define SIDE_DELAY_COUNT_ANIM 0.12f
+#define SIDE_CELEBRATION_TIME 3.0f
+// The game's 480x270 on the 3DS's 400x240, everything in frame and nothing scaled: the background and the completed
+// message centered, the corner pieces at the screen's corners; the speech bubble and the info window side by side 4 px
+// from the screen's edges and from each other: the window SIDE_NARROW px narrower, the stripes and values at its right
+// moved in with its edge, the completed stripe and its text kept at its middle; the NPCs under the bubble's tip, the
+// Punk Frogs' leftmost (Napoleon, 28 px left of his place at 31) at the screen's edge
+#define SIDE_LEFT   (-12.0f) // (the bubble's left edge, 16, at 4)
+#define SIDE_NPCS   (-3.0f)
+#define SIDE_NARROW 24
+
+static struct {
+	FeMenu*         m;
+	ButtonGlyph     bubble, tip;
+	int             state;
+	bool            changed; // (the state changed this tick: FSM.HasChanged, no input then)
+	int             background, title, description, itemsDesc, itemsValue, itemsStripe, reward, rewardValue;
+	int             infoGroup, completedMessage, completedReward, completeStripe, npcs;
+	SideMissionInfo info;
+	char            npc[16], collectibleName[64];
+	int             countAnim;
+	float           localTimer, celebrationTimer;
+} gSide;
+
+// string.Format with one argument
+static void format1(char* out, size_t max, const char* fmt, const char* arg)
+{
+	const char* at = strstr(fmt, "{0}");
+	if (at)
+		snprintf(out, max, "%.*s%s%s", (int)(at - fmt), fmt, arg, at + 3);
+	else
+		snprintf(out, max, "%s", fmt);
+}
+
+static void sideText(int i, const char* text)
+{
+	if (i >= 0)
+		snprintf(gSide.m->ctl[i].text, sizeof(gSide.m->ctl[i].text), "%s", text);
+}
+
+static void sideShow(int i, bool visible)
+{
+	if (i >= 0)
+		gSide.m->ctl[i].visible = visible;
+}
+
+static void sideNinePatch(FeMenu* m, int i, float x, float y)
+{
+	const MenuControlData* d = &m->menu.controls[i];
+	float bx = x + (float)d->box[0], by = y + (float)d->box[1];
+	if (!strcmp(d->name, "SpeechBubble")) // (BubbleNinePatch: 40 px corners left and right, 16 top and bottom)
+		drawNinePatchMargins(&gSide.bubble, 40, 40, 16, 16, bx, by, (float)d->box[2], (float)d->box[3]);
+	else // (InfoWindow: WindowNinePatch, 8 px corners)
+		drawNinePatch(&gMap.window, 8, bx, by, (float)(d->box[2] - SIDE_NARROW), (float)d->box[3]);
+}
+
+static void sideTexture(FeMenu* m, int i, float x, float y) // (BubbleTip: its texture at its place)
+{
+	(void)m;
+	(void)i;
+	drawGlyph(&gSide.tip, x, y);
+}
+
+// "{collectibles}:" (CollectibleDescription's text with the collectibles' name)
+static void sideItemsDesc(void)
+{
+	char text[96];
+	format1(text, sizeof(text), gSide.m->menu.controls[gSide.itemsDesc].text, gSide.collectibleName);
+	setDialogText(gSide.m, gSide.itemsDesc, text);
+}
+
+static void sideItemsValue(int count)
+{
+	char text[24];
+	snprintf(text, sizeof(text), "%d/%d", count, gSide.info.needed);
+	sideText(gSide.itemsValue, text);
+}
+
+// The items' line colored (GameColors.Yellow, the value white; or GameColors.Blue, completed)
+static void sideItemsColor(bool completed)
+{
+	u32 yellow = C2D_Color32(255, 251, 63, 255), blue = C2D_Color32(60, 188, 252, 255);
+	if (gSide.itemsStripe >= 0)
+		gSide.m->ctl[gSide.itemsStripe].color = completed ? blue : yellow;
+	if (gSide.itemsDesc >= 0)
+		gSide.m->ctl[gSide.itemsDesc].textColor = completed ? blue : yellow;
+	if (gSide.itemsValue >= 0)
+		gSide.m->ctl[gSide.itemsValue].textColor = completed ? blue : C2D_Color32(255, 255, 255, 255);
+}
+
+// ChangeSideMissionTextVisibility
+static void sideTextVisibility(bool visible)
+{
+	sideShow(gSide.title, visible);
+	sideShow(gSide.description, visible);
+	sideShow(gSide.itemsDesc, visible);
+	sideShow(gSide.reward, visible);
+}
+
+// FindAndPlayVO: the first shown NPC's VO\<name>\<vo>, else its shown controls' (in each, the first that has one)
+static void sideFindVO(int parent, const char* vo)
+{
+	FeMenu* m = gSide.m;
+	for (int i = 0; i < m->count; i++) {
+		if (m->menu.controls[i].parent != parent || !m->ctl[i].visible)
+			continue;
+		char name[96];
+		snprintf(name, sizeof(name), "VO\\%s\\%s", m->menu.controls[i].name, vo);
+		int id = audioFind(name);
+		if (id >= 0) {
+			audioPlay(id, -1);
+			break;
+		}
+		sideFindVO(i, vo);
+	}
+}
+
+// The menu's FSM.ChangeState: the state left's destructor, the new one's constructor
+static void sideChange(int state)
+{
+	FeMenu* m = gSide.m;
+	switch (gSide.state) {
+	case SM_IDLE:
+		sideTextVisibility(false);
+		break;
+	case SM_DELAY_CELEBRATE:
+		sideFindVO(gSide.npcs, "SidequestComplete");
+		break;
+	case SM_CELEBRATE:
+		sideShow(gSide.completedMessage, false);
+		sideShow(gSide.infoGroup, true);
+		break;
+	}
+	gSide.state = state;
+	gSide.changed = true;
+	char id[64];
+	switch (state) {
+	case SM_IDLE:
+		sideTextVisibility(true);
+		sideItemsDesc();
+		sideItemsValue(gSide.info.found);
+		sideItemsColor(false);
+		gSide.localTimer = 0.5f;
+		break;
+	case SM_COUNTDOWN:
+		sideTextVisibility(true);
+		sideItemsDesc();
+		gSide.localTimer = SIDE_DELAY_COUNT_ANIM;
+		break;
+	case SM_DELAY_CELEBRATE: { // (the reward: the map's character's score, the side mission completed: saved)
+		gSide.localTimer = 2;
+		SaveGame* s = saveGet();
+		SaveHero* h = gMap.hero[0] ? saveHero(s, gMap.hero) : NULL;
+		if (h)
+			h->score += gSide.info.reward;
+		saveAddGuid(s->completedSide, &s->completedSideCount, (const SaveGuid*)gSide.info.id);
+		saveWrite();
+		break;
+	}
+	case SM_CELEBRATE:
+		sideShow(gSide.completedMessage, true);
+		sideShow(gSide.infoGroup, false);
+		gSide.celebrationTimer = SIDE_CELEBRATION_TIME;
+		playSound("Menus\\SideMissionComplete");
+		break;
+	case SM_COMPLETE:
+		sideItemsValue(gSide.info.needed);
+		sideTextVisibility(true);
+		sideItemsDesc();
+		snprintf(id, sizeof(id), "mnuNPC%sSideMissionCompletedDesc", gSide.npc);
+		if (gSide.description >= 0)
+			setDialogText(m, gSide.description, str(id));
+		sideItemsColor(true);
+		sideShow(gSide.completeStripe, true);
+		sideShow(gSide.reward, false);
+		break;
+	}
+}
+
+bool sideMenuOpen(const SideMissionInfo* info)
+{
+	sideMenuClose();
+	memset(&gSide, 0, sizeof(gSide));
+	gSide.info = *info;
+	snprintf(gSide.npc, sizeof(gSide.npc), "%s", info->npc);
+	// (the other NPCs left out: SetSideMissionInfo hides them)
+	static const char* const kNpcs[] = { "Vernon", "Burne", "Irma", "PunkFrog", "NeutrinoKid" };
+	char skip[64] = "";
+	for (size_t k = 0; k < sizeof(kNpcs) / sizeof(kNpcs[0]); k++)
+		if (strcmp(kNpcs[k], info->npc))
+			snprintf(skip + strlen(skip), sizeof(skip) - strlen(skip), "%s%s", skip[0] ? "," : "", kNpcs[k]);
+	FeMenu* m = gSide.m = gMenus[2] = menuOpenEx("SideMission", NULL, skip);
+	if (!m)
+		return false;
+	loadGlyph(&gSide.bubble, "BubbleNinePatch");
+	loadGlyph(&gSide.tip, "BubbleTip_Bottom");
+	m->drawNinePatch = sideNinePatch;
+	m->drawTexture = sideTexture;
+	m->floatText = true;
+	gSide.background = find(m, "SideMissionBackground", -1);
+	gSide.title = find(m, "SideMissionTitle", -1);
+	gSide.infoGroup = find(m, "SideMissionInfoGroup", -1);
+	gSide.description = find(m, "SideMissionDescription", -1);
+	gSide.itemsDesc = find(m, "CollectibleDescription", -1);
+	gSide.itemsValue = find(m, "CollectibleValue", -1);
+	gSide.itemsStripe = find(m, "CollectibleStripe", -1);
+	gSide.reward = find(m, "SideMissionReward", -1);
+	gSide.rewardValue = find(m, "RewardValue", -1);
+	gSide.completedMessage = find(m, "SideMissionCompleted", -1);
+	gSide.completedReward = find(m, "SideMissionCompleteReward", -1);
+	gSide.completeStripe = find(m, "CompletedStripe", -1);
+	gSide.npcs = find(m, "NPCs", -1);
+	for (int i = 0; i < m->count; i++) { // (the layout above)
+		const char* n = m->menu.controls[i].name;
+		FeCtl* c = &m->ctl[i];
+		c->dx = (float)(SCREEN_W - HUD_W) / 2;
+		c->dy = (float)(SCREEN_H - HUD_H) / 2;
+		if (!strcmp(n, "Header")) {
+			c->dx = c->dy = 0;
+		} else if (!strcmp(n, "Footer")) {
+			c->dx = (float)(SCREEN_W - HUD_W);
+			c->dy = (float)(SCREEN_H - HUD_H);
+		} else if (gSide.npcs >= 0 && menuIsInside(&m->menu, i, gSide.npcs)) {
+			c->dx = SIDE_NPCS;
+		} else if (gSide.infoGroup >= 0 && menuIsInside(&m->menu, i, gSide.infoGroup)) {
+			c->dx = SIDE_LEFT;
+			if (!strcmp(n, "CollectibleStripe") || !strcmp(n, "CollectibleValue") || !strcmp(n, "AnimatedObjectControl1") ||
+			    !strcmp(n, "RewardValue"))
+				c->dx -= SIDE_NARROW;
+			else if (!strcmp(n, "CompletedStripe") || !strcmp(n, "CelebrationText"))
+				c->dx -= SIDE_NARROW / 2;
+		}
+	}
+	// Init: the completed message, the texts and the completed stripe hidden; Hidden
+	sideShow(gSide.completedMessage, false);
+	sideTextVisibility(false);
+	sideShow(gSide.completeStripe, false);
+	gSide.state = SM_HIDDEN;
+	gSide.localTimer = SIDE_DELAY_COUNT_ANIM;
+	// SetSideMissionInfo
+	char id[64], text[96];
+	if (gSide.background >= 0)
+		ctlPlay(&m->ctl[gSide.background], gSide.npc);
+	snprintf(id, sizeof(id), "mnuNPC%sNamePlural", info->collectible);
+	snprintf(gSide.collectibleName, sizeof(gSide.collectibleName), "%s", str(id));
+	snprintf(id, sizeof(id), "mnuNPC%sSideMissionTitle", gSide.npc);
+	sideText(gSide.title, str(id));
+	snprintf(id, sizeof(id), "mnuNPC%sSideMissionDesc", gSide.npc);
+	if (gSide.description >= 0)
+		setDialogText(m, gSide.description, str(id));
+	if (gSide.itemsDesc >= 0)
+		sideItemsDesc();
+	sideItemsValue(0);
+	snprintf(id, sizeof(id), "%d", info->reward); // (FloatTextControl: its Value through its FormatLocID)
+	format1(text, sizeof(text), str("mnuFormatScore"), id);
+	sideText(gSide.rewardValue, text);
+	format1(text, sizeof(text), str("mnuRewardGainPoints"), id);
+	sideText(gSide.completedReward, text);
+	sideItemsColor(false);
+	sideChange(info->found > 0 ? (info->completed ? SM_COMPLETE : SM_COUNTDOWN) : SM_IDLE);
+	// (its pictures' sheets and its fonts in now, behind the black)
+	for (int i = 0; i < m->count; i++) {
+		if (m->ctl[i].set >= 0) // (the hidden ones too: the completed message's later)
+			animLoadAnimSheets(&gSets[m->ctl[i].set].view, m->ctl[i].anim.anim);
+		font(m->menu.controls[i].font);
+	}
+	return true;
+}
+
+// MenuBase.Accept / Cancel
+static void sideAccept(void)
+{
+	if (gSide.state == SM_IDLE || gSide.state == SM_COMPLETE) {
+		sideChange(SM_HIDDEN);
+	} else if (gSide.state == SM_COUNTDOWN) {
+		if (gSide.info.found >= gSide.info.needed && gSide.info.needed > 0) {
+			sideChange(SM_DELAY_CELEBRATE);
+			gSide.localTimer = 0.5f;
+		} else {
+			sideChange(SM_IDLE);
+		}
+	} else if (gSide.state == SM_CELEBRATE) {
+		sideChange(SM_COMPLETE);
+	}
+}
+
+static void sideCancel(void)
+{
+	if (gSide.state == SM_IDLE || gSide.state == SM_COMPLETE)
+		sideChange(SM_HIDDEN);
+}
+
+bool sideMenuTick(float dt, u32 down)
+{
+	if (!gSide.m)
+		return true;
+	gSide.changed = false;
+	switch (gSide.state) {
+	case SM_IDLE:
+		if (gSide.localTimer > 0) {
+			gSide.localTimer -= dt;
+			if (gSide.localTimer <= 0)
+				sideFindVO(gSide.npcs, "SidequestIntro");
+		}
+		break;
+	case SM_COUNTDOWN:
+		gSide.localTimer -= dt;
+		if (gSide.localTimer < 0) {
+			sideItemsValue(++gSide.countAnim);
+			if (gSide.countAnim >= gSide.info.needed)
+				sideChange(SM_DELAY_CELEBRATE);
+			else if (gSide.countAnim < gSide.info.found)
+				gSide.localTimer = SIDE_DELAY_COUNT_ANIM;
+			else
+				sideChange(SM_IDLE);
+		}
+		break;
+	case SM_DELAY_CELEBRATE:
+		gSide.localTimer -= dt;
+		if (gSide.localTimer <= 0)
+			sideChange(SM_CELEBRATE);
+		break;
+	case SM_CELEBRATE:
+		gSide.celebrationTimer -= dt;
+		if (gSide.celebrationTimer < 0)
+			sideChange(SM_COMPLETE);
+		break;
+	}
+	menuTick(gSide.m, dt);
+	if (!gSide.changed) {
+		if (down & KEY_A)
+			sideAccept();
+		if (down & KEY_B)
+			sideCancel();
+	}
+	return gSide.state == SM_HIDDEN;
+}
+
+void sideMenuDraw(void)
+{
+	if (!gSide.m)
+		return;
+	menuDraw(gSide.m, 0, 0);
+	drawPrompts(true, false); // (its ButtonDisplay: Accept)
+}
+
+void sideMenuClose(void)
+{
+	if (!gSide.m)
+		return;
+	gMenus[2] = NULL;
+	menuClose(gSide.m);
+	freeGlyph(&gSide.bubble);
+	freeGlyph(&gSide.tip);
+	memset(&gSide, 0, sizeof(gSide));
+	freeUnusedSets(); // (its pictures out)
 }

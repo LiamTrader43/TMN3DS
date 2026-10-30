@@ -61,6 +61,7 @@
 #include "frontend.h"
 #include "save.h"
 #include "viewers.h"
+#include "worldmap.h"
 #include "../include/level_format.h"
 
 // GamePlayerInfo.SelectedPalette starts at 1 (row 0 is the editor's debug palette).
@@ -90,7 +91,8 @@ static bool storyPickupFound(int kind, const uint8_t guid[16])
 	return false;
 }
 
-// SaveGame.OnSideMissionCameoFreed / OnSideMissionCollectiblePickUp: in this stage's record, saved
+// SaveGame.OnSideMissionCameoFreed / OnSideMissionCollectiblePickUp: in this stage's record (a collectible completing
+// its type: its side mission redeemable), saved
 static void storyPickupFind(int kind, const uint8_t guid[16])
 {
 	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
@@ -98,8 +100,8 @@ static void storyPickupFind(int kind, const uint8_t guid[16])
 		return;
 	if (kind == PICKUP_CAMEO_PICKUP)
 		saveAddGuid(l->cameos, &l->cameoCount, (const SaveGuid*)guid);
-	else
-		saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid);
+	else if (saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid))
+		worldMapCollectibleFound(guid);
 	saveWrite();
 }
 

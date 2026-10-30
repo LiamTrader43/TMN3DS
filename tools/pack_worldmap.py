@@ -9,7 +9,8 @@ worldmap.txt, one object a line, tab separated, in the scene's order (the game g
   W  kind (L level, S sector transition, V vehicle transition, M side mission), name, id (GUID, 32 hex digits), x, y,
      on Dimension X (0/1), unlock up, down, left, right (WorldMapWaypoint.UnlockType), stage name, destination's id (a
      sector transition's), markers (up to 4, "|" separated: set (romfs path), offset x, offset y, comma separated),
-     cameo types needed (comma separated: a side mission's), collectible type
+     cameo types needed (comma separated: a side mission's), collectible type, and a side mission's reward points, its
+     reveal picture's set (romfs path) and the offset x, y of its "complete but not claimed" icon
   P  name, x, y, path type (WorldMapPathPiece.PathType), size, free form end x, y, path reveal object's name, use blimp
   R  name, set (romfs path), animation, x, y, render priority: the decorations the stage leaves out (not active at
      the start: the path reveals)
@@ -20,6 +21,7 @@ side missions:
   T  stage name, its cameos and collectibles count
   X  stage name, difficulty (0 easy, 1 normal, 2 hard), challenge id: the stage's challenges at each difficulty
   C  cameo id, cameo type
+  K  collectible id, collectible type (SideMissionCollectible.SideMissionCollectibleType)
 """
 import json
 import os
@@ -64,12 +66,16 @@ def main():
                 off = p.get("Marker%dOffset" % k) or [-12, -12]
                 if path:
                     markers.append("%s,%s,%s" % (path, num(off[0]), num(off[1])))
+            icon = p.get("IconCompleteButNotClaimedOffset") or [0, 0]
             lines.append("\t".join(["W", KIND[t], name, guid(p.get("Id")), num(x), num(y),
                                     "1" if p.get("IsOnDimensionX") else "0"] + unlocks +
                                    [p.get("StageName") or "-", guid(p.get("DestinationWaypoint")) or "-",
                                     "|".join(markers) or "-",
                                     ",".join(p.get("NPCTypeNeeded") or []) or "-",
-                                    p.get("CollectiblesTypeNeeded") or "-"]))
+                                    p.get("CollectiblesTypeNeeded") or "-"] +
+                                   ([str(p.get("RewardPoints") or 0), anim_path(p.get("RevealAnimationPath")) or "-",
+                                     num(icon[0]), num(icon[1])]
+                                    if t == "WorldMapSideMissionWaypoint" else ["0", "-", "0", "0"])))
         elif t == "WorldMapPathPiece":
             ff = p.get("FreeFormEndPosition") or [0, 0]
             lines.append("\t".join(["P", name, num(x), num(y), str(PATH.index(p["Path"])), str(p["Size"]), num(ff[0]),
@@ -93,6 +99,7 @@ def main():
         for d, challenges in enumerate(st["challenges"]):
             lines += ["	".join(["X", st["name"], str(d), guid(c["id"])]) for c in challenges]
         lines += ["	".join(["C", guid(c["id"]), c["cameo"]]) for c in st["cameos"]]
+        lines += ["	".join(["K", guid(c["id"]), c["collectible"]]) for c in st["collectibles"]]
     out = os.path.join(sys.argv[2], "worldmap.txt")
     with open(out, "w", encoding="utf8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")

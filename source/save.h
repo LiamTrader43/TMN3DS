@@ -5,7 +5,7 @@
 
 #define SAVE_MAX_HEROES 16 // (CharacterManager's characters)
 #define SAVE_MAX_LEVELS 20 // (StageList's stages)
-#define SAVE_MAX_IDS    16 // (a stage's challenges, cameos or collectibles)
+#define SAVE_MAX_IDS    16 // (a stage's challenges, cameos or collectibles; the cameos revealed, the side missions)
 #define SAVE_NAME_LEN   16
 
 typedef struct {
@@ -38,6 +38,12 @@ typedef struct {
 	int32_t       heroCount, levelCount;
 	SaveHero      heroes[SAVE_MAX_HEROES];
 	SaveLevelInfo levels[SAVE_MAX_LEVELS];
+	// (version 2: the side missions) The cameos found and shown on the world map since (UnlockedSideMissionNPCs: the
+	// found ones not among them are UnlockedSideMissionNPCsToReveal), the side missions completed
+	// (CompletedSideMissions) and the ones whose collectibles are all found, not shown on the map yet
+	// (RedeemableSideMissionsToReveal). The collectibles found are the levels' records (PickedUpSideMissionCollectibles).
+	uint8_t       revealedCameoCount, completedSideCount, redeemableCount, reserved;
+	SaveGuid      revealedCameos[SAVE_MAX_IDS], completedSide[SAVE_MAX_IDS], redeemable[SAVE_MAX_IDS];
 } SaveGame;
 
 // The save, read from the SD card at the first use (a fresh one if there's none)
@@ -56,3 +62,5 @@ SaveLevelInfo* saveLevelInfoOrCreate(SaveGame* s, const char* stage);
 // Whether a list of a level's GUIDs has one, and adding one (false if it was there or there's no room)
 bool saveHasGuid(const SaveGuid* list, int count, const SaveGuid* g);
 bool saveAddGuid(SaveGuid* list, uint8_t* count, const SaveGuid* g);
+// Taking one out of such a list (the others' order kept)
+void saveRemoveGuid(SaveGuid* list, uint8_t* count, const SaveGuid* g);
