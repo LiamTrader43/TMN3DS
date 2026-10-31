@@ -491,7 +491,6 @@ bool playerCanBeAttacked(const Player* p);
 bool playerIsInDiveKick(const Player* p);
 Vec3 playerGroundPosition(const Player* p, const Scene* s);
 void playerIncreaseCombo(Player* p, bool increaseNP);
-void playerRewardKO(Player* p, int score);
 // Player.IncrementScore: the score goes up (arcade: a life for every ArcadeScoreForLife points crossed; story: the
 // power levels its total reaches, UpdatePowerLevel).
 void playerIncrementScore(Player* p, int value);

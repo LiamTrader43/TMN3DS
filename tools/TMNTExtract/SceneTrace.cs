@@ -298,6 +298,8 @@ static class SceneTrace
         return scene;
     }
 
+    static int _lastScore = -1;
+
     static void RunInner(string contentDir, int stageIndex, string character, Vector3 forcedSpawn, string outPath,
         int frames, int seed)
     {
@@ -409,6 +411,12 @@ static class SceneTrace
                         punch.SetPosition(cd.Scene.CurrentCamera.GetRenderPosition() + new Vector3(-64f, -48f, 0f) + new Vector3(off, 0f));
                     }
             recorder.Record(Scene2d.Active, controller);
+            // SCNSCOREWATCH=1: each change of the player's score, as it happens (the port's scene test prints the same)
+            if (Environment.GetEnvironmentVariable("SCNSCOREWATCH") == "1" && player != null && player.Score != _lastScore)
+            {
+                Console.WriteLine($"score f{f} {_lastScore} -> {player.Score}");
+                _lastScore = player.Score;
+            }
             TracingTwister.Frame = f + 1;
             // SCNCHG=<name part>: each change of the matching objects' active state (and a particle effect's emitters'
             // stopped flags and whether it has particles), as it happens.

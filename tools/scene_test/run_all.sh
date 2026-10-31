@@ -24,6 +24,9 @@ for scn in extracted/scene/Stage_*.scn; do
 	env=""
 	lvl="$stage"
 	case "$name" in
+		storyl99*) # (story mode, power level 10 and score 2000, 99 lives: the story runs of Stages 2-16)
+			env="SCNSTORY=1 SCNSEED=3 SCNPL=10 SCNSCORE=2000 SCNLIVES=99"
+			lvl="${stage}_story" ;;
 		storyrad*) # (story mode with radical mode used (SCNRADICAL=1 when recorded): power level, score 2000)
 			pl=${name#storyrad}
 			env="SCNSTORY=1 SCNSEED=1 SCNPL=$pl SCNSCORE=2000"

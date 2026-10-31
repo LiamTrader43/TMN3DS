@@ -302,7 +302,12 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		{ "Enemy.Reset", "EnemySpawn.Reset" },
 		{ "Enemy.StopAttack", "EnemySpawn.StopAttack" },
 		{ "Enemy.StopAttack", "Buzzer.StateAttackDefault" },
+		{ "Tenderizer.ShootProjectileAttack", "Tenderizer.PassengerAnimationMessageReceived" }, // (dynamite, no target)
 		{ "Enemy.StopAttack", "Tenderizer.StateDynamite" },
+		{ "Enemy.StopAttack", "StatueOfTyranny.StatePoundWave" },
+		{ "Enemy.StopAttack", "StatueOfTyranny.StateTiaraLaser" },
+		{ "Enemy.StopAttack", "StatueOfTyranny.StateBallisticScream" },
+		{ "Enemy.StopAttack", "StatueOfTyranny.StateMaraPalms" },
 		{ "Enemy.StopAttack", "Tenderizer.StateStandardAttack" },
 		{ "Enemy.StopAttack", "Tenderizer.StateMachineGun" },
 		{ "Enemy.StopAttack", "Tenderizer.StateOutOfControl" },
@@ -1359,6 +1364,11 @@ int main(int argc, char** argv)
 			}
 		// SCNSTATES=1: the player's state changes (and freeze frames).
 		static int lastState = -1;
+		static int lastScore = -1; // (SCNSCOREWATCH=1: each change of the player's score, as the recorder prints it)
+		if (playerLive && getenv("SCNSCOREWATCH") && pl.score != lastScore) {
+			printf("score f%d %d -> %d\n", f, lastScore, pl.score);
+			lastScore = pl.score;
+		}
 		if (playerLive && getenv("SCNSTATES") && (pl.c.state != lastState || sc->frozeThisFrame)) {
 			printf("  f%d state %s%s\n", f, playerStateName(pl.c.state), sc->frozeThisFrame ? " (freeze frame)" : "");
 			lastState = pl.c.state;

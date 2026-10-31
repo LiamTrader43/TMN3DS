@@ -2573,6 +2573,7 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 				sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
 				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
 				sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
+				challengesLevelCompleted(s); // (the stage's challenges hear it too, as from a cutscene's)
 			}
 			changeState(e, s, BOSS_OUTRO);
 		}
@@ -2761,7 +2762,8 @@ static void bossOnAttackAnticEnd(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
 	Character* c = C(e);
-	if (c->currentAttack == b->chargeAttack) {
+	// (BossHenchman's: not Leatherhead's or the statue's, plain Bosses; Leatherhead's big bite is its charge attack)
+	if (c->currentAttack == b->chargeAttack && !isLeatherhead(e) && !isStatue(e)) {
 		charTurnToFace(c, e->target ? &e->target->c.obj : NULL);
 		float vx, vy;
 		if (e->target && (e->target->c.obj.pos.x != pos(e).x || e->target->c.obj.pos.y != pos(e).y)) {

@@ -8978,12 +8978,6 @@ void playerIncrementScoreWithPopup(Player* p, int value, const char* format)
 	addScorePopupText(p, 0, text);
 }
 
-void playerRewardKO(Player* p, int score)
-{
-	p->enemiesDefeated++;
-	playerIncrementScore(p, score);
-}
-
 const char* playerStateName(int state)
 {
 	switch (state) {

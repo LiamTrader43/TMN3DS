@@ -2588,6 +2588,26 @@ static void stateCustomSlammed(Enemy* e, Scene* s, int step, float dt)
 	}
 }
 
+// Enemy.RewardPlayerKO: once (unless its first was without an instigator, as the game's has it); the instigator's KO
+// count, and the score reward: a boss's (ScoreRewardType AllPlayers, every Boss's) to each player in the scene,
+// instigator or not, another's (InstigatorOnly) to its instigator, a Shredder clone's none
+static void rewardPlayerKO(Enemy* e, Scene* s, Player* instigator)
+{
+	if (e->koInstigator)
+		return;
+	e->koInstigator = instigator;
+	if (instigator)
+		instigator->enemiesDefeated++;
+	if (isShredderClone(e)) // (Shredder.SpawnClone sets its clones' NoReward)
+		return;
+	if (isBoss(e)) {
+		for (int i = 0; i < s->playerCount; i++)
+			playerIncrementScore(s->players[i], F(e)->scoreReward);
+	} else if (instigator) {
+		playerIncrementScore(instigator, F(e)->scoreReward);
+	}
+}
+
 static void stateTossed(Enemy* e, Scene* s, int step, float dt)
 {
 	Character* c = C(e);
@@ -2604,8 +2624,8 @@ static void stateTossed(Enemy* e, Scene* s, int step, float dt)
 		charUpdateSyncedAnimSync(c, c->syncedReactionInstigator, dt);
 		if (charUpdateTossed(c, s, dt)) {
 			// OnTossedEnd
-			if (c->syncedReactionInstigator && c->syncedReactionInstigator->obj.kind == OBJ_PLAYER)
-				playerRewardKO((Player*)c->syncedReactionInstigator, F(e)->scoreReward);
+			rewardPlayerKO(e, s, c->syncedReactionInstigator && c->syncedReactionInstigator->obj.kind == OBJ_PLAYER
+			                         ? (Player*)c->syncedReactionInstigator : NULL);
 			despawn(e, s);
 		}
 		break;
@@ -3447,11 +3467,7 @@ static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 			playerIncreaseCombo(owner, increaseNP);
 		if (charIsDead(c) && wasAlive) {
 			Enemy* e = (Enemy*)c;
-			if (!e->koInstigator && owner) {
-				e->koInstigator = owner;
-				extern void playerRewardKO(Player * p, int score);
-				playerRewardKO(owner, F(e)->scoreReward);
-			}
+			rewardPlayerKO(e, s, owner);
 			// (message 29, ChallengeAttack: the stage's challenges count it)
 			if (s->challenges && d && d->valid)
 				challengesEnemyDefeated(s, c, c->className, d->attack ? d->attack->name : NULL);
