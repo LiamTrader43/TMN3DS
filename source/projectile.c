@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "achievements.h"
 #include "camblock.h"
 #include "enemy.h"
 #include "fx.h"
@@ -454,6 +455,8 @@ bool projectileCanBeDeflected(const Projectile* p)
 void projectileDeflect(Projectile* p, Scene* s, SceneObject* instigator)
 {
 	p->deflector = instigator; // (never cleared, as the game has it)
+	if (instigator && instigator->kind == OBJ_PLAYER) // (Deflect)
+		statIncrement(STAT_PROJECTILES_DEFLECTED, 1);
 	Character* c = &p->c;
 	if (p->data->dieOnDeflect) {
 		scenePlaySound(s, p->data->hitWallSound);

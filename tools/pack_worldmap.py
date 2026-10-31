@@ -16,12 +16,14 @@ worldmap.txt, one object a line, tab separated, in the scene's order (the game g
      the start: the path reveals)
   Z  name, x, y, w, h: the camera's zones (Trigger3D, Zone offset by Position)
   V  speed, x, y, render priority: the vehicle
-and from the stages' data (TMNTExtract story: story.json next to the worldmap folder), for the level overview and the
-side missions:
-  T  stage name, its cameos and collectibles count
-  X  stage name, difficulty (0 easy, 1 normal, 2 hard), challenge id: the stage's challenges at each difficulty
-  C  cameo id, cameo type
-  K  collectible id, collectible type (SideMissionCollectible.SideMissionCollectibleType)
+and from the stages' data (TMNTExtract story: story.json next to the worldmap folder), for the level overview, the
+side missions and the Turtle Lair:
+  T  stage name, its cameos and collectibles count, its index (StageData.Index), its episode number
+  X  stage name, difficulty (0 easy, 1 normal, 2 hard), challenge id, title (English): the stage's challenges at each
+     difficulty
+  C  cameo id, cameo type    (the stage's, after its T line)
+  K  collectible id, collectible type (SideMissionCollectible.SideMissionCollectibleType)    (the same)
+  U  power level, its score cost, what it unlocks (English): PowerLevelList's
 """
 import json
 import os
@@ -95,11 +97,13 @@ def main():
     for st in story["stages"]:
         if st["debugOnly"]:
             continue
-        lines.append("	".join(["T", st["name"], str(len(st["cameos"]) + len(st["collectibles"]))]))
+        lines.append("	".join(["T", st["name"], str(len(st["cameos"]) + len(st["collectibles"])), str(st["index"]),
+                                str(st["episode"])]))
         for d, challenges in enumerate(st["challenges"]):
-            lines += ["	".join(["X", st["name"], str(d), guid(c["id"])]) for c in challenges]
+            lines += ["	".join(["X", st["name"], str(d), guid(c["id"]), c["title"].replace("	", " ")]) for c in challenges]
         lines += ["	".join(["C", guid(c["id"]), c["cameo"]]) for c in st["cameos"]]
         lines += ["	".join(["K", guid(c["id"]), c["collectible"]]) for c in st["collectibles"]]
+    lines += ["	".join(["U", str(p["level"]), str(p["scoreCost"]), p["unlocks"]]) for p in story["powerLevels"]]
     out = os.path.join(sys.argv[2], "worldmap.txt")
     with open(out, "w", encoding="utf8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")

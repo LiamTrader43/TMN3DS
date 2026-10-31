@@ -671,6 +671,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			float scale = ac->scale > 0 ? ac->scale : 1;
 			if (ac->tinted && ac->flashMode)
 				animBeginFlash(ac->tint, ac->tintBlend);
+			if (ac->trailMode)
+				animBeginTrail(ac->trailColor);
 			if (ac->overlaySet && ac->overlayBehind)
 				animDrawFrameScaled(ac->overlaySet, 0, ac->overlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
 				                    ac->flipX, scale, ac->tinted ? &tint : NULL);
@@ -697,6 +699,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				                    ac->flipX, scale, ac->tinted ? &tint : NULL);
 			if (ac->tinted && ac->flashMode)
 				animEndFlash();
+			if (ac->trailMode)
+				animEndTrail();
 			if (ac->vfxSet)
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
 			if (ac->underlaySet && ac->underlayOver) // (its priority just before the actor's: over its VFX layer too)

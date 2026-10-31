@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "achievements.h"
+
 #include "fx.h"
 #include "player.h"
 #include "settings.h"
@@ -105,16 +107,24 @@ static void applyPickupEffect(Pickup* p)
 	switch (D(p)->kind) {
 	case PICKUP_PARTY_PIZZA:
 		if (p->isPartyForm) {
+			bool eaten = false;
 			for (int i = 0; i < p->scene->playerCount; i++)
-				if (!charIsDead(&p->scene->players[i]->c))
+				if (!charIsDead(&p->scene->players[i]->c)) {
 					healEffect(p, p->scene->players[i], D(p)->partyHealAmount);
+					eaten = true;
+				}
+			if (eaten) // (once for each player's save: the one)
+				statIncrement(STAT_PIZZAS_EATEN, 1);
 			break;
 		}
 		// fallthrough
 	case PICKUP_PIZZA:
 	case PICKUP_FLYING_PIZZA:
-		if (canPickup(p, pl))
+		if (canPickup(p, pl)) {
 			healEffect(p, pl, D(p)->healAmount);
+			if (D(p)->kind != PICKUP_FLYING_PIZZA) // (Pizza's: FlyingPizza counts none)
+				statIncrement(STAT_PIZZAS_EATEN, 1);
+		}
 		break;
 	case PICKUP_SCORE_PICKUP:
 		if (canPickup(p, pl))

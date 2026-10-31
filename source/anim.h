@@ -47,6 +47,10 @@ void animDrawFrame(const AnimSet* set, int variant, uint32_t frame, float x, flo
 // blend (pass the tint those draws get as C2D_PlainImageTint(color, blend)).
 void animBeginFlash(u32 color, float blend);
 void animEndFlash(void);
+// Between these, frames are drawn in the game's Trail tint mode (color: RGBA, its alpha the flash's): each pixel's
+// brightest channel overlaid with the color (draw them untinted).
+void animBeginTrail(const uint8_t color[4]);
+void animEndTrail(void);
 // ...with a tint over it (NULL for none).
 void animDrawFrameTinted(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                          const C2D_ImageTint* tint);

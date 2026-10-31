@@ -9,7 +9,8 @@ Usage:
 Frontend.txt (UTF-8, tab separated, a line each; line breaks in text as "\\n"):
   string     id, text
   character  internal name, animation project name (its anim/Players/<Name> folder), full name, menu color, star A
-             color, star B color (RRGGBBAA hex), range, speed, throw stars, select sound, survival palettes 1-5
+             color, star B color (RRGGBBAA hex), range, speed, throw stars, select sound, survival palettes 1-5, unlock
+             condition (a stage completed: "Stage16"; "-" for none), DLC needed ("DimensionShellshock"; "-" for none)
   dialog     menu, control name, box width, height, text offset x, y, line offset x, y, centered (0/1) (the
              menus' DialogControls: what laying their text out needs)
 """
@@ -32,8 +33,9 @@ def main():
     ext, romfs = sys.argv[1:3]
     strings = json.load(open(os.path.join(ext, "menu", "FrontendStrings.json"), encoding="utf-8"))
     # (the pause menu's: its items, options, move list and popup, `TMNTExtract strings` into PauseStrings.json)
-    # (and story mode's menus': StoryStrings.json; the How To Play's: HowToPlayStrings.json)
-    for extra in ("PauseStrings.json", "StoryStrings.json", "HowToPlayStrings.json"):
+    # (and story mode's menus': StoryStrings.json; the How To Play's: HowToPlayStrings.json; the Turtle Lair's:
+    # TurtleLairStrings.json)
+    for extra in ("PauseStrings.json", "StoryStrings.json", "HowToPlayStrings.json", "TurtleLairStrings.json"):
         path = os.path.join(ext, "menu", extra)
         if os.path.exists(path):
             strings.update(json.load(open(path, encoding="utf-8")))
@@ -45,7 +47,8 @@ def main():
         lines.append(["character", c["InternalName"], c["AnimationProjectName"], esc(full), hexc(c["MenuColor"]),
                       hexc(c["MenuStarAColor"]), hexc(c["MenuStarBColor"]), str(c["StatRange"]), str(c["StatSpeed"]),
                       str(c["StatThrow"]), c.get("SelectCharacterSound") or ""] +
-                     [str(c["SurvivalPalette%d" % k]) for k in range(1, 6)])
+                     [str(c["SurvivalPalette%d" % k]) for k in range(1, 6)] + [c.get("UnlockCondition") or "-"] +
+                     [c.get("DLCRequirement") or "-"])
     def dialogs(menu, o, seen):
         if o["type"] == "DialogControl" and o["Name"] not in seen:
             seen.add(o["Name"])
@@ -55,7 +58,7 @@ def main():
         for c in o.get("children") or []:
             dialogs(menu, c, seen)
 
-    for menu in ("MainMenu", "CharacterSelect", "Popup", "WorldMap", "SideMission"):
+    for menu in ("MainMenu", "CharacterSelect", "Popup", "WorldMap", "SideMission", "TurtleLair"):
         seen = set()
         for o in json.load(open(os.path.join(ext, "menu", menu + ".json"), encoding="utf-8")):
             dialogs(menu, o, seen)

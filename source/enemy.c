@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "achievements.h"
 #include "autoscroll.h"
 #include "breakable.h"
 #include "challenge.h"
@@ -2596,6 +2597,8 @@ static void stateTossed(Enemy* e, Scene* s, int step, float dt)
 		play(e, F(e)->flingTossedAnim);
 		e->wantsToReleaseCurrentSlot = true;
 		charStartSyncedAnimSync(c);
+		if (c->syncedReactionInstigator && c->syncedReactionInstigator->obj.kind == OBJ_PLAYER)
+			statIncrement(STAT_ENEMIES_TOSSED_AT_SCREEN, 1);
 		break;
 	case STEP_TICK:
 		charUpdateSyncedAnimSync(c, c->syncedReactionInstigator, dt);
@@ -3453,6 +3456,11 @@ static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 			if (s->challenges && d && d->valid)
 				challengesEnemyDefeated(s, c, c->className, d->attack ? d->attack->name : NULL);
 		}
+		// Boss.Hurt: one beaten by a player's own special attack (Player.SpecialAttackName's)
+		if (isBoss((Enemy*)c) && charIsDead(c) && o && o->kind == OBJ_PLAYER && d->attack &&
+		    ((Player*)o)->attackStats[TCHR_ATTACK_SPECIAL] &&
+		    !strcmp(d->attack->name, ((Player*)o)->attackStats[TCHR_ATTACK_SPECIAL]->name))
+			achievementUnlock(ACH_AB);
 	}
 	return hurt;
 }

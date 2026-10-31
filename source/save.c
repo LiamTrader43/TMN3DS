@@ -10,9 +10,10 @@
 // leaves the old save or the new one whole. Each ends with its CRC-32 (the first saves had none: still read).
 #define SAVE_PATH     TMN_DATA_ROOT "story.sav"
 #define SAVE_TMP_PATH TMN_DATA_ROOT "story.sav.tmp"
-#define SAVE_VERSION  2
-// (version 1's: the save without the side missions)
+#define SAVE_VERSION  3
+// (version 1's: the save without the side missions; version 2's: without the achievements)
 #define SAVE_V1_SIZE  offsetof(SaveGame, revealedCameoCount)
+#define SAVE_V2_SIZE  offsetof(SaveGame, achievements)
 
 static SaveGame gSave;
 static bool     gLoaded;
@@ -31,7 +32,7 @@ static uint32_t crc32(const void* data, size_t size)
 }
 
 // A save file read whole into *s and checked: its version's size (a version 1 save's, without the side missions:
-// theirs then fresh, none done), its CRC-32 after it (or with `crcNeeded` false none at all: the first saves'); false
+// theirs then fresh, none done; a version 2 save's, without the achievements: all locked, the stats 0), its CRC-32 after it (or with `crcNeeded` false none at all: the first saves'); false
 // if it isn't there or isn't whole (*s then holds whatever was read). (Read in place: a SaveGame is too big for a
 // second copy on the 3DS's 32 KB stack.)
 static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
@@ -43,8 +44,8 @@ static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
 	uint32_t crc = 0;
 	const size_t head = offsetof(SaveGame, storyDifficulty);
 	bool ok = fread(s, 1, head, f) == head && !memcmp(s->magic, "TSAV", 4) &&
-	          (s->version == 1 || s->version == SAVE_VERSION);
-	size_t size = ok && s->version == 1 ? SAVE_V1_SIZE : sizeof(*s);
+	          s->version >= 1 && s->version <= SAVE_VERSION;
+	size_t size = !ok ? sizeof(*s) : s->version == 1 ? SAVE_V1_SIZE : s->version == 2 ? SAVE_V2_SIZE : sizeof(*s);
 	ok = ok && fread((uint8_t*)s + head, 1, size - head, f) == size - head;
 	size_t crcSize = ok ? fread(&crc, 1, sizeof(crc), f) : 0;
 	ok = ok && fgetc(f) == EOF;

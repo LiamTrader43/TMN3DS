@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "achievements.h"
 #include "camblock.h"
 #include "exotic.h"
 #include "enemy.h"
@@ -578,6 +579,8 @@ static void stateDeath(Breakable* b, Scene* s, int step, float dt)
 			c->accel = (Vec3){ D(b)->deathHorizontalImpulse.deceleration, 0, c->cls->gravityAcceleration };
 		}
 		c->localTimer = 0;
+		if (b->deathInstigator && b->deathInstigator->kind == OBJ_PLAYER)
+			statIncrement(STAT_BREAKABLES_DESTROYED, 1);
 		if (D(b)->isBalloon) { // BalloonMiniGame.StateDeath: its balloon pops
 			char name[32];
 			snprintf(name, sizeof(name), "Balloondeath0%d", (int)D(b)->balloonIndex);

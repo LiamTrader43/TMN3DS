@@ -5,9 +5,11 @@
 #include <malloc.h>
 #include <stdio.h>
 
+#include "achievements.h"
 #include "data.h"
 #include "frontend.h"
 #include "pal.h"
+#include "save.h"
 #include "stage.h"
 #include "story.h"
 #include "viewers.h"
@@ -106,6 +108,7 @@ int main(void)
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
+	achievementsBind(saveGet()); // (AchievementManager.Init: the achievements and stats in the save)
 	// (the logos and the opening video, then straight into the title screen: frontendRun's first time; leaving it shows
 	// this menu)
 	bool closing = !play(top);

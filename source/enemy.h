@@ -274,6 +274,8 @@ const Animator* enemyPizzaMonsterGround(const Enemy* e, bool* flipped, Vec3* at)
 // SuperShredder, for his shadow-link clones: whether he's linked (active, alive, in his shadow link), whether a spark
 // is due, his clones' shots' first delay and their repeat delay, his sparks' pool
 bool  enemySuperShredderLinked(const Enemy* e);
+// Message 40 (a player's attack result that did damage, SendMessageAll): Super Shredder's _didDamage
+void enemyPlayerDamaged(Scene* s);
 bool  enemySuperShredderSparkDue(const Enemy* e);
 float enemySuperShredderCloneShotDelay(const Enemy* e);
 Range enemySuperShredderCloneShotRepeat(const Enemy* e);

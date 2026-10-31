@@ -38,6 +38,7 @@ AssemblyLoadContext.Default.Resolving += (ctx, name) =>
 // BinaryContentManager loads ParisSerializers.dll relative to the working directory.
 Directory.SetCurrentDirectory(gameDir);
 BootstrapEngine(contentDir);
+SkipCharacters();
 
 switch (args[1])
 {
@@ -124,6 +125,19 @@ static void ListObjects(string contentDir, IEnumerable<string> scenes)
     }
 }
 
+// The characters the build leaves out (TMN_SKIP_CHARACTERS: a DLC's the install hasn't all the files of) out of the
+// game's character list (CharacterManager: every CharacterInfo in Content/Characters) before anything loads them. (Its
+// own method: the game's types in the top-level code would load its assembly before the resolver above is set.)
+static void SkipCharacters()
+{
+    var skipped = SkippedCharacters();
+    if (skipped.Length > 0)
+        Paris.Game.System.CharacterManager.Singleton.Characters.RemoveAll(c => skipped.Contains(c.InternalName));
+}
+
+static string[] SkippedCharacters() =>
+    Environment.GetEnvironmentVariable("TMN_SKIP_CHARACTERS") is string skip && skip.Length > 0 ? skip.Split(',') : [];
+
 // Sets up just enough of the engine for its serializers to run without a window, GPU or audio:
 // a ContextManager in Serializing mode (the editor's data-loading mode) with a content manager rooted
 // at the game's Content folder, the game's settings, and the type registrations the game makes at startup.
@@ -191,6 +205,7 @@ static void TracePlayer(string contentDir, string outDir)
     // PLYSTAGES / PLYCHARS (comma-separated) record other stages or fewer characters.
     if (Environment.GetEnvironmentVariable("PLYSTAGES") is string s) stages = s.Split(',');
     if (Environment.GetEnvironmentVariable("PLYCHARS") is string c) characters = c.Split(',');
+    characters = characters.Where(ch => !SkippedCharacters().Contains(ch)).ToArray();
     int seed = 1;
     foreach (var stage in stages)
         foreach (var character in characters)

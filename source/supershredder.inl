@@ -33,6 +33,7 @@ typedef struct SuperShredderState {
 	float              fireTrailTargetPos[2];
 	bool               hasGrabbedPlayer;
 	Player*            grabTarget;
+	bool               didDamage;     // _didDamage: a player damaged since his reset (no achievement for beating him)
 	int                burstReceivedDamage, burstInterruptDamageThreshold;
 	bool               stunActive;
 	float              stunTimer, failsafeTimer;
@@ -147,6 +148,7 @@ static void superShredderReset(Enemy* e, Scene* s)
 	ss->teleportPos = (Vec3){ 0, 0, 0 };
 	ss->fireTrailTargetPos[0] = ss->fireTrailTargetPos[1] = 0;
 	ss->hasGrabbedPlayer = false;
+	ss->didDamage = false;
 	ss->stunActive = false;
 	ssApplyPushbackProperties(e);
 	ss->mutagenDamageActive = false;
@@ -268,6 +270,8 @@ static void superShredderOnAttackOutcome(Enemy* e, const AttackResult* r)
 	SuperShredderState* ss = SS(e);
 	if (ss->hasGrabbedPlayer)
 		return;
+	if (attackResultDidDamage(r))
+		ss->didDamage = true;
 	if (r->valid && r->victim && r->result == RESULT_HURT && e->c.currentAttack == ss->grabAnticAttack &&
 	    r->victim->kind == OBJ_PLAYER && (Player*)r->victim == e->target &&
 	    playerCanCurrentlyBeGrabbedForBigGrab((const Player*)r->victim)) {
@@ -753,8 +757,11 @@ static void ssStateBurst(Enemy* e, Scene* s, int step, float dt)
 static void ssStateOutro(Enemy* e, Scene* s, int step, float dt)
 {
 	bossStateOutro(e, s, step, dt);
-	if (step == STEP_CONSTRUCTOR)
+	if (step == STEP_CONSTRUCTOR) {
 		play(e, BD(e)->ssKOLoopAnim);
+		if (!SS(e)->didDamage) // (not IsParadox: survival's)
+			achievementUnlock(ACH_WHO_NEEDS_A_DOCK);
+	}
 }
 
 // ChargeDirection
@@ -1178,6 +1185,14 @@ Range enemySuperShredderCloneShotRepeat(const Enemy* e) { return e->boss->d->ssS
 int enemySuperShredderSparkPool(const Enemy* e) { return e->boss->d->ssParticlePool; }
 
 bool superShredderIgnores(const Enemy* e, const DamageInfo* d) { return isSuperShredder(e) && superShredderIgnoresDamage(e, d); }
+void enemyPlayerDamaged(Scene* s)
+{
+	for (int i = 0; i < s->objectCount; i++) {
+		SceneObject* o = s->objects[i];
+		if (o->kind == OBJ_ENEMY && isSuperShredder((Enemy*)o))
+			SS((Enemy*)o)->didDamage = true;
+	}
+}
 bool superShredderReplacesOutcome(const Enemy* e) { return isSuperShredder(e) && e->boss->ss->hasGrabbedPlayer; }
 bool superShredderGrabVictimInterrupt(Enemy* e, Scene* s, struct Player* victim)
 {

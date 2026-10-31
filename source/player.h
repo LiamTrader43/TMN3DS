@@ -323,6 +323,7 @@ typedef struct Player {
 		float          playerX, playerY;            // (the player's screen position at its start: the world's, here)
 		bool           playerFlipped;
 		Animator       player;                      // RadicalModePlayer (the player's animation set)
+		Animator       underlay;                    // RadicalModePlayerUnderlay (the same set: Mondo's skateboard)
 		Animator       trails[3];                   // (each trail's four copies: the same animator)
 		Animator       flash;                       // RadicalModeFlash (FX/RadicalMode: Fx<character>)
 		const AnimSet* flashSet;
@@ -440,6 +441,9 @@ bool playerIsInStateGrab(const Player* p);
 void playerSetClass(Player* p, const LvlPlayerClass* cls);
 // Player.ShouldCameraTarget: a downed player (not still falling, not waiting for a revive) isn't followed.
 bool playerShouldCameraTarget(const Player* p);
+// The point a GameCamera2d follows the player at (GetAverageTargetsPosition's: its Position plus its collision
+// rectangle's center, less its floor height); false if it isn't to follow it (inactive, or ShouldCameraTarget false)
+bool playerCameraPoint(const Player* p, float* x, float* y);
 // Player.HasControl: in play (alive, not waiting, not in a cutscene or celebrating).
 bool playerHasControl(const Player* p);
 // Player.ProcessMessage 114 (RoomExit): off along the exit's steps after its delay (delay01: this player's share of

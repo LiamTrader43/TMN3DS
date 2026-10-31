@@ -82,6 +82,8 @@ typedef struct {
 	u32            tint;
 	float          tintBlend;
 	bool           flashMode;     // the tint is the game's Flash mode (lerp toward min(lightness + tint, 1)), not a plain lerp
+	bool           trailMode;     // the game's Trail tint mode in trailColor (anim.c animBeginTrail): untinted
+	uint8_t        trailColor[4];
 	bool           shadow;        // the game's silhouette shadow on the ground at floorHeight
 	float          floorHeight;
 	const AnimSet* boardSet;      // its board (riding, RenderFlat): drawn flat with the shadows, at boardX/boardY, or NULL

@@ -3,8 +3,9 @@
 //
 // The side missions with them: their reveals (StateRevealAvailableSideMission / StateRevealRedeemableSideMission),
 // overview, "complete but not claimed" icons and SideMissionMenu (frontend.c's sideMenu*), through StateFadeToState.
+// The Turtle Lair (X: frontend.c's lair*) the same way.
 //
-// Not the port's: the Turtle Lair, the blimp zones (the map has none), online play.
+// Not the port's: the blimp zones (the map has none), online play.
 #include "worldmap.h"
 
 #include <3ds.h>
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "achievements.h"
 #include "anim.h"
 #include "audio.h"
 #include "camera.h"
@@ -130,7 +132,9 @@ typedef struct {
 typedef struct {
 	char    stage[16];
 	int     items;               // cameos and collectibles
+	int     index, episode;      // StageData.Index, EpisodeNumber
 	uint8_t challenges[3][4][16]; // at each difficulty
+	char    titles[3][4][96];    // (their GetChallengeTitle)
 	int     challengeCount[3];
 } StageInfo;
 
@@ -145,10 +149,13 @@ static struct {
 	int       setCount;
 	StageInfo stages[MAX_STAGES];
 	int       stageCount;
-	struct { uint8_t id[16]; char type[16]; } cameos[MAX_CAMEOS];
+	// (the stages' cameos and collectibles: each in its stage, M.stages')
+	struct { uint8_t id[16]; char type[16]; int stage; } cameos[MAX_CAMEOS];
 	int       cameoCount;
-	struct { uint8_t id[16]; char type[16]; } collectibles[MAX_COLLECTIBLES]; // (StageList.CollectibleList)
+	struct { uint8_t id[16]; char type[16]; int stage; } collectibles[MAX_COLLECTIBLES]; // (StageList.CollectibleList)
 	int       collectibleCount;
+	struct { int scoreCost; char unlocks[48]; } powerLevels[LAIR_MAX_POWER_LEVELS]; // (PowerLevelList's)
+	int       powerLevelCount;
 	float     cityZone[4], dimXZone[4];
 	float     vehicleSpeed;
 	char      vehicleLayer[32];
@@ -234,6 +241,7 @@ static bool loadData(void)
 	}
 	t[size] = 0;
 	char* save = NULL;
+	int stage = -1; // (the last T line's: its cameos' and collectibles' lines follow it)
 	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 		char* f[24];
 		int n = fields(line, f, 24);
@@ -317,21 +325,32 @@ static bool loadData(void)
 		} else if (f[0][0] == 'V' && n >= 5) {
 			M.vehicleSpeed = strtof(f[1], NULL);
 			snprintf(M.vehicleLayer, sizeof(M.vehicleLayer), "%s", f[4]);
-		} else if (f[0][0] == 'T' && n >= 3) {
+		} else if (f[0][0] == 'T' && n >= 5) {
 			StageInfo* s = stageInfo(f[1]);
-			if (s)
+			stage = s ? (int)(s - M.stages) : -1;
+			if (s) {
 				s->items = atoi(f[2]);
-		} else if (f[0][0] == 'X' && n >= 4) {
+				s->index = atoi(f[3]);
+				s->episode = atoi(f[4]);
+			}
+		} else if (f[0][0] == 'X' && n >= 5) {
 			StageInfo* s = stageInfo(f[1]);
 			int d = atoi(f[2]);
-			if (s && d >= 0 && d < 3 && s->challengeCount[d] < 4)
-				parseGuid(f[3], s->challenges[d][s->challengeCount[d]++]);
+			if (s && d >= 0 && d < 3 && s->challengeCount[d] < 4) {
+				parseGuid(f[3], s->challenges[d][s->challengeCount[d]]);
+				snprintf(s->titles[d][s->challengeCount[d]++], sizeof(s->titles[0][0]), "%s", f[4]);
+			}
 		} else if (f[0][0] == 'C' && n >= 3 && M.cameoCount < MAX_CAMEOS) {
 			parseGuid(f[1], M.cameos[M.cameoCount].id);
+			M.cameos[M.cameoCount].stage = stage;
 			snprintf(M.cameos[M.cameoCount++].type, sizeof(M.cameos[0].type), "%s", f[2]);
 		} else if (f[0][0] == 'K' && n >= 3 && M.collectibleCount < MAX_COLLECTIBLES) {
 			parseGuid(f[1], M.collectibles[M.collectibleCount].id);
+			M.collectibles[M.collectibleCount].stage = stage;
 			snprintf(M.collectibles[M.collectibleCount++].type, sizeof(M.collectibles[0].type), "%s", f[2]);
+		} else if (f[0][0] == 'U' && n >= 4 && M.powerLevelCount < LAIR_MAX_POWER_LEVELS) {
+			M.powerLevels[M.powerLevelCount].scoreCost = atoi(f[2]);
+			snprintf(M.powerLevels[M.powerLevelCount++].unlocks, sizeof(M.powerLevels[0].unlocks), "%s", f[3]);
 		}
 	}
 	free(t);
@@ -393,6 +412,7 @@ static void cameoTypeRevealed(const char* type)
 	for (int c = 0; c < M.cameoCount; c++)
 		if (!strcmp(M.cameos[c].type, type) && foundInLevels(M.cameos[c].id, true))
 			saveAddGuid(s->revealedCameos, &s->revealedCameoCount, (const SaveGuid*)M.cameos[c].id);
+	worldMapUpdatePickupStat(true);
 	saveWrite();
 }
 
@@ -1939,6 +1959,65 @@ static bool openSideMission(void)
 	return sideMenuOpen(&info);
 }
 
+// TurtleLair.PreShow (the port's: with its data loaded, behind the fade's black): StageList's stages (their challenges
+// at the story's difficulty), its CollectibleList and CameoList (each type in the order the stages first have it, the
+// episodes it's in, found or not as the save has them), PowerLevelList's
+static bool openLair(void)
+{
+	static LairInfo info; // (its strings M's)
+	memset(&info, 0, sizeof(info));
+	int difficulty = saveGet()->storyDifficulty;
+	difficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
+	for (int i = 0; i < M.stageCount && info.stageCount < LAIR_MAX_STAGES; i++) {
+		const StageInfo* s = &M.stages[i];
+		if (s->index <= 0) // (only the stages' data's)
+			continue;
+		LairStage* l = &info.stages[info.stageCount++];
+		l->stage = s->stage;
+		l->index = s->index;
+		l->episode = s->episode;
+		l->items = s->items;
+		l->challengeCount = s->challengeCount[difficulty];
+		for (int k = 0; k < l->challengeCount; k++) {
+			l->challenges[k] = s->challenges[difficulty][k];
+			l->titles[k] = s->titles[difficulty][k];
+		}
+	}
+	for (int cameo = 0; cameo < 2; cameo++) {
+		int count = cameo ? M.cameoCount : M.collectibleCount;
+		for (int c = 0; c < count; c++) {
+			const char* type = cameo ? M.cameos[c].type : M.collectibles[c].type;
+			int stage = cameo ? M.cameos[c].stage : M.collectibles[c].stage;
+			LairItem* it = NULL;
+			for (int k = 0; k < info.itemCount && !it; k++)
+				if (info.items[k].cameo == (cameo != 0) && !strcmp(info.items[k].name, type))
+					it = &info.items[k];
+			if (!it) {
+				if (info.itemCount >= LAIR_MAX_ITEMS)
+					continue;
+				it = &info.items[info.itemCount++];
+				it->name = type;
+				it->cameo = cameo != 0;
+				it->foundCount = cameo ? 0 : collectiblesOfType(type, true);
+				it->found = cameo ? cameosOfType(type, true) + cameosOfType(type, false) > 0 : it->foundCount > 0;
+			}
+			it->count++;
+			int episode = stage >= 0 ? M.stages[stage].episode : 0;
+			bool listed = false;
+			for (int k = 0; k < it->foundInCount; k++)
+				listed |= it->foundIn[k] == episode;
+			if (!listed && it->foundInCount < LAIR_MAX_STAGES)
+				it->foundIn[it->foundInCount++] = episode;
+		}
+	}
+	for (int i = 0; i < M.powerLevelCount; i++) {
+		info.powerLevels[i].scoreCost = M.powerLevels[i].scoreCost;
+		info.powerLevels[i].unlocks = M.powerLevels[i].unlocks;
+	}
+	info.powerLevelCount = M.powerLevelCount;
+	return lairOpen(&info, false);
+}
+
 // The reveal's side mission (StateRevealAvailableSideMission's title, else its own; its reveal or ready
 // description; its picture)
 static void showReveal(int wi, bool ready)
@@ -2203,11 +2282,15 @@ static void stateStep(int state, int step, float dt)
 			audioStopMusic(0.5f);
 		} else if (step == STEP_TICK) {
 			if (fadedOut()) {
-				// (the side mission menu's data in while it's black, out once it's gone)
+				// (the side mission menu's or the Turtle Lair's data in while it's black, out once it's gone)
 				if (H.afterFade == ST_SIDE_MISSION && !openSideMission())
+					H.afterFade = ST_VEHICLE;
+				else if (H.afterFade == ST_TURTLE_LAIR && !openLair())
 					H.afterFade = ST_VEHICLE;
 				else if (H.previous == ST_SIDE_MISSION)
 					sideMenuClose();
+				else if (H.previous == ST_TURTLE_LAIR)
+					lairClose();
 				fadeTo(0, 0.5f);
 			} else if (fadedIn()) {
 				if (H.afterFade == ST_VEHICLE && !audioCurrentMusic()[0])
@@ -2228,7 +2311,15 @@ static void stateStep(int state, int step, float dt)
 			}
 		} else if (step == STEP_DESTRUCTOR) {
 			H.sideWp = -1;
-			audioStopMusic(0);
+			audioStopMusic(0.2f); // (StopMusic's default)
+		}
+		break;
+	case ST_TURTLE_LAIR:
+		if (step == STEP_CONSTRUCTOR) {
+			lairShow();
+		} else if (step == STEP_TICK && lairTick(dt, H.down)) { // (hidden: left)
+			H.afterFade = ST_VEHICLE;
+			change(ST_FADE_TO_STATE);
 		}
 		break;
 	}
@@ -2244,6 +2335,11 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 	}
 	if (C.target != 0)
 		camTarget(0);
+	if (down & KEY_X) { // (MenuActionX: the Turtle Lair, PreShow'd as it loads)
+		H.afterFade = ST_TURTLE_LAIR;
+		change(ST_FADE_TO_STATE);
+		return;
+	}
 	updateCameraLimits();
 	if (held & KEY_R) { // (MenuActionRB: the camera panned)
 		if (down & KEY_R) {
@@ -2319,7 +2415,7 @@ static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 	// (the side mission reveals can be left: their states not among the game's CanLeave exceptions)
 	bool canLeave = H.state != ST_TELEPORT && H.state != ST_TELEPORT_FADE && H.state != ST_REVEAL_WAYPOINT &&
 	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP &&
-	                H.state != ST_FADE_TO_STATE && H.state != ST_SIDE_MISSION;
+	                H.state != ST_FADE_TO_STATE && H.state != ST_SIDE_MISSION && H.state != ST_TURTLE_LAIR;
 	if (canLeave && H.next < 0 && !H.leaving && (down & KEY_B)) {
 		mapHudPopup(true);
 		change(ST_WAIT_FOR_POPUP);
@@ -2379,11 +2475,15 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 		.revealPrompt = H.revealPrompt,
 	};
 	mapHudDraw(&v);
-	// (the side mission menu over it: in its state, and in StateFadeToState's fade into it or out of it)
+	// (the side mission menu or the Turtle Lair over it: in its state, and in StateFadeToState's fade into it or out of
+	// it)
 	bool fadingIn = H.fadeTarget <= 0;
 	if (H.state == ST_SIDE_MISSION || (H.state == ST_FADE_TO_STATE &&
 	                                   ((fadingIn && H.afterFade == ST_SIDE_MISSION) || (!fadingIn && H.previous == ST_SIDE_MISSION))))
 		sideMenuDraw();
+	if (H.state == ST_TURTLE_LAIR || (H.state == ST_FADE_TO_STATE &&
+	                                  ((fadingIn && H.afterFade == ST_TURTLE_LAIR) || (!fadingIn && H.previous == ST_TURTLE_LAIR))))
+		lairDraw();
 	if (H.fade > 0)
 		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(H.fade, 1))));
 	C3D_FrameEnd(0);
@@ -2457,12 +2557,46 @@ void worldMapCollectibleFound(const uint8_t id[16])
 	}
 }
 
+void worldMapUpdatePickupStat(bool cameo)
+{
+	size_t size;
+	char* raw = dataReadFile("worldmap.txt", &size);
+	char* t = raw ? realloc(raw, size + 1) : NULL;
+	if (!t) {
+		free(raw);
+		return;
+	}
+	t[size] = 0;
+	enum { MAX_TYPES = 32 };
+	char types[MAX_TYPES][16];
+	int typeCount = 0;
+	char* save = NULL;
+	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+		char* f[24];
+		int n = fields(line, f, 24);
+		uint8_t id[16];
+		if (f[0][0] != (cameo ? 'C' : 'K') || n < 3)
+			continue;
+		parseGuid(f[1], id);
+		if (!foundInLevels(id, cameo))
+			continue;
+		bool counted = false;
+		for (int k = 0; k < typeCount && !counted; k++)
+			counted = !strcmp(types[k], f[2]);
+		if (!counted && typeCount < MAX_TYPES)
+			snprintf(types[typeCount++], sizeof(types[0]), "%s", f[2]);
+	}
+	free(t);
+	statCatchUp(cameo ? STAT_CAMEOS_FREED : STAT_COLLECTIBLES_PICKED_UP, typeCount);
+}
+
 static void freeAll(Stage* st, bool stageLoaded)
 {
 	if (stageLoaded)
 		stageFree(st);
 	freeSets();
 	sideMenuClose();
+	lairClose();
 	mapHudClose();
 }
 
@@ -2548,6 +2682,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 		M.wp[S.toReveal.items[i]].active = false;
 	if (S.totalPaths > 0)
 		stackState(ST_REVEAL_PATHS);
+	lairReset(); // (WorldMap.Init / Reset's)
 	H.state = ST_VEHICLE;
 	stateStep(ST_VEHICLE, STEP_CONSTRUCTOR, 0);
 	C.followX = kCameraOffsetX;

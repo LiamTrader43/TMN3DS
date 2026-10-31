@@ -20,3 +20,6 @@ int worldMapStageSecrets(const char* stage);
 // the caller writes): its type's collectibles all found, the side mission asking for them redeemable (its "ready"
 // reveal on the world map next time). Reads worldmap.txt.
 void worldMapCollectibleFound(const uint8_t id[16]);
+// BiggestFanAchievementInfo.UpdateBiggestFanAchievement (cameo) / AntiqueStoreAchievementInfo.
+// UpdateAntiqueStoreAchievement: their stat raised to the number of types with one found (the map needn't be running)
+void worldMapUpdatePickupStat(bool cameo);

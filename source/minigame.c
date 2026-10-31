@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "achievements.h"
 #include "pickup.h"
 #include "settings.h"
 
@@ -34,8 +35,11 @@ static void onUpdate(BalloonCoordinator* b, int value)
 {
 	if (value == 0 && b->state == MINIGAME_START)
 		changeState(b, MINIGAME_PLAYING);
-	else if (value <= -1)
-		changeState(b, MINIGAME_END); // (value < -1: a player's achievement)
+	else if (value <= -1) {
+		changeState(b, MINIGAME_END);
+		if (value < -1) // (a player won: its PlayerID + -100)
+			achievementUnlock(ACH_BUTTON_MASHER);
+	}
 }
 
 static void bcReset(SceneObject* o, Scene* s)

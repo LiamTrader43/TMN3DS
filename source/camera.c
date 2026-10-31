@@ -370,3 +370,75 @@ void cameraClearBlock(StageCamera* c)
 		c->pathRatio = cameraFlatRatio(c, c->x + CAMERA_FRAME_W / 2.0f, c->y + CAMERA_FRAME_H / 2.0f);
 	c->blocked = false;
 }
+
+// ---- GameCamera2d (no path) ----
+
+void plainCameraInit(PlainCamera* c, float mapW, float mapH)
+{
+	memset(c, 0, sizeof(*c));
+	c->mapW = mapW;
+	c->mapH = mapH;
+	c->forceReset = true;
+}
+
+// The Position setter: ClampPositionToBoundaries (the playfield's size less the frame's)
+static void plainSetPosition(PlainCamera* c, float x, float y)
+{
+	c->x = clampf(x, 0, fmaxf(0, c->mapW - CAMERA_FRAME_W));
+	c->y = clampf(y, 0, fmaxf(0, c->mapH - CAMERA_FRAME_H));
+}
+
+void plainCameraUpdate(PlainCamera* c, const float (*targets)[2], int count, float dt)
+{
+	// AddTarget: the first one, more than a frame away from the camera's position, forces a reset
+	if (count == 1 && c->targetCount == 0 &&
+	    (fabsf(targets[0][0] - c->x) > CAMERA_FRAME_W || fabsf(targets[0][1] - c->y) > CAMERA_FRAME_H))
+		c->forceReset = true;
+	c->targetCount = count;
+	if (count == 0) { // (!DoFollow)
+		c->forceReset = false;
+		return;
+	}
+	// UpdateTargetPosition: GetAverageTargetsPosition (their box's middle), the frame's middle at it out of the dead zone
+	float minX = targets[0][0], maxX = minX, minY = targets[0][1], maxY = minY;
+	for (int i = 1; i < count; i++) {
+		minX = fminf(minX, targets[i][0]);
+		maxX = fmaxf(maxX, targets[i][0]);
+		minY = fminf(minY, targets[i][1]);
+		maxY = fmaxf(maxY, targets[i][1]);
+	}
+	c->groupX = (maxX + minX) / 2.0f;
+	c->groupY = (maxY + minY) / 2.0f;
+	float gx = rintf(c->groupX) - CAMERA_FRAME_W / 2.0f, gy = rintf(c->groupY) - CAMERA_FRAME_H / 2.0f;
+	float destX = c->x, destY = c->y;
+	if (gx - c->x < -8)
+		destX = gx + 8;
+	else if (gx - c->x > 8)
+		destX = gx - 8;
+	float dy = gy - c->y;
+	if (dy < -28)
+		destY = gy + 28;
+	else if (dy > 28)
+		destY = gy - 28;
+	c->lastVerticalDelta = dy;
+	c->destX = destX;
+	c->destY = destY;
+	if (c->forceReset || dt == 0) {
+		plainSetPosition(c, c->destX, c->destY);
+		c->forceReset = false;
+		return;
+	}
+	// ApplyCameraMovement
+	float v[2] = { c->x, c->y }, dest[2] = { c->destX, c->destY }, *speed[2] = { &c->speedX, &c->speedY };
+	for (int i = 0; i < 2; i++) {
+		float s = signf(dest[i] - v[i]);
+		if (s != 0 && *speed[i] != 0 && s != signf(*speed[i]))
+			*speed[i] = 100 * s;
+		*speed[i] = clampf(*speed[i] + s * dt * 400, -280, 280);
+		v[i] += *speed[i] * dt;
+		float left = dest[i] - v[i];
+		if (signf(left) != s || fabsf(left) <= 1)
+			v[i] = dest[i];
+	}
+	plainSetPosition(c, v[0], v[1]);
+}

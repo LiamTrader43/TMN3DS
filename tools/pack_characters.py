@@ -9,7 +9,7 @@ import os
 import struct
 import sys
 
-# The order characters are offered in.
+# The order characters are offered in (those exported: a DLC's left out by the data builder isn't).
 ORDER = ["Leo", "Michelangelo", "Donatello", "Raphael", "April", "Splinter", "Casey", "Usagi", "Karai", "Mona", "Mondo"]
 KIND = {"Mondo": 1, "Karai": 2}
 
@@ -64,7 +64,8 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     src, romfs = sys.argv[1:3]
-    chars = [json.load(open(os.path.join(src, n + ".json"))) for n in ORDER]
+    names = [n for n in ORDER if os.path.exists(os.path.join(src, n + ".json"))]
+    chars = [json.load(open(os.path.join(src, n + ".json"))) for n in names]
     s = chars[0]["settings"]
     settings = struct.pack("<19f4B", s["JumpImpulse"], s["JumpPeakRequiredSpeed"], s["JumpMoveAcceleration"],
                            s["SprintMaxVerticalSpeed"], s["SprintDigitalDoubleTapTime"], s["SprintAnalogDoubleTapTime"],
@@ -81,7 +82,7 @@ def main():
                             s["SomersaultGravityAcceleration"], s["SomersaultGravityMaxSpeed"], s["SomersaultAttackMax"])
     assert len(settings) == 164, len(settings)
     out = bytearray(struct.pack("<IHH", 0x52484354, 4, len(chars)) + settings)
-    for name, c in zip(ORDER, chars):
+    for name, c in zip(names, chars):
         anm = "anim/" + c["animationSet"].replace("\\", "/").replace("2d/Animations/", "") + ".anm"
         rec = name_field(name, 16) + name_field(anm, 64)
         rec += name_field(c["GetIdleAnim"], 16) + name_field(c["GetRunAnim"], 16) + name_field(c["TurnAnim"] or "", 16)

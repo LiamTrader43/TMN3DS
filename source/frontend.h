@@ -46,6 +46,10 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
 // The game over in story mode (GameOverMenu's GameOver state with its list): 0 Retry, 1 Go to Map, 2 Select Hero,
 // 3 Quit to Menu, -1 the app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendStoryGameOver(C3D_RenderTarget* top);
+// After story mode's credits: CharacterManager.CheckNewUnlocks, and with a hero just unlocked (Casey, Stage 16
+// completed) CharacterUnlockMenu (Menu/Project/CharacterUnlocked), its heroes unlocked and saved, A leaving it. 0 when
+// done (or nothing new), -1 if the app is closing. Loads the menus' sound bank (and frees the banks after).
+int frontendCharacterUnlock(C3D_RenderTarget* top);
 
 // The options' settings (the volumes, the shaking) from sdmc:/3ds/TMN3DS/settings.cfg, applied (none: the audio's
 // defaults kept); the pause menu's and the main menu's Options save them there.
@@ -134,6 +138,52 @@ bool sideMenuOpen(const SideMissionInfo* info);
 bool sideMenuTick(float dt, u32 down);
 void sideMenuDraw(void);
 void sideMenuClose(void);
+
+// TurtleLair (Menu/Project/TurtleLair) over the world map: its rooms, L/R from one to the next, B leaving it. The
+// Dojo (the achievements: all locked, none being tracked), the Fitness Journal (the unlocked characters' power levels),
+// the Living Room (a stage played's challenges done and secrets found) and the Library (the collectibles and cameos
+// found). What it shows comes from the save and the stages' data (worldmap.c's).
+#define LAIR_MAX_STAGES       16
+#define LAIR_MAX_ITEMS        16
+#define LAIR_MAX_POWER_LEVELS 10
+typedef struct {
+	const char* stage;         // StageData.Name ("Stage01")
+	int         index, episode; // StageData.Index, EpisodeNumber
+	int         items;         // its cameos and collectibles
+	int         challengeCount; // its challenges at the story's difficulty (GetChallenges)
+	const uint8_t* challenges[4]; // their ids
+	const char* titles[4];     // GetChallengeTitle
+} LairStage;
+typedef struct {
+	const char* name;           // CollectionInfo.Name (its LibraryItems animation; mnuNPC<name>... its strings)
+	bool        cameo, found;   // a cameo type; any of the type found (else locked: "Notfound")
+	int         foundCount, count; // a collectible type's found (PickedUpSideMissionCollectibles), all of them
+	int         foundIn[LAIR_MAX_STAGES], foundInCount; // FoundInStages: the stages' episode numbers
+} LairItem;
+typedef struct {
+	LairStage stages[LAIR_MAX_STAGES]; // StageList's, in its order
+	int       stageCount;
+	LairItem  items[LAIR_MAX_ITEMS];   // StageList.CollectibleList's, then its CameoList's
+	int       itemCount;
+	struct { int scoreCost; const char* unlocks; } powerLevels[LAIR_MAX_POWER_LEVELS]; // PowerLevelList's
+	int       powerLevelCount;
+} LairInfo;
+// WorldMap.Init / Reset's (TurtleLair.Init then Reset: hidden, the Dojo's list at its top): as the map starts
+void lairReset(void);
+// TurtleLair.PreShow (with its data loaded, behind the fade's black; info's strings kept until lairClose; NULL with
+// lockDojo); lockDojo: LockDojo (the main menu's Achievements: the Dojo only, B leaving it). False if it couldn't load
+bool lairOpen(const LairInfo* info, bool lockDojo);
+// Whether a character of that internal name is there (CharacterManager.GetCharacterIndexByInternalName)
+bool frontendIsCharacter(const char* internalName);
+// NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a
+// DLC's
+int frontendHeroesMaxedOut(int count);
+// Show (its music; the Dojo), as the fade into it is done
+void lairShow(void);
+// Its tick with the buttons pressed; true once it's hidden (left with B)
+bool lairTick(float dt, u32 down);
+void lairDraw(void);
+void lairClose(void);
 
 // The How To Play's HUD (HowToPlay: HowToPlayBG under the game; HowToPlayFG over it with the progress, the sequence's
 // controls text and its action flashes, the notes by the panels, the hold to skip), with the game's fonts. Drawn with

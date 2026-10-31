@@ -7,6 +7,8 @@
 #define SAVE_MAX_LEVELS 20 // (StageList's stages)
 #define SAVE_MAX_IDS    16 // (a stage's challenges, cameos or collectibles; the cameos revealed, the side missions)
 #define SAVE_NAME_LEN   16
+#define SAVE_MAX_ACHIEVEMENTS 32 // (AchievementData.ACHIEVEMENTS: 30)
+#define SAVE_MAX_STATS        16 // (StatsManager's stats: 13)
 
 typedef struct {
 	uint8_t b[16];
@@ -21,14 +23,18 @@ typedef struct {
 	SaveGuid challenges[SAVE_MAX_IDS], cameos[SAVE_MAX_IDS], collectibles[SAVE_MAX_IDS];
 } SaveLevelInfo;
 
-// HeroInfo (story mode's part): a character's score and power level, by its internal name
+// HeroInfo.Lockstate, as LockState + 1: 0 for one never set (a save from before it was kept, or a hero not in the save
+// yet: SaveGame.ResetHeroProgression's, locked with an unlock condition, else unlocked)
+enum { HERO_LOCK_DEFAULT, HERO_LOCKED, HERO_UNLOCKED, HERO_JUST_UNLOCKED };
+
+// HeroInfo (story mode's part): a character's score, power level and lock, by its internal name
 typedef struct {
 	char    name[SAVE_NAME_LEN];
 	int32_t score, powerLevel;
-	uint8_t endingViewed, reserved[3];
+	uint8_t endingViewed, lockState, reserved[2];
 } SaveHero;
 
-typedef struct {
+typedef struct SaveGame {
 	char          magic[4];
 	uint32_t      version;
 	int32_t       storyDifficulty;       // SaveGame.StoryDifficulty (0 easy, 1 normal, 2 hard)
@@ -45,6 +51,10 @@ typedef struct {
 	// Then HasSeenHowToPlayArcade (its byte 0 in the saves before it: not seen yet).
 	uint8_t       revealedCameoCount, completedSideCount, redeemableCount, hasSeenHowToPlayArcade;
 	SaveGuid      revealedCameos[SAVE_MAX_IDS], completedSide[SAVE_MAX_IDS], redeemable[SAVE_MAX_IDS];
+	// (version 3: StatsAchievementsSave's) Each achievement's LockState (achievements.h's ids), then the stats' values
+	// (its StatIDs)
+	uint8_t       achievements[SAVE_MAX_ACHIEVEMENTS];
+	float         stats[SAVE_MAX_STATS];
 } SaveGame;
 
 // The save, read from the SD card at the first use (a fresh one if there's none)

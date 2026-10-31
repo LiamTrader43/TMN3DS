@@ -57,6 +57,7 @@
 #include "stage.h"
 #include "roomexit.h"
 #include "stageroom.h"
+#include "achievements.h"
 #include "challenge.h"
 #include "frontend.h"
 #include "howtoplay.h"
@@ -103,6 +104,7 @@ static void storyPickupFind(int kind, const uint8_t guid[16])
 		saveAddGuid(l->cameos, &l->cameoCount, (const SaveGuid*)guid);
 	else if (saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid))
 		worldMapCollectibleFound(guid);
+	worldMapUpdatePickupStat(kind == PICKUP_CAMEO_PICKUP);
 	saveWrite();
 }
 
@@ -148,7 +150,37 @@ static void storyPowerLevelUps(Player* p, Hud* hud)
 		if (desc || bonus) // (ShowPowerLevelUp's sound)
 			audioPlayName(gSettings.powerLevelUpSound);
 	}
+	if (p->powerLevelUps > 0 && gStoryHero) {
+		gStoryHero->powerLevel = p->powerLevel;
+		statCatchUp(STAT_HEROES_MAXED_OUT, frontendHeroesMaxedOut(gSettings.powerLevelCount));
+	}
 	p->powerLevelUps = 0;
+}
+
+// The achievements and stats changed since the save was last written: written now (the engine saves them in the
+// background soon after)
+static void saveAchievements(void)
+{
+	if (achievementsTakeDirty())
+		saveWrite();
+}
+
+// Message 19 (CinematicDone): a character's ending (its name after the last "_") viewed, the endings' stat counting
+// the heroes who've had theirs
+static void cinematicDone(const char* path)
+{
+	const char* u = strrchr(path, '_');
+	if (!u || u == path || !frontendIsCharacter(u + 1))
+		return;
+	SaveGame* s = saveGet();
+	SaveHero* h = saveHero(s, u + 1);
+	if (h)
+		h->endingViewed = 1;
+	int viewed = 0;
+	for (int i = 0; i < s->heroCount; i++)
+		viewed += s->heroes[i].endingViewed != 0;
+	statCatchUp(STAT_ENDINGS_VIEWED, viewed);
+	achievementsUpdateCompleteCast();
 }
 
 // The hero's score and power level kept in the save (HeroInfo's are the player's in the game: always the same)
@@ -530,13 +562,13 @@ static void preloadSheets(const AnimSet* data, int row, const char* const* anims
 
 static void preloadAllSheets(const AnimSet* data, int row) { preloadSheets(data, row, NULL, 0); }
 
-// A playable character's animation of a move the port doesn't play: Radical Mode, and the co-op ones (reviving, the
-// team attacks). tools/pack_anims.py's UNPORTED_PLAYER_ANIMS packs them on sheets of their own; the preload leaves
-// them out (drawn some day, they'd load then).
+// A playable character's animation of a move not played here: Radical Mode outside story mode, and the co-op ones
+// (reviving, the team attacks). tools/pack_anims.py's UNPORTED_PLAYER_ANIMS packs them on sheets of their own; the
+// preload leaves them out (drawn some day, they'd load then).
 static bool unportedPlayerAnim(const char* name)
 {
 	static const char* const kPrefixes[] = { "radicalmode", "revive", "sandwichattack", "tubularspin", "homerunswing" };
-	for (unsigned i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); i++)
+	for (unsigned i = gStory ? 1 : 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); i++)
 		if (!strncasecmp(name, kPrefixes[i], strlen(kPrefixes[i])))
 			return true;
 	return false;
@@ -2161,10 +2193,9 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 		uint8_t color[4], mode;
 		bool flashing = flashCurrent(&((const Character*)o)->flash, color, &mode) && color[3];
 		C2D_ImageTint tint;
-		bool tinted = flashing && mode != FLASH_MODE_FLASH;
+		bool tinted = flashing && mode == FLASH_MODE_ALPHA_BLEND;
 		if (tinted)
-			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255),
-			                   mode == FLASH_MODE_TRAIL ? 1.0f : color[3] / 255.0f);
+			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), color[3] / 255.0f);
 		const Animator* parts[3] = { v.punch, v.hud, v.hudOverlay };
 		for (int k = 0; k < 3; k++) {
 			const Animator* a = parts[k];
@@ -2175,9 +2206,13 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 			bool flip = k == 0 && v.flipped, flash = flashing && k < 2;
 			if (flash && mode == FLASH_MODE_FLASH)
 				animBeginFlash(C2D_Color32(color[0], color[1], color[2], 255), color[3] / 255.0f);
+			if (flash && mode == FLASH_MODE_TRAIL)
+				animBeginTrail(color);
 			animDrawFrameTinted(set, 0, animatorFrame(a), x, y, 0.85f, flip, flash && tinted ? &tint : NULL);
 			if (flash && mode == FLASH_MODE_FLASH)
 				animEndFlash();
+			if (flash && mode == FLASH_MODE_TRAIL)
+				animEndTrail();
 		}
 	}
 }
@@ -2199,23 +2234,26 @@ static void drawRadicalModeHUD(const Player* p, float drawX, float drawY, float 
 		return;
 	float x = r->playerX - drawX, y = r->playerY - drawY;
 	uint8_t color[4], mode;
-	C2D_ImageTint tint;
 	if (r->state == 1) {
 		static const float dirs[4][2] = { { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 } };
 		for (int k = 2; k >= 0; k--) {
 			if (!r->trailVisible[k] || !flashCurrent(&r->trailFlash[k], color, &mode))
 				continue;
-			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), 1.0f); // (Trail: the shape, flat)
 			float off = 48.0f * (r->trailProgress[k] > 0 ? r->trailProgress[k] : 0);
+			animBeginTrail(color);
 			for (int l = 0; l < 4; l++)
-				animDrawFrameTinted(set, 0, animatorFrame(&r->trails[k]), floorf(x + off * dirs[l][0]),
-				                    floorf(y + off * dirs[l][1]), depth, r->playerFlipped, &tint);
+				animDrawFrame(set, 0, animatorFrame(&r->trails[k]), floorf(x + off * dirs[l][0]),
+				              floorf(y + off * dirs[l][1]), depth, r->playerFlipped);
+			animEndTrail();
 		}
 		animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped);
+		if (r->underlay.visible) // (RadicalModePlayerUnderlay: Mondo's skateboard, after him)
+			animDrawFrame(set, 0, animatorFrame(&r->underlay), floorf(x), floorf(y), depth, r->playerFlipped);
 	} else {
 		if (flashCurrent(&r->flashFlash, color, &mode)) {
-			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), 1.0f);
-			animDrawFrameTinted(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped, &tint);
+			animBeginTrail(color);
+			animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped);
+			animEndTrail();
 		}
 		const AnimSet* fx = r->flashSet && r->flash.visible ? sheetSet(r->flashSet, OBJECT_PALETTE) : NULL;
 		if (fx)
@@ -2242,6 +2280,7 @@ static char gEndings[3][64]; // CutsceneContext.CutscenesToLoad
 static int gEndingCount, gEndingNext;
 static int gNextStage; // CutsceneContext.NextContext: the next arcade stage's number (0: none)
 static bool gLastLevel; // (StageData.IsLastLevel: its next context the credits)
+static int gStageTotal; // (StageList's stages: CompleteSeason's "All")
 // The player info across an arcade game's stages: its lives and score stay (GamePlayerInfo.StartLevel resets the
 // rest: HP, ninja power, combo, the stage's tally, which a fresh player has already). Set on going to the next
 // stage; any other load starts a new game.
@@ -2262,7 +2301,7 @@ static float gDelayGameOver;
 // The stage's line of stages.txt: its endings (for the character) and its arcade successor.
 static void readStageEnd(int stage, const char* character)
 {
-	gEndingCount = gEndingNext = gNextStage = 0;
+	gEndingCount = gEndingNext = gNextStage = gStageTotal = 0;
 	gLastLevel = false;
 	size_t size;
 	char* text = dataReadFile("stages.txt", &size);
@@ -2283,6 +2322,7 @@ static void readStageEnd(int stage, const char* character)
 				f[k] = tab + 1;
 			}
 		}
+		gStageTotal++;
 		if (atoi(f[0]) != stage || !f[3])
 			continue;
 		gNextStage = f[1] ? atoi(f[1]) : 0;
@@ -2367,6 +2407,16 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 		if (gEndStageFade >= END_STAGE_FADE) {
 			audioStopMusic(1.5f);
 			readStageEnd(s->stageNumber, pl->pf->internalName);
+			// GameInfo.OnEndStage: the arcade's last level's achievements (ClassicCouch's needs more than one player),
+			// then the story's progress
+			if (gLastLevel && !gStory) {
+				if (gDifficulty == 2)
+					achievementUnlock(ACH_LIKE_THE_OLD_DAYS);
+				if (gContinuesLeft == gSettings.arcadeStartingContinueCount[gDifficulty])
+					achievementUnlock(ACH_MASTER_OF_ONE);
+			}
+			achievementsUpdateStoryProgression(gStageTotal);
+			saveAchievements();
 			gEnding = nextEnding();
 			holdToSkipReset(&gSkip);
 			state = 8;
@@ -2375,12 +2425,16 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 		endingTick(gEnding, FRAME_TIME);
 		holdToSkipTick(&gSkip, held, FRAME_TIME);
 		if (holdToSkipTriggered(&gSkip)) { // (CutsceneContext.End: on to the next context at once)
+			for (int k = gEnding && gEndingNext > 0 ? gEndingNext - 1 : gEndingCount; k < gEndingCount; k++)
+				cinematicDone(gEndings[k]);
 			endingDestroy(gEnding);
 			gEnding = NULL;
 			audioStopMusic(END_STAGE_FADE);
 			gEndStageFade = 0;
 			state = 9;
 		} else if (endingIsDone(gEnding)) {
+			if (gEnding && gEndingNext > 0)
+				cinematicDone(gEndings[gEndingNext - 1]);
 			endingDestroy(gEnding);
 			gEnding = nextEnding();
 			if (!gEnding) {
@@ -2393,13 +2447,16 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 	} else if (state == 9) {
 		gEndStageFade += FRAME_TIME;
 		if (gEndStageFade >= END_STAGE_FADE) {
+			saveAchievements();
 			// (11: the CreditsMenu; 16: story mode's world map, GameInfo.OnEndStage's)
 			state = gLastLevel ? 11 : gStory ? 16 : gNextStage > 0 ? 10 : 7;
 		}
 	} else if (state == 14) { // (OnGameOver: SwitchToContext(GameOverMenu, 1 s black))
 		gEndStageFade += FRAME_TIME;
-		if (gEndStageFade >= END_STAGE_FADE)
+		if (gEndStageFade >= END_STAGE_FADE) {
+			saveAchievements();
 			state = 15;
+		}
 	}
 	return state;
 }
@@ -2621,11 +2678,9 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 		out->flashMode = true;
 		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
 		out->tintBlend = color[3] / 255.0f;
-	} else if (flashing && mode == FLASH_MODE_TRAIL) {
-		// (Trail mode, the specials' flash: drawn as the color over the sprite's shape.)
-		out->tinted = true;
-		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
-		out->tintBlend = 1.0f;
+	} else if (flashing && mode == FLASH_MODE_TRAIL) { // (the specials' flash: anim.c animBeginTrail)
+		out->trailMode = true;
+		memcpy(out->trailColor, color, 4);
 	}
 	return true;
 }
@@ -3421,19 +3476,10 @@ static void playCredits(C3D_RenderTarget* top)
 	}
 }
 
-// CharacterSelect.StartLevel: the story intro in the CutsceneContext (its sounds' bank loaded for it; holding START
-// a second skips it), then the switch to the stage (SwitchToContext: a second's black, the music fading out).
-static void playStoryIntro(C3D_RenderTarget* top)
+// A cutscene in the CutsceneContext (holding START a second skips it), then the switch to its next context
+// (SwitchToContext: a second's black, the music fading out).
+static void playCutscene(C3D_RenderTarget* top, Ending* e)
 {
-	audioLoadBank(STORY_BANK);
-	// (its pictures all loaded before it starts: with the menus if there was room, else now, behind the black)
-	Ending* e = frontendTakeIntro();
-	if (!e) {
-		e = endingCreate("StoryIntro");
-		endingPreload(e);
-	}
-	if (!e)
-		return;
 	HoldToSkip skip;
 	holdToSkipReset(&skip);
 	while (aptMainLoop()) {
@@ -3461,6 +3507,31 @@ static void playStoryIntro(C3D_RenderTarget* top)
 		C2D_SceneBegin(top);
 		C3D_FrameEnd(0);
 	}
+}
+
+// CharacterSelect.StartLevel: the story intro (its sounds' bank loaded for it), then the stage.
+static void playStoryIntro(C3D_RenderTarget* top)
+{
+	audioLoadBank(STORY_BANK);
+	// (its pictures all loaded before it starts: with the menus if there was room, else now, behind the black)
+	Ending* e = frontendTakeIntro();
+	if (!e) {
+		e = endingCreate("StoryIntro");
+		endingPreload(e);
+	}
+	if (e)
+		playCutscene(top, e);
+}
+
+// CreditsMenu in story mode, every side mission completed: the statue ending (its pictures in first, behind the
+// black; only music, no sounds), then the context the credits would have gone to.
+static void playStatueEnding(C3D_RenderTarget* top)
+{
+	Ending* e = endingCreate("StatueEnding");
+	if (!e)
+		return;
+	endingPreload(e);
+	playCutscene(top, e);
 }
 
 static void waitForStart(void)
@@ -4006,6 +4077,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					enemyResetWanderSpots();
 					if (levelLoad(&gLevel, blob, hasLevel, gScenes, &attacks, &failed)) {
 						playerInit(pl, chr, &chars.hdr->settings, playerSet, &attacks, scene, NULL, NULL);
+						if (!strcmp(chr->name, "Casey")) // (Player.LoadPlayerInfo)
+							achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 						const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
 						if (cls)
 							playerSetClass(pl, cls);
@@ -4253,6 +4326,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					saveWrite();
 					story->ended = quitToMap ? STORY_END_MAP : STORY_END_MAIN_MENU;
 				}
+				saveAchievements();
 				continue;
 			}
 		} else if (paused) {
@@ -4339,12 +4413,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				freeSets();
 				loaded = stageLoaded = false;
 				audioFreeBanks();
+				animSetLateLogging(false); // (the credits' and what follows' own sheets: not the stage's late loads)
 				playCredits(top);
 				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
-				if (story) // (CreditsMenu in story mode: the main menu next)
+				if (story) { // (CreditsMenu in story mode: the statue ending with every side mission completed, a hero
+				             // just unlocked's CharacterUnlockMenu, then the main menu)
+					if (saveGet()->completedSideCount >= 5)
+						playStatueEnding(top);
+					frontendCharacterUnlock(top);
 					story->ended = STORY_END_MAIN_MENU;
+				}
 				continue;
 			}
 			if (hudState == 16) { // (story mode: GameInfo.OnEndStage's world map)
@@ -4818,6 +4898,8 @@ static void htpDespawnPlayer(void* ctx, Player* p)
 	p->inputRefresh = NULL;
 }
 
+static PlainCamera gHtpCamera; // (its scene's GameCamera2d: its players its targets)
+
 static bool htpInScene(const Scene* s, const Player* p)
 {
 	for (int i = 0; i < s->playerCount; i++)
@@ -4935,7 +5017,19 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	C3D_FrameEnd(0);
 }
 
+static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story);
+
+// HowToPlay.Init / Uninit: no achievements or stats while it plays
 bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
+{
+	bool was = achievementsEnabled();
+	achievementsSetEnabled(false);
+	bool ok = runHowToPlay(top, difficulty, story);
+	achievementsSetEnabled(was);
+	return ok;
+}
+
+static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 {
 	consoleClear();
 	printf("Loading...\n");
@@ -4983,6 +5077,8 @@ bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 		cameraInit(cam, st->path, st->hdr->pathCount, (float)(st->hdr->hmWidth * st->hdr->hmTileSize),
 		           (float)(st->hdr->hmHeight * st->hdr->hmTileSize), 0, 0);
 		cam->x = cam->y = 0; // (its GameCamera2d, where the scene has it)
+		plainCameraInit(&gHtpCamera, (float)(st->hdr->hmWidth * st->hdr->hmTileSize),
+		                (float)(st->hdr->hmHeight * st->hdr->hmTileSize));
 		sceneInit(scene, cam, &gMaps[0], &attacks);
 		scene->difficulty = gDifficulty;
 		scene->story = story;
@@ -5113,9 +5209,17 @@ bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 			sceneTick(scene, FRAME_TIME); // (its HUD's tick in it)
 			audioTick(FRAME_TIME);
 			if (!scene->frozeThisFrame) {
-				// (its GameCamera2d's PostTick: its first spends its reset, the scene then seen on screen; it stays where
-				// it starts, where the game's eases 2 px down as a player first goes low: its following isn't ported)
+				// (its GameCamera2d's PostTick: following its players (the scene's), its first spending its reset, the
+				// scene then seen on screen)
+				float points[HTP_MAX_CHARS][2];
+				int n = 0;
+				for (int i = 0; i < gHtpCharCount; i++)
+					if (htpInScene(scene, &gHtpChars[i].p) && playerCameraPoint(&gHtpChars[i].p, &points[n][0], &points[n][1]))
+						n++;
+				plainCameraUpdate(&gHtpCamera, points, n, FRAME_TIME);
 				cameraUpdateNoPlayer(cam);
+				cam->x = gHtpCamera.x;
+				cam->y = gHtpCamera.y;
 				stageUpdate(st, FRAME_TIME);
 				sceneTickSpawner(scene, FRAME_TIME);
 			}

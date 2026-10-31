@@ -617,19 +617,26 @@ void audioSetWakeVoice(const char* character)
 }
 
 // The character's character select line (VO\<name>\Selected), its bank loaded for it if it isn't (and left loaded:
-// freed with the others)
+// freed with the others). A random one: one whose line the bank has (a DLC's character the data builder left out has
+// none).
 static void wakePlay(void)
 {
-	const char* who = gWakeCharacter[0] ? gWakeCharacter
-	                                    : kWakeCharacters[rand() % (sizeof(kWakeCharacters) / sizeof(kWakeCharacters[0]))];
-	char name[48];
-	snprintf(name, sizeof(name), "VO\\%s\\Selected", who);
-	int id = audioFind(name);
-	if (id < 0 || id >= A.soundCount)
-		return;
-	if (!A.sfx[id].audio)
-		audioLoadBank(WAKE_BANK);
-	audioPlay(id, -1);
+	int count = (int)(sizeof(kWakeCharacters) / sizeof(kWakeCharacters[0])), id = -1;
+	for (int tries = 0; tries < count * 2 && (id < 0 || !A.sfx[id].audio); tries++) {
+		const char* who = gWakeCharacter[0] ? gWakeCharacter : kWakeCharacters[rand() % count];
+		char name[48];
+		snprintf(name, sizeof(name), "VO\\%s\\Selected", who);
+		id = audioFind(name);
+		if (id < 0 || id >= A.soundCount) {
+			id = -1;
+		} else if (!A.sfx[id].audio) {
+			audioLoadBank(WAKE_BANK);
+		}
+		if (gWakeCharacter[0])
+			break;
+	}
+	if (id >= 0 && A.sfx[id].audio)
+		audioPlay(id, -1);
 }
 
 bool audioInit(void)

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "achievements.h"
 #include "autoscroll.h"
 #include "breakable.h"
 #include "challenge.h"
@@ -1742,6 +1743,8 @@ static void stateJump(Ctx* c, int step, float dt)
 		if (p->isSuperJump) {
 			spawnEnvFX(p, "SpeedlinesSuperJump", -0.2f, p->c.obj.flipped);
 			spawnSuperJumpFX(p);
+		} else if (p->c.vehicleType == VEHICLE_CHEAPSKATE_PLAYER) {
+			statIncrement(STAT_KICKFLIPS_ON_CHEAPSKATE, 1);
 		}
 		break;
 	}
@@ -3485,6 +3488,19 @@ static void radicalHudChangeState(Player* p, Scene* s, int state)
 		r->playerX = p->c.obj.pos.x + p->c.animOffset.x;
 		r->playerY = (p->c.obj.pos.y + p->c.animOffset.y) - (p->c.obj.pos.z + p->c.animOffset.z);
 		r->playerFlipped = p->c.obj.flipped;
+		// (the underlay stopped, then with an UnderlayComponent, Mondo's: his RadicalModeStartUnderlayAnim on the ground,
+		// else his skateboard's frame held)
+		animatorInit(&r->underlay, p->c.anim.set);
+		animatorStop(&r->underlay);
+		if (isMondo(p) && r->instigatorOnGround) {
+			int a = animFind(p->c.anim.set, "RadicalModeStartSkate");
+			if (a >= 0)
+				animatorSetAnim(&r->underlay, a);
+		} else if (isMondo(p)) {
+			animatorSetAnim(&r->underlay, p->underlay.anim);
+			animatorSetFrame(&r->underlay, p->underlay.frame);
+			r->underlay.paused = true;
+		}
 		for (int k = 0; k < 3; k++) {
 			r->trailProgress[k] = 0;
 			r->trailVisible[k] = false;
@@ -3498,6 +3514,8 @@ static void radicalHudChangeState(Player* p, Scene* s, int state)
 			int a = animFind(p->c.anim.set, "RadicalModeEnd");
 			if (a >= 0)
 				animatorSetAnim(&r->player, a);
+			if (isMondo(p) && (a = animFind(p->c.anim.set, "RadicalModeEndSkate")) >= 0) // (not drawn in the flash)
+				animatorSetAnim(&r->underlay, a);
 		}
 		if (r->flashSet) {
 			animatorReplay(&r->flash);
@@ -3594,7 +3612,7 @@ static void radicalHudTick(Player* p, Scene* s, float dt)
 	}
 }
 
-// RadicalModeHUD.TickFromPlayerFreezeFrame: its tick, then its flash's and its player's animations
+// RadicalModeHUD.TickFromPlayerFreezeFrame: its tick, then its flash's, its player's and its underlay's animations
 static void radicalHudTickFromPlayerFreezeFrame(Player* p, Scene* s, float dt)
 {
 	__typeof__(p->radicalHud)* r = &p->radicalHud;
@@ -3603,6 +3621,8 @@ static void radicalHudTickFromPlayerFreezeFrame(Player* p, Scene* s, float dt)
 		animatorTick(&r->flash, dt);
 	if (r->player.set)
 		animatorTick(&r->player, dt);
+	if (r->underlay.set)
+		animatorTick(&r->underlay, dt);
 }
 
 void playerRadicalHudTick(Player* p, float dt)
@@ -3618,6 +3638,8 @@ void playerRadicalHudMenuTick(Player* p, float dt)
 		return;
 	if (r->player.set)
 		animatorTick(&r->player, dt);
+	if (r->underlay.set)
+		animatorTick(&r->underlay, dt);
 	if (r->flashSet)
 		animatorTick(&r->flash, dt);
 }
@@ -8075,6 +8097,8 @@ static void cvtProcessAttackResult(Character* ch, Scene* s, const AttackResult* 
 {
 	Player* p = (Player*)ch;
 	charProcessAttackResult(ch, s, r, local);
+	if (attackResultDidDamage(r))
+		enemyPlayerDamaged(s);
 	Ctx c = ctxOf(p);
 	switch (r->result) {
 	case RESULT_HURT:
@@ -8158,6 +8182,8 @@ static void setComboPoints(Player* p, int value)
 	if (value > p->longestStreak)
 		p->longestStreak = value;
 	p->comboPoints = value;
+	if (p->comboPoints >= 250)
+		achievementUnlock(ACH_COWABUNGA);
 	p->comboPointsExpirationTimer = gSettings.comboExpirationTime;
 	computeMovementSpeedMultiplier(p);
 	if (p->chr->kind == TCHR_KIND_KARAI)
@@ -8178,6 +8204,8 @@ static bool cvtHurt(Character* ch, Scene* s, const DamageInfo* d)
 		if (s->difficulty != 0) // (kept on easy)
 			setNP(p, 0);
 		p->htp.hasBeenHurt = true;
+		if (ch->state == PLAYER_STATE_TAUNT) // (still in it: the hurt state comes next)
+			achievementUnlock(ACH_COME_ON);
 	}
 	return hurt;
 }
@@ -8543,6 +8571,15 @@ bool playerShouldCameraTarget(const Player* p)
 {
 	if (charIsDead(&p->c) && p->c.state != PLAYER_STATE_KNOCKDOWN_FALL)
 		return p->c.state == 63; // CanBeRevived
+	return true;
+}
+
+bool playerCameraPoint(const Player* p, float* x, float* y)
+{
+	if (!p->c.obj.active || !playerShouldCameraTarget(p))
+		return false;
+	*x = p->c.obj.pos.x + (float)(p->c.box.x + p->c.box.w / 2); // (Rectangle.Center)
+	*y = p->c.obj.pos.y + (float)(p->c.box.y + p->c.box.h / 2) - p->c.floorHeight;
 	return true;
 }
 

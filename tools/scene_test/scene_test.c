@@ -660,8 +660,10 @@ typedef struct {
 	const TchrCharacter* chr;
 	Player               p;
 	bool                 spawned; // (ever)
+	bool                 inScene;
 } HtpChar;
 static HtpChar   gHtpChars[HTP_MAX_CHARS];
+static PlainCamera gHtpCamera; // (its scene's GameCamera2d)
 static int       gHtpCharCount;
 static HowToPlay gHtp;
 
@@ -704,12 +706,16 @@ static Player* htpSpawnPlayer(void* ctx, const char* character, Vec3 pos, HtpCon
 	p->spawnDroppingIn = true; // (SpawnIn not at the start, not forced)
 	sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, p);
 	hc->spawned = true;
+	hc->inScene = true;
 	return p;
 }
 
 // Scene2d.RemovePlayer: out (the pool takes it back at the playfield's PostTick)
 static void htpDespawnPlayer(void* ctx, Player* p)
 {
+	for (int i = 0; i < gHtpCharCount; i++)
+		if (&gHtpChars[i].p == p)
+			gHtpChars[i].inScene = false;
 	Scene* s = ctx;
 	p->c.obj.active = false;
 	sceneRemovePlayer(s, p);
@@ -921,6 +927,7 @@ int main(int argc, char** argv)
 	if (htp) {
 		HtpHost host = { htpSpawnPlayer, htpDespawnPlayer, &gScenes[0] };
 		howToPlayInit(&gHtp, &gScenes[0], &host, story);
+		plainCameraInit(&gHtpCamera, (float)(gMaps[0].width * gMaps[0].tileSize), (float)(gMaps[0].height * gMaps[0].tileSize));
 		howToPlaySetGroups(&groups);
 		gScenes[0].hudTick = htpHudTick;
 		gScenes[0].hudTickCtx = &gHtp;
@@ -1184,6 +1191,18 @@ int main(int argc, char** argv)
 				else
 					cameraUpdateNoTarget(cm, dt);
 			}
+		} else if (htp) { // (its GameCamera2d following its players: checked against the game's below)
+			if (!sc->frozeThisFrame) {
+				float points[HTP_MAX_CHARS][2];
+				int n = 0;
+				for (int i = 0; i < gHtpCharCount; i++)
+					if (gHtpChars[i].inScene && playerCameraPoint(&gHtpChars[i].p, &points[n][0], &points[n][1]))
+						n++;
+				plainCameraUpdate(&gHtpCamera, points, n, dt);
+				cameraUpdateNoPlayer(cm); // (its first reset spent: the scene seen on screen)
+			}
+			cm->x = gHtpCamera.x;
+			cm->y = gHtpCamera.y;
 		} else {
 			cm->x = r->head[H_CAMX];
 			cm->y = r->head[H_CAMY];

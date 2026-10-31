@@ -306,6 +306,63 @@ void animEndFlash(void)
 	gFlash = false;
 }
 
+// The game's Trail tint mode (TintedFlashMode.Trail, IndexedTintedFlashEffect's pixel shader): each pixel's brightest
+// channel M overlaid with the flash color F, each channel 2·M·F up to F = 0.5, else 1 - 2(1 - M)(1 - F), at most 1;
+// then from that dimmed (red and blue x0.2, green x0.02) toward it by the flash's alpha. An index sheet's pixels are its
+// palette's colors: it's drawn in its palette so changed (the last few palettes and colors kept: pal.c knows a
+// palette by its address). A direct color sheet is drawn as the color over its shape.
+static bool    gTrail;
+static uint8_t gTrailColor[4];
+#define TRAIL_PALETTES 8
+static struct {
+	const uint8_t* source;
+	uint8_t        color[4];
+	unsigned       use;
+	uint8_t        palette[256 * 4];
+} gTrailPalettes[TRAIL_PALETTES];
+static unsigned gTrailUse;
+
+void animBeginTrail(const uint8_t color[4])
+{
+	gTrail = true;
+	memcpy(gTrailColor, color, 4);
+}
+
+void animEndTrail(void) { gTrail = false; }
+
+static const uint8_t* trailPalette(const uint8_t* source)
+{
+	int slot = 0;
+	for (int i = 0; i < TRAIL_PALETTES; i++) {
+		if (gTrailPalettes[i].source == source && !memcmp(gTrailPalettes[i].color, gTrailColor, 4)) {
+			gTrailPalettes[i].use = ++gTrailUse;
+			return gTrailPalettes[i].palette;
+		}
+		if (gTrailPalettes[i].use < gTrailPalettes[slot].use)
+			slot = i;
+	}
+	static const float kDim[3] = { 0.2f, 0.02f, 0.2f };
+	float a = (float)gTrailColor[3] / 255.0f;
+	uint8_t* out = gTrailPalettes[slot].palette;
+	for (int e = 0; e < 256; e++) {
+		const uint8_t* c = source + e * 4;
+		uint8_t* o = out + e * 4;
+		int top = c[0] > c[1] ? c[0] : c[1];
+		float m = (float)(top > c[2] ? top : c[2]) / 255.0f;
+		for (int k = 0; k < 3; k++) {
+			float f = (float)gTrailColor[k] / 255.0f;
+			float v = f <= 0.5f ? 2.0f * m * f : 1.0f - 2.0f * (1.0f - m) * (1.0f - f);
+			v = (v < 1 ? v : 1) * (a + (1 - a) * kDim[k]);
+			o[k] = (uint8_t)(v * 255.0f + 0.5f);
+		}
+		o[3] = c[3];
+	}
+	gTrailPalettes[slot].source = source;
+	memcpy(gTrailPalettes[slot].color, gTrailColor, 4);
+	gTrailPalettes[slot].use = ++gTrailUse;
+	return out;
+}
+
 // Before a frame's pieces are drawn, and after each piece
 static void flashPre(void)
 {
@@ -481,6 +538,13 @@ static void drawSheetPieces(const AnimSet* set, int sheet, C3D_Tex* tex, const T
                             const C2D_ImageTint* tint, const Placement* p)
 {
 	const uint8_t* palette = sheetPalette(set, sheet);
+	C2D_ImageTint trailTint;
+	if (gTrail && palette) {
+		palette = trailPalette(palette);
+	} else if (gTrail) {
+		C2D_PlainImageTint(&trailTint, C2D_Color32(gTrailColor[0], gTrailColor[1], gTrailColor[2], 255), 1.0f);
+		tint = &trailTint;
+	}
 	if (palette) // (a row: up to the sheet's highest index; else the palette's own colors)
 		palBegin(palette, set->hdr->paletteRows ? (set->sheetTop ? set->sheetTop[sheet] + 1 : 256) : 0, tex);
 	for (int i = 0; i < count; i++)

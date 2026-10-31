@@ -79,3 +79,24 @@ float cameraFlatRatio(const StageCamera* c, float x, float y);
 // in line-drag mode). Like the game, the search continues from where the last one ended, so this moves
 // the camera's drag state.
 void cameraClosestPathPoint(StageCamera* c, float x, float y, float* ratio, float* px, float* py);
+
+// GameCamera2d itself (the How To Play's scene's: no path): it follows the middle of its targets' box (legacy
+// averaging) out of a dead zone around the frame's middle (EngineSettings.CameraDeadzoneHorizontal: 8 across, 28 up
+// and down), at MinSpeed 100, MaxSpeed 280, Accel 400, its position kept inside the playfield.
+typedef struct {
+	float mapW, mapH;
+	float x, y;                  // frame top-left
+	float destX, destY;
+	float speedX, speedY;
+	float lastVerticalDelta;
+	float groupX, groupY;        // _groupTargetPosition
+	int   targetCount;           // (last update's: a first target added)
+	bool  forceReset;
+} PlainCamera;
+
+// A new one at (0, 0), its first update a force reset (the GameCamera2d constructor's)
+void plainCameraInit(PlainCamera* c, float mapW, float mapH);
+// UpdatePosition with its targets' points (each target's Position plus its collision rectangle's center, less its
+// floor height: the active ones the camera should follow, count 0 for none). A first target more than a frame away
+// forces a reset first (AddTarget).
+void plainCameraUpdate(PlainCamera* c, const float (*targets)[2], int count, float dt);

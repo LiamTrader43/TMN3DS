@@ -93,15 +93,19 @@ FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline"
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission", "HowToPlayBG",
-         "HowToPlayFG"]
+         "HowToPlayFG", "TurtleLair", "CharacterUnlocked"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
 MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,TitleScreen", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
-              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG"]
+              "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG",
+              "TurtleLair", "CharacterUnlocked"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
+# The DLCs' characters (CharacterInfo.DLCRequirement). Their files come with the game on Steam, owned or not (the game
+# asks Steam); an install without them (an older version of the game) gets a build without them.
+DLC_CHARACTERS = {"Dimension Shellshock": ["Usagi", "Karai"], "Radical Reptiles": ["Mondo", "Mona"]}
 MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
          "ShoulderThrow", "FlingToss", "FlingSlam", "HeavySwing", "RisingKick", "DiveKick", "ShoulderBash",
          "SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
@@ -109,11 +113,17 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "HomerunSwing"]
 # The How To Play's scene (GameSettings.GameContextHowToPlay)
 HOW_TO_PLAY_SCENE = "2d\\Level\\Scene2d\\HowToPlay"
-# ...and the sounds Player's code plays by name in it (a downed player's stun loop, radical mode's start and blast)
-HOW_TO_PLAY_SOUNDS = ["Player_KnockdownStun_Loop", "VO\\RadicalModeActivate", "Player_RadicalBlast"]
 # Story mode's side missions: their NPCs (WorldMapSideMissionWaypoint.NPCName) and the collectibles they ask for
 SIDE_MISSION_NPCS = ["Burne", "Irma", "PunkFrog", "Vernon", "NeutrinoKid"]
 SIDE_MISSION_COLLECTIBLES = ["Headline", "SecretDiary", "DisgustingBug", "VHSTape", "CrystalShard"]
+# ...and the cameos the stages hide (CameoPickup.CameoType: the Turtle Lair's library shows them)
+CAMEOS = ["Burne", "Irma", "Attila", "Genghis", "Napoleon", "Vernon", "Rasputin", "Dask", "Kala", "Zak"]
+# The achievements (AchievementData.ACHIEVEMENTS, in its order: the Turtle Lair's dojo lists them)
+ACHIEVEMENTS = ["SpecialReport", "PipedPieper", "Buffoons", "EmpireStrikes", "WhosGoingTo", "CompleteSeason",
+                "CompleteCast", "ClassicCouch", "LikeTheOldDays", "MasterOfOne", "MostFearsome", "Teamwork",
+                "KindBrother", "SharingIsCaring", "BiggestFan", "Multitasker", "BewareLawbreakers", "Elephant",
+                "Ineffective", "ButtonMasher", "AB", "Mode7", "Cowabunga", "ComeOn", "WhoNeedsADock", "PizzaTime",
+                "AntiqueStore", "NoNeedMutagen", "GettingAlong", "ReturnSender"]
 # Story mode's strings (TMNTExtract story writes them into story.json with the power levels and challenges)
 STORY_STRINGS = ["mnuChallengeInProgress", "mnuChallengeCompleted", "mnuChallengeFailed", "mnuPowerLevelUp",
                  "mnuPowerLevelUpHPreward", "mnuPowerLevelUpNinjaPowerreward", "mnuPowerLevelUpLifereward",
@@ -139,7 +149,8 @@ STRINGS = {
                          "mnuHowToUnlockedAtPowerLevel", "mnuHowToBreaksEnemyGuard", "mnuHoldToSkip"] +
                         ["mnuHowToControlsSequence%d" % n for n in range(1, 22)],
     # Story mode's menus: the main menu's, the pause menu's and the game over's
-    "StoryStrings": ["mnuStoryMode", "mnuContinue", "mnuNewGame", "mnuStartGame", "mnuReturnToMap", "mnuGameOverRetry",
+    "StoryStrings": ["mnuStoryMode", "mnuAchievements", "mnuContinue", "mnuNewGame", "mnuStartGame", "mnuReturnToMap",
+                     "mnuGameOverRetry",
                      "mnuGameOverGoToMap", "mnuGameOverSelectHero", "mnuGameOverQuitToMenu", "mnuResetStoryPrompt",
                      "mnuChallenges", "mnuCollectibles", "mnuWorldMap", "mnuResetStory", "mnuResetStoryAndCharacters",
                      "lvlEpisodeNumber", "mnuBestTime", "mapPan", "mapTurtleLair", "mnuConfirmExitWorldMap",
@@ -151,12 +162,19 @@ STRINGS = {
                      for k in ("Title", "Desc", "CompletedDesc", "Overview", "RevealDesc", "ReadyDesc")] +
                     ["mnuNPC%sNamePlural" % c for c in SIDE_MISSION_COLLECTIBLES] +
                     ["mnuFormatScore", "mnuRewardGainPoints"],
+    # The Turtle Lair's: the library's collectibles and cameos, "found in"; the dojo's achievements (its rooms' titles
+    # and labels come with the menu)
+    "TurtleLairStrings": ["mnuFoundIn", "mnuFoundInPlural"] +
+                         ["mnuNPC%s%s" % (c, k) for c in SIDE_MISSION_COLLECTIBLES for k in ("NameSingular", "Desc")] +
+                         ["mnuNPC%s%s" % (c, k) for c in CAMEOS for k in ("Name", "Desc")] +
+                         ["achv%s%s" % (k, a) for a in ACHIEVEMENTS for k in ("Title", "Desc")],
 }
-# The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines)
+# The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines; the
+# character unlock's)
 MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
                "Menus\\MainMenu_Confirm", "Menus\\MainMenu_Move", "VO\\Leo\\CharacterSelect", "VO\\TitlePressStart",
                "VO\\TitleScreen"] + ["VO\\%s\\Selected" % c for c in CHARACTERS] + [
-               "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")]
+               "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")] + ["VO\\LevelComplete"]
 # The world map's own bank: the side mission menu's sounds (its NPCs' lines: SideMissionMenu.FindAndPlayVO finds
 # Rasputin's for the Punk Frogs, Dask's for the Neutrino kids)
 SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
@@ -164,7 +182,7 @@ SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
               "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X",
               "MISC_Side_Mission_Loop:MISC_Side_Mission_Intro",
-              "MISC_How_To_Play_Loop:MISC_How_To_Play_Intro"]
+              "MISC_How_To_Play_Loop:MISC_How_To_Play_Intro", "MISC_Turtle_Lair_Loop:MISC_Turtle_Lair_Intro"]
 
 
 class BuildError(Exception):
@@ -187,6 +205,7 @@ class Build:
         self.log = log
         self.cancel = cancel or threading.Event()
         self.on_jobs = None  # (done, total): the running step's jobs (run sets it for its progress)
+        self._characters = None
 
     def ext(self, *parts):
         return os.path.join(self.work, *parts)
@@ -198,8 +217,11 @@ class Build:
     # ---- Running the tools: jobs (TMNTExtract commands, pack scripts), each its own process, several at once ----
 
     def extract_job(self, label, *args, env=None):
-        """TMNTExtract <gameDir> args... (its paths absolute Windows ones: it can't write to relative ones)"""
-        return {"label": label, "cmd": [find_tool("TMNTExtract")[0], self.game] + [str(x) for x in args], "env": env or {}}
+        """TMNTExtract <gameDir> args... (its paths absolute Windows ones: it can't write to relative ones; the characters
+        left out, TMN_SKIP_CHARACTERS, left out of the game's character list too)"""
+        skipped = [c for c in CHARACTERS if c not in self.characters()]
+        env = dict({"TMN_SKIP_CHARACTERS": ",".join(skipped)} if skipped else {}, **(env or {}))
+        return {"label": label, "cmd": [find_tool("TMNTExtract")[0], self.game] + [str(x) for x in args], "env": env}
 
     def pack_job(self, label, script, *args, env=None, cost=1):
         """One of tools/pack_*.py (cost: how long it runs, roughly: the longest start first)"""
@@ -267,6 +289,31 @@ class Build:
         if failed:
             raise BuildError("%d job(s) failed: %s" % (len(failed), "; ".join(failed[:3])))
 
+    # ---- What's in the game's install ----
+
+    def characters(self):
+        """The characters the build has: every one but a DLC's whose files the install doesn't have (its character
+        and its animations); BuildError if one of the game's own is missing"""
+        if self._characters is None:
+            dlc = {c for cs in DLC_CHARACTERS.values() for c in cs}
+            missing = [c for c in CHARACTERS if not character_files(self.game, c)]
+            base = [c for c in missing if c not in dlc]
+            if base:
+                raise BuildError("The game's install is missing %s's files: check its files (Steam: Properties, "
+                                 "Installed Files, Verify integrity of game files)." % ", ".join(base))
+            self._characters = [c for c in CHARACTERS if c not in missing]
+        return self._characters
+
+    def strings(self):
+        """STRINGS, without the left out characters' names and lines"""
+        skipped = [c for c in CHARACTERS if c not in self.characters()]
+        return {name: [i for i in ids if not any(i in ("chr" + c, "txtManholeMessage" + c) for c in skipped)]
+                for name, ids in STRINGS.items()}
+
+    def selected_lines(self):
+        """The characters' character select lines (the menus' and the wake-up line's banks)"""
+        return ["VO\\%s\\Selected" % c for c in self.characters()]
+
     # ---- What's been exported ----
 
     def stage_list(self):
@@ -283,15 +330,18 @@ class Build:
         return parts
 
     def cutscenes(self):
-        """The standalone cutscenes (name, the game's path): the story's, each stage's ending, the characters'"""
-        out = [("StoryIntro", "Cutscenes\\StoryIntro"), ("PizzaParty", "Cutscenes\\PizzaParty")]
+        """The standalone cutscenes (name, the game's path): the story's (the statue ending: after the credits with every
+        side mission completed), each stage's ending, the characters'"""
+        out = [("StoryIntro", "Cutscenes\\StoryIntro"), ("PizzaParty", "Cutscenes\\PizzaParty"),
+               ("StatueEnding", "Cutscenes\\StatueEnding")]
         for s in self.stage_list():
             if s["GeneralEnding"]:
                 out.append((s["GeneralEnding"].split("\\")[-1], s["GeneralEnding"]))
             if s["HasCharacterSpecificEnding"]:
                 n = s["Index"]
                 out += [("Stage%02d_CharacterEnding_%s" % (n, c),
-                         "Cutscenes\\Stage%02d\\Ending\\Stage%02d_CharacterEnding_%s" % (n, n, c)) for c in CHARACTERS]
+                         "Cutscenes\\Stage%02d\\Ending\\Stage%02d_CharacterEnding_%s" % (n, n, c))
+                        for c in self.characters()]
         return out
 
 
@@ -349,6 +399,14 @@ def use_tools():
             os.environ[var] = path
 
 
+def character_files(game_dir, character):
+    """Whether the install has the character's files: its CharacterInfo and its player animations"""
+    project = "Leonardo" if character == "Leo" else character  # (CharacterInfo.AnimationProjectName)
+    content = os.path.join(game_dir, "Content")
+    return all(os.path.isfile(os.path.join(content, *f)) for f in (
+        ("Characters", character + ".zpbn"), ("2d", "Animations", "Players", project, project + ".zpbn")))
+
+
 def check_game(game_dir):
     """An error message if game_dir isn't a Shredder's Revenge install, else None"""
     for f in ("TMNT.exe", "ParisEngine.dll", os.path.join("Content", "StageData", "StagesData.zpbn")):
@@ -384,7 +442,7 @@ def step_export(b):
     jobs.append(b.extract_job("how to play stage", "sceneobjects", HOW_TO_PLAY_SCENE, b.ext("howtoplay"), "howtoplay.json"))
     jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json")) for f in FONTS]
     jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in MENUS]
-    jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in STRINGS.items()]
+    jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in b.strings().items()]
     jobs += [b.extract_job(name, "cutscene", path, b.ext("cutscenes", name + ".json")) for name, path in b.cutscenes()]
     # (the characters' movement and attack values: TMNTExtract's player trace, PLYVALUES, a short run each)
     trace = b.ext("player_trace")
@@ -393,6 +451,12 @@ def step_export(b):
                                    env={"PLYVALUES": b.ext("characters"), "PLYSTAGES": "Stage_01"}), cost=10))
     b.parallel(jobs, EXPORT_WORKERS)
     shutil.rmtree(trace, ignore_errors=True)
+
+
+def menu_sounds(b):
+    """MENU_SOUNDS, without the left out characters' character select lines"""
+    lines = set(b.selected_lines())
+    return [s for s in MENU_SOUNDS if not (s.startswith("VO\\") and s.endswith("\\Selected")) or s in lines]
 
 
 def merged_level(b, n, folder="level"):
@@ -443,11 +507,11 @@ def step_pack(b):
     jobs.append(b.pack_job("sounds Story", "pack_story_audio.py", b.game, b.out, "Story", "StoryIntro",
                            env={"SOUND_CACHE": cache}, cost=4))
     jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=4,
-                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(MENU_SOUNDS),
+                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(menu_sounds(b)),
                                 "EXTRA_MUSIC": ",".join(MENU_MUSIC), "NO_CREDITS": "1"}))
     # The port's wake-up voice lines (the characters' character select lines: audio.c's WAKE_BANK)
     jobs.append(b.pack_job("sounds Wake", "pack_story_audio.py", b.game, b.out, "Wake", cost=2,
-                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join("VO\\%s\\Selected" % c for c in CHARACTERS),
+                           env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(b.selected_lines()),
                                 "NO_CREDITS": "1"}))
     # The opening video and its sound, and the logo screen's picture and sounds before it
     jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
@@ -457,11 +521,9 @@ def step_pack(b):
     jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
     # The How To Play's scene as a stage (stage/HowToPlay.stg: its background is its HUD's menu)
     jobs.append(b.pack_job("how to play stage", "pack_stages.py", b.game, b.ext("howtoplay"), b.out, "Scene2d"))
-    # ...and its own bank (its enemies' and objects' sounds: its characters' are their banks; and those Player's code
-    # plays by name in its co-op and radical mode sequences)
+    # ...and its own bank (its enemies' and objects' sounds: its characters' are their banks)
     jobs.append(b.pack_job("sounds HowToPlay", "pack_sounds.py", b.game, b.out, b.ext("level", "HowToPlay.json"),
-                           "HowToPlay", env={"SOUND_CACHE": cache, "SKIP_CHARACTER_BANKS": "1",
-                                             "EXTRA_SOUNDS": ",".join(HOW_TO_PLAY_SOUNDS)}, cost=3))
+                           "HowToPlay", env={"SOUND_CACHE": cache, "SKIP_CHARACTER_BANKS": "1"}, cost=3))
     jobs.append(b.pack_job("sounds SideMission", "pack_story_audio.py", b.game, b.out, "SideMission", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(SIDE_MISSION_SOUNDS), "NO_CREDITS": "1"}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
@@ -517,6 +579,9 @@ def run(b, first=None, only=None, progress=None):
     if err:
         raise BuildError(err)
     use_tools()
+    for dlc, cs in DLC_CHARACTERS.items():
+        found = all(c in b.characters() for c in cs)
+        b.log("DLC %s (%s): %s" % (dlc, ", ".join(cs), "found" if found else "not in the game's install, left out"))
     steps = [s for s in STEPS if (not only or s[0] == only)]
     if first:
         steps = steps[keys.index(first):]
