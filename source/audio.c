@@ -850,6 +850,39 @@ void audioFreeBanks(void)
 	A.bankCount = 0;
 }
 
+void audioFreeBanksExcept(const char* keep)
+{
+	int k = -1;
+	for (int i = 0; A.ok && keep && i < A.bankCount; i++)
+		if (!strcmp(A.bankNames[i], keep))
+			k = i;
+	if (k < 0) {
+		audioFreeBanks();
+		return;
+	}
+	for (int c = FIRST_SFX_CH; c < CHANNELS && A.dsp; c++)
+		ndspChnWaveBufClear(c);
+	memset(A.voiceUsed, 0, sizeof(A.voiceUsed));
+	const uint8_t* lo = A.banks[k];
+	const uint8_t* hi = lo + A.bankSizes[k];
+	for (int i = 0; i < A.soundCount; i++) {
+		for (int j = 0; j < MAX_POOL; j++)
+			A.sfx[i].inst[j].voice[0] = A.sfx[i].inst[j].voice[1] = -1;
+		const uint8_t* p = A.audio[i].frames[0];
+		if (!(p >= lo && p < hi)) { // (a sound of a bank going)
+			A.sfx[i].audio = NULL;
+			memset(&A.audio[i], 0, sizeof(Audio));
+		}
+	}
+	for (int i = 0; i < A.bankCount; i++)
+		if (i != k)
+			linearFree(A.banks[i]);
+	A.banks[0] = A.banks[k];
+	A.bankSizes[0] = A.bankSizes[k];
+	memmove(A.bankNames[0], A.bankNames[k], sizeof(A.bankNames[0]));
+	A.bankCount = 1;
+}
+
 void audioVoiceStats(int* peak, int* fails)
 {
 	*peak = A.voicePeak;

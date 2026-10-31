@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lz11.h"
 #include "../../include/stage_format.h"
 #include "../../source/camblock.h"
 #include "../../source/challenge.h"
@@ -776,6 +777,17 @@ int main(int argc, char** argv)
 
 	size_t size;
 	uint8_t* lvl = readAll(argv[3], &size);
+	size_t lzHead, lzSize = lz11Size(lvl, size, &lzHead); // (tools/pack_level.py's are LZ11)
+	if (lzSize) {
+		uint8_t* d = malloc(lzSize);
+		if (!d || !lz11Decode(lvl + lzHead, size - lzHead, d, lzSize)) {
+			fprintf(stderr, "%s: broken LZ11\n", argv[3]);
+			return 2;
+		}
+		free(lvl);
+		lvl = d;
+		size = lzSize;
+	}
 	const LvlHeader* lh = (const LvlHeader*)lvl;
 	if (lh->magic != LVL_MAGIC) {
 		fprintf(stderr, "%s: not a level file\n", argv[3]);

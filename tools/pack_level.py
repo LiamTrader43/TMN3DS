@@ -1,6 +1,7 @@
 """Packs a stage's gameplay data (from TMNTExtract `level`, extracted/level/*.json) into a level file
 (include/level_format.h): its objects in the game's scene order, enemy settings, camera blocks and their
-waves, object groups and the global game settings.
+waves, object groups and the global game settings. The file is LZ11 (tools/lz11.py: mostly zeros, a tenth of the size
+to read; the game and tools/scene_test decode it, source/lz11.c).
 
   py tools/pack_level.py extracted/level/Stage_01.json romfs/level/Stage_01.lvl
 """
@@ -13,6 +14,7 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import level_format as lf
+import lz11
 import prop_subsets
 # (the exported game data: extracted/ in the repo, or TMN_EXTRACTED's, as tools/build_romfs.py sets it)
 EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extracted")
@@ -1054,8 +1056,8 @@ def main():
     hdr += bytes(header_size - len(hdr))
     assert len(hdr) == header_size
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    with open(dst, "wb") as f:
-        f.write(hdr + b"".join(sections))
+    with open(dst, "wb") as f:  # (LZ11: the level is mostly zeros, a tenth of the size to read; source/lz11.c)
+        f.write(lz11.compress(hdr + b"".join(sections)))
     print(f"{dst}: {len(objects)} objects, {len(enemies)} enemies, {len(camblocks)} camera blocks, {len(waves)} waves, "
           f"{len(groups)} groups, {len(pools)} pools ({len(pooled)} objects), {len(spawners)} spawners")
     write_title_cards(level, os.path.join(os.path.dirname(os.path.dirname(dst)), "menu", "TitleCards.txt"))

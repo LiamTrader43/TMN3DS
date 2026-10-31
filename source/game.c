@@ -58,6 +58,7 @@
 #include "roomexit.h"
 #include "stageroom.h"
 #include "achievements.h"
+#include "lz11.h"
 #include "challenge.h"
 #include "frontend.h"
 #include "howtoplay.h"
@@ -308,6 +309,7 @@ static PlayerInput readInput(float* oldStickX, float* oldStickY)
 
 typedef struct {
 	char    path[96];
+	char    file[160]; // (where it was read from: setFilePath's)
 	AnimSet set;
 	bool    ok;
 } DataSet;
@@ -379,17 +381,20 @@ static void setFilePath(const char* path, char* out, size_t size)
 
 static const AnimSet* dataSet(const char* path)
 {
-	for (int i = 0; i < gDataSetCount; i++)
+	int slot = -1; // (a slot freeSets emptied, else a new one: the sets it kept stay where they are)
+	for (int i = 0; i < gDataSetCount; i++) {
 		if (!strcmp(gDataSets[i].path, path))
 			return gDataSets[i].ok ? &gDataSets[i].set : NULL;
-	if (gDataSetCount >= MAX_DATA_SETS)
+		if (slot < 0 && !gDataSets[i].path[0])
+			slot = i;
+	}
+	if (slot < 0 && gDataSetCount >= MAX_DATA_SETS)
 		return NULL;
-	DataSet* d = &gDataSets[gDataSetCount++];
+	DataSet* d = &gDataSets[slot >= 0 ? slot : gDataSetCount++];
 	snprintf(d->path, sizeof(d->path), "%s", path);
-	char file[160];
-	setFilePath(path, file, sizeof(file));
+	setFilePath(path, d->file, sizeof(d->file));
 	size_t size;
-	void* blob = dataReadFile(file, &size);
+	void* blob = dataReadFile(d->file, &size);
 	d->ok = blob && animDataParse(&d->set, blob, size); // (a failed parse frees the blob)
 	return d->ok ? &d->set : NULL;
 }
@@ -426,18 +431,24 @@ static const AnimSet* sheetSet(const AnimSet* data, int row)
 		gSheetMemo[slot].index = i;
 		return gSheetSets[i].ok ? &gSheetSets[i].view : NULL;
 	}
-	if (gSheetSetCount >= MAX_SHEET_SETS)
+	int at = -1; // (a slot freeSets emptied, else a new one)
+	for (int k = 0; k < gSheetSetCount && at < 0; k++)
+		if (!gSheetKeys[k].data)
+			at = k;
+	if (at < 0 && gSheetSetCount >= MAX_SHEET_SETS)
 		return NULL;
-	gSheetKeys[gSheetSetCount].data = data;
-	gSheetKeys[gSheetSetCount].row = row;
-	SheetSet* v = &gSheetSets[gSheetSetCount++];
+	if (at < 0)
+		at = gSheetSetCount++;
+	gSheetKeys[at].data = data;
+	gSheetKeys[at].row = row;
+	SheetSet* v = &gSheetSets[at];
 	v->data = data;
 	v->row = row;
 	// (another of its rows already has its sheets: the same index sheets, drawn through this row's palette)
 	const AnimSet* owner = NULL;
-	for (int i = 0; i < gSheetSetCount - 1 && !owner; i++)
-		if (gSheetSets[i].data == data && gSheetSets[i].ok && !gSheetSets[i].view.sharesSheets)
-			owner = &gSheetSets[i].view;
+	for (int k = 0; k < gSheetSetCount && !owner; k++)
+		if (k != at && gSheetSets[k].data == data && gSheetSets[k].ok && !gSheetSets[k].view.sharesSheets)
+			owner = &gSheetSets[k].view;
 	v->ok = animLoadSheetsShared(&v->view, data, row, owner);
 	return v->ok ? &v->view : NULL;
 }
@@ -594,15 +605,62 @@ static void preloadPlayerSheets(const AnimSet* data, int row)
 	free(names);
 }
 
-static void freeSets(void)
+// Whether the level file names that set ("anim/....anm", one of its fields)
+#define LEVEL_MAX_NAMES 512
+static int levelSetNames(const uint8_t* blob, size_t size, const char** names)
 {
-	for (int i = 0; i < gSheetSetCount; i++)
+	int n = 0;
+	for (size_t i = 0; blob && i + 5 < size && n < LEVEL_MAX_NAMES; i++)
+		if (blob[i] == 'a' && (i == 0 || blob[i - 1] == 0) && !memcmp(blob + i, "anim/", 5) &&
+		    memchr(blob + i, 0, size - i)) {
+			names[n++] = (const char*)blob + i;
+			i += strlen((const char*)blob + i);
+		}
+	return n;
+}
+
+// The sets and their sheets freed; with the next level's file (setLevelCopies already its), those it names too (read
+// from the same file: not one of either level's own copies), the player's set (`player`) and the HUD's kept, not
+// read again
+static void freeSets(const void* nextLevel, size_t nextSize, const char* player)
+{
+	static bool keep[MAX_DATA_SETS];
+	static const char* names[LEVEL_MAX_NAMES];
+	int nameCount = nextLevel ? levelSetNames(nextLevel, nextSize, names) : 0;
+	for (int i = 0; i < gDataSetCount; i++) {
+		DataSet* d = &gDataSets[i];
+		keep[i] = false;
+		if (!nextLevel || !d->ok)
+			continue;
+		char file[160];
+		setFilePath(d->path, file, sizeof(file));
+		bool named = (player && !strcmp(d->path, player)) || !strncmp(d->path, "anim/HUD/", 9);
+		for (int k = 0; k < nameCount && !named; k++)
+			named = !strcmp(names[k], d->path);
+		keep[i] = named && !strcmp(file, d->file);
+	}
+	for (int i = 0; i < gSheetSetCount; i++) {
+		int d = -1;
+		for (int k = 0; k < gDataSetCount && d < 0; k++)
+			if (gSheetKeys[i].data == &gDataSets[k].set)
+				d = k;
+		if (d >= 0 && keep[d])
+			continue;
 		if (gSheetSets[i].ok)
 			animFreeSheets(&gSheetSets[i].view);
+		memset(&gSheetSets[i], 0, sizeof(gSheetSets[i]));
+		gSheetKeys[i].data = NULL;
+	}
 	for (int i = 0; i < gDataSetCount; i++)
-		if (gDataSets[i].ok)
-			animDataFree(&gDataSets[i].set);
-	gSheetSetCount = gDataSetCount = 0;
+		if (!keep[i]) {
+			if (gDataSets[i].ok)
+				animDataFree(&gDataSets[i].set);
+			memset(&gDataSets[i], 0, sizeof(gDataSets[i]));
+		}
+	while (gSheetSetCount > 0 && !gSheetKeys[gSheetSetCount - 1].data)
+		gSheetSetCount--;
+	while (gDataSetCount > 0 && !gDataSets[gDataSetCount - 1].path[0])
+		gDataSetCount--;
 	memset(gSheetMemo, 0, sizeof(gSheetMemo));
 }
 
@@ -664,12 +722,25 @@ static HowToPlay gHtp;
 // A level file, in linear memory (freed with linearFree): at 2+ MB it was the heap's biggest block, and a heap broken up
 // by the stages before could fail to hold it in one piece (the stage then played with no level). NULL if it can't be
 // read; *exists: whether the file's there.
+static size_t gReadLevelSize; // (the last readLevel's file size)
 static void* readLevel(const char* path, bool* exists)
 {
 	size_t size;
 	LvlHeader* lh = dataReadFileLinear(path, &size);
 	if (exists)
 		*exists = size > 0;
+	// (tools/pack_level.py's are LZ11, a tenth of the size: decoded into a block of their own)
+	size_t head, full = lh ? lz11Size((const uint8_t*)lh, size, &head) : 0;
+	if (full) {
+		void* d = linearAlloc(full);
+		bool ok = d && lz11Decode((const uint8_t*)lh + head, size - head, d, full);
+		linearFree(lh);
+		if (!ok && d)
+			linearFree(d);
+		lh = ok ? d : NULL;
+		size = ok ? full : 0;
+	}
+	gReadLevelSize = size;
 	if (lh && (size < sizeof(*lh) || lh->magic != LVL_MAGIC || lh->version != LVL_VERSION)) {
 		linearFree(lh);
 		lh = NULL;
@@ -2528,18 +2599,19 @@ static void levelBankName(const char* levelPath, char* name, size_t max)
 // last one's hole (with the stage's sheets around it) may not hold.
 static void loadLevelBanks(const char* levelPath, const char* charAnimSet)
 {
-	char name[64];
+	char name[64], folder[64] = "";
 	levelBankName(levelPath, name, sizeof(name));
-	if (!audioBankLoaded(name))
-		audioFreeBanks();
-	audioLoadBank(name);
 	const char* p = strstr(charAnimSet, "Players/");
 	if (p) {
-		char folder[64];
 		p += 8;
 		snprintf(folder, sizeof(folder), "%.*s", (int)strcspn(p, "/"), p);
-		audioLoadBank(folder);
 	}
+	// (another level's: its bank goes, the character's stays: their sounds in common are the same)
+	if (!audioBankLoaded(name))
+		audioFreeBanksExcept(folder[0] ? folder : NULL);
+	audioLoadBank(name);
+	if (folder[0])
+		audioLoadBank(folder);
 }
 
 static void startLevelAudio(Scene* s, const char* levelPath, const char* charAnimSet)
@@ -3988,10 +4060,26 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			completionReset(&completionHUD);
 			consoleClear();
 			freeRooms(); // (also those of a level that failed to load partway)
-			if (loaded || stageLoaded) {
+			if (loaded || stageLoaded)
 				levelFree(&gLevel);
-				freeSets();
+			// The next level's file first: the sets it names too are kept as the others go, not read again (story
+			// mode: the level's story mode export, Stage_NN_story.lvl; its banks and copies the stage's own)
+			char levelPath[96] = "";
+			bool levelThere = false;
+			void* blob = NULL;
+			size_t blobSize = 0;
+			if (stageCount) {
+				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
+				setLevelCopies(levelPath); // (before any of its sets is read)
+				char storyPath[104];
+				if (gStory)
+					snprintf(storyPath, sizeof(storyPath), "%.*s_story.lvl", (int)(strrchr(levelPath, '.') - levelPath),
+					         levelPath);
+				blob = readLevel(gStory ? storyPath : levelPath, &levelThere);
+				blobSize = blob ? gReadLevelSize : 0;
 			}
+			if (loaded || stageLoaded)
+				freeSets(blob, blobSize, chars.chars[character].animSet);
 			st = &gStages[0];
 			scene = &gScenes[0];
 			cam = &gCams[0];
@@ -4007,9 +4095,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				C3D_FrameEnd(0);
 				printf("Loading %s...\n", stagePaths[stageIndex]);
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
-				char levelPath[96];
-				levelPathFor(stagePaths[stageIndex], levelPath, sizeof(levelPath));
-				setLevelCopies(levelPath); // (before any of its sets is read)
 				loadLevelBanks(levelPath, chr->animSet);
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
 				TitleCard* card;
@@ -4019,16 +4104,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					card = titleCardCreate(n ? atoi(n + 6) : 0, fontNamed);
 					dataUseVideoMemory(true); // (the stage's, from here on)
 				}
-				bool levelThere;
 				int pausePreloaded = 0; // (for the log: 1 loaded now, -1 failed, 0 kept from before)
 				size_t pauseBytes = 0;
-				// (story mode: the level's story mode export, Stage_NN_story.lvl; its banks and copies the stage's own)
-				char storyPath[104];
-				if (gStory) {
-					snprintf(storyPath, sizeof(storyPath), "%.*s_story.lvl", (int)(strrchr(levelPath, '.') - levelPath),
-					         levelPath);
-				}
-				void* blob = readLevel(gStory ? storyPath : levelPath, &levelThere);
 				hasLevel = blob != NULL;
 				if (!blob && !levelThere) // (a stage without a level of its own: the settings' only)
 					blob = readLevel(SETTINGS_LEVEL, NULL);
@@ -4410,7 +4487,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				freeRooms();
 				pauseFree();
 				levelFree(&gLevel);
-				freeSets();
+				freeSets(NULL, 0, NULL);
 				loaded = stageLoaded = false;
 				audioFreeBanks();
 				animSetLateLogging(false); // (the credits' and what follows' own sheets: not the stage's late loads)
@@ -4443,7 +4520,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				freeRooms();
 				pauseFree(); // (before the game over's menus: the frontend's data and sets are one)
 				levelFree(&gLevel);
-				freeSets();
+				freeSets(NULL, 0, NULL);
 				loaded = stageLoaded = false;
 				audioFreeBanks();
 				if (story) { // (GameOverMenu in story mode: Retry, Go to Map, Select Hero or Quit to Menu)
@@ -4792,7 +4869,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	freeRooms();
 	if (loaded || stageLoaded) {
 		levelFree(&gLevel);
-		freeSets();
+		freeSets(NULL, 0, NULL);
 	}
 	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
 		fontFree(&gFonts[i]);
@@ -5254,7 +5331,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	gHtpCharCount = 0;
 	freeRooms();
 	levelFree(&gLevel);
-	freeSets();
+	freeSets(NULL, 0, NULL);
 	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
 		fontFree(&gFonts[i]);
 	gPlaySoundHook = NULL;

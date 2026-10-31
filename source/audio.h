@@ -25,6 +25,8 @@ void audioSetRandom(const AudioRandom* random);
 // Loads sound/<name>.bnk's audio (a level's or a character's) / frees all loaded banks.
 bool audioLoadBank(const char* name);
 void audioFreeBanks(void);
+// ...all but the one of that name (its sounds kept: a character's, from one stage to the next)
+void audioFreeBanksExcept(const char* keep);
 bool audioBankLoaded(const char* name);
 // Every sound and its instances back to silent and stopped (a new level).
 void audioResetAll(void);
