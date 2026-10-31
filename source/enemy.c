@@ -351,6 +351,8 @@ static bool isReadyToAttack(const Enemy* e)
 		return false;
 	if (e->boss && isChromeDome(e))
 		return cdIsReadyToAttack(e);
+	if (isBlocker(e) && e->htpActive) // (FootBlocking: never, in How To Play)
+		return false;
 	if (isBlocker(e) || isKatanaKind(e->data->e.kind) || e->data->e.kind == ENEMY_FOOT_GUANDAO) {
 		// FootBlocking, FootKatana, FootGuandao: not while its target faces it, unless that one stands on the ground
 		// doing nothing.
@@ -377,6 +379,11 @@ float enemyCurrentAttackReachX(const Enemy* e)
 
 bool enemyAttackReachXMin(const Enemy* e, float* min)
 {
+	// FootDynamite in How To Play, allowed to attack: its reach's, well out
+	if (isDynamite(e) && e->htpActive && e->htpCanAttack) {
+		*min = (float)e->currentAttackReach.x + 120.0f;
+		return true;
+	}
 	// FootBoomerang: its range's minimum (not while trying a quick melee)
 	if (isBoomerang(e) && !e->wantsToQuickMelee) {
 		*min = F(e)->boomerangRange.min + (float)e->currentAttackReach.x;
@@ -599,7 +606,7 @@ static bool tryStartAttack(Enemy* e, bool priority)
 
 static bool canAcquireCombatRingSlot(const Enemy* e)
 {
-	return !isBow(e); // (FootBow: never)
+	return !isBow(e) && (!e->htpActive || e->htpCanMove); // (FootBow: never; in How To Play, only one that moves)
 }
 
 static bool checkCombatRingSlot(Enemy* e, Scene* s, float dt)
@@ -626,7 +633,8 @@ static Vec3 slotPos(const Enemy* e, const Scene* s) { return slotPosition(e->slo
 
 static void applyInitialAttackCooldown(Enemy* e, const Scene* s)
 {
-	e->attackCooldownTimer = F(e)->attackCooldownInitial[s->difficulty] * 1.0f;
+	e->attackCooldownTimer = e->hasAttackCooldownInitialOverride ? e->attackCooldownInitialOverride
+	                                                             : F(e)->attackCooldownInitial[s->difficulty] * 1.0f;
 }
 
 static void applyNormalAttackCooldown(Enemy* e, const Scene* s)
@@ -831,10 +839,30 @@ static void enemyStopAttack(Character* c, Scene* s, bool isContinuingAttack)
 	enemyStopAttackAt(c, s, isContinuingAttack, "Enemy.StopAttack");
 }
 
+// (How To Play: no attack after all; its turn and its slot given up, it roams)
+static void htpGiveUpAttack(Enemy* e, Scene* s)
+{
+	if (e->slot && ringHasToken(e->slot->ring, e)) {
+		ringReleaseToken(e->slot->ring, e, true);
+		enemyReleaseCurrentSlot(e, s);
+	}
+	changeState(e, s, ENEMY_ROAMING);
+}
+
 static void selectDefaultAttackState(Enemy* e, Scene* s)
 {
 	if (kunaiSelectDefaultAttackState(e, s))
 		return;
+	// FootDynamite in How To Play, allowed to attack: its one bomb, then never again
+	if (isDynamite(e) && e->htpActive && e->htpCanAttack) {
+		if (!e->htpPerformedAttack) {
+			changeState(e, s, 40); // (StateBombThrowAttack)
+			e->htpPerformedAttack = true;
+			return;
+		}
+		htpGiveUpAttack(e, s);
+		return;
+	}
 	if (swSelectDefaultAttackState(e, s))
 		return;
 	// FootJetpack: facing away, it turns round first
@@ -842,6 +870,8 @@ static void selectDefaultAttackState(Enemy* e, Scene* s)
 		changeState(e, s, 40);
 	else if (isWhip(e)) // FootWhip: its whip (WhipAttack)
 		changeState(e, s, 40);
+	else if (e->htpActive && !e->htpCanAttack) // (EnemySpawn's: a How To Play one that doesn't attack)
+		htpGiveUpAttack(e, s);
 	else
 		changeState(e, s, ENEMY_ATTACK_DEFAULT);
 }
@@ -1363,6 +1393,8 @@ static bool canFaceTarget(const Enemy* e)
 // EnemySpawn.ShouldFinishBlock (with FootBlocking's forced block)
 static bool shouldFinishBlock(const Enemy* e)
 {
+	if (isBlocker(e) && e->htpActive) // (FootBlocking in How To Play: it blocks on)
+		return false;
 	if (!isReadyToAttack(e) || (e->target && e->target->c.currentAttack))
 		return false;
 	if (isBlocker(e) && e->hasForcedBlockTimer)
@@ -1472,7 +1504,7 @@ static void stateRunIn(Enemy* e, Scene* s, int step, float dt)
 		} else {
 			repositionForRunIn(e, s);
 		}
-		if (e->strategy == STRAT_RUN_IN_ATTACK || e->strategy == STRAT_RUN_IN_SHOOT) {
+		if (e->strategy == STRAT_RUN_IN_ATTACK || e->strategy == STRAT_RUN_IN_SHOOT || (e->htpActive && !e->htpCanMove)) {
 			setSeekDestination(e, true, c->obj.initialPos.x, c->obj.pos.y);
 		} else if (e->strategy == STRAT_RUN_IN_UPWARD) {
 			setSeekDestination(e, true, c->obj.pos.x, c->obj.initialPos.y);
@@ -1783,7 +1815,8 @@ static void stateRoaming(Enemy* e, Scene* s, int step, float dt)
 // EnemySpawn.FindCounterPunchVictim (Foot soldiers only)
 static Player* findCounterPunchVictim(Enemy* e, Scene* s)
 {
-	if ((F(e)->kind != ENEMY_FOOT_SOLDIER && F(e)->kind != ENEMY_FOOT_MOTORCYCLE_RIDER) || !e->counterPunchAttack)
+	if ((F(e)->kind != ENEMY_FOOT_SOLDIER && F(e)->kind != ENEMY_FOOT_MOTORCYCLE_RIDER) || !e->counterPunchAttack ||
+	    e->htpActive)
 		return NULL;
 	float n = 0.04f;
 	Rect reach = charGetAttackReach(&e->c, e->counterPunchAttack);
@@ -1814,7 +1847,8 @@ static Player* findCounterPunchVictim(Enemy* e, Scene* s)
 // EnemySpawn.TryQuickMeleeAttack
 static bool tryQuickMeleeAttack(Enemy* e, Scene* s, Player* p)
 {
-	if (isReadyToAttack(e) && e->slot && e->meleeAttack && p && charIsOnGround(&p->c) && e->hasQuickMeleeReach && isOnGround(e)) {
+	if (isReadyToAttack(e) && e->slot && e->meleeAttack && p && charIsOnGround(&p->c) && e->hasQuickMeleeReach && isOnGround(e) &&
+	    !e->htpActive) {
 		Rect saved = e->currentAttackReach;
 		e->currentAttackReach = e->quickMeleeReach;
 		e->wantsToQuickMelee = true;
@@ -1837,6 +1871,16 @@ static bool tryQuickMeleeAttack(Enemy* e, Scene* s, Player* p)
 	return false;
 }
 
+// (How To Play, pulled to the player: its distance checks no longer than HOW_TO_PLAY_MAGNETIZED_DISTANCE_CHECK_TIME)
+static void htpMagnetizedDistanceCheck(Enemy* e, Scene* s, const char* site)
+{
+	if (!e->htpMagnetized)
+		return;
+	float t = sceneRandomFloat(s, site, 0.05f, 0.15f);
+	if (t < e->distanceCheckTimer)
+		e->distanceCheckTimer = t;
+}
+
 static void stateIdle(Enemy* e, Scene* s, int step, float dt)
 {
 	Character* c = C(e);
@@ -1846,9 +1890,18 @@ static void stateIdle(Enemy* e, Scene* s, int step, float dt)
 		float num = (float)(f->weightAttack + f->weightGrab);
 		e->preferGrabSlot = num > 0 && (float)sceneRandomDouble(s, "EnemySpawn.StateIdle") < (float)f->weightGrab / num;
 		e->distanceCheckTimer = sceneRandomFloat(s, "EnemySpawn.StateIdle", f->distanceCheckTime.min, f->distanceCheckTime.max);
+		htpMagnetizedDistanceCheck(e, s, "EnemySpawn.StateIdle");
 		break;
 	}
 	case STEP_TICK:
+		// FootBlocking in How To Play: it stands, blocking once its target comes close (none of EnemySpawn's idle)
+		if (isBlocker(e) && e->htpActive) {
+			updateTarget(e, s);
+			if ((e->target && sqrtf(dist2(e->target->c.obj.pos.x, e->target->c.obj.pos.y, pos(e).x, pos(e).y)) < 88.0f) ||
+			    isAboutToGetHit(e, s))
+				changeState(e, s, ENEMY_BLOCKING);
+			return;
+		}
 		if (isBoomerang(e) && tryQuickMeleeAttack(e, s, e->target)) { // FootBoomerang.StateIdle
 			changeState(e, s, ENEMY_QUICK_MELEE_ATTACK);
 			return;
@@ -1920,6 +1973,7 @@ static void stateIdle(Enemy* e, Scene* s, int step, float dt)
 					}
 				}
 				e->distanceCheckTimer = sceneRandomFloat(s, "EnemySpawn.StateIdle", f->distanceCheckTime.min, f->distanceCheckTime.max);
+				htpMagnetizedDistanceCheck(e, s, "EnemySpawn.StateIdle");
 			}
 			if (flag) {
 				selectDefaultAttackState(e, s);
@@ -1928,6 +1982,13 @@ static void stateIdle(Enemy* e, Scene* s, int step, float dt)
 		}
 		if (onGround(e) && f->specificBehavior == BEHAVIOR_JUMPER)
 			charStartJump(c, gSettings.jumpImpulse, true);
+		// (How To Play: off its slot's spot, after it again; there, it waits without Enemy's idle)
+		if (e->htpActive) {
+			Vec3 p = pos(e);
+			if (dist2(p.x, p.y, e->seekDestination[0], e->seekDestination[1]) > 25)
+				changeState(e, s, ENEMY_SEEKING);
+			return;
+		}
 		break;
 	case STEP_DESTRUCTOR:
 		e->strictlyWaitToSeekAgain = false;
@@ -1949,6 +2010,10 @@ static void stateSeeking(Enemy* e, Scene* s, int step, float dt)
 		e->hasReachedBuzzPosition = false;
 		break;
 	case STEP_TICK: {
+		if (isBlocker(e) && e->htpActive) { // (FootBlocking in How To Play: back to standing)
+			changeState(e, s, ENEMY_IDLE);
+			return;
+		}
 		if (isBoomerang(e) && tryQuickMeleeAttack(e, s, e->target)) { // FootBoomerang.StateSeeking
 			changeState(e, s, ENEMY_QUICK_MELEE_ATTACK);
 			return;
@@ -2072,7 +2137,8 @@ static void stateSeeking(Enemy* e, Scene* s, int step, float dt)
 			    rangeIntersects(rangeOffset(jk->depth, p.y), charVulnBoxDepth(tc))) {
 				if (tc->obj.active && tc->bodyEnabled && !charIsDead(tc) && tc->obj.pos.z <= p.z) {
 					e->hasTriedToJumpKick = true;
-					if (sceneRandomDouble(s, "EnemySpawn.StateSeeking") < (double)f->jumpKickChance && tryStartAttack(e, false)) {
+					if (sceneRandomDouble(s, "EnemySpawn.StateSeeking") < (double)f->jumpKickChance && tryStartAttack(e, false) &&
+					    !e->htpActive) {
 						changeState(e, s, ENEMY_JUMP_KICK);
 						break;
 					}
@@ -2091,9 +2157,11 @@ static void stateSeeking(Enemy* e, Scene* s, int step, float dt)
 						break;
 					}
 					if (e->isSeekingBuzzPosition) {
-						float r = sceneRandomFloat(s, "EnemySpawn.StateSeeking", f->attackCooldownMinAfterBuzz.min,
-						                           f->attackCooldownMinAfterBuzz.max) * 1.0f;
-						e->attackCooldownTimer = fmaxf(e->attackCooldownTimer, r);
+						if (!e->htpMagnetized) {
+							float r = sceneRandomFloat(s, "EnemySpawn.StateSeeking", f->attackCooldownMinAfterBuzz.min,
+							                           f->attackCooldownMinAfterBuzz.max) * 1.0f;
+							e->attackCooldownTimer = fmaxf(e->attackCooldownTimer, r);
+						}
 						e->hasReachedBuzzPosition = true;
 					}
 					changeState(e, s, ENEMY_IDLE);
@@ -3183,6 +3251,34 @@ static void despawn(Enemy* e, Scene* s)
 }
 
 void enemyDespawn(Enemy* e, Scene* s) { despawn(e, s); }
+
+void enemySetHowToPlay(Enemy* e, bool canAttack, bool canMove, int hp)
+{
+	e->hasAttackCooldownInitialOverride = e->hasAttackCooldownOverride = true;
+	e->attackCooldownInitialOverride = e->attackCooldownOverride = 0;
+	e->htpActive = true;
+	e->htpCanAttack = canAttack;
+	e->htpCanMove = canMove;
+	e->c.hp = hp;
+}
+
+void enemyMagnetizeForHowToPlay(Enemy* e, Scene* s)
+{
+	e->htpMagnetized = true;
+	e->attackCooldownTimer = 0; // (SetAttackCooldown)
+	e->hasAttackCooldownInitialOverride = e->hasAttackCooldownOverride = true;
+	e->attackCooldownInitialOverride = e->attackCooldownOverride = 0;
+	// (HOW_TO_PLAY_MAGNETIZED_DISTANCE_CHECK_TIME)
+	float t = sceneRandomFloat(s, "EnemySpawn.MagnetizeForHowToPlay", 0.05f, 0.15f);
+	if (t < e->distanceCheckTimer)
+		e->distanceCheckTimer = t;
+}
+
+void enemyDespawnJumpAway(Enemy* e, Scene* s)
+{
+	e->despawnStrategy = DESPAWN_JUMP_AWAY;
+	despawn(e, s);
+}
 
 void enemySetActive(Enemy* e, Scene* s, bool active)
 {
@@ -4470,7 +4566,9 @@ static void enemyReset(SceneObject* o, Scene* s)
 	e->canAttack = e->canMove = true;
 	e->koInstigator = NULL;
 	e->insideBumper = NULL;
-	e->hasAttackCooldownOverride = false;
+	e->hasAttackCooldownOverride = e->hasAttackCooldownInitialOverride = false;
+	e->htpActive = e->htpMagnetized = e->htpCanAttack = e->htpCanMove = false;
+	e->htpPerformedAttack = false; // (FootDynamite.Reset)
 	e->avoidCounterNoticeDelay = sceneRandomFloat(s, "Enemy.Reset", F(e)->avoidCounterNoticeDelayRange.min,
 	                                              F(e)->avoidCounterNoticeDelayRange.max);
 	e->avoidCounterIgnoreDelay = sceneRandomFloat(s, "Enemy.Reset", F(e)->avoidCounterIgnoreDelayRange.min,
@@ -4864,7 +4962,8 @@ bool enemyTryStartGrabTarget(Enemy* e, Scene* s)
 	if (isRat(e)) // (Rat: never)
 		return false;
 	if (isReadyToAttack(e) && isFullyOnScreen(e, s) && e->slot && e->target && charCanCurrentlyBeGrabbed(&e->target->c) &&
-	    e->slot->type == SLOT_GRAB && charIsGrabVictimInRange(&e->c, &e->target->c) && requestSlotToken(e, true)) {
+	    !e->htpActive && e->slot->type == SLOT_GRAB && charIsGrabVictimInRange(&e->c, &e->target->c) &&
+	    requestSlotToken(e, true)) {
 		e->c.grabTarget = &e->target->c;
 		return true;
 	}

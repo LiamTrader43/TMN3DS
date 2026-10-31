@@ -26,3 +26,7 @@ typedef struct {
 // (a game over, or the credits) and the title screen's next. With `story`, that story mode stage instead (the
 // hero's progress from the save, and back to it), story->ended saying how it ended.
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story);
+// The How To Play (GameSettings.GameContextHowToPlay: its scene with its HowToPlay HUD) on that difficulty, story
+// mode's (every sequence) or the arcade's, until its sequences are over or it's skipped (START held a second), then a
+// second's black with the music fading out (Exit's switch to the character select). False if the app is closing.
+bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story);

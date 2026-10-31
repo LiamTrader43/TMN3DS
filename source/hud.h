@@ -52,3 +52,13 @@ void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* des
 // MainHUD.Tick while the game's paused (pausedState: the pause menu's Paused state, not the options, the move list or
 // the popup): story mode's popups go on, a challenge's cut to its last half second each time Paused is entered
 void hudPausedTick(Hud* h, bool pausedState, float dt);
+// The How To Play's panels (CharacterSelectionContainer in the game's mode, SetupHowToPlay): a player's panel alone.
+// hudPanelStart sets it up for the player (its panel ready once the player's in the scene), hudPanelTick ticks it at
+// (x, y) on the game's 480x270 screen, hudPanelDraw draws it with that screen's top left at (ox, oy) on the 3DS's
+// (nothing before it's ready); RequestSkipStatUpdateAnimations: its counts and bars as they are at its next tick.
+void hudPanelStart(Hud* h, struct Player* pl);
+void hudPanelSkipStatAnimations(Hud* h);
+void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
+void hudPanelDraw(Hud* h, float ox, float oy);
+// GetCharacterPanelZone: its character panel's frame, on the game's screen
+bool hudPanelZone(const Hud* h, float* x, float* y, float* w, float* hh);

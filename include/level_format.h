@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 10
+#define LVL_VERSION 12
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -714,8 +714,17 @@ typedef struct {
 	float    superFlyingKickSmallHitShakeDuration;
 	float    superFlyingKickSmallHitShakeIntensity[2];
 	float    superFlyingKickStartupVerticalSpeed;
+	float    cheerUpReach[2];
+	float    reviveReach[2];
+	float    cheerUpPositionOffsetX;
+	float    revivePositionOffsetX;
+	float    reviveFXOffset[3];
+	float    reviveAnimDelay;
+	char     infoRevivingSound[48];
+	float    reviveAnimOffset[2];
+	float    reviveInstigatorHUDOffset[2];
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 6012, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 6116, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -1042,8 +1051,14 @@ typedef struct {
 	char     powerLevelUpDodgeDesc[96];
 	char     powerLevelUpRadical[64];
 	char     powerLevelUpRadicalDesc[96];
+	int32_t  cheerUpHPTransfered;
+	int32_t  revivedHP;
+	float    reviveInstigatorHoldDuration;
+	float    koBNODuration;
+	char     cheerUpFXPath[32];
+	char     reviveFXPath[32];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 23488, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 23568, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];

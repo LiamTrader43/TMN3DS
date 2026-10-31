@@ -15,7 +15,8 @@ Usage:
 
 Environment: SOUND_CACHE=<dir> (the encodings kept there and reused), SKIP_CHARACTER_BANKS=1 (only the level's bank),
 STAGE_JSON (the stage's scene: its music), EXTRA_CUTSCENES=A,B (cutscenes the level ends with: their sounds too),
-STORY_LEVEL_JSON (the level's story mode export: its objects' sounds in the level's bank too, the story's own objects').
+STORY_LEVEL_JSON (the level's story mode export: its objects' sounds in the level's bank too, the story's own objects'),
+EXTRA_SOUNDS=a,b (more sounds or groups for the level's bank: ones the game's code plays there by name).
 
 sounds.bin (little endian): "TSND", u32 soundCount, groupCount, channelCount, stringsSize; then
   channels: u32 name, f32 volume, i32 maxSounds, i32 playOnlyIfFree
@@ -375,6 +376,7 @@ def main():
         level["pools"] = level["pools"] + story["pools"]
     names = set(sounds_by) | set(groups_by)
     banks = find_sound_names(level, os.path.join(EXTRACTED, "anims"), names)
+    banks["level"] |= {n for n in os.environ.get("EXTRA_SOUNDS", "").split(",") if n and n.lower() in names}
     # (a character's bank leaves out only what every level's bank has, the code's sounds: the same banks whichever
     # level was packed last)
     level_set = expand([n for n in CODE_SOUNDS if n.lower() in names], sounds_by, groups_by)

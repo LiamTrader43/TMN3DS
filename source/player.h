@@ -80,7 +80,16 @@ enum {
 	PLAYER_STATE_SLIDING_KICK             = 60,
 	PLAYER_STATE_TAUNT                    = 61,
 	PLAYER_STATE_KO                       = 62,
+	PLAYER_STATE_KO_BNO                   = 63, // down, waiting for another player's revive
 	PLAYER_STATE_CUTSCENE                 = 64,
+	PLAYER_STATE_CHEER_UP                 = 66,
+	PLAYER_STATE_CHEERED_UP               = 67,
+	PLAYER_STATE_CHEERED_UP_NO_EFFECT     = 68,
+	PLAYER_STATE_REVIVE                   = 69,
+	PLAYER_STATE_REVIVE_RECOVERY          = 70,
+	PLAYER_STATE_REVIVE_REACTION          = 71,
+	PLAYER_STATE_HOWTOPLAY_HOP            = 72,
+	PLAYER_STATE_HOWTOPLAY_DRAMATIC_PAUSE = 82,
 	PLAYER_STATE_LEVEL_CELEBRATION        = 73,
 	PLAYER_STATE_RADICAL_MODE_START       = 74,
 	PLAYER_STATE_WAIT_FOR_GAME_LOAD       = 89,
@@ -95,6 +104,7 @@ enum {
 	PLAYER_BUTTON_BACKFLIP = 1 << 2, // dodge
 	PLAYER_BUTTON_SPECIAL  = 1 << 3,
 	PLAYER_BUTTON_TAUNT    = 1 << 4,
+	PLAYER_BUTTON_CHEER_UP = 1 << 5, // cheer up an ally, revive a downed one (PlayerCheerUpRevive)
 };
 
 // One frame of controller input, as the game's player controller reports it. Directions have +y up;
@@ -351,6 +361,34 @@ typedef struct Player {
 	bool  wantsToJumpAfterDiveKick, isJumpAfterDiveKick;
 	float diveKickBounceMovementDelayTimer;
 
+	// How To Play (a HowToPlaySequence's player: Player.HowToPlay*), and its hop in and out (_howToPlayHopTween, a
+	// SplinePositionTween; _howToPlayHopRestoreCollisions; the dramatic pause's next state)
+	struct {
+		bool    controlled; // (its controller a HowToPlayPlayerController)
+		bool    active, allowBackAttacks, disallowGrabbingEnemies, invincibility, hasBeenHurt;
+		float   hurtReactionDelayTimer;
+		bool    hurtShouldPause, hurtDidPause, escapeRollOnHit, wakeUpRollOnHit, quickStandOnHit, radicalMode;
+		Vec3    hopStart, hopEnd, hopControl, hopPos;
+		float   hopTimer, hopDuration, hopProgress;
+		bool    hopRestoreCollisions;
+		uint8_t dramaticPauseNextState;
+	} htp;
+	// Co-op (another player in the scene): cheering it up (_cheerUpTarget: the HP passed on, then given back, and the
+	// ease to its side), reviving it (_reviveTarget: the hold's timer) or being revived (_myReviveInstigator; the KO's
+	// revive animation, paused while someone revives it)
+	struct Player* cheerUpTarget;
+	struct Player* reviveTarget;
+	struct Player* myReviveInstigator;
+	int     cheerUpHPToGive, cheerUpHPTransfered;
+	float   cheerUpEaseInDuration, reviveEasingTimer, reviveInstigatorTimer;
+	float   cheerUpInitialPosition[2];
+	bool    cheerUpFXHasPlayed, reviveSuccess, isAcknowledgedReviveInstigator, isMyReviveInstigatorAcknowledged;
+	bool    reviveAnimVisible, reviveAnimPaused, reviveAnimWasPaused;
+	bool    showReviveInstigatorHUD; // (its button and gauge over it: someone down in its reach, or reviving them)
+	// Its input read anew as its tick starts (a scripted controller's, the How To Play's); NULL: none
+	void (*inputRefresh)(void* ctx);
+	void*  inputRefreshCtx;
+
 	PlayerRandomFn random;
 	void*          randomCtx;
 } Player;
@@ -375,6 +413,29 @@ void playerSpawn(Player* p, float x, float y, float z, bool forced);
 
 // The frame's input, read during the scene's frame.
 void playerSetInput(Player* p, const PlayerInput* in);
+
+// The How To Play's players:
+// GamePlayerInfo.StartGame (and StartLevel): the game's starting health, one ninja power stack at most, the lives (an
+// arcade game's for the difficulty, else the story's starting lives: these players have no save), health full, no
+// ninja power, no combo
+void playerStartGame(Player* p);
+// A HUD holding the RadicalModeHUD (MainHUD, HowToPlay): its tick of it while open and the scene isn't held, and its
+// menu's tick (GameMenu.Tick) of the RadicalMode group while that's shown: the drawn player's and the flash's
+// animations (the How To Play HUD ticks its menu in freeze frames too: a second tick of theirs then)
+void playerRadicalHudTick(Player* p, float dt);
+void playerRadicalHudMenuTick(Player* p, float dt);
+// EnterHowToPlay: its special moves unlocked, a hop in from off the screen's left to where it is (a second)
+void playerEnterHowToPlay(Player* p);
+// ExitHowToPlay: a hop out under the screen's bottom (a second)
+void playerExitHowToPlay(Player* p);
+// StartHowToPlayHop: the hop from start to end, pulled by the control point (its collisions back after it, or not)
+void playerStartHowToPlayHop(Player* p, Vec3 start, Vec3 end, Vec3 control, float duration, bool restoreCollisions);
+// HowToPlayHoppingToTarget
+bool playerHowToPlayHopping(const Player* p);
+// ForceIdle
+void playerForceIdle(Player* p);
+// IsInStateGrab
+bool playerIsInStateGrab(const Player* p);
 // Uses the character's class settings from the level data (getting hit, health, grabs).
 void playerSetClass(Player* p, const LvlPlayerClass* cls);
 // Player.ShouldCameraTarget: a downed player (not still falling, not waiting for a revive) isn't followed.

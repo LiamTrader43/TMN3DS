@@ -17,7 +17,7 @@
 #define MAX_POOL      2
 #define MAX_USERS     16
 #define MUSIC_BUFS    4
-#define MAX_BANKS     6
+#define MAX_BANKS     8 // (the How To Play's: its own and its six characters')
 
 // ---- Definitions (sound/sounds.bin) ----
 

@@ -268,6 +268,9 @@ struct Character {
 	bool               boxAnimFirstPerson;
 	// ShieldSetup WeakSpots (ChromeDome): hit on a weak spot too, the shield box it also touched doesn't block it
 	bool               shieldWeakSpots;
+	// Player.GetAttackBox / Get3DAttackBoxDepth: a How To Play player that always hits (HowToPlayAlwaysHit), its attack
+	// boxes 480 bigger all round
+	bool               attackBoxesInflated;
 	const Animator*    vulnAnimator;
 	bool               vulnAnimFlipped;
 	float              vulnAnimPos[2];

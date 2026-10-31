@@ -76,13 +76,19 @@ static bool swNeedsToken(const Enemy* e)
 }
 
 // GetSlotTypesToRequest (0: none) and GetSlotTypesToRequestWhenFails
-static int swSlotTypes(const Enemy* e) { return e->target ? SLOT_WAIT : 0; }
+// (FootDynamite in How To Play, allowed to attack: an attack slot for its one bomb, then none)
+static int swSlotTypes(const Enemy* e)
+{
+	if (isDynamite(e) && e->htpActive && e->htpCanAttack)
+		return e->htpPerformedAttack ? 0 : SLOT_ATTACK;
+	return e->target ? SLOT_WAIT : 0;
+}
 static int swSlotTypesWhenFails(const Enemy* e) { return isGrenadier(e) && e->target ? SLOT_ATTACK : 0; }
 
 // (TryStartAttack, after EnemySpawn's: from a wait slot, with a token)
 static bool swTryStartAttackWait(Enemy* e, bool priority)
 {
-	return isReadyToAttack(e) && e->slot && e->slot->type == SLOT_WAIT && requestSlotToken(e, priority);
+	return isReadyToAttack(e) && e->slot && !e->htpActive && e->slot->type == SLOT_WAIT && requestSlotToken(e, priority);
 }
 
 // StoneWarriorGrenadier's pick: a charge or a grenade, by weight

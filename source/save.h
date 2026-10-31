@@ -42,7 +42,8 @@ typedef struct {
 	// found ones not among them are UnlockedSideMissionNPCsToReveal), the side missions completed
 	// (CompletedSideMissions) and the ones whose collectibles are all found, not shown on the map yet
 	// (RedeemableSideMissionsToReveal). The collectibles found are the levels' records (PickedUpSideMissionCollectibles).
-	uint8_t       revealedCameoCount, completedSideCount, redeemableCount, reserved;
+	// Then HasSeenHowToPlayArcade (its byte 0 in the saves before it: not seen yet).
+	uint8_t       revealedCameoCount, completedSideCount, redeemableCount, hasSeenHowToPlayArcade;
 	SaveGuid      revealedCameos[SAVE_MAX_IDS], completedSide[SAVE_MAX_IDS], redeemable[SAVE_MAX_IDS];
 } SaveGame;
 

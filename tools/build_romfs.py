@@ -109,6 +109,8 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "HomerunSwing"]
 # The How To Play's scene (GameSettings.GameContextHowToPlay)
 HOW_TO_PLAY_SCENE = "2d\\Level\\Scene2d\\HowToPlay"
+# ...and the sounds Player's code plays by name in it (a downed player's stun loop, radical mode's start and blast)
+HOW_TO_PLAY_SOUNDS = ["Player_KnockdownStun_Loop", "VO\\RadicalModeActivate", "Player_RadicalBlast"]
 # Story mode's side missions: their NPCs (WorldMapSideMissionWaypoint.NPCName) and the collectibles they ask for
 SIDE_MISSION_NPCS = ["Burne", "Irma", "PunkFrog", "Vernon", "NeutrinoKid"]
 SIDE_MISSION_COLLECTIBLES = ["Headline", "SecretDiary", "DisgustingBug", "VHSTape", "CrystalShard"]
@@ -131,10 +133,10 @@ STRINGS = {
         "optnShakingEffects", "mnuOn", "mnuOff", "mnuMoveTeamAttackDetail", "mnuConfirm", "mnuBack"] + [
         "mnuMove" + m + k for m in MOVES for k in ("Name", "Details", "ExtraInfo")],
     "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS],
-    # The How To Play's: its HUD's texts and notes, each sequence's controls
+    # The How To Play's: its HUD's texts and notes, its hold to skip, each sequence's controls
     "HowToPlayStrings": ["mnuHowToPlay", "mnuHowToProgress", "mnuHowToConsumesNinjaPower", "mnuHowToReplenishesNinjaPower",
                          "mnuHowToCostsHealthPoints", "mnuHowToReceivesHealthPoints", "mnuHowToRequiresNinjaPower",
-                         "mnuHowToUnlockedAtPowerLevel", "mnuHowToBreaksEnemyGuard"] +
+                         "mnuHowToUnlockedAtPowerLevel", "mnuHowToBreaksEnemyGuard", "mnuHoldToSkip"] +
                         ["mnuHowToControlsSequence%d" % n for n in range(1, 22)],
     # Story mode's menus: the main menu's, the pause menu's and the game over's
     "StoryStrings": ["mnuStoryMode", "mnuContinue", "mnuNewGame", "mnuStartGame", "mnuReturnToMap", "mnuGameOverRetry",
@@ -455,6 +457,11 @@ def step_pack(b):
     jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
     # The How To Play's scene as a stage (stage/HowToPlay.stg: its background is its HUD's menu)
     jobs.append(b.pack_job("how to play stage", "pack_stages.py", b.game, b.ext("howtoplay"), b.out, "Scene2d"))
+    # ...and its own bank (its enemies' and objects' sounds: its characters' are their banks; and those Player's code
+    # plays by name in its co-op and radical mode sequences)
+    jobs.append(b.pack_job("sounds HowToPlay", "pack_sounds.py", b.game, b.out, b.ext("level", "HowToPlay.json"),
+                           "HowToPlay", env={"SOUND_CACHE": cache, "SKIP_CHARACTER_BANKS": "1",
+                                             "EXTRA_SOUNDS": ",".join(HOW_TO_PLAY_SOUNDS)}, cost=3))
     jobs.append(b.pack_job("sounds SideMission", "pack_story_audio.py", b.game, b.out, "SideMission", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(SIDE_MISSION_SOUNDS), "NO_CREDITS": "1"}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),

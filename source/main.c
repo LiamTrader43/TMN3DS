@@ -69,8 +69,17 @@ static void printMenu(void)
 // when the main menu's Exit was picked (the app closes)
 static bool play(C3D_RenderTarget* top)
 {
-	FrontendChoice choice;
+	FrontendChoice choice = { 0 };
 	while (frontendRun(top, &choice)) {
+		if (choice.howToPlay) { // (the How To Play's context, then the character select's, or the main menu's)
+			if (!gameHowToPlay(top, choice.difficulty, choice.story))
+				break;
+			if (choice.howToPlayToMenu)
+				choice.mainMenu = true;
+			else
+				choice.characterSelect = true;
+			continue;
+		}
 		if (choice.story ? !storyRun(top, &choice)
 		                 : !gameRun(top, choice.animProject, choice.palette, choice.difficulty, NULL))
 			break;

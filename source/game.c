@@ -59,6 +59,7 @@
 #include "stageroom.h"
 #include "challenge.h"
 #include "frontend.h"
+#include "howtoplay.h"
 #include "save.h"
 #include "viewers.h"
 #include "worldmap.h"
@@ -625,6 +626,8 @@ typedef struct {
 	int                  grownCount;
 } Level;
 static Level gLevel;
+// The How To Play (its HUD running its level's sequences: levelLoad adds them to the scene as the level has them)
+static HowToPlay gHtp;
 
 // A level file, in linear memory (freed with linearFree): at 2+ MB it was the heap's biggest block, and a heap broken up
 // by the stages before could fail to hold it in one piece (the stage then played with no level). NULL if it can't be
@@ -1277,6 +1280,13 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 				spawnerInit(&L->spawners[o->data], sd, o, set, s);
 			break;
 		}
+		case LVL_OBJ_HOWTOPLAY_SEQUENCE: { // (the How To Play's: gameHowToPlay's HUD runs them)
+			SceneObject* q = howToPlayAddSequence(&gHtp, o, (const LvlHowToPlaySequence*)(lvl + lh->howToPlayOffset) + o->data);
+			if (q)
+				sceneAdd(s, q);
+			set = (const AnimSet*)1;
+			break;
+		}
 		default:
 			if (i < nobj) // (only the rooms' own objects; pools hold enemies and projectiles)
 				waveProxyInit(&L->proxies[i], o, isWaveObjectType(o->type), s);
@@ -1322,7 +1332,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// Cutscene.Init: the casts find their objects.
 	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++)
 		cutscenePlayerResolve(&L->cutscenePlayers[i]);
-	if (L->roomCount == 1) {
+	if (lh->howToPlayCount > 0) {
+		// (the How To Play's scene is its context: Init, then Reset, its HUD's first; gameHowToPlay's)
+	} else if (L->roomCount == 1) {
 		// The game resets the stage's scene twice while it loads (Stage.Reset, then again after losing focus).
 		sceneReset(&scenes[0]);
 		sceneReset(&scenes[0]);
@@ -1597,6 +1609,42 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		}
 	}
 	return true;
+}
+
+// A player's sheets (with `coop`, the How To Play's, its co-op moves' and radical mode's animations too, packed apart
+// from the others), and what it draws besides itself, in its palette row
+static void preloadPlayer(Level* L, Scene* scene, const Player* pl, const AnimSet* playerSet, bool coop)
+{
+	preloadPlayerSheets(playerSet, gPlayerPalette);
+	AnimSet* v = coop ? (AnimSet*)sheetSet(playerSet, gPlayerPalette) : NULL;
+	for (int i = 0; v && i < v->hdr->animCount; i++) {
+		const char* name = animString(v, v->anims[i].name);
+		if (!strncasecmp(name, "revive", 6) || !strncasecmp(name, "radicalmode", 11))
+			animLoadAnimSheets(v, i);
+	}
+	if (pl->c.hasEquip && pl->c.equip.set) // (its equipment: Karai's chain)
+		preloadSheets(pl->c.equip.set, OBJECT_PALETTE, NULL, 0);
+	// The player's special spark (one animation of a big set of every character's).
+	char spark[64];
+	snprintf(spark, sizeof(spark), "Specialspark%s", pl->pf->internalName);
+	const char* sparkAnims[] = { spark };
+	preloadFXAnims(L, scene, gSettings.specialSparkFX, sparkAnims, 1);
+	// April's and Casey's dive kick dunk
+	if (!strcmp(pl->chr->name, "April"))
+		preloadFX(L, scene, gSettings.superDiveKickImpactAprilDunkFXPath);
+	else if (!strcmp(pl->chr->name, "Casey"))
+		preloadFX(L, scene, gSettings.superDiveKickImpactCaseyDunkFXPath);
+	// Its other layers, the effects its animations spawn, and its own effects set (if it has one).
+	if (pl->underlay.set) // (the player's own set, in its row: no copy of it)
+		preloadPlayerSheets(pl->underlay.set, gPlayerPalette);
+	if (pl->vfxLayer.set)
+		preloadPlayerSheets(pl->vfxLayer.set, gPlayerPalette);
+	preloadAnimEventFX(L, scene, playerSet);
+	char ownFX[64];
+	snprintf(ownFX, sizeof(ownFX), "FX\\%sFX", pl->pf->internalName);
+	preloadFX(L, scene, ownFX);
+	for (int k = 0; k < TCHR_ATTACK_COUNT; k++)
+		preloadAttackProjectile(L, scene, pl->attackStats[k]);
 }
 
 // ---- Drawing ----
@@ -2137,14 +2185,15 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 // MainHUD's RadicalModeHUD.Render (radical mode's start, the scene held): its background (RadicalModeBackground,
 // black at 192, eased in and out), then (its start) the three trails' four copies each closing in on the player, in
 // their colors, the last first, then the player (its RadicalModeStart, or its frame held in the air); (its flash) the
-// player in the flash's color, then the flash (FX/RadicalMode's Fx<character>) over it
-static void drawRadicalModeHUD(const Player* p, float drawX, float drawY)
+// player in the flash's color, then the flash (FX/RadicalMode's Fx<character>) over it. At `depth`: MainHUD's under
+// its panels, the How To Play's over its own.
+static void drawRadicalModeHUD(const Player* p, float drawX, float drawY, float depth)
 {
 	const __typeof__(p->radicalHud)* r = &p->radicalHud;
 	if (r->state == 0)
 		return;
 	float bp = r->backgroundShown;
-	C2D_DrawRectSolid(0, 0, 0.86f, 400, 240, C2D_Color32(0, 0, 0, (u8)(int)(192.0f * bp))); // (Color.Lerp: truncated)
+	C2D_DrawRectSolid(0, 0, depth, 400, 240, C2D_Color32(0, 0, 0, (u8)(int)(192.0f * bp))); // (Color.Lerp: truncated)
 	const AnimSet* set = r->player.set ? sheetSet(r->player.set, gPlayerPalette) : NULL;
 	if (!set)
 		return;
@@ -2160,17 +2209,17 @@ static void drawRadicalModeHUD(const Player* p, float drawX, float drawY)
 			float off = 48.0f * (r->trailProgress[k] > 0 ? r->trailProgress[k] : 0);
 			for (int l = 0; l < 4; l++)
 				animDrawFrameTinted(set, 0, animatorFrame(&r->trails[k]), floorf(x + off * dirs[l][0]),
-				                    floorf(y + off * dirs[l][1]), 0.86f, r->playerFlipped, &tint);
+				                    floorf(y + off * dirs[l][1]), depth, r->playerFlipped, &tint);
 		}
-		animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), 0.86f, r->playerFlipped);
+		animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped);
 	} else {
 		if (flashCurrent(&r->flashFlash, color, &mode)) {
 			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), 1.0f);
-			animDrawFrameTinted(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), 0.86f, r->playerFlipped, &tint);
+			animDrawFrameTinted(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped, &tint);
 		}
 		const AnimSet* fx = r->flashSet && r->flash.visible ? sheetSet(r->flashSet, OBJECT_PALETTE) : NULL;
 		if (fx)
-			animDrawFrame(fx, 0, animatorFrame(&r->flash), floorf(x), floorf(y), 0.86f, false);
+			animDrawFrame(fx, 0, animatorFrame(&r->flash), floorf(x), floorf(y), depth, false);
 	}
 }
 
@@ -4006,30 +4055,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							cameraStart(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight);
 						}
 						viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
-						preloadPlayerSheets(playerSet, gPlayerPalette);
-						if (pl->c.hasEquip && pl->c.equip.set) // (its equipment: Karai's chain)
-							preloadSheets(pl->c.equip.set, OBJECT_PALETTE, NULL, 0);
-						// The player's special spark (one animation of a big set of every character's).
-						char spark[64];
-						snprintf(spark, sizeof(spark), "Specialspark%s", pl->pf->internalName);
-						const char* sparkAnims[] = { spark };
-						preloadFXAnims(&gLevel, scene, gSettings.specialSparkFX, sparkAnims, 1);
-						// April's and Casey's dive kick dunk
-						if (!strcmp(chr->name, "April"))
-							preloadFX(&gLevel, scene, gSettings.superDiveKickImpactAprilDunkFXPath);
-						else if (!strcmp(chr->name, "Casey"))
-							preloadFX(&gLevel, scene, gSettings.superDiveKickImpactCaseyDunkFXPath);
-						// Its other layers, the effects its animations spawn, and its own effects set (if it has one).
-						if (pl->underlay.set) // (the player's own set, in its row: no copy of it)
-							preloadPlayerSheets(pl->underlay.set, gPlayerPalette);
-						if (pl->vfxLayer.set)
-							preloadPlayerSheets(pl->vfxLayer.set, gPlayerPalette);
-						preloadAnimEventFX(&gLevel, scene, playerSet);
-						char ownFX[64];
-						snprintf(ownFX, sizeof(ownFX), "FX\\%sFX", pl->pf->internalName);
-						preloadFX(&gLevel, scene, ownFX);
-						for (int k = 0; k < TCHR_ATTACK_COUNT; k++)
-							preloadAttackProjectile(&gLevel, scene, pl->attackStats[k]);
+						preloadPlayer(&gLevel, scene, pl, playerSet, false);
 						// The stage's animated scenery.
 						stageLoadAnimSets(st);
 						startLevelAudio(scene, levelPath, chr->animSet);
@@ -4550,7 +4576,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			drawSpeechBubbles(scene, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
 			if (gPlayerIn)
-				drawRadicalModeHUD(pl, drawX, drawY);
+				drawRadicalModeHUD(pl, drawX, drawY, 0.86f);
 			// Player.RenderOverlay, then MainHUD's screen
 			if (gPlayerIn)
 				hudDrawOverlay(hud, scene, pl, drawX, drawY);
@@ -4707,4 +4733,433 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	dataUseVideoMemory(false);
 	return toTitle;
+}
+
+// ---- How To Play (GameSettings.GameContextHowToPlay: its scene as the context, its HUD HowToPlay) ----
+
+#define HTP_LEVEL     "level/HowToPlay.lvl"
+#define HTP_STAGE     "stage/HowToPlay.stg"
+#define HTP_BANK      "HowToPlay"
+#define HTP_MAX_CHARS 8
+#define HTP_EXIT_FADE 1.0f // (Exit: SwitchToContext to the character select, a second's black, the music fading)
+#define HTP_HUD_DEPTH 0.9f // (its HUD's: the menus', drawn in order)
+// The panels' places (ShowCharacterPanels: the one player's, or radical mode's tutorial's and two players' first, and
+// the second's), on the game's screen; on the 3DS's, a panel's frame kept HTP_PANEL_MARGIN px in from its sides
+static const float kHtpPanel1P[2] = { 23, 97 }, kHtpPanel2P1[2] = { 101, 76 }, kHtpPanel2P2[2] = { 298, 76 };
+#define HTP_PANEL_MARGIN 4.0f
+
+// Its players: one per character its sequences use (HowToPlaySequence.SpawnPlayer: Scene2d.SpawnPlayer of the
+// character's pool, the same object each time), each with its panel (CharacterSelectionPanel: a player's own, set up
+// again for each new player)
+typedef struct {
+	const TchrCharacter* chr;
+	Player               p;
+	Hud*                 panel;
+	bool                 panelStarted;
+	float                panelX, panelY; // (where ShowCharacterPanels last put it)
+} HtpChar;
+static HtpChar           gHtpChars[HTP_MAX_CHARS];
+static int               gHtpCharCount;
+static const Characters* gHtpCharacters;
+static const AttackList* gHtpAttacks;
+static HtpChar*          gHtpShown[2]; // (the panels shown: the sequence's players')
+static int               gHtpPanelsSerial;
+static u32               gHtpHeld;     // (this frame's buttons held: the hold to skip's)
+
+static HtpChar* htpChar(const char* name)
+{
+	for (int i = 0; i < gHtpCharCount; i++)
+		if (!strcmp(gHtpChars[i].chr->name, name))
+			return &gHtpChars[i];
+	return NULL;
+}
+
+static HtpChar* htpCharOf(const Player* p)
+{
+	for (int i = 0; p && i < gHtpCharCount; i++)
+		if (&gHtpChars[i].p == p)
+			return &gHtpChars[i];
+	return NULL;
+}
+
+static void htpRefresh(void* ctx) { howToPlayRefreshInput(ctx); }
+
+// Scene2d.SpawnPlayer: the pool's object at the scene's list's end, set up and reset where it spawns, then SpawnIn
+// (not at the start: dropping in), on its sequence's controller
+static Player* htpSpawnPlayer(void* ctx, const char* character, Vec3 pos, HtpController* controller)
+{
+	Scene* s = ctx;
+	HtpChar* hc = htpChar(character);
+	if (!hc)
+		return NULL;
+	Player* p = &hc->p;
+	playerInit(p, hc->chr, &gHtpCharacters->hdr->settings, dataSet(hc->chr->animSet), gHtpAttacks, s, NULL, NULL);
+	p->c.obj.pooled = true;
+	const LvlPlayerClass* cls = levelPlayerClass(&gLevel, hc->chr->name);
+	if (cls)
+		playerSetClass(p, cls);
+	playerLinkMessages(p);
+	playerSetInput(p, &controller->input);
+	p->inputRefresh = htpRefresh;
+	p->inputRefreshCtx = controller;
+	p->c.obj.initialPos = pos;
+	playerSpawn(p, pos.x, pos.y, pos.z, false);
+	p->spawnDroppingIn = true;
+	sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, p);
+	hc->panelStarted = false; // (a new PlayerInfo: its panel from the start)
+	return p;
+}
+
+// Scene2d.RemovePlayer: out (the pool takes it back at the playfield's PostTick)
+static void htpDespawnPlayer(void* ctx, Player* p)
+{
+	p->c.obj.active = false;
+	sceneRemovePlayer(ctx, p);
+	p->inputRefresh = NULL;
+}
+
+static bool htpInScene(const Scene* s, const Player* p)
+{
+	for (int i = 0; i < s->playerCount; i++)
+		if (s->players[i] == p)
+			return true;
+	return false;
+}
+
+// CharacterSelectionContainer.Tick: every player's panel (Show/HideCharacterPanels: which show, and where)
+static void htpPanelsTick(HowToPlay* h, Scene* s, float dt)
+{
+	if (!h->characterPanels)
+		gHtpShown[0] = gHtpShown[1] = NULL;
+	if (h->panelsSerial != gHtpPanelsSerial) {
+		gHtpPanelsSerial = h->panelsSerial;
+		bool two = h->panelPlayers[0] && h->panelPlayers[1];
+		for (int k = 0; k < 2; k++) {
+			HtpChar* hc = htpCharOf(h->panelPlayers[k]);
+			gHtpShown[k] = hc;
+			if (!hc)
+				continue;
+			const float* at = k ? kHtpPanel2P2 : two || h->panelsRadical ? kHtpPanel2P1 : kHtpPanel1P;
+			hc->panelX = at[0];
+			hc->panelY = at[1];
+			hudPanelSkipStatAnimations(hc->panel);
+		}
+	}
+	for (int i = 0; i < gHtpCharCount; i++) {
+		HtpChar* hc = &gHtpChars[i];
+		if (!hc->panel || !htpInScene(s, &hc->p))
+			continue;
+		if (!hc->panelStarted) {
+			hudPanelStart(hc->panel, &hc->p);
+			hc->panelStarted = true;
+		}
+		hudPanelTick(hc->panel, &hc->p, hc->panelX, hc->panelY, dt);
+	}
+}
+
+// The HUD's tick (Scene2d.Tick's, freeze frames too): the sequences, the panels, then its menus
+static void htpSceneHudTick(Scene* s, float dt, void* ctx)
+{
+	HowToPlay* h = ctx;
+	howToPlayHudTick(h, dt);
+	htpPanelsTick(h, s, dt);
+	htpHudTick(h, gHtpHeld, dt);
+}
+
+// A shown panel's offset on the 3DS (ox: the game screen's left there): its frame kept HTP_PANEL_MARGIN px in from
+// the screen's sides; its frame (GetCharacterPanelZone) into zone
+static float htpPanelFit(const HtpChar* hc, float ox, float zone[4])
+{
+	if (!hudPanelZone(hc->panel, &zone[0], &zone[1], &zone[2], &zone[3]))
+		return 0;
+	float left = ox + zone[0], right = left + zone[2];
+	if (left < HTP_PANEL_MARGIN)
+		return HTP_PANEL_MARGIN - left;
+	if (right > 400 - HTP_PANEL_MARGIN)
+		return 400 - HTP_PANEL_MARGIN - right;
+	return 0;
+}
+
+static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageCamera* cam, const ScreenView* view,
+                    float exitFade)
+{
+	animSetSheetEvictor(evictEffectSheet);
+	animNextFrame();
+	gViewX = view->x;
+	int actorCount = sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	gfxSet3D(false);
+	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255)); // (the camera's view is clear where nothing's drawn: the menu shows)
+	C2D_SceneBegin(top);
+	// The HUD's screen is the game camera's frame (its 480x270), the camera's shake the game's alone
+	float ox = cam->x - view->x, oy = cam->y - view->y;
+	float drawX = view->x - scene->shakeOffsetX, drawY = view->y - scene->shakeOffsetY;
+	htpHudDrawUnder(ox, oy);
+	memcpy(st->backgroundColor, scene->backgroundOverlay.output, 4);
+	memcpy(st->foregroundColor, scene->foregroundOverlay.output, 4);
+	stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
+	drawEnemyWarnings(scene, drawX, drawY);
+	// Player.RenderOverlay, each player's (drawn by its panel's HUD): the co-op's revive bubble and button
+	for (int i = 0; i < scene->playerCount; i++) {
+		const HtpChar* hc = htpCharOf(scene->players[i]);
+		if (hc && hc->panelStarted)
+			hudDrawOverlay(hc->panel, scene, scene->players[i], drawX, drawY);
+	}
+	// HowToPlay.Render: its menu over the game, the panels, the notes by them, radical mode's HUD, the action flashes
+	htpHudDraw(&gHtp, ox, oy);
+	float dx[2] = { 0, 0 }, zone[2][4] = { { 0 } };
+	for (int k = 0; k < 2; k++)
+		if (gHtpShown[k]) {
+			dx[k] = htpPanelFit(gHtpShown[k], ox, zone[k]);
+			hudPanelDraw(gHtpShown[k]->panel, ox + dx[k], oy);
+		}
+	for (int k = 0; k < 2; k++)
+		if (gHtpShown[k] && htpInScene(scene, &gHtpShown[k]->p))
+			htpHudDrawNotes(howToPlayPlayerIndex(&gHtp, &gHtpShown[k]->p), zone[k][0], zone[k][1], zone[k][2],
+			                zone[k][3], ox + dx[k], oy);
+	for (int i = 0; i < scene->playerCount; i++)
+		drawRadicalModeHUD(scene->players[i], drawX, drawY, HTP_HUD_DEPTH);
+	htpHudDrawFlashes(&gHtp, ox, oy);
+	// (the camera's fader, the context's fade, then Exit's black)
+	if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
+		const uint8_t* fc = scene->faderColor;
+		int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
+		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
+	}
+	if (gContextFade.state != FADER_FADED_IN) {
+		const uint8_t* cc = gContextFade.color;
+		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
+	}
+	if (exitFade >= 0)
+		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (exitFade > 1 ? 1 : exitFade))));
+	C3D_FrameEnd(0);
+}
+
+bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
+{
+	consoleClear();
+	printf("Loading...\n");
+	frameBegin2D(); // (black while it loads)
+	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+	C2D_SceneBegin(top);
+	C3D_FrameEnd(0);
+	Characters chars;
+	void* attackBlob = NULL;
+	AttackList attacks;
+	if (!loadCharacters(&chars) || !loadAttacks(&attackBlob, &attacks)) {
+		free(chars.blob);
+		return aptMainLoop();
+	}
+	gStory = story;
+	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
+		if (gStory || strcmp(kFontNames[i], "NutshellNewsEmboss"))
+			fontLoad(&gFonts[i], kFontNames[i]);
+	audioInit();
+	gPlaySoundHook = playSoundHook;
+	gPlayerSetLoader = dataSet;
+	gAudioHooks = &kAudioHooks;
+	gPlayerPalette = DEFAULT_PALETTE; // (GamePlayerInfo.SelectedPalette: the players' first)
+	gDifficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
+	gDisableCameraShake = !frontendShakingEnabled();
+	gHtpCharacters = &chars;
+	gHtpAttacks = &attacks;
+	gHtpCharCount = 0;
+	gHtpShown[0] = gHtpShown[1] = NULL;
+	gHtpPanelsSerial = 0;
+	Stage* st = &gStages[0];
+	Scene* scene = &gScenes[0];
+	StageCamera* cam = &gCams[0];
+	const char* failed = NULL;
+	bool loaded = false;
+	dataUseVideoMemory(true);
+	void* blob = readLevel(HTP_LEVEL, NULL);
+	if (!blob)
+		failed = HTP_LEVEL;
+	else if (!stageLoad(st, HTP_STAGE))
+		failed = HTP_STAGE;
+	if (!failed) {
+		gRoomsLoaded = 1;
+		gMaps[0] = stageCollisionMap(st);
+		cameraInit(cam, st->path, st->hdr->pathCount, (float)(st->hdr->hmWidth * st->hdr->hmTileSize),
+		           (float)(st->hdr->hmHeight * st->hdr->hmTileSize), 0, 0);
+		cam->x = cam->y = 0; // (its GameCamera2d, where the scene has it)
+		sceneInit(scene, cam, &gMaps[0], &attacks);
+		scene->difficulty = gDifficulty;
+		scene->story = story;
+		scene->growPool = growPool;
+		scene->growPoolCtx = &gLevel;
+		stageRoomsReset(&gStageRooms);
+		contextFadeReset();
+		HtpHost host = { htpSpawnPlayer, htpDespawnPlayer, scene };
+		howToPlayInit(&gHtp, scene, &host, story);
+		// (its characters: the sequences')
+		const LvlHeader* lh = blob;
+		const LvlHowToPlaySequence* seqs = (const LvlHowToPlaySequence*)((const uint8_t*)blob + lh->howToPlayOffset);
+		for (uint32_t i = 0; i < lh->howToPlayCount; i++)
+			for (int k = 0; k < 2; k++) {
+				const char* name = k ? seqs[i].secondPlayerCharacter : seqs[i].playerCharacter;
+				for (int c = 0; name[0] && !htpChar(name) && c < (int)chars.hdr->count && gHtpCharCount < HTP_MAX_CHARS; c++)
+					if (!strcmp(chars.chars[c].name, name))
+						gHtpChars[gHtpCharCount++] = (HtpChar){ .chr = &chars.chars[c] };
+			}
+		enemyResetWanderSpots();
+		if (levelLoad(&gLevel, blob, true, gScenes, &attacks, &failed)) {
+			howToPlaySetGroups(&gLevel.groups);
+			scene->hudTick = htpSceneHudTick;
+			scene->hudTickCtx = &gHtp;
+			scene->plainCamera = true; // (its GameCamera2d: no camera collisions)
+			// The sounds: its bank and its characters'
+			audioFreeBanks();
+			audioLoadBank(HTP_BANK);
+			for (int i = 0; i < gHtpCharCount; i++) {
+				const char* p = strstr(gHtpChars[i].chr->animSet, "Players/");
+				if (p) {
+					char folder[64];
+					snprintf(folder, sizeof(folder), "%.*s", (int)strcspn(p + 8, "/"), p + 8);
+					audioLoadBank(folder);
+				}
+			}
+			// Each character's player set up once, out of the scene (its sequence brings it in), so everything it
+			// draws loads now, its panel's too
+			const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory };
+			for (int i = 0; i < gHtpCharCount && !failed; i++) {
+				HtpChar* hc = &gHtpChars[i];
+				const AnimSet* set = dataSet(hc->chr->animSet);
+				if (!set) {
+					failed = hc->chr->animSet;
+					break;
+				}
+				playerInit(&hc->p, hc->chr, &chars.hdr->settings, set, &attacks, scene, NULL, NULL);
+				const LvlPlayerClass* cls = levelPlayerClass(&gLevel, hc->chr->name);
+				if (cls)
+					playerSetClass(&hc->p, cls);
+				scene->objectCount--;
+				scene->playerCount--;
+				if (!scene->started)
+					scene->levelCount--;
+				preloadPlayer(&gLevel, scene, &hc->p, set, true); // (the co-op moves' too)
+				hc->panel = hudCreate(&hudEnv);
+				hudPanelStart(hc->panel, &hc->p);
+			}
+			// (the co-op moves' effects, and radical mode's flash in story mode)
+			preloadFX(&gLevel, scene, gSettings.cheerUpFXPath);
+			preloadFX(&gLevel, scene, gSettings.reviveFXPath);
+			if (gStory)
+				preloadAllSheets(dataSet("anim/FX/RadicalMode/RadicalMode.anm"), OBJECT_PALETTE);
+			stageLoadAnimSets(st);
+			// Its HUD's menus (in the linear heap: the video memory left to the game's sheets)
+			dataUseVideoMemory(false);
+			if (!failed && !htpHudLoad(fontNamed, story))
+				failed = "menu/HowToPlayFG.mnu";
+			dataUseVideoMemory(true);
+			if (!failed) {
+				// The context's Init and Reset: the HUD's reset first (the sequences out, in name order), then the
+				// scene's objects'
+				howToPlayReset(&gHtp);
+				sceneReset(scene);
+				htpHudReset(&gHtp);
+				audioResetAll();
+				AudioRandom r = { audioRandInt, audioRandFloat, scene };
+				audioSetRandom(&r);
+				audioPlayMusic("MISC_How_To_Play_Loop", "MISC_How_To_Play_Intro", true, false, 1);
+				animResetLateLoads();
+				loaded = true;
+			}
+		}
+	}
+	if (blob && gLevel.blob != blob)
+		linearFree(blob);
+	consoleClear();
+	if (!loaded) {
+		printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the How To Play");
+		printf("Graphics memory free: %.1f MB\nSTART to go on.\n", linearSpaceFree() / 1048576.0f);
+		playlogNote("failed to load %s: graphics memory free %.1f MB", failed ? failed : "the How To Play",
+		            linearSpaceFree() / 1048576.0f);
+	} else {
+		dataPrintMemoryFree();
+		// (the playtest log: its start, its memory, written out behind the black; from here on its late sheets and slow
+		// frames)
+		playlogSetContext("HowToPlay");
+		playlogNewStage();
+		playlogNote("start: How To Play (%s), difficulty %d", story ? "story" : "arcade", gDifficulty);
+		playlogMemoryReport();
+		playlogOtherMemory();
+		playlogFlush();
+		animSetLateLogging(true);
+	}
+	ScreenView view = { 0 };
+	viewUpdate(&view, cam, st, NULL, true);
+	float exitFade = -1;
+	bool closing = false;
+	u64 lastFrameEnd = svcGetSystemTick();
+	while (loaded && !(closing = !aptMainLoop())) {
+		hidScanInput();
+		u32 down = hidKeysDown();
+		gHtpHeld = hidKeysHeld();
+		float tickMs = 0; // (this frame's update time, for the playtest log)
+		if (exitFade >= 0) {
+			// (Exit's SwitchToContext: the How To Play no longer ticked, a second's black, the music fading with it)
+			exitFade += FRAME_TIME;
+			audioTick(FRAME_TIME);
+			if (exitFade >= HTP_EXIT_FADE)
+				break;
+		} else {
+			u64 tickStart = svcGetSystemTick();
+			// (the local player's controller: the pages' LB and RB, the 3DS's L and R)
+			gHtp.flipBackPressed = (down & KEY_L) != 0;
+			gHtp.flipNextPressed = (down & KEY_R) != 0;
+			sceneTickColorOverlays(scene, FRAME_TIME);
+			contextFadeTick(FRAME_TIME);
+			sceneTick(scene, FRAME_TIME); // (its HUD's tick in it)
+			audioTick(FRAME_TIME);
+			if (!scene->frozeThisFrame) {
+				// (its GameCamera2d's PostTick: its first spends its reset, the scene then seen on screen; it stays where
+				// it starts, where the game's eases 2 px down as a player first goes low: its following isn't ported)
+				cameraUpdateNoPlayer(cam);
+				stageUpdate(st, FRAME_TIME);
+				sceneTickSpawner(scene, FRAME_TIME);
+			}
+			howToPlayControllersTick(&gHtp, FRAME_TIME); // (PlayerManager.Tick, after the scene's)
+			if (gHtp.exited) {
+				exitFade = 0;
+				audioStopMusic(HTP_EXIT_FADE);
+			}
+			tickMs = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
+		}
+		htpDraw(top, st, scene, cam, &view, exitFade);
+		// (the playtest log: this frame, if it was slow, at its first player)
+		u64 now = svcGetSystemTick();
+		float frameMs = (now - lastFrameEnd) / (float)CPU_TICKS_PER_MSEC;
+		lastFrameEnd = now;
+		const Player* first = scene->playerCount > 0 ? scene->players[0] : NULL;
+		playlogFrame(tickMs, C3D_GetProcessingTime(), C3D_GetDrawingTime(), frameMs, exitFade >= 0 ? "leaving" : "play",
+		             first ? first->c.obj.pos.x : 0, first ? first->c.obj.pos.y : 0);
+	}
+	animSetLateLogging(false);
+	if (loaded) {
+		playlogNote("left the How To Play");
+		playlogFlush();
+	}
+	if (!loaded) // (on to the character select all the same, once START's pressed)
+		waitForStart();
+	htpHudFree();
+	for (int i = 0; i < gHtpCharCount; i++) {
+		hudDestroy(gHtpChars[i].panel);
+		gHtpChars[i].panel = NULL;
+	}
+	gHtpCharCount = 0;
+	freeRooms();
+	levelFree(&gLevel);
+	freeSets();
+	for (unsigned i = 0; i < sizeof(gFonts) / sizeof(gFonts[0]); i++)
+		fontFree(&gFonts[i]);
+	gPlaySoundHook = NULL;
+	gAudioHooks = NULL;
+	audioStopAll();
+	audioExit();
+	free(attackBlob);
+	free(chars.blob);
+	dataUseVideoMemory(false);
+	consoleClear();
+	return !closing;
 }

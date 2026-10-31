@@ -2309,7 +2309,7 @@ static bool attackBoxAt(const Character* c, int i, const AnimSet** set, const Ta
 	return attackBoxAtEx(c, i, set, box, &extra);
 }
 
-Rect charAttackBox(const Character* c, int i)
+static Rect attackBoxBase(const Character* c, int i)
 {
 	const AnimSet* set;
 	const TanmBox* b;
@@ -2336,6 +2336,18 @@ Rect charAttackBox(const Character* c, int i)
 			r.x = -r.w - r.x;
 		r.x += (int)c->boxAnimPos[0];
 		r.y += (int)c->boxAnimPos[1];
+	}
+	return r;
+}
+
+Rect charAttackBox(const Character* c, int i)
+{
+	Rect r = attackBoxBase(c, i);
+	if (c->attackBoxesInflated) { // (Rectangle.Inflate(480, 480))
+		r.x -= 480;
+		r.y -= 480;
+		r.w += 960;
+		r.h += 960;
 	}
 	return r;
 }
@@ -2463,7 +2475,18 @@ const DamageInfo* charAttackBoxDamage(const Character* c, int i)
 	return c->currentAttackDamage.valid ? &c->currentAttackDamage : NULL;
 }
 
+static Range attackBoxDepthBase(const Character* c, int i);
 Range charAttackBoxDepth(const Character* c, int i)
+{
+	Range r = attackBoxDepthBase(c, i);
+	if (c->attackBoxesInflated) {
+		r.min -= 480;
+		r.max += 480;
+	}
+	return r;
+}
+
+static Range attackBoxDepthBase(const Character* c, int i)
 {
 	if (!strcmp(charAttackBoxName(c, i), "BodyAttackBox")) {
 		if (c->currentBodyAttackDamage.valid)

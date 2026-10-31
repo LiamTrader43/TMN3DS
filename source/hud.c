@@ -169,14 +169,20 @@ struct Hud {
 	Gauge  gauges[MAX_GAUGE];
 	int    gaugeCount;
 	const GameFont* fonts[3]; // NutshellNewsOutline (popups), AverageJoe (buttons), BigAppleOutline
-	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[5]; // A, A pressed, X, X pressed, START
+	// A, A pressed, X, X pressed, START; (the How To Play's co-op overlays) L, the reviver's gauge's background and bar
+	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[8];
 	float  flashA, flashX;
+	// (the How To Play's) a downed player's revive bubble (HUD/Revive's Revivebubble), from its start each time it shows
+	const AnimSet* reviveSet;
+	Animator       revive;
+	bool           reviveShown;
 	// The panel's controls
 	int panel, group, characterPanel, score, lives, livesIcon, livesLost, characterName, hp, hpLow, mutationHP,
 	    mutationHPLow, special[3], specialCount, specialInfinite, comboPoints, comboValue, comboText, radicalPrompt,
 	    gameOver, pressToJoin, continuePanel, livesInfinite, livesInfiniteOutline, arrowLeft, arrowsPalette,
 	    paletteSquare;
 	int   panelState; // 0 waiting for the player, 4 ready, 5 game over
+	bool  skipStatAnimations; // (RequestSkipStatUpdateAnimations: done at the panel's next tick)
 	// CharacterLifeBar (the player's; the mutation's isn't shown)
 	bool  lifeBarVisible, lifeBarWasVisible, lifeBarWasPrimary, transitionActive, transitionOpening;
 	float transitionTimer, lowHPPulseTimer, currentMaxHP, trueMaxHP;
@@ -672,7 +678,7 @@ void hudDestroy(Hud* h)
 	menuFree(&h->hud.menu);
 	menuFree(&h->reminder.menu);
 	menuFree(&h->grab.menu);
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 8; i++)
 		if (h->glyphs[i].ok)
 			C3D_TexDelete(&h->glyphs[i].tex);
 	free(h);
@@ -871,6 +877,7 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->livesLostActive = false;
 	h->lastNotEnoughNinjaPower = pl ? pl->notEnoughNinjaPowerCount : 0;
 	h->panelState = 0;
+	h->skipStatAnimations = false;
 	// The boss bars (MainHUD.Init/Reset: hidden)
 	for (int b = 0; b < 2; b++) {
 		char name[16];
@@ -1372,21 +1379,19 @@ static void showChallengeUpdate(Hud* h, int kind, const char* text);
 // MainHUD.ShowChallengeUpdate's: the level's start reminder (no info), a challenge completed or failed
 enum { CHALLENGE_REMINDER, CHALLENGE_COMPLETED, CHALLENGE_FAILED };
 
-void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
+// Gauge.StopAnimation: at its target now
+static void gaugeStop(Gauge* g)
 {
-	(void)cam;
-	(void)busy;
-	if (!h || !h->ok || !pl)
+	if (!g)
 		return;
-	h->inPausedState = false;
-	if (s->timeInStage >= 0.5f && !s->hudCutsceneActive && !h->reminderShown) { // (ShowChallengeUpdate(null))
-		if (h->env.story)
-			showChallengeUpdate(h, CHALLENGE_REMINDER, "");
-		h->reminderShown = true;
-	}
-	tickChallengeUpdate(h, dt); // (MainHUD.TickChallengeUpdate / TickPowerLevelUp: story mode's popups)
-	tickPowerLevelUp(h, dt);
-	// The panel (CharacterSelectionPanel.Tick)
+	g->current = g->previous = g->target;
+	g->timer = g->duration = 0;
+}
+
+// The player's panel (CharacterSelectionPanel.Tick, and the container's placing of it at (x, y) plus its shake), then
+// the menu's controls (GameMenu.Tick)
+static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
+{
 	if (h->panelState == 0 && pl->c.obj.active)
 		panelReady(h, pl);
 	if (h->panelState == 4) {
@@ -1406,7 +1411,21 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 		// CharacterSelectionContainer: the panel in its place (plus its shake)
 		setVisible(h, h->panel, true);
 		if (h->panel >= 0)
-			placeControl(&h->hud, h->panel, 0 + shakeOffsetX(&h->panelShake), 0 + shakeOffsetY(&h->panelShake));
+			placeControl(&h->hud, h->panel, x + shakeOffsetX(&h->panelShake), y + shakeOffsetY(&h->panelShake));
+	}
+	// (RequestSkipStatUpdateAnimations: the counts as they are, the bars at their values)
+	if (h->skipStatAnimations && h->panelState == 4) {
+		h->ninjaPowerLastCount = pl->ninjaPowerStacks;
+		effectStop(h, &h->ninjaPowerGain);
+		h->comboLastCount = pl->comboPoints;
+		effectStop(h, &h->comboLoss);
+		effectStop(h, &h->comboGain);
+		h->transitionActive = false;
+		gaugeStop(gaugeOf(h, h->hp));
+		gaugeStop(gaugeOf(h, h->hpLow));
+		for (int k = 0; k < 3; k++)
+			gaugeStop(gaugeOf(h, h->special[k]));
+		h->skipStatAnimations = false;
 	}
 	// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges (shown: it and its parents up the
 	// chain, 16 of them at most, visible). A parent before its child in the list has its own answer already (nothing
@@ -1438,6 +1457,23 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 		if (c->gauge >= 0)
 			gaugeTick(&h->gauges[c->gauge], dt);
 	}
+}
+
+void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
+{
+	(void)cam;
+	(void)busy;
+	if (!h || !h->ok || !pl)
+		return;
+	h->inPausedState = false;
+	if (s->timeInStage >= 0.5f && !s->hudCutsceneActive && !h->reminderShown) { // (ShowChallengeUpdate(null))
+		if (h->env.story)
+			showChallengeUpdate(h, CHALLENGE_REMINDER, "");
+		h->reminderShown = true;
+	}
+	tickChallengeUpdate(h, dt); // (MainHUD.TickChallengeUpdate / TickPowerLevelUp: story mode's popups)
+	tickPowerLevelUp(h, dt);
+	panelTick(h, pl, 0, 0, dt);
 	// The balloon minigame (MainHUD on UpdateBalloonMiniGame)
 	for (int i = 0; h->balloonTitle >= 0 && i < s->objectCount; i++) {
 		if (!balloonCoordinatorIs(s->objects[i]))
@@ -1531,6 +1567,21 @@ static void drawButtonText(const Hud* h, const GameFont* f, int g, float x, floa
 	C2D_ImageTint tint;
 	C2D_AlphaImageTint(&tint, (float)(color >> 24) / 255.0f);
 	C2D_DrawImageAt(img, floorf(roundf(x)), top, DEPTH, color >> 24 == 0xFF ? NULL : &tint, 1.0f, 1.0f);
+}
+
+// A glyph's first w columns at (x, y) (DrawTexture with a source rectangle)
+static void drawGlyphPart(const Hud* h, int g, int w, float x, float y)
+{
+	if (!h->glyphs[g].ok || w <= 0)
+		return;
+	int hh = h->glyphs[g].h;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)w, .height = (u16)hh,
+		.left = 0, .right = (float)w / h->glyphs[g].tex.width,
+		.top = 1.0f, .bottom = 1.0f - (float)hh / h->glyphs[g].tex.height,
+	};
+	C2D_Image img = { (C3D_Tex*)&h->glyphs[g].tex, &sub };
+	C2D_DrawImageAt(img, floorf(x), floorf(y), DEPTH, NULL, 1.0f, 1.0f);
 }
 
 static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, float oy)
@@ -1861,6 +1912,73 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 		drawControl(h, hs, h->balloonTitle, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
 }
 
+void hudPanelStart(Hud* h, Player* pl)
+{
+	hudStart(h, NULL, pl);
+	if (!h || !h->ok)
+		return;
+	// (the co-op overlays over the player: its revive bubble, the reviver's button and gauge)
+	static const char* const kCoop[3] = { "ButtonLB", "FillGaugeEmpty", "FillGaugeFull" };
+	for (int k = 0; k < 3; k++)
+		if (!h->glyphs[5 + k].ok)
+			loadGlyph(h, 5 + k, kCoop[k]);
+	h->reviveSet = h->env.dataSet("anim/HUD/Revive/Revive.anm");
+	if (h->reviveSet) {
+		h->env.preload(h->reviveSet, 0);
+		animatorInit(&h->revive, h->reviveSet);
+		int a = animFind(h->reviveSet, "Revivebubble");
+		if (a >= 0)
+			animatorSetAnim(&h->revive, a);
+	}
+	h->reviveShown = false;
+}
+
+void hudPanelSkipStatAnimations(Hud* h)
+{
+	if (h)
+		h->skipStatAnimations = true;
+}
+
+void hudPanelTick(Hud* h, Player* pl, float x, float y, float dt)
+{
+	if (!h || !h->ok || !pl)
+		return;
+	panelTick(h, pl, x, y, dt);
+	// (Player.Tick's: its revive bubble, reset as it shows, held while it's being revived; the 1-UP)
+	if (h->reviveSet && pl->reviveAnimVisible) {
+		if (!h->reviveShown)
+			animatorReset(&h->revive);
+		h->revive.paused = pl->reviveAnimPaused;
+		animatorTick(&h->revive, dt);
+	}
+	h->reviveShown = pl->reviveAnimVisible;
+	if (h->oneUpSet && pl->hudOneUpTimer > 0)
+		animatorTick(&h->oneUp, dt);
+}
+
+void hudPanelDraw(Hud* h, float ox, float oy)
+{
+	if (!h || !h->ok || h->panel < 0 || h->panelState == 0)
+		return;
+	drawControl(h, &h->hud, h->panel, ox, oy);
+}
+
+bool hudPanelZone(const Hud* h, float* x, float* y, float* w, float* hh)
+{
+	if (!h || !h->ok || h->characterPanel < 0)
+		return false;
+	const HudCtl* c = &h->hud.c[h->characterPanel];
+	if (!c->set)
+		return false;
+	// (AnimatedObjectControl.GetSelectionZone: its frame's rectangle where it is; 10 x 10 for a narrower one)
+	const TanmFrame* f = &c->set->frames[animatorFrame(&c->anim)];
+	*x = c->x + (float)f->rectX;
+	*y = c->y + (float)f->rectY;
+	*w = f->rectW <= 2 ? 10 : (float)f->rectW;
+	*hh = f->rectW <= 2 ? 10 : (float)f->rectH;
+	return true;
+}
+
 // The score popups' colors (Player.SCORE_POPUP_COLORS)
 static const u32 kScorePopupColors[4] = { 0xFF3FFBFF, 0xFFFE9E27, 0xFFFFFFFF, 0xFFAF0808 };
 
@@ -1893,8 +2011,9 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 	float px = pl->c.obj.pos.x - drawX, py = pl->c.obj.pos.y - pl->c.obj.pos.z - drawY; // (Position.To2D)
 	const float spawnIDOffset[2] = { 0, -62 };
 	if (playerHasControl(pl)) {
-		// The spawn ID bubble, its first 3 seconds in control: the underlay and the "P1" flashing
-		if (pl->hudSpawnIDShowTimer > 0 && pl->hudSpawnIDShowTimer <= 3 && h->spawnIDSet) {
+		// The spawn ID bubble, its first 3 seconds in control (not the How To Play's players'): the underlay and the
+		// "P1" flashing
+		if (pl->hudSpawnIDShowTimer > 0 && pl->hudSpawnIDShowTimer <= 3 && !pl->htp.active && h->spawnIDSet) {
 			const AnimSet* sheet = h->env.sheetSet(h->spawnIDSet, 0);
 			bool flash = fmodf(pl->hudSpawnIDShowTimer, 0.4f) < 0.2f;
 			u32 base = settingColor(pl->pf->infoSpawnIDBaseColor), fl = settingColor(pl->pf->infoSpawnIDFlashColor);
@@ -1909,6 +2028,15 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 					                     -1, colors[k]);
 			}
 		}
+	}
+	// A downed player's revive bubble (co-op: not in a cutscene nor waiting for the game's load; nor, survival's,
+	// sucked into its portal)
+	if (pl->reviveAnimVisible && h->reviveSet && pl->c.state != PLAYER_STATE_WAIT_FOR_GAME_LOAD &&
+	    pl->c.state != PLAYER_STATE_CUTSCENE) {
+		const AnimSet* sheet = h->env.sheetSet(h->reviveSet, 0);
+		if (sheet)
+			animDrawFrame(sheet, 0, animatorFrame(&h->revive), floorf(px + pl->pf->reviveAnimOffset[0]),
+			              floorf(py + pl->pf->reviveAnimOffset[1]), DEPTH, false);
 	}
 	// The score popups: rising and cycling colors
 	const GameFont* nutshell = h->fonts[0];
@@ -1935,6 +2063,18 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 				animDrawFrame(sheet, 0, animatorFrame(&h->oneUp), floorf(px + spawnIDOffset[0]),
 				              floorf(py + spawnIDOffset[1] - k * 16), DEPTH, false);
 		}
+	}
+	// A reviver's ReviveInstigator (co-op): its button (CheerUpRevive's, L) and under it, while it holds it, its gauge
+	// (GaugeBar: the background, then the bar's region as full as the hold)
+	if (pl->showReviveInstigatorHUD) {
+		float gx = px + pl->pf->reviveInstigatorHUDOffset[0], gy = py + pl->pf->reviveInstigatorHUDOffset[1];
+		if (pl->reviveInstigatorTimer > 0 && h->glyphs[6].ok && h->glyphs[7].ok) {
+			float hold = gSettings.reviveInstigatorHoldDuration;
+			float ratio = hold > 0 ? fminf(pl->reviveInstigatorTimer / hold, 1) : 1;
+			drawGlyphPart(h, 6, h->glyphs[6].w, gx + 6, gy + 24);
+			drawGlyphPart(h, 7, (int)ceilf(18.0f * ratio), gx + 6 + 1, gy + 24 + 1);
+		}
+		drawButtonText(h, h->fonts[1], 5, gx + 16, gy + 16, 1, kWhite);
 	}
 	// The grab reaction's prompt, and the special attack reminder
 	if (pl->showGrabReactionHUD && h->grab.count > 0) {

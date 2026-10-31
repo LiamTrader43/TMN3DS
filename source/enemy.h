@@ -202,9 +202,12 @@ typedef struct Enemy {
 	bool               shouldResetIdleOrbit, idleOrbitDirection, isKnockdownFallDone;
 	float              idleOrigin[2];
 	float              idleOrbitAngle, idleOrbitRadius, hoverTimer;
-	// Enemy.AttackCooldownOverride
-	bool               hasAttackCooldownOverride;
-	float              attackCooldownOverride;
+	// Enemy.AttackCooldownOverride, AttackCooldownInitialOverride
+	bool               hasAttackCooldownOverride, hasAttackCooldownInitialOverride;
+	float              attackCooldownOverride, attackCooldownInitialOverride;
+	// Enemy.HowToPlay*: a How To Play sequence's enemy (whether it attacks, moves; pulled to the player)
+	bool               htpActive, htpCanAttack, htpMagnetized, htpCanMove;
+	bool               htpPerformedAttack; // FootDynamite._performedHowToPlayAttack
 	// Enemy._dizzyFX: the stars drawn at the "Dizzy" anchor of the frames that have one (drawing only)
 	Animator          dizzyFX;
 	bool              hasDizzyFX;
@@ -221,6 +224,11 @@ struct LevelGroups;
 void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, const AttackList* attacks);
 // GameObject2d.Despawn (EnemySpawn's: inactive, and despawning)
 void enemyDespawn(Enemy* e, Scene* s);
+// The How To Play's enemies: HowToPlaySequence.StartWave's settings (no attack cooldowns, whether it attacks and
+// moves, its health), MagnetizeForHowToPlay, Despawn(JumpAway)
+void enemySetHowToPlay(Enemy* e, bool canAttack, bool canMove, int hp);
+void enemyMagnetizeForHowToPlay(Enemy* e, Scene* s);
+void enemyDespawnJumpAway(Enemy* e, Scene* s);
 // A boss's attacks, every one its data names (up to ENEMY_MAX_BOSS_ATTACKS, some NULL; 0 for other enemies): what it
 // can shoot, for preloading.
 #define ENEMY_MAX_BOSS_ATTACKS 40

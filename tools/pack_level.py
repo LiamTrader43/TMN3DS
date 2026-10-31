@@ -979,7 +979,7 @@ def main():
         values["@infoMenuStarAColor"] = info.get("MenuStarAColor", [255, 255, 255, 255])
         values["@infoSpawnIDBaseColor"] = info.get("PlayerSpawnIDBaseColor", [255, 255, 255, 255])
         values["@infoSpawnIDFlashColor"] = info.get("PlayerSpawnIDFlashColor", [255, 255, 255, 255])
-        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound', 'FallInManholeSound', 'BittenSound', 'SwangAroundSound']:
+        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound', 'FallInManholeSound', 'BittenSound', 'SwangAroundSound', 'RevivingSound']:
             values["@info" + k] = info.get(k) or ""
         values["@superJumpFXAnimation"] = info.get("SuperJumpFXAnimation", "")
         values["@specialFlashColor"] = info.get("SpecialFlashColor", [0, 0, 255, 255])

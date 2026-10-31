@@ -188,7 +188,12 @@ bool slotIsBlockedFor(const CombatRingSlot* slot, Scene* s, const Enemy* observe
 	int16_t oh = physicsHeightAt(s->map, owner->obj.pos.x, owner->obj.pos.y, NULL);
 	if ((float)abs(h - oh) > gSettings.enemyReachableHeight)
 		return true;
-	// (The counter-threat and how-to-play checks never apply offline.)
+	// (The counter-threat check never applies offline.) How To Play: only the attack slot on its right, no grab slot,
+	// unless the sequence lets enemies at its back
+	const struct Player* pl = slot->ring->owner;
+	if (pl->htp.active && !pl->htp.allowBackAttacks &&
+	    ((slot->type == SLOT_ATTACK && slot != &slot->ring->slots[RING_ATTACK_RIGHT]) || slot->type == SLOT_GRAB))
+		return true;
 	return false;
 }
 

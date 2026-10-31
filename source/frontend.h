@@ -17,11 +17,18 @@ typedef struct {
 	bool exitGame;        // the main menu's Exit picked (frontendRun false): the app closes
 	bool story;           // story mode (the main menu's Story): else arcade
 	bool storyNew;        // a new story (its first stage after the story intro), else Continue (the world map)
+	bool howToPlay;       // the How To Play next (the save hadn't had it shown in this mode), then the character select
+	bool howToPlayToMenu; // ...the main menu's How To Play instead (story mode's): then the main menu
+	bool characterSelect; // in: start at the character select (back from the How To Play), the mode and difficulty kept
+	bool mainMenu;        // in: start at the main menu (back from its How To Play)
 } FrontendChoice;
 
-// Runs the title screen, the main menu (Arcade: the difficulty select; Options; Exit; cancelling it goes back to the
-// title) and then the character select (cancelling it goes back to the difficulty select) until the player picks a
-// character; false if the app is closing or Exit was picked.
+// Runs the title screen, the main menu (Story; Arcade: the difficulty select; How To Play; Options; Exit; cancelling it
+// goes back to the title) and then the character select (cancelling it goes back to the difficulty select) until the
+// player picks a character; false if the app is closing or Exit was picked. A difficulty picked for a new game the save
+// hasn't shown this mode's How To Play for returns at once (out->howToPlay, the save's flag set): the caller plays it,
+// then runs this again with out->characterSelect. The main menu's How To Play returns at once too
+// (out->howToPlayToMenu): the caller plays it, then runs this again with out->mainMenu.
 bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out);
 
 // The character select alone (story mode's game over's Select Hero): 1 picked (out's character and palette), 0
@@ -127,3 +134,24 @@ bool sideMenuOpen(const SideMissionInfo* info);
 bool sideMenuTick(float dt, u32 down);
 void sideMenuDraw(void);
 void sideMenuClose(void);
+
+// The How To Play's HUD (HowToPlay: HowToPlayBG under the game; HowToPlayFG over it with the progress, the sequence's
+// controls text and its action flashes, the notes by the panels, the hold to skip), with the game's fonts. Drawn with
+// the game's 480x270 screen's top left at (ox, oy) on the 3DS's. Loads the menus' data (htpHudFree frees it).
+struct HowToPlay;
+bool htpHudLoad(const GameFont* (*fontSource)(const char* name), bool story);
+void htpHudFree(void);
+// HowToPlay.Reset's (the texts hidden, the arrows and the hold to skip from the start)
+void htpHudReset(const struct HowToPlay* h);
+// HowToPlay.Tick's, after the sequences' (howToPlayHudTick): a sequence just started's texts, the menus' animations,
+// the arrows, the header's bob; the hold to skip with the buttons held (its Exit at the next tick: h->skipTriggered)
+void htpHudTick(struct HowToPlay* h, u32 held, float dt);
+// RenderUnderGame (its depth not written: the game's drawn over it)
+void htpHudDrawUnder(float ox, float oy);
+// Render's start: the menu over the game (then the game draws the panels, htpHudDrawNotes, its radical mode HUD and
+// htpHudDrawFlashes)
+void htpHudDraw(const struct HowToPlay* h, float ox, float oy);
+// The notes by a shown panel of a How To Play player (its HowToPlayerIndex: the sequence's first or second), its
+// character panel's zone on the game screen (GetCharacterPanelZone), once the notes' delay is over
+void htpHudDrawNotes(int playerIndex, float zx, float zy, float zw, float zh, float ox, float oy);
+void htpHudDrawFlashes(const struct HowToPlay* h, float ox, float oy);

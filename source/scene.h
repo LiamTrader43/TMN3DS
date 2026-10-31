@@ -69,6 +69,7 @@ typedef enum {
 	OBJ_FIRE_LINK_PARTICLE, // SuperShredderFireLinkParticle (exotic.h)
 	OBJ_BAXTER_LASER, // BaxterLaser (statichazard.h: a Character underneath)
 	OBJ_TEXTURE,      // TextureGameObject with a triggered fade (fx.h)
+	OBJ_HOWTOPLAY_SEQUENCE, // HowToPlaySequence (howtoplay.h)
 } ObjectKind;
 
 typedef struct {
@@ -214,6 +215,14 @@ struct Scene {
 	// Scene2d.SpawnPlayer, for cutscenes that bring the players in (the game sets it up): true if it did.
 	bool              (*spawnPlayer)(Scene* s, int playerId, Vec3 pos, bool forced, void* ctx);
 	void*               spawnPlayerCtx;
+	// The scene's own HUD ticking with it (Scene2d.Tick's HUD.Tick: after the objects and the collisions; in a freeze
+	// frame, after the objects' freeze-frame tick, the HUD ignoring them): the How To Play's. NULL: none (a stage's
+	// MainHUD ticks outside).
+	void              (*hudTick)(Scene* s, float dt, void* ctx);
+	void*               hudTickCtx;
+	// Scene2d.CurrentCamera is a plain GameCamera2d (the How To Play's), not a stage's BeatEmUpCamera: players' camera
+	// collisions are left as they are
+	bool                plainCamera;
 	// The host's part of GameObjectPoolManager.AddPoolInternal: `count` new objects like the pool's (set up, disposed,
 	// inactive) into `out`; how many it made. NULL: pools don't grow.
 	int               (*growPool)(Scene* s, int pool, SceneObject** out, int count, void* ctx);

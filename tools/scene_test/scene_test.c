@@ -37,6 +37,7 @@
 #include "../../source/stageroom.h"
 #include "../../source/minigame.h"
 #include "../../source/exotic.h"
+#include "../../source/howtoplay.h"
 
 static void* readAll(const char* path, size_t* size)
 {
@@ -652,6 +653,90 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	return true;
 }
 
+// How To Play (a level with sequences): the players its sequences spawn, one per character (HowToPlaySequence.SpawnPlayer:
+// Scene2d.SpawnPlayer of the character's pool, POOLED_<character>_000), each on its sequence's scripted controller.
+#define HTP_MAX_CHARS 8
+typedef struct {
+	const TchrCharacter* chr;
+	Player               p;
+	bool                 spawned; // (ever)
+} HtpChar;
+static HtpChar   gHtpChars[HTP_MAX_CHARS];
+static int       gHtpCharCount;
+static HowToPlay gHtp;
+
+static void htpRefresh(void* ctx) { howToPlayRefreshInput(ctx); }
+
+static Player* htpSpawnPlayer(void* ctx, const char* character, Vec3 pos, HtpController* controller)
+{
+	Scene* s = ctx;
+	const TchrCharacter* chr = NULL;
+	for (int i = 0; i < gChars->count; i++)
+		if (!strcmp(((const TchrCharacter*)(gChars + 1))[i].name, character))
+			chr = &((const TchrCharacter*)(gChars + 1))[i];
+	if (!chr)
+		return NULL;
+	HtpChar* hc = NULL;
+	for (int i = 0; i < gHtpCharCount && !hc; i++)
+		if (gHtpChars[i].chr == chr)
+			hc = &gHtpChars[i];
+	if (!hc) {
+		if (gHtpCharCount >= HTP_MAX_CHARS)
+			return NULL;
+		hc = &gHtpChars[gHtpCharCount++];
+		hc->chr = chr;
+	}
+	Player* p = &hc->p;
+	// (the pool's object: in the scene's list at its end, reset, where it spawns; then SpawnIn)
+	const LvlHeader* lh = (const LvlHeader*)gLvl;
+	playerInit(p, chr, &gChars->settings, loadSet(gRomfs, chr->animSet), gAttacks, s, NULL, NULL);
+	p->c.obj.pooled = true;
+	const LvlPlayerClass* classes = (const LvlPlayerClass*)(gLvl + lh->playerClassesOffset);
+	for (uint32_t k = 0; k < lh->playerClassCount; k++)
+		if (!strcmp(classes[k].name, chr->name))
+			playerSetClass(p, &classes[k]);
+	playerLinkMessages(p);
+	playerSetInput(p, &controller->input);
+	p->inputRefresh = htpRefresh;
+	p->inputRefreshCtx = controller;
+	p->c.obj.initialPos = pos;
+	playerSpawn(p, pos.x, pos.y, pos.z, false);
+	p->spawnDroppingIn = true; // (SpawnIn not at the start, not forced)
+	sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, p);
+	hc->spawned = true;
+	return p;
+}
+
+// Scene2d.RemovePlayer: out (the pool takes it back at the playfield's PostTick)
+static void htpDespawnPlayer(void* ctx, Player* p)
+{
+	Scene* s = ctx;
+	p->c.obj.active = false;
+	sceneRemovePlayer(s, p);
+	p->inputRefresh = NULL;
+}
+
+static void htpHudTick(Scene* s, float dt, void* ctx) { howToPlayHudTick(ctx, dt); }
+
+// The trace's player "<class>|POOLED_<character>_<n>" as ours (NULL: not one of the How To Play's characters)
+static HtpChar* htpCharFor(const char* bar)
+{
+	if (!bar || strncmp(bar + 1, "POOLED_", 7))
+		return NULL;
+	for (int i = 0; i < gChars->count; i++) {
+		const TchrCharacter* chr = &((const TchrCharacter*)(gChars + 1))[i];
+		size_t n = strlen(chr->name);
+		if (!strncmp(bar + 8, chr->name, n) && bar[8 + n] == '_') {
+			for (int k = 0; k < gHtpCharCount; k++)
+				if (gHtpChars[k].chr == chr)
+					return &gHtpChars[k];
+			static HtpChar none;
+			return &none;
+		}
+	}
+	return NULL;
+}
+
 static const AnimSet* loadSetForCutscene(const char* path);
 // (SCNACTIVE's sort: ordinal, as the oracle's)
 static int cmpNames(const void* a, const void* b) { return strcmp(*(const char* const*)a, *(const char* const*)b); }
@@ -830,6 +915,17 @@ int main(int argc, char** argv)
 	vehicleSetAnimSet(VEHICLE_CHEAPSKATE_PLAYER, loadSet(romfs, "anim/Objects/Cheapskate/Cheapskate.anm"));
 	vehicleSetAnimSet(VEHICLE_HOVER_CHEAPSKATE_FOOT, loadSet(romfs, "anim/Objects/FootBoard_Flying/FootBoard_Flying.anm"));
 	vehicleSetAnimSet(VEHICLE_HOVER_CHEAPSKATE_PLAYER, loadSet(romfs, "anim/Objects/CheapskateFlying/CheapskateFlying.anm"));
+	// (How To Play: its HUD runs the sequences, the first room's scene the only one)
+	bool htp = lh->howToPlayCount > 0;
+	const LvlHowToPlaySequence* htpData = (const LvlHowToPlaySequence*)(lvl + lh->howToPlayOffset);
+	if (htp) {
+		HtpHost host = { htpSpawnPlayer, htpDespawnPlayer, &gScenes[0] };
+		howToPlayInit(&gHtp, &gScenes[0], &host, story);
+		howToPlaySetGroups(&groups);
+		gScenes[0].hudTick = htpHudTick;
+		gScenes[0].hudTickCtx = &gHtp;
+		gScenes[0].plainCamera = true; // (its GameCamera2d)
+	}
 	AutoScroll* autoScrolls = calloc(lh->autoScrollCount + 1, sizeof(AutoScroll));
 	Sequencer* sequencers = calloc(lh->sequencerCount + 1, sizeof(Sequencer));
 	Arrangement* arrangements = calloc(lh->arrangementCount + 1, sizeof(Arrangement));
@@ -932,6 +1028,8 @@ int main(int argc, char** argv)
 		} else if (o->kind == LVL_OBJ_CUTSCENE_PLAYER) {
 			cutscenePlayerInit(&cutscenePlayers[o->data], &cutscenePlayerData[o->data], &cutsceneLib, o, loadSetForCutscene,
 			                   sc);
+		} else if (o->kind == LVL_OBJ_HOWTOPLAY_SEQUENCE && htp) {
+			sceneAdd(sc, howToPlayAddSequence(&gHtp, o, &htpData[o->data]));
 		} else {
 			waveProxyInit(&proxies[i], o, isWaveObjectType(o->type), sc);
 		}
@@ -987,7 +1085,11 @@ int main(int argc, char** argv)
 		gScenes[rm].randomOverride = replayRandom;
 		gScenes[rm].randomUnrecorded = replayUnrecorded;
 	}
-	if (gRoomCount == 1) {
+	if (htp) {
+		// (the How To Play's context: its scene loaded, Init, then Reset: the HUD's reset first, then the objects')
+		howToPlayReset(&gHtp);
+		sceneReset(&gScenes[0]);
+	} else if (gRoomCount == 1) {
 		// (The game resets the stage's scene twice while it loads: its load's reset and out of play, then Stage.Reset's
 		// reset and out of play, and SwitchToScene's out of play and back.)
 		sceneReset(&gScenes[0]);
@@ -1092,6 +1194,18 @@ int main(int argc, char** argv)
 		if (!sc->frozeThisFrame) {
 			sceneTickSpawner(sc, dt); // (the player in, once the spawner's on)
 			playerAdded = playerLive = gPlayerAdded;
+		}
+		if (htp)
+			howToPlayControllersTick(&gHtp, dt); // (PlayerManager.Tick, after the scene's)
+		// SCNHTP=1: the current How To Play sequence's event and display input whenever they change
+		if (htp && getenv("SCNHTP") && gHtp.current >= 0) {
+			const HtpSequence* q = &gHtp.all[gHtp.current];
+			static int lastSeq = -1, lastEvent = -1, lastInput = -1;
+			if (gHtp.current != lastSeq || q->eventIndex != lastEvent || q->displayInputIndex != lastInput) {
+				printf("  f%d sequence %s event %d input %d freeze %.3f\n", f, q->name, q->eventIndex, q->displayInputIndex,
+				       sc->freezeFrameDuration);
+				lastSeq = gHtp.current, lastEvent = q->eventIndex, lastInput = q->displayInputIndex;
+			}
 		}
 		// Stage.Tick, after the scene's: faded out, on to the next room
 		{
@@ -1261,10 +1375,20 @@ int main(int argc, char** argv)
 				lastGameState = (int)c[C_STATE];
 				lastGameAnim = (int)c[C_ANIM];
 			}
+			HtpChar* hc = htp ? htpCharFor(bar) : NULL;
 			if (idx >= 0 && idx < gRoomObjects[room] && (objs[gRoomFirst[room] + idx].kind == LVL_OBJ_ENEMY ||
 			                                            objs[gRoomFirst[room] + idx].kind == LVL_OBJ_BREAKABLE))
 				o = sceneLevelObject(sc, idx);
-			else if (idx == playerIndex && playerLive)
+			else if (hc) {
+				if (!hc->spawned) {
+					if (c[C_ACTIVE]) {
+						printf("  frame %d: %s spawned in the game, not ours\n", f, trace.types[(int)c[C_ID]]);
+						bad = true;
+					}
+					continue;
+				}
+				o = &hc->p.c.obj;
+			} else if (idx == playerIndex && playerLive)
 				o = &pl.c.obj;
 			else if (bar && !strncmp(bar + 1, "POOLED_", 7)) {
 				for (int k = nobj; k < nall && !o; k++)

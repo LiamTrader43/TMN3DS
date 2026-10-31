@@ -806,6 +806,8 @@ void sceneTick(Scene* s, float dt)
 			if (o->active && o->vt->tickFreezeFrame)
 				o->vt->tickFreezeFrame(o, s, dt);
 		}
+		if (s->hudTick)
+			s->hudTick(s, dt, s->hudTickCtx);
 		return;
 	}
 	// (the speech bubbles, pooled objects that tick with the others: only their own state; spawned this frame, from
@@ -871,6 +873,8 @@ void sceneTick(Scene* s, float dt)
 	}
 	s->staticBodies = NULL;
 	doAttackBoxCollision(s);
+	if (s->hudTick)
+		s->hudTick(s, dt, s->hudTickCtx);
 	playfieldPostTick(s, dt);
 }
 

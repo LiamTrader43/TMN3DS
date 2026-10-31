@@ -15,8 +15,10 @@
 #include "data.h"
 #include "dialog.h"
 #include "font.h"
+#include "howtoplay.h"
 #include "logos.h"
 #include "menu.h"
+#include "settings.h"
 #include "video.h"
 
 #define FRAME_TIME (1.0f / 60.0f)
@@ -1548,10 +1550,16 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		videoPreload();
 	consoleClear();
 	bool ok = false;
-	out->difficulty = 1;
-	out->story = out->storyNew = false;
+	bool resume = out->characterSelect; // (back from the How To Play: its character select, the mode as picked)
+	bool toMenu = out->mainMenu;        // (back from the main menu's How To Play: MainMenuSaveState's main menu)
+	out->characterSelect = out->mainMenu = out->howToPlay = out->howToPlayToMenu = false;
+	if (!resume) {
+		if (!toMenu)
+			out->difficulty = 1;
+		out->story = out->storyNew = false;
+	}
 	mainMenuReset();
-	for (bool title = true;;) {
+	for (bool title = !resume && !toMenu;;) {
 		if (boot) {
 			boot = false;
 			if (!logosRun(top) || !videoPlayIntro(top))
@@ -1569,11 +1577,18 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 				break;
 			out->difficulty = 1; // (Arcade, Start Game: Normal selected)
 		}
-		int r = runMainMenu(top, &out->difficulty, title ? MAIN_MENU_MAIN : out->story ? MAIN_MENU_START_GAME : MAIN_MENU_DIFFICULTY, title);
+		int r = resume ? (out->story ? 3 : 1)
+		               : runMainMenu(top, &out->difficulty, title || toMenu ? MAIN_MENU_MAIN : out->story ? MAIN_MENU_START_GAME : MAIN_MENU_DIFFICULTY, title);
+		toMenu = false;
 		if (r < 0)
 			break;
 		if (r == 2) { // (Exit: the app closes)
 			out->exitGame = true;
+			break;
+		}
+		if (r == 4) { // (the main menu's How To Play: story mode's, then the main menu again)
+			out->story = true;
+			out->howToPlay = out->howToPlayToMenu = ok = true;
 			break;
 		}
 		title = r == 0;
@@ -1581,6 +1596,22 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			continue;
 		out->story = r == 3; // (story mode's: a new story, or Continue)
 		out->storyNew = out->story && gMainMenuStoryNew;
+		// (MainMenu's difficulty accepted for a new game: the How To Play's context instead of the character select's if
+		// the save hasn't had this mode's shown, its flag set then)
+		if (!resume && (!out->story || out->storyNew)) {
+			SaveGame* save = saveGet();
+			bool seen = out->story ? save->hasSeenHowToPlayStory != 0 : save->hasSeenHowToPlayArcade != 0;
+			if (!seen) {
+				if (out->story)
+					save->hasSeenHowToPlayStory = 1;
+				else
+					save->hasSeenHowToPlayArcade = 1;
+				saveWrite();
+				out->howToPlay = ok = true;
+				break;
+			}
+		}
+		resume = false;
 		// (the character select's cancel: back to the main menu's context, its difficulty list)
 		gSelectStory = out->story;
 		r = runCharacterSelect(top, out);
@@ -1592,7 +1623,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		}
 	}
 	audioStopMusic(0);
-	if (!ok) { // (no game to play it in: its intro, banks and songs with it)
+	if (!ok || out->howToPlay) { // (no game to play it in, or not yet: its intro, banks and songs with it)
 		audioExit();
 		endingDestroy(gIntro);
 		gIntro = NULL;
@@ -2055,30 +2086,45 @@ static void saveSettings(void)
 
 bool frontendShakingEnabled(void) { return gShakingEnabled; }
 
-// A glyph of the text's: a button for its action (the port's buttons: B jumps, Y attacks, A backflips, X the super
-// attack, L taunts, the d-pad moves) or an icon (Menu/Icons/<name>: menu/<name>)
+// An action's button on the 3DS, its glyph's name (the port's buttons: B jumps, Y attacks, A backflips, X the super
+// attack, L taunts and cheers up, the d-pad moves; the menus' pages, L and R); NULL for another. The game looks actions
+// up ignoring case (a text in upper case has them so).
+static const char* actionGlyphName(const char* action, size_t n)
+{
+	static const struct { const char* action; const char* glyph; } kActions[] = {
+		{ "PlayerJump", "ButtonB" }, { "PlayerAttack", "ButtonY" }, { "PlayerBackflip", "ButtonA" },
+		{ "PlayerSpecialAttack", "ButtonX" }, { "PlayerTaunt", "ButtonLB" }, { "PlayerCheerUpRevive", "ButtonLB" },
+		{ "PlayerMoveDigitalLeft", "ButtonArrowLeft" }, { "PlayerMoveDigitalRight", "ButtonArrowRight" },
+		{ "PlayerMoveDigitalUp", "ButtonArrowUp" }, { "PlayerMoveDigitalDown", "ButtonArrowDown" },
+		{ "PageLeft", "ButtonLB" }, { "PageRight", "ButtonRB" },
+	};
+	for (unsigned k = 0; k < sizeof(kActions) / sizeof(kActions[0]); k++)
+		if (strlen(kActions[k].action) == n && !strncasecmp(action, kActions[k].action, n))
+			return kActions[k].glyph;
+	return NULL;
+}
+
+// An icon code's glyph's name (Menu/Icons/<name>: menu/<name>)
+static void iconGlyphName(const char* code, size_t n, char* name, size_t max)
+{
+	size_t skip = 0;
+	for (size_t k = 0; k < n; k++)
+		if (code[k] == '/')
+			skip = k + 1;
+	snprintf(name, max, "%.*s", (int)(n - skip), code + skip);
+}
+
+// A glyph of the text's: a button for its action (actionGlyphName's) or an icon
 static const ButtonGlyph* inlineGlyph(const char* code, size_t n, bool icon)
 {
 	char name[24];
 	if (icon) {
-		size_t skip = 0;
-		for (size_t k = 0; k < n; k++)
-			if (code[k] == '/')
-				skip = k + 1;
-		snprintf(name, sizeof(name), "%.*s", (int)(n - skip), code + skip);
+		iconGlyphName(code, n, name, sizeof(name));
 	} else {
-		static const struct { const char* action; const char* glyph; } kActions[] = {
-			{ "PlayerJump", "ButtonB" }, { "PlayerAttack", "ButtonY" }, { "PlayerBackflip", "ButtonA" },
-			{ "PlayerSpecialAttack", "ButtonX" }, { "PlayerTaunt", "ButtonLB" }, { "PlayerCheerUpRevive", "ButtonLB" },
-			{ "PlayerMoveDigitalLeft", "ButtonArrowLeft" }, { "PlayerMoveDigitalRight", "ButtonArrowRight" },
-			{ "PlayerMoveDigitalUp", "ButtonArrowUp" }, { "PlayerMoveDigitalDown", "ButtonArrowDown" },
-		};
-		name[0] = 0;
-		for (unsigned k = 0; k < sizeof(kActions) / sizeof(kActions[0]); k++)
-			if (strlen(kActions[k].action) == n && !strncmp(code, kActions[k].action, n))
-				snprintf(name, sizeof(name), "%s", kActions[k].glyph);
-		if (!name[0])
+		const char* glyph = actionGlyphName(code, n);
+		if (!glyph)
 			return NULL;
+		snprintf(name, sizeof(name), "%s", glyph);
 	}
 	for (int k = 0; k < MAX_INLINE; k++) {
 		if (gPause.inl[k].name[0] && !strcmp(gPause.inl[k].name, name))
@@ -2840,9 +2886,10 @@ void pauseDraw(void)
 // Start Game opens it, StateOptions; the main menu's sky, corners and portraits under them. Its MenuTitle is hidden
 // from Init on, only its text changes) ----
 
-// MainMenuItems the port has: Story, Arcade, Options and Exit (not Survival, How To Play or Achievements)
-enum { MAIN_ITEM_STORY, MAIN_ITEM_ARCADE, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT, MAIN_ITEM_COUNT };
-static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuStoryMode", "mnuArcadeMode", "mnuOptions", "mnuExit" };
+// MainMenuItems the port has: Story, Arcade, How To Play, Options and Exit (not Survival or Achievements)
+enum { MAIN_ITEM_STORY, MAIN_ITEM_ARCADE, MAIN_ITEM_HOW_TO_PLAY, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT, MAIN_ITEM_COUNT };
+static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuStoryMode", "mnuArcadeMode", "mnuHowToPlay", "mnuOptions",
+                                                           "mnuExit" };
 // StartGameItems and ResetGameItems (story mode's)
 static const char* const kStartGameIds[2] = { "mnuContinue", "mnuNewGame" };
 static const char* const kResetGameIds[2] = { "mnuResetStory", "mnuResetStoryAndCharacters" };
@@ -2937,7 +2984,8 @@ static float easeOutBack(double p)
 	return (float)(1.0 - ((double)(num * num * num) - (double)num * sin((double)num * M_PI / 4.0)));
 }
 
-// 1: picked (*difficulty), 0: back to the title, 2: Exit (ContextManager.Exit), -1: the app is closing. From the title
+// 1: picked (*difficulty), 0: back to the title, 2: Exit (ContextManager.Exit), 4: How To Play (the main menu's: story
+// mode's, then back to the main menu), -1: the app is closing. From the title
 // (StateFadeToSection: the portraits sliding in under a 0.5 s fade in, the music once it's done) or back from the
 // character select (the main menu's context again: a second's fade in, the music at once).
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle)
@@ -3061,6 +3109,12 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 						gMainMenu.story = false;
 						gMainMenu.difficultySelection = 1;
 						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+					} else if (gMainMenu.mainSelection == MAIN_ITEM_HOW_TO_PLAY) {
+						// (HowToPlay.ReturnToMainMenu, GameMode Story: SwitchToContext(HowToPlay, 1 s, black))
+						leaving = true;
+						leaveResult = 4;
+						fadeTo(&fade, 1, 1);
+						audioStopMusic(1);
 					} else if (gMainMenu.mainSelection == MAIN_ITEM_OPTIONS) {
 						mainMenuChangeState(m, MAIN_MENU_OPTIONS);
 					} else { // (ContextManager.Exit(1 s, black))
@@ -3860,4 +3914,477 @@ void sideMenuClose(void)
 	freeGlyph(&gSide.tip);
 	memset(&gSide, 0, sizeof(gSide));
 	freeUnusedSets(); // (its pictures out)
+}
+
+// ---- The How To Play's HUD (HowToPlay: its menus under and over the game, the controls text and its action
+// flashes, the notes by the panels, hold to skip) ----
+
+#define HTP_MAX_ACTIONS 8
+#define HTP_MAX_GLYPHS  24
+#define HTP_SET         "anim/Menu/HowToPlay/HowToPlay.anm"
+// (HowToControls, its DialogControl: BoxSize 472 x 34, LineOffset 16, its text centered both ways: its one line's
+// middle half the box in, its baseline half the box less half a line down)
+#define HTP_CONTROLS_BOX_W 472
+#define HTP_CONTROLS_BOX_H 34
+#define HTP_CONTROLS_LINE  16
+
+// A How To Play text laid out (RefreshDisplayedActions: each [action=...] code's place from the line's start)
+typedef struct {
+	float x[HTP_MAX_ACTIONS];
+	char  action[HTP_MAX_ACTIONS][32];
+	int   count;
+	float width; // (MeasureString's: no spacing after its last letter)
+} HtpLine;
+
+static struct {
+	FeMenu*    bg; // HowToPlayBG (RenderUnderGame)
+	FeMenu*    fg; // HowToPlayFG
+	int        header, progress, flipLeft, flipRight, controls, extraNote, unlocked;
+	int        set; // (the How To Play's animations: the action flashes' arrow, the notes' arrows)
+	Animator   flashArrow, arrowLeft, arrowUp;
+	bool       arrowLeftVisible, arrowUpVisible;
+	float      headerTimer;
+	HoldToSkip skip;
+	int        sequenceSerial, flashSerial;
+	bool       noteShown;     // (_noteTextDelayFinished, as the HUD last saw it)
+	const LvlHowToPlaySequence* seq; // the current sequence's (its texts and notes)
+	char       controlsText[192]; // its controls text (upper case: the DialogControl's Case)
+	HtpLine    line;
+	char       unlockedText[96]; // the "unlocked at" label with the power level's icon
+	struct { char name[32]; ButtonGlyph g; } glyphs[HTP_MAX_GLYPHS]; // (the buttons, also pressed; the icons)
+	bool       story;
+} gHowTo;
+
+static const ButtonGlyph* htpGlyph(const char* name)
+{
+	for (int k = 0; k < HTP_MAX_GLYPHS; k++) {
+		if (gHowTo.glyphs[k].name[0] && !strcmp(gHowTo.glyphs[k].name, name))
+			return gHowTo.glyphs[k].g.ok ? &gHowTo.glyphs[k].g : NULL;
+		if (!gHowTo.glyphs[k].name[0]) {
+			snprintf(gHowTo.glyphs[k].name, sizeof(gHowTo.glyphs[k].name), "%s", name);
+			loadGlyph(&gHowTo.glyphs[k].g, name);
+			return gHowTo.glyphs[k].g.ok ? &gHowTo.glyphs[k].g : NULL;
+		}
+	}
+	return NULL;
+}
+
+// A code's glyph: an action's button (pressed: its "_Selected" look, ButtonRender's flash) or an icon
+static const ButtonGlyph* htpCodeGlyph(const char* code, size_t n, bool icon, bool pressed)
+{
+	char name[32];
+	if (icon) {
+		iconGlyphName(code, n, name, sizeof(name));
+	} else {
+		const char* button = actionGlyphName(code, n);
+		if (!button)
+			return NULL;
+		snprintf(name, sizeof(name), pressed ? "%s_Selected" : "%s", button);
+	}
+	return htpGlyph(name);
+}
+
+// GameFont.Render of a How To Play text on its baseline at (x, y) (drawn only with `draw`): its letters; an
+// [action=X] code, X's button (its top centered on the 'A's height, as GameFont places it); an [icon=X] code, the icon
+// a pixel higher. Its actions' places and its width (MeasureString's) into line, if given.
+static void htpText(const GameFont* f, const char* text, float x, float y, u32 color, u32 outline, bool draw,
+                    HtpLine* line)
+{
+	int ah = fontGlyphHeight(f, 'A');
+	float x0 = x, width = 0;
+	char run[192];
+	size_t rn = 0;
+	if (line)
+		line->count = 0;
+	for (const char* p = text;; p++) {
+		const char* end = *p == '[' ? strchr(p, ']') : NULL;
+		bool action = end && !strncasecmp(p + 1, "action=", 7), icon = end && !strncasecmp(p + 1, "icon=", 5);
+		if (*p && !action && !icon) {
+			if (rn + 2 < sizeof(run))
+				run[rn++] = *p;
+			continue;
+		}
+		if (rn) { // (the letters so far, then the spacing after the last as the text goes on)
+			run[rn] = 0;
+			if (draw)
+				fontDraw(f, run, x, y, 1, color, outline, DEPTH);
+			width = x - x0 + fontMeasureWidth(f, run);
+			run[rn] = 'X';
+			run[rn + 1] = 0;
+			x += fontMeasureWidth(f, run) - fontMeasureWidth(f, "X");
+			rn = 0;
+		}
+		if (!*p)
+			break;
+		const char* name = p + (icon ? 6 : 8);
+		size_t n = (size_t)(end - name);
+		if (action && line && line->count < HTP_MAX_ACTIONS) {
+			line->x[line->count] = x - x0;
+			snprintf(line->action[line->count], sizeof(line->action[0]), "%.*s", (int)n, name);
+			line->count++;
+		}
+		const ButtonGlyph* g = htpCodeGlyph(name, n, icon, false);
+		if (g) {
+			if (draw)
+				drawGlyph(g, x, y - (float)g->h - (float)(int)((float)(ah - g->h) / 2.0f) - (icon ? 1 : 0));
+			x += (float)g->w;
+		}
+		width = x - x0;
+		p = end;
+	}
+	if (line)
+		line->width = width;
+}
+
+// string.Format with two numbers ({0}, {1})
+static void format2(char* out, size_t max, const char* fmt, int a, int b)
+{
+	char n[16], first[96];
+	snprintf(n, sizeof(n), "%d", a);
+	format1(first, sizeof(first), fmt, n);
+	const char* at = strstr(first, "{1}");
+	if (at)
+		snprintf(out, max, "%.*s%d%s", (int)(at - first), first, b, at + 3);
+	else
+		snprintf(out, max, "%s", first);
+}
+
+void htpHudFree(void)
+{
+	gMenus[0] = gMenus[1] = NULL;
+	menuClose(gHowTo.bg);
+	menuClose(gHowTo.fg);
+	for (int k = 0; k < HTP_MAX_GLYPHS; k++)
+		freeGlyph(&gHowTo.glyphs[k].g);
+	freeAllSets();
+	freeFrontendData();
+	gFontSource = NULL;
+	memset(&gHowTo, 0, sizeof(gHowTo));
+}
+
+bool htpHudLoad(const GameFont* (*fontSource)(const char* name), bool story)
+{
+	htpHudFree();
+	gFontSource = fontSource;
+	if (!loadFrontendData()) {
+		htpHudFree();
+		return false;
+	}
+	gHowTo.bg = gMenus[0] = menuOpen("HowToPlayBG", NULL);
+	gHowTo.fg = gMenus[1] = menuOpen("HowToPlayFG", NULL);
+	if (!gHowTo.bg || !gHowTo.fg) {
+		htpHudFree();
+		return false;
+	}
+	gHowTo.story = story;
+	FeMenu* fg = gHowTo.fg;
+	gHowTo.header = find(fg, "HowToHeader", -1);
+	gHowTo.progress = find(fg, "HowToProgress", -1);
+	gHowTo.flipLeft = find(fg, "ControlsFlipLeft", gHowTo.progress);
+	gHowTo.flipRight = find(fg, "ControlsFlipRight", gHowTo.progress);
+	gHowTo.controls = find(fg, "HowToControls", -1);
+	gHowTo.extraNote = find(fg, "HowToExtraNote", gHowTo.controls);
+	gHowTo.unlocked = find(fg, "UnlockedAtLabel", gHowTo.controls);
+	// (the corner piece at the 3DS screen's top left, as the other menus' are)
+	int bracket = find(gHowTo.bg, "Header", -1);
+	if (bracket >= 0) {
+		gHowTo.bg->ctl[bracket].dx = (float)(HUD_W - SCREEN_W) / 2;
+		gHowTo.bg->ctl[bracket].dy = (float)(HUD_H - SCREEN_H) / 2;
+	}
+	// (all their pictures loaded now, the arrows' too, and the buttons and icons the texts show)
+	FeMenu* menus[2] = { gHowTo.bg, fg };
+	for (int m = 0; m < 2; m++)
+		for (int i = 0; i < menus[m]->count; i++)
+			if (menus[m]->ctl[i].set >= 0)
+				animLoadAllSheets(&gSets[menus[m]->ctl[i].set].view);
+	gHowTo.set = loadSet(HTP_SET, 1);
+	if (gHowTo.set >= 0) {
+		const AnimSet* d = &gSets[gHowTo.set].data;
+		animLoadAllSheets(&gSets[gHowTo.set].view);
+		animatorInit(&gHowTo.flashArrow, d);
+		animatorSetAnim(&gHowTo.flashArrow, animFind(d, "Buttonarrow"));
+		animatorInit(&gHowTo.arrowLeft, d);
+		animatorSetAnim(&gHowTo.arrowLeft, animFind(d, "Arrowleft"));
+		animatorInit(&gHowTo.arrowUp, d);
+		animatorSetAnim(&gHowTo.arrowUp, animFind(d, "Arrowup"));
+	}
+	static const char* const kGlyphs[] = { "ButtonA", "ButtonB", "ButtonX", "ButtonY", "ButtonLB", "ButtonRB",
+	                                       "ButtonArrowLeft", "ButtonArrowRight", "ButtonArrowUp", "ButtonArrowDown",
+	                                       "PwrLvl3", "PwrLvl6", "PwrLvl8" };
+	for (unsigned k = 0; k < sizeof(kGlyphs) / sizeof(kGlyphs[0]); k++) {
+		htpGlyph(kGlyphs[k]);
+		if (strncmp(kGlyphs[k], "PwrLvl", 6)) {
+			char pressed[32];
+			snprintf(pressed, sizeof(pressed), "%s_Selected", kGlyphs[k]);
+			htpGlyph(pressed);
+		}
+	}
+	return true;
+}
+
+static void htpShow(int i, bool visible)
+{
+	if (i >= 0)
+		gHowTo.fg->ctl[i].visible = visible;
+}
+
+void htpHudReset(const HowToPlay* h)
+{
+	if (!gHowTo.fg)
+		return;
+	gHowTo.headerTimer = 0;
+	holdToSkipReset(&gHowTo.skip);
+	if (gHowTo.set >= 0) {
+		animatorReset(&gHowTo.flashArrow);
+		animatorReset(&gHowTo.arrowLeft);
+		animatorReset(&gHowTo.arrowUp);
+	}
+	gHowTo.arrowLeftVisible = gHowTo.arrowUpVisible = false;
+	htpShow(gHowTo.progress, false);
+	htpShow(gHowTo.controls, false);
+	htpShow(gHowTo.extraNote, false);
+	htpShow(gHowTo.unlocked, false);
+	gHowTo.sequenceSerial = h->sequenceSerial;
+	gHowTo.flashSerial = h->flashSerial;
+	gHowTo.noteShown = h->noteTextDelayFinished;
+	gHowTo.seq = NULL;
+	gHowTo.controlsText[0] = gHowTo.unlockedText[0] = 0;
+	gHowTo.line.count = 0;
+}
+
+// StateHowToPlay's setup of a sequence just started: its progress, its controls text (RefreshDisplayedActions), its
+// extra note (shown once the notes' delay is over), the power level it's unlocked at (story mode)
+static void htpSequenceStarted(const HowToPlay* h)
+{
+	const LvlHowToPlaySequence* d = howToPlayCurrent(h);
+	gHowTo.seq = d;
+	if (!d)
+		return;
+	FeCtl* c = gHowTo.fg->ctl;
+	htpShow(gHowTo.progress, true);
+	if (gHowTo.progress >= 0) // (_sequenceIndex + 1 before it goes on)
+		format2(c[gHowTo.progress].text, sizeof(c[0].text), str("mnuHowToProgress"), h->sequenceIndex, h->count);
+	htpShow(gHowTo.controls, true);
+	snprintf(gHowTo.controlsText, sizeof(gHowTo.controlsText), "%s", str(d->controlsText));
+	upper(gHowTo.controlsText);
+	htpShow(gHowTo.extraNote, false);
+	if (gHowTo.extraNote >= 0)
+		snprintf(c[gHowTo.extraNote].text, sizeof(c[0].text), "%s", d->extraNoteText[0] ? str(d->extraNoteText) : "");
+	gHowTo.arrowLeftVisible = gHowTo.arrowUpVisible = false;
+	bool unlocked = d->powerLevelRequirement > 0 && gHowTo.story;
+	htpShow(gHowTo.unlocked, unlocked);
+	if (unlocked)
+		snprintf(gHowTo.unlockedText, sizeof(gHowTo.unlockedText), "%s [icon=Menu/Icons/PwrLvl%d]",
+		         str("mnuHowToUnlockedAtPowerLevel"), (int)d->powerLevelRequirement);
+	const GameFont* f = gHowTo.controls >= 0 ? font(gHowTo.fg->menu.controls[gHowTo.controls].font) : NULL;
+	if (f)
+		htpText(f, gHowTo.controlsText, 0, 0, 0, 0, false, &gHowTo.line);
+	else
+		gHowTo.line.count = 0;
+}
+
+void htpHudTick(HowToPlay* h, u32 held, float dt)
+{
+	if (!gHowTo.fg)
+		return;
+	if (h->sequenceSerial != gHowTo.sequenceSerial) {
+		gHowTo.sequenceSerial = h->sequenceSerial;
+		htpSequenceStarted(h);
+	}
+	// (_menuBG and _menuFG's Tick: their animations, the hold to skip; held long enough, the next HUD tick's Exit)
+	menuTick(gHowTo.bg, dt);
+	menuTick(gHowTo.fg, dt);
+	holdToSkipTick(&gHowTo.skip, held, dt);
+	h->skipTriggered = holdToSkipTriggered(&gHowTo.skip);
+	if (gHowTo.set < 0)
+		return;
+	if (gHowTo.arrowLeftVisible)
+		animatorTick(&gHowTo.arrowLeft, dt);
+	if (gHowTo.arrowUpVisible)
+		animatorTick(&gHowTo.arrowUp, dt);
+	// (the header's bob: 3 px up and down)
+	gHowTo.headerTimer += dt;
+	if (gHowTo.header >= 0)
+		gHowTo.fg->ctl[gHowTo.header].dy = (float)sin((double)(gHowTo.headerTimer * 3.0f)) * 3.0f;
+	// (UpdateActionFlashes: the arrow from its start at each flash added, ticked while flashes show)
+	if (h->flashSerial != gHowTo.flashSerial) {
+		gHowTo.flashSerial = h->flashSerial;
+		animatorReplay(&gHowTo.flashArrow);
+	}
+	if (h->flashArrowVisible)
+		animatorTick(&gHowTo.flashArrow, dt);
+	// (the notes' delay over: the extra note shown if there's one, each arrow from its start if it has something to
+	// point at)
+	if (h->noteTextDelayFinished && !gHowTo.noteShown && gHowTo.seq) {
+		const LvlHowToPlaySequence* q = gHowTo.seq;
+		htpShow(gHowTo.extraNote, q->extraNoteText[0] != 0);
+		gHowTo.arrowLeftVisible = q->consumesNinjaPower || q->replenishesNinjaPower || q->requiresFullNinjaPower;
+		if (gHowTo.arrowLeftVisible)
+			animatorReplay(&gHowTo.arrowLeft);
+		gHowTo.arrowUpVisible = q->consumedHP > 0 || q->restoredHPToOtherPlayer > 0;
+		if (gHowTo.arrowUpVisible)
+			animatorReplay(&gHowTo.arrowUp);
+	}
+	gHowTo.noteShown = h->noteTextDelayFinished;
+}
+
+void htpHudDrawUnder(float ox, float oy)
+{
+	if (!gHowTo.bg)
+		return;
+	// (under the game: its depth not written, the game's drawn over it at its own)
+	C2D_Flush();
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+	menuDraw(gHowTo.bg, ox, oy);
+	C2D_Flush();
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL); // (citro2d's)
+}
+
+// The controls text's line: its left and its baseline
+static void htpControlsLine(float ox, float oy, float* left, float* baseline)
+{
+	const MenuControlData* d = &gHowTo.fg->menu.controls[gHowTo.controls];
+	*left = ox + d->x + ceilf(HTP_CONTROLS_BOX_W / 2.0f) - floorf(gHowTo.line.width / 2.0f);
+	*baseline = oy + d->y + HTP_CONTROLS_BOX_H / 2.0f - HTP_CONTROLS_LINE / 2.0f;
+}
+
+void htpHudDraw(const HowToPlay* h, float ox, float oy)
+{
+	(void)h;
+	if (!gHowTo.fg)
+		return;
+	FeMenu* m = gHowTo.fg;
+	FeCtl* c = m->ctl;
+	// (the menu's controls as it has them, but for those drawn here: the progress's buttons, the controls text and the
+	// notes under it, the hold to skip)
+	bool extraNote = gHowTo.extraNote >= 0 && c[gHowTo.extraNote].visible;
+	bool unlocked = gHowTo.unlocked >= 0 && c[gHowTo.unlocked].visible;
+	htpShow(gHowTo.extraNote, false);
+	htpShow(gHowTo.unlocked, false);
+	menuDraw(m, ox, oy);
+	htpShow(gHowTo.extraNote, extraNote);
+	htpShow(gHowTo.unlocked, unlocked);
+	// ButtonControl: the page's button (its action's: L, R), centered on its place, its top 16 px above it
+	int flips[2] = { gHowTo.flipLeft, gHowTo.flipRight };
+	for (int k = 0; k < 2; k++) {
+		if (flips[k] < 0 || !shown(m, flips[k]))
+			continue;
+		const ButtonGlyph* g = htpGlyph(k ? "ButtonRB" : "ButtonLB");
+		const MenuControlData* d = &m->menu.controls[flips[k]];
+		if (g)
+			drawGlyph(g, ox + d->x - (float)(g->w / 2), oy + d->y - (float)(g->h + 1 - g->h / 2));
+	}
+	if (gHowTo.controls >= 0 && shown(m, gHowTo.controls)) {
+		const MenuControlData* d = &m->menu.controls[gHowTo.controls];
+		const GameFont* f = font(d->font);
+		float left, baseline;
+		htpControlsLine(ox, oy, &left, &baseline);
+		if (f)
+			htpText(f, gHowTo.controlsText, left, baseline, c[gHowTo.controls].textColor, c[gHowTo.controls].outlineColor,
+			        true, NULL);
+		const GameFont* small = font("AverageJoe"); // (the notes': a MenuTextControl without a font, the first)
+		if (extraNote && small) {
+			const MenuControlData* n = &m->menu.controls[gHowTo.extraNote];
+			menuDrawTextAligned(small, c[gHowTo.extraNote].text, ox + n->x, oy + n->y, n->alignment, 1,
+			                    c[gHowTo.extraNote].textColor, c[gHowTo.extraNote].outlineColor);
+		}
+		if (unlocked) {
+			const MenuControlData* n = &m->menu.controls[gHowTo.unlocked];
+			const GameFont* uf = font(n->font);
+			if (uf) {
+				HtpLine l;
+				htpText(uf, gHowTo.unlockedText, 0, 0, 0, 0, false, &l);
+				htpText(uf, gHowTo.unlockedText, ox + n->x - ceilf(l.width / 2.0f), oy + n->y, c[gHowTo.unlocked].textColor,
+				        c[gHowTo.unlocked].outlineColor, true, NULL);
+			}
+		}
+	}
+	holdToSkipDraw(&gHowTo.skip, str("mnuHoldToSkip"));
+}
+
+// HowToPlay.DrawTextCenterClamped: centered on x, kept 8 px in from the screen's sides (the 3DS screen's here)
+static void htpNoteText(const GameFont* f, float x, float y, const char* text)
+{
+	float w = fontMeasureWidth(f, text);
+	x -= ceilf(w * 0.5f);
+	if (x < 8)
+		x = 8;
+	if (x + w > SCREEN_W - 8)
+		x -= x + w - (SCREEN_W - 8);
+	fontDraw(f, text, roundf(x), roundf(y), 1, C2D_Color32(255, 255, 255, 255), C2D_Color32(0, 0, 0, 255), DEPTH);
+}
+
+void htpHudDrawNotes(int playerIndex, float zx, float zy, float zw, float zh, float ox, float oy)
+{
+	const LvlHowToPlaySequence* q = gHowTo.seq;
+	const GameFont* f = font("AverageJoe");
+	if (!gHowTo.fg || !q || !f || !gHowTo.noteShown)
+		return;
+	// (Rectangle's: whole pixels, its middle and bottom too)
+	int x = (int)zx, y = (int)zy, w = (int)zw, hh = (int)zh;
+	float cx = ox + (float)(x + w / 2), bottom = oy + (float)(y + hh);
+	const AnimSet* v = gHowTo.set >= 0 ? &gSets[gHowTo.set].view : NULL;
+	char text[96];
+	if (playerIndex == 0) {
+		if (q->consumesNinjaPower || q->replenishesNinjaPower || q->requiresFullNinjaPower) {
+			if (q->consumesNinjaPower)
+				htpNoteText(f, cx, bottom + 16, str("mnuHowToConsumesNinjaPower"));
+			if (q->replenishesNinjaPower)
+				htpNoteText(f, cx, bottom + 16, str("mnuHowToReplenishesNinjaPower"));
+			if (q->requiresFullNinjaPower) {
+				char n[12];
+				snprintf(n, sizeof(n), "%d", (int)gSettings.maxNinjaPowerStacks);
+				format1(text, sizeof(text), str("mnuHowToRequiresNinjaPower"), n);
+				htpNoteText(f, cx, bottom + 16, text);
+			}
+			if (v && gHowTo.arrowLeftVisible)
+				animDrawFrame(v, 0, animatorFrame(&gHowTo.arrowLeft), ox + (float)(x + w + 2), oy + (float)(y + hh / 2 + 2),
+				              DEPTH, false);
+		}
+		if (q->consumedHP > 0) {
+			char n[12];
+			snprintf(n, sizeof(n), "%d", (int)q->consumedHP);
+			format1(text, sizeof(text), str("mnuHowToCostsHealthPoints"), n);
+			htpNoteText(f, cx, bottom + 30, text);
+			if (v && gHowTo.arrowUpVisible)
+				animDrawFrame(v, 0, animatorFrame(&gHowTo.arrowUp), cx, bottom + 4, DEPTH, false);
+		}
+	} else if (playerIndex == 1 && q->restoredHPToOtherPlayer > 0) {
+		char n[12];
+		snprintf(n, sizeof(n), "%d", (int)q->restoredHPToOtherPlayer);
+		format1(text, sizeof(text), str("mnuHowToReceivesHealthPoints"), n);
+		htpNoteText(f, cx, bottom + 30, text);
+		if (v && gHowTo.arrowUpVisible)
+			animDrawFrame(v, 0, animatorFrame(&gHowTo.arrowUp), cx, bottom + 4, DEPTH, false);
+	}
+}
+
+void htpHudDrawFlashes(const HowToPlay* h, float ox, float oy)
+{
+	if (!gHowTo.fg || gHowTo.controls < 0)
+		return;
+	const GameFont* f = font(gHowTo.fg->menu.controls[gHowTo.controls].font);
+	if (!f)
+		return;
+	int ah = fontGlyphHeight(f, 'A');
+	float left, baseline;
+	htpControlsLine(ox, oy, &left, &baseline);
+	for (int i = 0; i < h->flashCount; i++) {
+		int a = h->flashes[i].action;
+		if (a < 0 || a >= gHowTo.line.count)
+			continue;
+		size_t n = strlen(gHowTo.line.action[a]);
+		const ButtonGlyph* g = htpCodeGlyph(gHowTo.line.action[a], n, false, false);
+		const ButtonGlyph* pressed = htpCodeGlyph(gHowTo.line.action[a], n, false, true);
+		if (!g)
+			continue;
+		// (RenderActionFlashes: the button pressed a pixel above where the text has it, then the arrow over its middle)
+		float x = left + gHowTo.line.x[a];
+		float top = baseline - (float)g->h - (float)(int)((float)(ah - g->h) / 2.0f) - 1;
+		if (pressed)
+			drawGlyph(pressed, x, top);
+		if (gHowTo.set >= 0 && h->flashArrowVisible)
+			animDrawFrame(&gSets[gHowTo.set].view, 0, animatorFrame(&gHowTo.flashArrow), floorf(x + (float)(g->w / 2) - 1),
+			              floorf(top + (float)g->h + 1 - 24), DEPTH, false);
+	}
 }

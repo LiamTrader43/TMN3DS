@@ -530,7 +530,7 @@ static bool tryStartAttack(Player* p, int slot)
 		return false;
 	if (!(a->flags & TCHR_ATTACK_USES_NINJA_POWER))
 		return true;
-	if (p->ninjaPowerStacks > 0 || playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER)) {
+	if (p->ninjaPowerStacks > 0 || p->htp.active || playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER)) {
 		setNinjaPowerStacks(p, p->ninjaPowerStacks - 1);
 		return true;
 	}
@@ -712,6 +712,8 @@ static bool checkSpecialAttack(Ctx* c, bool inRecoveryOnly)
 // MaxNinjaPowerStacks), not already in it, not with infinite ninja power
 static bool canUseRadicalMode(const Player* p)
 {
+	if (p->htp.radicalMode) // (How To Play's radical mode sequence: any time)
+		return true;
 	return p->unlockedRadicalMode && !playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER) &&
 	       p->ninjaPowerStacks == gSettings.maxNinjaPowerStacks && p->radicalModeTimer <= 0;
 }
@@ -1353,6 +1355,10 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 
 // ---- States ----
 
+static bool shouldRevive(Ctx* c);
+static bool shouldCheerUp(Ctx* c);
+static uint8_t koState(const Player* p);
+
 static void checkIdleInputs(Ctx* c, float dt, bool canGoIdle)
 {
 	Player* p = c->p;
@@ -1371,6 +1377,10 @@ static void checkIdleInputs(Ctx* c, float dt, bool canGoIdle)
 			changeState(c, PLAYER_STATE_STATIONARY_ATTACK);
 	} else if (shouldTaunt(p)) {
 		changeState(c, canUseRadicalMode(p) ? PLAYER_STATE_RADICAL_MODE_START : PLAYER_STATE_TAUNT);
+	} else if (shouldRevive(c)) {
+		changeState(c, PLAYER_STATE_REVIVE);
+	} else if (shouldCheerUp(c)) {
+		changeState(c, PLAYER_STATE_CHEER_UP);
 	} else {
 		if (checkHeavyAttack(c, dt, false, false) || checkSpecialAttack(c, false))
 			return;
@@ -1417,12 +1427,14 @@ static void stateIdle(Ctx* c, int step, float dt)
 	}
 	case STEP_TICK:
 		charUpdateHandleRunToIdle(&p->c, ch->idleAnim);
-		p->idleWaitTimer -= dt;
-		if (p->idleWaitTimer <= 0) {
-			playAnimation(p, "Idlewait", false, 1);
-			p->idleWaitCount++;
-			p->idleWaitTimer = p->random(p->randomCtx, p->settings->idleWaitDelayMin, p->settings->idleWaitDelayMax) +
-			                   (float)p->idleWaitCount * p->settings->idleWaitConsecutiveDelayAdd;
+		if (!p->htp.active) { // (not a How To Play's player)
+			p->idleWaitTimer -= dt;
+			if (p->idleWaitTimer <= 0) {
+				playAnimation(p, "Idlewait", false, 1);
+				p->idleWaitCount++;
+				p->idleWaitTimer = p->random(p->randomCtx, p->settings->idleWaitDelayMin, p->settings->idleWaitDelayMax) +
+				                   (float)p->idleWaitCount * p->settings->idleWaitConsecutiveDelayAdd;
+			}
 		}
 		if (p->c.anim.finished && (animIs(p, "Idlewait") || animIs(p, "SprintStop")))
 			playAnimation(p, ch->idleAnim, false, 1);
@@ -1490,6 +1502,14 @@ static void stateWalk(Ctx* c, int step, float dt)
 		if (shouldSpecialAttack(p, true)) {
 			if (specialPorted(p, PLAYER_STATE_SPECIAL_ATTACK) && tryStartAttack(p, TCHR_ATTACK_SPECIAL))
 				changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
+			return;
+		}
+		if (shouldRevive(c)) {
+			changeState(c, PLAYER_STATE_REVIVE);
+			return;
+		}
+		if (shouldCheerUp(c)) {
+			changeState(c, PLAYER_STATE_CHEER_UP);
 			return;
 		}
 		if (doSprintCheck(c, true))
@@ -1835,7 +1855,9 @@ static void stateFall(Ctx* c, int step, float dt)
 			if (!doSprintCheck(c, moving))
 				changeState(c, PLAYER_STATE_LAND);
 		} else if (shouldSpecialAttack(p, true)) {
-			if (specialPorted(p, PLAYER_STATE_SUPER_DIVE_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK))
+			// (How To Play's scripted player: the dive kick whatever the attack says)
+			if ((specialPorted(p, PLAYER_STATE_SUPER_DIVE_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK)) ||
+			    p->htp.controlled)
 				changeState(c, PLAYER_STATE_SUPER_DIVE_KICK);
 		} else if (shouldTaunt(p)) {
 			if (canUseRadicalMode(p))
@@ -2494,7 +2516,8 @@ static void stateBackflip(Ctx* c, int step, float dt)
 			if (aerialBackflip && !onGround(p) && currentJumpHeight(p) > ch->superDiveKickMinHeight) {
 				if (specialPorted(p, PLAYER_STATE_SUPER_DIVE_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_DIVE_KICK))
 					changeState(c, PLAYER_STATE_SUPER_DIVE_KICK);
-			} else if (specialPorted(p, PLAYER_STATE_SUPER_FLYING_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_FLYING_KICK)) {
+			} else if ((specialPorted(p, PLAYER_STATE_SUPER_FLYING_KICK) || p->htp.active) &&
+			           tryStartAttack(p, TCHR_ATTACK_SUPER_FLYING_KICK)) {
 				changeState(c, PLAYER_STATE_SUPER_FLYING_KICK);
 			}
 		} else if (shouldTaunt(p)) {
@@ -2546,7 +2569,8 @@ static void stateRoundOff(Ctx* c, int step, float dt)
 			if (tryStartAttack(p, TCHR_ATTACK_FLYING_KICK))
 				changeState(c, PLAYER_STATE_FLYING_KICK);
 		} else if (shouldSpecialAttack(p, true)) {
-			if (specialPorted(p, PLAYER_STATE_SUPER_FLYING_KICK) && tryStartAttack(p, TCHR_ATTACK_SUPER_FLYING_KICK))
+			if ((specialPorted(p, PLAYER_STATE_SUPER_FLYING_KICK) || p->htp.active) &&
+			    tryStartAttack(p, TCHR_ATTACK_SUPER_FLYING_KICK))
 				changeState(c, PLAYER_STATE_SUPER_FLYING_KICK);
 		} else if (shouldTaunt(p)) {
 			if (canUseRadicalMode(p))
@@ -2726,6 +2750,554 @@ static void stateCutscene(Ctx* c, int step, float dt)
 		}
 		break;
 	}
+}
+
+// MathHelper.CatmullRom (FNA)
+static float catmullRom(float v1, float v2, float v3, float v4, float amount)
+{
+	double sq = (double)(amount * amount);
+	double cu = sq * (double)amount;
+	return (float)(0.5 * (2.0 * (double)v2 + (double)((v3 - v1) * amount) +
+	                      (2.0 * (double)v1 - 5.0 * (double)v2 + 4.0 * (double)v3 - (double)v4) * sq +
+	                      (3.0 * (double)v2 - (double)v1 - 3.0 * (double)v3 + (double)v4) * cu));
+}
+
+// The How To Play hop's SplinePositionTween.Tick: along the curve through start and end, pulled by the control point
+static void howToPlayHopTick(Player* p, float dt)
+{
+	p->htp.hopTimer += dt;
+	if (p->htp.hopDuration != 0) {
+		float t = p->htp.hopTimer / p->htp.hopDuration;
+		p->htp.hopProgress = t < 0 ? 0 : t > 1 ? 1 : t;
+	} else {
+		p->htp.hopProgress = 1;
+	}
+	Vec3 c = p->htp.hopControl, s = p->htp.hopStart, e = p->htp.hopEnd;
+	float k = p->htp.hopProgress;
+	p->htp.hopPos = (Vec3){ catmullRom(c.x, s.x, e.x, c.x, k), catmullRom(c.y, s.y, e.y, c.y, k),
+	                        catmullRom(c.z, s.z, e.z, c.z, k) };
+}
+
+// State 72: the How To Play's hop (in, out, to the next sequence's place), its body out of the way
+// ---- Co-op: cheering up and reviving another player ----
+
+// (Player.Init: each reach's radius, its larger side)
+static float cheerUpReachRadius(const Player* p) { return fmaxf(p->pf->cheerUpReach[0], p->pf->cheerUpReach[1]); }
+static float reviveReachRadius(const Player* p) { return fmaxf(p->pf->reviveReach[0], p->pf->reviveReach[1]); }
+
+// Character.HP's setter: within the health stat's range
+static void setPlayerHP(Player* p, int hp) { p->c.hp = hp < p->c.minHP ? p->c.minHP : hp > p->c.maxHP ? p->c.maxHP : hp; }
+
+static bool isInStateKO(const Player* p) { return p->c.state == PLAYER_STATE_KO || p->c.state == PLAYER_STATE_KO_BNO; }
+static bool isReadyForCheeredUp(const Player* p) { return p->c.state == PLAYER_STATE_IDLE || p->c.state == PLAYER_STATE_WALK; }
+static bool isReadyForCheerUp(const Player* p) { return p->c.state == PLAYER_STATE_CHEER_UP && p->c.anim.paused; }
+static bool canBeRevived(const Player* p) { return p->c.state == PLAYER_STATE_KO_BNO; }
+
+// Player.HasOtherPlayerToReviveMe: another player still standing
+static bool hasOtherPlayerToReviveMe(const Player* p)
+{
+	const Scene* s = S(p);
+	for (int i = 0; i < s->playerCount; i++) {
+		const Player* o = s->players[i];
+		if (o != p && !charIsDead(&o->c) && !isInStateKO(o))
+			return true;
+	}
+	return false;
+}
+
+// Player.Kill's choice (and a knockdown's, KO'd): waiting for a revive with another player standing, else down
+static uint8_t koState(const Player* p) { return hasOtherPlayerToReviveMe(p) ? PLAYER_STATE_KO_BNO : PLAYER_STATE_KO; }
+
+// Two players' reaches overlapping (the distance against their radii, then the ellipses)
+static bool reachesTouch(const Player* p, const float reach[2], float radius, const Player* o, const float oReach[2],
+                         float oRadius)
+{
+	float dx = o->c.obj.pos.x - p->c.obj.pos.x, dy = o->c.obj.pos.y - p->c.obj.pos.y;
+	float r = radius + oRadius;
+	return dx * dx + dy * dy < r * r &&
+	       ellipseCollide(p->c.obj.pos.x, p->c.obj.pos.y, reach[0], reach[1], o->c.obj.pos.x, o->c.obj.pos.y, oReach[0], oReach[1]);
+}
+
+// Player.ShouldCheerUp: the button, with another player ready for it right there, both facing each other
+static bool shouldCheerUp(Ctx* c)
+{
+	Player* p = c->p;
+	if (charIsDead(&p->c) || !pressed(c, PLAYER_BUTTON_CHEER_UP))
+		return false;
+	Scene* s = S(p);
+	for (int i = 0; i < s->playerCount; i++) {
+		Player* o = s->players[i];
+		if (o != p && !charIsDead(&o->c) && isReadyForCheeredUp(o) && o->c.obj.visibleOnScreen && onGround(o) &&
+		    charIsFacing(&p->c, &o->c.obj) && charIsFacing(&o->c, &p->c.obj) && o->c.obj.pos.z == p->c.obj.pos.z &&
+		    reachesTouch(p, p->pf->cheerUpReach, cheerUpReachRadius(p), o, o->pf->cheerUpReach, cheerUpReachRadius(o))) {
+			p->cheerUpTarget = o;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Player.FindPlayerToRevive: a downed player in reach that no one is reviving
+static Player* findPlayerToRevive(Player* p)
+{
+	Scene* s = S(p);
+	for (int i = 0; i < s->playerCount; i++) {
+		Player* o = s->players[i];
+		if (o != p && canBeRevived(o) && o->c.obj.visibleOnScreen && !o->myReviveInstigator &&
+		    reachesTouch(p, p->pf->reviveReach, reviveReachRadius(p), o, o->pf->reviveReach, reviveReachRadius(o)))
+			return o;
+	}
+	return NULL;
+}
+
+// Player.ShouldRevive
+static bool shouldRevive(Ctx* c)
+{
+	if (!pressed(c, PLAYER_BUTTON_CHEER_UP))
+		return false;
+	c->p->reviveTarget = findPlayerToRevive(c->p);
+	return c->p->reviveTarget != NULL;
+}
+
+// Player.OnCheeredUp: cheered up by another (its HP given back, or none to give)
+static void onCheeredUp(Player* p, Player* instigator, int hpToGive)
+{
+	p->cheerUpTarget = instigator;
+	p->c.canChangeBetweenTicks = true;
+	p->cheerUpHPTransfered = hpToGive;
+	Ctx c = ctxOf(p);
+	changeState(&c, hpToGive > 0 ? PLAYER_STATE_CHEERED_UP : PLAYER_STATE_CHEERED_UP_NO_EFFECT);
+}
+
+// Player.SetReviveInstigator: who's reviving it (a downed one waiting alone drifts with the playfield again)
+static void setReviveInstigator(Player* p, Player* instigator)
+{
+	p->myReviveInstigator = instigator;
+	p->isMyReviveInstigatorAcknowledged = false;
+	p->c.affectedByPassiveSpeed = !instigator && canBeRevived(p);
+}
+
+static bool isReviving(const Player* p, const Player* target)
+{
+	return p->c.state == PLAYER_STATE_REVIVE && p->reviveTarget == target;
+}
+
+// (the effect at the player's place, offset as it faces: InvertFacing)
+static void spawnFXAt(Player* p, const char* path, float ox, float oy, float oz)
+{
+	Vec3 pos = p->c.obj.pos;
+	if (p->c.obj.flipped)
+		ox = -ox;
+	fxSpawn(S(p), path, (Vec3){ pos.x + ox, pos.y + oy, pos.z + oz });
+}
+
+// (Easing.EaseInOut, sine both ways: from its start to beside the other, its reposition out of walls)
+static void easeBeside(Player* p, const Player* other, float offsetX, float progress)
+{
+	float tx = other->c.obj.pos.x + offsetX * (float)-hValue(p), ty = other->c.obj.pos.y;
+	p->c.obj.pos.x = cutsceneEase(p->cheerUpInitialPosition[0], tx, progress, EASE_SINE, EASE_IN_OUT);
+	p->c.obj.pos.y = cutsceneEase(p->cheerUpInitialPosition[1], ty, progress, EASE_SINE, EASE_IN_OUT);
+	charRepositionOutsideWalls(&p->c, S(p));
+}
+
+// State 66: cheering another up, its HP passed on (given back once the other's had it), eased to its side
+static void stateCheerUp(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	switch (step) {
+	case STEP_CONSTRUCTOR: {
+		charResetSpeed(ch);
+		Player* t = p->cheerUpTarget;
+		charFaceObject(ch, t ? &t->c.obj : NULL);
+		playAnimation(p, "Cheerup", false, 1);
+		if (t) {
+			int give = t->c.maxHP - t->c.hp;
+			give = give < 0 ? 0 : give > gSettings.cheerUpHPTransfered ? gSettings.cheerUpHPTransfered : give;
+			p->cheerUpHPToGive = give;
+			if (give > 0) {
+				if (ch->hp > give)
+					setPlayerHP(p, ch->hp - give);
+				else
+					p->cheerUpHPToGive = 0;
+			}
+			onCheeredUp(t, p, p->cheerUpHPToGive);
+		}
+		p->cheerUpEaseInDuration = 0.18f;
+		p->cheerUpInitialPosition[0] = ch->obj.pos.x;
+		p->cheerUpInitialPosition[1] = ch->obj.pos.y;
+		ch->localTimer = p->cheerUpEaseInDuration;
+		p->cheerUpFXHasPlayed = false;
+		break;
+	}
+	case STEP_TICK: {
+		Player* t = p->cheerUpTarget;
+		charFaceObject(ch, t ? &t->c.obj : NULL);
+		if (ch->anim.paused && !ch->anim.finished) {
+			ch->localTimer -= dt;
+			if (ch->localTimer <= 0 || !t || !t->cheerUpTarget) {
+				charSetPaused(ch, false);
+				setPlayerHP(p, ch->hp + p->cheerUpHPToGive);
+			}
+		} else if (!p->cheerUpFXHasPlayed) {
+			ch->localTimer -= dt;
+			float value = 1.0f - ch->localTimer / p->cheerUpEaseInDuration;
+			value = value < 0 ? 0 : value > 1 ? 1 : value;
+			if (t)
+				easeBeside(p, t, p->pf->cheerUpPositionOffsetX, value);
+			if (value >= 1) {
+				charSetPaused(ch, true);
+				ch->localTimer = 1;
+				p->cheerUpFXHasPlayed = true;
+			}
+		}
+		if (ch->anim.finished)
+			changeState(c, PLAYER_STATE_IDLE); // (GameInfo.IncrementPlayerCheerUp: an achievement's count)
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->cheerUpTarget = NULL;
+		break;
+	}
+}
+
+// States 67 and 68 (Player.BaseStateCheeredUp): cheered up, its effect once the other's ready, the other carrying on;
+// 67 with HP passed on, given then
+static void stateCheeredUp(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	bool fxHadPlayed = p->cheerUpFXHasPlayed;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		ch->speed = (Vec3){ 0, 0, 0 };
+		ch->accel = (Vec3){ 0, 0, p->chr->gravityAcceleration };
+		ch->maxSpeed = (Vec3){ 0, 0, p->chr->gravityMaxSpeed };
+		charFaceObject(ch, p->cheerUpTarget ? &p->cheerUpTarget->c.obj : NULL);
+		playAnimation(p, "Cheerup", false, 1);
+		ch->localTimer = 0.18f;
+		p->cheerUpFXHasPlayed = false;
+		break;
+	case STEP_TICK: {
+		Player* t = p->cheerUpTarget;
+		ch->localTimer -= dt;
+		if (!p->cheerUpFXHasPlayed && t && ch->localTimer <= 0 && isReadyForCheerUp(t)) {
+			spawnFXAt(p, gSettings.cheerUpFXPath, 28, 0, 77);
+			p->cheerUpFXHasPlayed = true;
+			charSetPaused(&t->c, false);
+		}
+		if (ch->anim.finished)
+			changeState(c, PLAYER_STATE_IDLE);
+		if (ch->state == PLAYER_STATE_CHEERED_UP && !ch->stateChanged && !fxHadPlayed && p->cheerUpFXHasPlayed)
+			setPlayerHP(p, ch->hp + p->cheerUpHPTransfered);
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->cheerUpTarget = NULL;
+		break;
+	}
+}
+
+// State 69: reviving a downed player, eased to its side, while the button's held (the gauge filling; if the other
+// hasn't acknowledged it within a second, given up)
+static void stateRevive(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		ch->speed = (Vec3){ 0, 0, 0 };
+		ch->accel = (Vec3){ 0, 0, p->chr->gravityAcceleration };
+		ch->maxSpeed = (Vec3){ 0, 0, p->chr->gravityMaxSpeed };
+		ch->affectedByPassiveSpeed = false;
+		charFaceObject(ch, p->reviveTarget ? &p->reviveTarget->c.obj : NULL);
+		playAnimation(p, "ReviveStart", false, 1);
+		p->isAcknowledgedReviveInstigator = false;
+		if (p->reviveTarget)
+			setReviveInstigator(p->reviveTarget, p);
+		ch->localTimer = 1;
+		p->cheerUpEaseInDuration = 0.18f;
+		p->reviveEasingTimer = p->cheerUpEaseInDuration;
+		p->cheerUpInitialPosition[0] = ch->obj.pos.x;
+		p->cheerUpInitialPosition[1] = ch->obj.pos.y;
+		p->reviveSuccess = false;
+		break;
+	case STEP_TICK: {
+		if (ch->anim.finished && animIs(p, "ReviveStart"))
+			playAnimation(p, "Revive", false, 1);
+		if (p->reviveTarget && p->reviveEasingTimer > 0) {
+			p->reviveEasingTimer -= dt;
+			float value = 1.0f - p->reviveEasingTimer / p->cheerUpEaseInDuration;
+			value = value < 0 ? 0 : value > 1 ? 1 : value;
+			easeBeside(p, p->reviveTarget, p->pf->revivePositionOffsetX, value);
+		}
+		float hold = gSettings.reviveInstigatorHoldDuration;
+		p->reviveInstigatorTimer += dt;
+		p->reviveInstigatorTimer = p->reviveInstigatorTimer < 0 ? 0 : p->reviveInstigatorTimer > hold ? hold : p->reviveInstigatorTimer;
+		float ratio = 1;
+		if (hold > 0)
+			ratio = fminf(p->reviveInstigatorTimer / hold, 1);
+		ch->localTimer -= dt;
+		if (!held(c, PLAYER_BUTTON_CHEER_UP) || (ch->localTimer <= 0 && !p->isAcknowledgedReviveInstigator)) {
+			p->reviveSuccess = false;
+			changeState(c, PLAYER_STATE_IDLE);
+			return;
+		}
+		if (ratio >= 1) {
+			if (p->reviveTarget) { // (message 71: it's revived; GameInfo.PerformedPlayerRevive: an achievement)
+				Ctx tc = ctxOf(p->reviveTarget);
+				changeState(&tc, PLAYER_STATE_REVIVE_REACTION);
+			}
+			changeState(c, PLAYER_STATE_REVIVE_RECOVERY);
+			p->reviveSuccess = true;
+		}
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		// (given up: message 96 to the other, no longer revived by it)
+		if (!p->reviveSuccess && p->reviveTarget && p->reviveTarget->myReviveInstigator == p)
+			p->reviveTarget->myReviveInstigator = NULL;
+		p->reviveInstigatorTimer = 0;
+		if (p->isAcknowledgedReviveInstigator && p->reviveTarget)
+			setReviveInstigator(p->reviveTarget, NULL);
+		ch->affectedByPassiveSpeed = true;
+		break;
+	}
+}
+
+// State 70: the revive's end
+static void stateReviveRecovery(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		playAnimation(p, "ReviveEnd", false, 1);
+		scenePlaySound(S(p), p->pf->infoRevivingSound);
+		ch->affectedByPassiveSpeed = false;
+		break;
+	case STEP_TICK: {
+		bool moving = !isZero(getDirection(c));
+		updateSprintCheck(p, dt, moving);
+		if (ch->anim.finished && !doSprintCheck(c, moving))
+			selectMovementState(c, true);
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		ch->affectedByPassiveSpeed = true;
+		break;
+	}
+}
+
+// State 71: revived, its effect (and its flash), then back up with RevivedHP
+static void stateReviveReaction(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		ch->canBeHurt = false;
+		ch->speed = (Vec3){ 0, 0, 0 };
+		ch->accel = (Vec3){ 0, 0, p->chr->gravityAcceleration };
+		ch->maxSpeed = (Vec3){ 0, 0, p->chr->gravityMaxSpeed };
+		ch->affectedByPassiveSpeed = false;
+		spawnFXAt(p, gSettings.reviveFXPath, p->pf->reviveFXOffset[0], p->pf->reviveFXOffset[1], p->pf->reviveFXOffset[2]);
+		charStartTintedFlash(ch, &p->reviveFlash, FLASH_PLAY_ONCE); // (StartReviveFlashFX)
+		ch->localTimer = p->pf->reviveAnimDelay;
+		break;
+	case STEP_TICK:
+		if (ch->localTimer > 0) {
+			ch->localTimer -= dt;
+			if (ch->localTimer <= 0) {
+				setPlayerHP(p, ch->hp + gSettings.revivedHP);
+				// (message 47 to all: survival mode's)
+				charFaceObject(ch, p->reviveTarget ? &p->reviveTarget->c.obj : NULL);
+				playAnimation(p, "KnockdownGetup", false, 1);
+			}
+		}
+		if (ch->anim.finished && animIs(p, "KnockdownGetup"))
+			changeState(c, PLAYER_STATE_IDLE);
+		break;
+	case STEP_DESTRUCTOR:
+		ch->canBeHurt = true;
+		ch->affectedByPassiveSpeed = true;
+		flashStop(&ch->flash); // (StopTintedFlashEffect)
+		break;
+	}
+}
+
+// State 63: down with another player standing, waiting a while for its revive (the timer held while it's being
+// revived), else KO
+static void stateKOBNO(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	Character* ch = &p->c;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		setNinjaPowerStacks(p, p->ninjaPowerStacks - 1);
+		ch->canBeHurt = false;
+		ch->maxSpeed = (Vec3){ 0, 0, ch->maxSpeed.z };
+		playerClearStatusEffects(p);
+		playAnimation(p, "KnockdownStunned", false, 1);
+		p->reviveAnimVisible = true; // (its revive animation from the start)
+		p->reviveAnimPaused = false;
+		p->reviveAnimWasPaused = false;
+		ch->localTimer = gSettings.koBNODuration;
+		break;
+	case STEP_TICK: {
+		scenePlaySound(S(p), "Player_KnockdownStun_Loop");
+		bool revived = false;
+		Player* r = p->myReviveInstigator;
+		if (r && r->c.obj.active) {
+			revived = isReviving(r, p);
+			if (!p->isMyReviveInstigatorAcknowledged) {
+				// (message 95: the instigator's revive acknowledged)
+				if (r->c.state == PLAYER_STATE_REVIVE && r->reviveTarget == p) {
+					r->isAcknowledgedReviveInstigator = true;
+					p->isMyReviveInstigatorAcknowledged = true;
+				}
+				p->isMyReviveInstigatorAcknowledged = true;
+				r->reviveTarget = p;
+			}
+		}
+		if (p->reviveAnimWasPaused != revived) {
+			p->reviveAnimPaused = revived;
+			p->reviveAnimWasPaused = revived;
+		}
+		if (!hasOtherPlayerToReviveMe(p) || (p->lifeCount <= 0 && ch->obj.active) || p->currentCutscene) {
+			changeState(c, PLAYER_STATE_KO);
+			break;
+		}
+		if (!p->reviveAnimPaused)
+			ch->localTimer -= dt;
+		if (p->shouldCelebrate)
+			changeState(c, PLAYER_STATE_LEVEL_CELEBRATION);
+		else if (ch->localTimer <= 0)
+			changeState(c, PLAYER_STATE_KO);
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		if (ch->nextState != PLAYER_STATE_KO)
+			ch->collideWithCameraBottom = true;
+		ch->canBeHurt = true;
+		p->reviveAnimVisible = false;
+		setReviveInstigator(p, NULL);
+		break;
+	}
+}
+
+static void stateHowToPlayHop(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	switch (step) {
+	case STEP_CONSTRUCTOR: {
+		charSetBodyEnabled(&p->c, p->c.scene, false);
+		sceneInvalidate(p->c.scene, &p->c.obj);
+		p->c.obj.pos = p->htp.hopStart;
+		Vec3 s = p->htp.hopStart, e = p->htp.hopEnd, k = p->htp.hopControl;
+		float dx = s.x - e.x, dy = s.y - e.y;
+		if (e.x != k.x || e.y != k.y || e.z != k.z)
+			playAnimation(p, "JumpUp", false, 1);
+		else if (sqrtf(dx * dx + dy * dy) > 2.0f)
+			playAnimation(p, "Walk", false, 1);
+		break;
+	}
+	case STEP_TICK: {
+		float before = p->htp.hopProgress;
+		howToPlayHopTick(p, dt);
+		p->c.obj.pos = p->htp.hopPos;
+		if (before < 0.5f && p->htp.hopProgress >= 0.5f && animIs(p, "JumpUp"))
+			playAnimation(p, "JumpFall", false, 1);
+		if (p->htp.hopProgress >= 1) {
+			Vec3 s = p->htp.hopStart, e = p->htp.hopEnd;
+			float dx = s.x - e.x, dy = s.y - e.y, dz = s.z - e.z;
+			if (sqrtf(dx * dx + dy * dy + dz * dz) >= 8.0f)
+				spawnEnvFX(p, "Dustjumplanding", -0.1f, p->c.obj.flipped);
+			changeState(c, PLAYER_STATE_IDLE);
+		}
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		if (p->htp.hopRestoreCollisions) {
+			charSetBodyEnabled(&p->c, p->c.scene, true);
+			sceneInvalidate(p->c.scene, &p->c.obj);
+		}
+		break;
+	}
+}
+
+// State 82: hurt in the How To Play, held until its sequence's freeze frame (its dramatic pause) is over
+static void stateHowToPlayDramaticPause(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		if (p->c.previousState == PLAYER_STATE_KNOCKDOWN_FALL && !animIs(p, "KnockdownBounce"))
+			playAnimation(p, "KnockdownBounce", false, 1);
+		p->htp.hurtShouldPause = true;
+		break;
+	case STEP_TICK:
+		p->c.localTimer -= dt;
+		if (p->htp.hurtDidPause && p->c.scene->freezeFrameDuration <= 0)
+			changeState(c, p->htp.dramaticPauseNextState);
+		break;
+	case STEP_DESTRUCTOR:
+		p->htp.dramaticPauseNextState = PLAYER_STATE_NONE;
+		break;
+	}
+}
+
+void playerStartHowToPlayHop(Player* p, Vec3 start, Vec3 end, Vec3 control, float duration, bool restoreCollisions)
+{
+	p->htp.hopStart = start;
+	p->htp.hopEnd = end;
+	p->htp.hopControl = control;
+	p->htp.hopTimer = 0;
+	p->htp.hopDuration = duration;
+	howToPlayHopTick(p, 0);
+	p->htp.hopRestoreCollisions = restoreCollisions;
+	Ctx c = ctxOf(p);
+	changeState(&c, PLAYER_STATE_HOWTOPLAY_HOP);
+}
+
+void playerEnterHowToPlay(Player* p)
+{
+	Vec3 pos = p->c.obj.pos;
+	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = true;
+	playerStartHowToPlayHop(p, (Vec3){ -64, pos.y, pos.z }, pos, (Vec3){ pos.x, pos.y, pos.z - 600 }, 1, true);
+}
+
+void playerExitHowToPlay(Player* p)
+{
+	Vec3 pos = p->c.obj.pos;
+	Vec3 end = { pos.x + (float)((p->c.obj.flipped ? -1 : 1) * 64), 270.0f + 112, pos.z }; // (GameResolution.Y + 112)
+	playerStartHowToPlayHop(p, pos, end, (Vec3){ end.x, end.y, end.z - 600 }, 1, false);
+}
+
+bool playerHowToPlayHopping(const Player* p) { return p->c.state == PLAYER_STATE_HOWTOPLAY_HOP; }
+
+void playerForceIdle(Player* p)
+{
+	Ctx c = ctxOf(p);
+	changeState(&c, PLAYER_STATE_IDLE);
+}
+
+bool playerIsInStateGrab(const Player* p) { return p && p->c.state == PLAYER_STATE_GRAB; }
+
+void playerStartGame(Player* p)
+{
+	Scene* s = p->c.scene;
+	p->c.maxHP = gSettings.startingMaxHP > 0 ? gSettings.startingMaxHP : 1;
+	p->maxNPStacks = 1;
+	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
+	p->lifeCount = s->story ? gSettings.startingLifeCount : gSettings.arcadeStartingLifeCount[difficulty];
+	// (StartLevel)
+	p->c.hp = p->c.maxHP;
+	p->np = 0;
+	p->ninjaPowerStacks = 0;
+	p->comboPoints = 0;
+	p->comboPointsExpirationTimer = 0;
+	p->totalHitCount = p->longestStreak = p->enemiesDefeated = 0;
 }
 
 // State 73: the level is complete; it celebrates (its body out of the way) until the level ends.
@@ -3031,6 +3603,23 @@ static void radicalHudTickFromPlayerFreezeFrame(Player* p, Scene* s, float dt)
 		animatorTick(&r->flash, dt);
 	if (r->player.set)
 		animatorTick(&r->player, dt);
+}
+
+void playerRadicalHudTick(Player* p, float dt)
+{
+	if (p->radicalHud.state != 0 && S(p)->freezeFrameDuration <= 0)
+		radicalHudTick(p, S(p), dt);
+}
+
+void playerRadicalHudMenuTick(Player* p, float dt)
+{
+	__typeof__(p->radicalHud)* r = &p->radicalHud;
+	if (r->state == 0) // (the RadicalMode group hidden)
+		return;
+	if (r->player.set)
+		animatorTick(&r->player, dt);
+	if (r->flashSet)
+		animatorTick(&r->flash, dt);
 }
 
 // State 74: radical mode's start. Once the scene isn't held: the ninja power spent, the player hidden (the HUD draws
@@ -5011,6 +5600,12 @@ static void stateSomersault(Ctx* c, int step, float dt)
 		p->somersaultLoopFinishedOnce = false;
 		float s = currentAttack(p)->displacement[0];
 		Vec3 v = { 1.0f * hValue(p), 0.0f * hValue(p), 0.0f * hValue(p) };
+		const Character* target = p->c.homingTarget[HOMING_NORMAL];
+		if (target) { // (towards its homing target: the attack's homing length ahead, the target's Y off; Vector3.Normalize)
+			v = (Vec3){ p->c.currentAttack->homingLength * (float)hValue(p), target->obj.pos.y - p->c.obj.pos.y, 0 };
+			float inv = 1.0f / (float)sqrt((double)(v.x * v.x + v.y * v.y + v.z * v.z));
+			v = (Vec3){ v.x * inv, v.y * inv, v.z * inv };
+		}
 		p->c.speed = (Vec3){ s * v.x, s * v.y, s * v.z };
 		p->c.maxSpeed = (Vec3){ p->c.speed.x, p->c.speed.y, ch->gravityMaxSpeed };
 		p->c.accel = (Vec3){ 120, 120, p->settings->somersaultGravityAcceleration };
@@ -5257,8 +5852,9 @@ static bool checkGrabTrigger(Ctx* c, float dt)
 		p->grabTriggerPotentialTarget = victim;
 		p->grabTriggerTimer = 0;
 	}
-	if (victim && parisAngleBetween(victim->obj.pos.x - p->c.obj.pos.x, victim->obj.pos.y - p->c.obj.pos.y, p->c.maxSpeed.x,
-	                                p->c.maxSpeed.y) < 0.7853982f) {
+	if (victim && !p->htp.disallowGrabbingEnemies &&
+	    parisAngleBetween(victim->obj.pos.x - p->c.obj.pos.x, victim->obj.pos.y - p->c.obj.pos.y, p->c.maxSpeed.x,
+	                      p->c.maxSpeed.y) < 0.7853982f) {
 		p->grabTriggerTimer += dt;
 		if (p->grabTriggerTimer > gSettings.grabTriggerDelay) {
 			p->c.grabTarget = victim;
@@ -5349,6 +5945,8 @@ static void cvtStopGrabReaction(Character* ch, Scene* s, int reason)
 // Player.StartGrabReaction: held by an enemy (message 39, PlayerGrabbed: the stage's challenges count it)
 static void cvtStartGrabReaction(Character* ch, Scene* s, Character* attacker)
 {
+	if (((Player*)ch)->htp.invincibility)
+		return;
 	charStartGrabReaction(ch, s, attacker);
 	challengesPlayerGrabbed(s);
 	Ctx c = ctxOf((Player*)ch);
@@ -5578,8 +6176,11 @@ static int updateRecurringDamage(Ctx* c, float dt, bool doDamage)
 	return 0;
 }
 
-static bool shouldRollReaction(Player* p);
-static void startRollReaction(Ctx* c);
+static void updateHowToPlayHurtReactionDelay(Player* p, float dt);
+static bool shouldEscapeRoll(Player* p);
+static bool shouldWakeUpRoll(Player* p);
+static void startEscapeRoll(Ctx* c);
+static void startWakeUpRoll(Ctx* c);
 
 bool playerCanCurrentlyBeGrabbedForBigGrab(const Player* p)
 {
@@ -5904,6 +6505,7 @@ static void stateThrown(Ctx* c, int step, float dt)
 		if (ch->isWaitingForCollisionUpdate) {
 			ch->isWaitingForCollisionUpdate = false;
 		} else if (isOnGround(p)) {
+			updateHowToPlayHurtReactionDelay(p, dt);
 			if (p->damageOnLand) {
 				charHurtDirect(ch, (int)p->landDamage);
 				p->damageOnLand = false;
@@ -5911,11 +6513,11 @@ static void stateThrown(Ctx* c, int step, float dt)
 			}
 			if (!ch->hasBounced) { // (ShouldThrownBounce)
 				charStartThrownBounce(ch, s);
-				playAnimation(p, charIsDead(ch) ? "KnockdownKoBounce" : "KnockdownBounce", false, 1);
-			} else if (shouldRollReaction(p)) {
-				startRollReaction(c); // (StartWakeUpRoll)
+				playAnimation(p, charIsDead(ch) && !hasOtherPlayerToReviveMe(p) ? "KnockdownKoBounce" : "KnockdownBounce", false, 1);
+			} else if (shouldWakeUpRoll(p)) {
+				startWakeUpRoll(c);
 			} else if (ch->anim.finished) {
-				changeState(c, charIsDead(ch) ? PLAYER_STATE_KO : PLAYER_STATE_GET_UP); // (no one to revive it)
+				changeState(c, charIsDead(ch) ? koState(p) : PLAYER_STATE_GET_UP);
 			}
 		} else if (ch->speed.z <= 0 && animIs(p, "FacegrabbedKnockdownUp")) {
 			playAnimation(p, "FacegrabbedKnockdownFall", false, 1);
@@ -6206,8 +6808,6 @@ static void stateLassoGrabReaction(Ctx* c, int step, float dt)
 
 // Player.StateBurntReaction: set alight (an explosion, a flame), knocked back burning until the hurt is over,
 // then briefly invulnerable.
-static bool shouldRollReaction(Player* p);
-
 static void stateBurntReaction(Ctx* c, int step, float dt)
 {
 	Player* p = c->p;
@@ -6236,8 +6836,9 @@ static void stateBurntReaction(Ctx* c, int step, float dt)
 	}
 	case STEP_TICK:
 		charUpdateNormalHit(ch, ch->scene, dt);
-		if (animIs(p, "HitstunBurntEnd") && shouldRollReaction(p)) {
-			startRollReaction(c); // (StartEscapeRoll)
+		updateHowToPlayHurtReactionDelay(p, dt);
+		if (animIs(p, "HitstunBurntEnd") && shouldEscapeRoll(p)) {
+			startEscapeRoll(c);
 			break;
 		}
 		if (ch->anim.finished) {
@@ -6397,6 +6998,7 @@ static void stateElectrocutedReaction(Ctx* c, int step, float dt)
 			startSprintCheck(c);
 			updateSprintCheck(p, dt, moving);
 		}
+		updateHowToPlayHurtReactionDelay(p, dt);
 		if (charIsFrozen(ch))
 			break;
 		ch->localTimer -= dt;
@@ -6411,8 +7013,8 @@ static void stateElectrocutedReaction(Ctx* c, int step, float dt)
 			if (!doSprintCheck(c, moving))
 				selectMovementState(c, true);
 		} else if (!charIsDead(ch)) {
-			if (shouldRollReaction(p)) {
-				startRollReaction(c); // escape roll
+			if (shouldEscapeRoll(p)) {
+				startEscapeRoll(c);
 			} else if (shouldSpecialAttack(p, true)) {
 				if (specialPorted(p, PLAYER_STATE_SPECIAL_ATTACK) && tryStartAttack(p, TCHR_ATTACK_SPECIAL))
 					changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
@@ -6516,7 +7118,7 @@ static void stateFallInHole(Ctx* c, int step, float dt)
 		ch->blinkAccumulatedTime = 0;
 		teleportToClimbOutPosition(c, false, 0);
 		if (charIsDead(ch)) {
-			changeState(c, PLAYER_STATE_KO); // Player.Kill (one player: no one to revive them)
+			changeState(c, koState(p)); // (Player.Kill)
 			break;
 		}
 		{
@@ -6986,6 +7588,8 @@ static void runState(Ctx* c, uint8_t state, int step, float dt)
 	case PLAYER_STATE_RADICAL_MODE_START:   stateRadicalModeStart(c, step, dt); break;
 	case PLAYER_STATE_CUTSCENE:             stateCutscene(c, step, dt); break;
 	case PLAYER_STATE_LEVEL_CELEBRATION:    stateLevelCelebration(c, step, dt); break;
+	case PLAYER_STATE_HOWTOPLAY_HOP:        stateHowToPlayHop(c, step, dt); break;
+	case PLAYER_STATE_HOWTOPLAY_DRAMATIC_PAUSE: stateHowToPlayDramaticPause(c, step, dt); break;
 	case PLAYER_STATE_SUPER_DIVE_KICK:      stateSuperDiveKickFor(c, step, dt); break;
 	case PLAYER_STATE_SUPER_FLYING_KICK:    stateSuperFlyingKick(c, step, dt); break;
 	case PLAYER_STATE_FLYING_GUILLOTINE:    stateFlyingGuillotine(c, step, dt); break;
@@ -7026,6 +7630,13 @@ static void runState(Ctx* c, uint8_t state, int step, float dt)
 	case PLAYER_STATE_SUPLEX:               stateGrabAttack(c, step, dt, c->p->suplexAttack); break;
 	case PLAYER_STATE_GRAB_REACTION:        stateGrabReaction(c, step, dt); break;
 	case PLAYER_STATE_KO:                   stateKO(c, step, dt); break;
+	case PLAYER_STATE_KO_BNO:               stateKOBNO(c, step, dt); break;
+	case PLAYER_STATE_CHEER_UP:             stateCheerUp(c, step, dt); break;
+	case PLAYER_STATE_CHEERED_UP:
+	case PLAYER_STATE_CHEERED_UP_NO_EFFECT: stateCheeredUp(c, step, dt); break;
+	case PLAYER_STATE_REVIVE:               stateRevive(c, step, dt); break;
+	case PLAYER_STATE_REVIVE_RECOVERY:      stateReviveRecovery(c, step, dt); break;
+	case PLAYER_STATE_REVIVE_REACTION:      stateReviveReaction(c, step, dt); break;
 	case PLAYER_STATE_HURT:                 stateHurt(c, step, dt); break;
 	case PLAYER_STATE_KNOCKDOWN_FALL:       stateKnockdownFall(c, step, dt); break;
 	case PLAYER_STATE_GET_UP:               stateGetUp(c, step, dt); break;
@@ -7047,20 +7658,51 @@ static void clearActionBackBuffers(Player* p)
 	p->specialButtonForceReleaseHold = true;
 }
 
-// Player.ShouldStartRollReaction / ShouldQuickStand (the how-to-play variants aside)
-static bool shouldRollReaction(Player* p) { return !charIsDead(&p->c) && shouldBackflip(p); }
-static bool shouldQuickStand(Player* p) { return !charIsDead(&p->c) && !p->isDoingQuickStand && shouldJump(p); }
-
-// Player.StartRollReaction (StartEscapeRoll and StartWakeUpRoll): message 31, then the roll
-static void startRollReaction(Ctx* c)
+// Player.UpdateHowToPlayHurtReactionDelay: hurt, a How To Play player with a scripted reaction counts to it
+static void updateHowToPlayHurtReactionDelay(Player* p, float dt)
 {
-	challengesPlayerAction(S(c->p), "EscapeRoll");
-	changeState(c, PLAYER_STATE_ROLL);
+	if (p->htp.hasBeenHurt && (p->htp.escapeRollOnHit || p->htp.wakeUpRollOnHit || p->htp.quickStandOnHit))
+		p->htp.hurtReactionDelayTimer += dt;
 }
+
+// Player.ShouldStartRollReaction (ShouldEscapeRoll, ShouldWakeUpRoll) / ShouldQuickStand: the button, or How To Play's
+// scripted reaction a moment after the hit
+#define HOWTOPLAY_REACTION_DELAY 0.15f
+static bool shouldRollReaction(Player* p, bool howToPlayFlag)
+{
+	return !charIsDead(&p->c) && (shouldBackflip(p) || (howToPlayFlag && p->htp.hurtReactionDelayTimer >= HOWTOPLAY_REACTION_DELAY));
+}
+static bool shouldEscapeRoll(Player* p) { return shouldRollReaction(p, p->htp.escapeRollOnHit); }
+static bool shouldWakeUpRoll(Player* p) { return shouldRollReaction(p, p->htp.wakeUpRollOnHit); }
+static bool shouldQuickStand(Player* p)
+{
+	return !charIsDead(&p->c) && !p->isDoingQuickStand &&
+	       (shouldJump(p) || (p->htp.quickStandOnHit && p->htp.hurtReactionDelayTimer >= HOWTOPLAY_REACTION_DELAY));
+}
+
+// Player.StartRollReaction (StartEscapeRoll and StartWakeUpRoll): message 31, then the roll (How To Play's scripted
+// one: invincible, after a dramatic pause)
+static void startRollReaction(Ctx* c, bool howToPlayFlag)
+{
+	Player* p = c->p;
+	if (howToPlayFlag)
+		p->htp.invincibility = true;
+	challengesPlayerAction(S(p), "EscapeRoll");
+	if (howToPlayFlag) {
+		p->htp.dramaticPauseNextState = PLAYER_STATE_ROLL;
+		changeState(c, PLAYER_STATE_HOWTOPLAY_DRAMATIC_PAUSE);
+	} else {
+		changeState(c, PLAYER_STATE_ROLL);
+	}
+}
+static void startEscapeRoll(Ctx* c) { startRollReaction(c, c->p->htp.escapeRollOnHit); }
+static void startWakeUpRoll(Ctx* c) { startRollReaction(c, c->p->htp.wakeUpRollOnHit); }
 
 static void startQuickStand(Ctx* c)
 {
 	Player* p = c->p;
+	if (p->htp.quickStandOnHit)
+		p->htp.invincibility = true;
 	challengesPlayerAction(S(p), "QuickStand"); // (message 31)
 	if (animIs(p, "KnockdownDown"))
 		playAnimation(p, "KnockdownGetup", false, gSettings.quickStandAnimationSpeedMultiplier);
@@ -7068,7 +7710,12 @@ static void startQuickStand(Ctx* c)
 		charSetAnimationSpeed(&p->c, gSettings.quickStandAnimationSpeedMultiplier);
 	clearActionBackBuffers(p);
 	p->isDoingQuickStand = true;
-	changeState(c, PLAYER_STATE_GET_UP);
+	if (p->htp.quickStandOnHit) {
+		p->htp.dramaticPauseNextState = PLAYER_STATE_GET_UP;
+		changeState(c, PLAYER_STATE_HOWTOPLAY_DRAMATIC_PAUSE);
+	} else {
+		changeState(c, PLAYER_STATE_GET_UP);
+	}
 }
 
 // Player.PlayRandomHitstunAnim
@@ -7120,14 +7767,15 @@ static void stateHurt(Ctx* c, int step, float dt)
 		startSprintCheck(c);
 		bool moving = !isZero(getDirection(c));
 		updateSprintCheck(p, dt, moving);
+		updateHowToPlayHurtReactionDelay(p, dt);
 		if (charIsFrozen(ch))
 			break;
 		ch->localTimer -= dt;
 		if (ch->localTimer <= 0) {
 			if (!doSprintCheck(c, moving))
 				selectMovementState(c, true);
-		} else if (shouldRollReaction(p)) {
-			startRollReaction(c); // escape roll
+		} else if (shouldEscapeRoll(p)) {
+			startEscapeRoll(c);
 		} else if (shouldSpecialAttack(p, true)) {
 			if (specialPorted(p, PLAYER_STATE_SPECIAL_ATTACK) && tryStartAttack(p, TCHR_ATTACK_SPECIAL))
 				changeState(c, PLAYER_STATE_SPECIAL_ATTACK);
@@ -7224,8 +7872,9 @@ static void stateKnockdownFall(Ctx* c, int step, float dt)
 			ch->isWaitingForCollisionUpdate = false;
 			return;
 		}
-		if (p->knockdownEscapeRollWindowTimer > 0 && shouldRollReaction(p))
-			startRollReaction(c); // escape roll
+		updateHowToPlayHurtReactionDelay(p, dt);
+		if (p->knockdownEscapeRollWindowTimer > 0 && shouldEscapeRoll(p))
+			startEscapeRoll(c);
 		p->knockdownEscapeRollWindowTimer -= dt;
 		if (isOnGround(p)) {
 			if (!ch->hasSpawnedLandingDust) {
@@ -7237,22 +7886,23 @@ static void stateKnockdownFall(Ctx* c, int step, float dt)
 				p->damageOnLand = false;
 				p->landDamage = 0;
 			}
+			updateHowToPlayHurtReactionDelay(p, dt); // (again)
 			if (shouldQuickStand(p)) {
 				startQuickStand(c);
 				return;
 			}
 			if (!ch->hasBounced && !p->isDoingQuickStand) {
 				charStartKnockdownBounce(ch, ch->scene, true);
-				playAnimation(p, charIsDead(ch) ? "KnockdownKoBounce" : "KnockdownBounce", false, 1);
+				playAnimation(p, charIsDead(ch) && !hasOtherPlayerToReviveMe(p) ? "KnockdownKoBounce" : "KnockdownBounce", false, 1);
 				break;
 			}
-			if (shouldRollReaction(p)) {
-				startRollReaction(c); // wake-up roll
+			if (shouldWakeUpRoll(p)) {
+				startWakeUpRoll(c);
 				return;
 			}
 			if (!ch->anim.finished)
 				break;
-			changeState(c, charIsDead(ch) ? PLAYER_STATE_KO : PLAYER_STATE_GET_UP);
+			changeState(c, charIsDead(ch) ? koState(p) : PLAYER_STATE_GET_UP);
 			return;
 		}
 		if (ch->speed.z <= 0 && animIs(p, "KnockdownUp"))
@@ -7287,8 +7937,9 @@ static void stateGetUp(Ctx* c, int step, float dt)
 		startSprintCheck(c);
 		bool moving = !isZero(getDirection(c));
 		updateSprintCheck(p, dt, moving);
-		if (shouldRollReaction(p)) {
-			startRollReaction(c); // wake-up roll
+		updateHowToPlayHurtReactionDelay(p, dt);
+		if (shouldWakeUpRoll(p)) {
+			startWakeUpRoll(c);
 			return;
 		}
 		if (shouldQuickStand(p)) {
@@ -7517,7 +8168,7 @@ static void setComboPoints(Player* p, int value)
 static bool cvtHurt(Character* ch, Scene* s, const DamageInfo* d)
 {
 	Player* p = (Player*)ch;
-	if (p->postBossInvincibility)
+	if (p->htp.invincibility || p->postBossInvincibility)
 		return false;
 	if (playerHasStatusEffect(p, PLAYER_STATUS_WHIRLWIND) || ch->state == 30 || ch->state == 87 || ch->state == 88)
 		return false;
@@ -7526,6 +8177,7 @@ static bool cvtHurt(Character* ch, Scene* s, const DamageInfo* d)
 		setComboPoints(p, 0);
 		if (s->difficulty != 0) // (kept on easy)
 			setNP(p, 0);
+		p->htp.hasBeenHurt = true;
 	}
 	return hurt;
 }
@@ -7604,9 +8256,12 @@ static void tickHUD(Player* p, float dt)
 	p->hudLastNinjaPowerStacks = p->ninjaPowerStacks;
 	if (p->hudOneUpTimer > 0)
 		p->hudOneUpTimer -= dt;
-	// UpdateSpecialAttackReminder
+	// (_showReviveInstigatorHUD: standing or walking with a downed player in reach to revive, or reviving one)
+	p->showReviveInstigatorHUD = ((p->c.state == PLAYER_STATE_IDLE || p->c.state == PLAYER_STATE_WALK) && findPlayerToRevive(p)) ||
+	                             (p->c.state == PLAYER_STATE_REVIVE && p->reviveTarget);
+	// UpdateSpecialAttackReminder (none with the revive's bubble or button over it)
 	p->showSpecialAttackReminderHUD = false;
-	if (p->ninjaPowerStacks > 0 && !charIsDead(&p->c)) {
+	if (p->ninjaPowerStacks > 0 && !charIsDead(&p->c) && !p->reviveAnimVisible && !p->showReviveInstigatorHUD) {
 		p->specialAttackReminderDelayTimer -= dt;
 		if (p->specialAttackReminderDelayTimer <= 0) {
 			p->specialAttackReminderShowTimer += dt;
@@ -7844,7 +8499,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	// (the HUD over it)
 	p->hudSpawnIDShowTimer = p->hudOneUpTimer = 0;
 	p->scorePopupCount = 0;
-	p->showGrabReactionHUD = p->showSpecialAttackReminderHUD = false;
+	p->showGrabReactionHUD = p->showSpecialAttackReminderHUD = p->showReviveInstigatorHUD = false;
 	p->specialAttackReminderDelayTimer = gSettings.specialAttackReminderInitialDelay;
 	p->specialAttackReminderShowTimer = 0;
 	p->hudLastNinjaPowerStacks = p->ninjaPowerStacks;
@@ -7944,10 +8599,12 @@ static void playerTick(Player* p, float dt)
 	uint8_t st = p->c.state;
 	if (playerHasControl(p) && st != 65)
 		updateClimbOutPosition(&c, dt); // (and in state 63 on a conveyor: one player, never)
-	// The camera holds the player on screen, except while down, in a cutscene, or falling into a pit.
-	setCollideWithCamera(p, !(st == PLAYER_STATE_KO || st == 64 || st == 65 ||
-	                          ((st == PLAYER_STATE_FALL || st == PLAYER_STATE_KNOCKDOWN_FALL) && p->c.obj.pos.z < 0 && p->c.speed.z < 0) ||
-	                          isDoingRoomExit(p)));
+	// The camera holds the player on screen, except while down, in a cutscene, or falling into a pit (a BeatEmUpCamera
+	// only).
+	if (!S(p)->plainCamera)
+		setCollideWithCamera(p, !(st == PLAYER_STATE_KO || st == 64 || st == 65 ||
+		                          ((st == PLAYER_STATE_FALL || st == PLAYER_STATE_KNOCKDOWN_FALL) && p->c.obj.pos.z < 0 && p->c.speed.z < 0) ||
+		                          isDoingRoomExit(p)));
 	updateActionBackBuffers(&c, dt);
 	updateStatusEffects(p, dt);
 	ringTick(&p->ring, p->c.scene, dt);
@@ -8050,7 +8707,14 @@ static void playerPostTick(Player* p, float dt)
 }
 
 static void objPreTick(SceneObject* o, Scene* s) { charPreTick((Character*)o, s); }
-static void objTick(SceneObject* o, Scene* s, float dt) { (void)s; playerTick((Player*)o, dt); }
+static void objTick(SceneObject* o, Scene* s, float dt)
+{
+	(void)s;
+	Player* p = (Player*)o;
+	if (p->inputRefresh)
+		p->inputRefresh(p->inputRefreshCtx);
+	playerTick(p, dt);
+}
 static void objPostTick(SceneObject* o, Scene* s, float dt) { (void)s; playerPostTick((Player*)o, dt); }
 // Player.OnMovedOutsideScene: fallen into a pit, down the hole (hurting, unless the stage scrolls by itself)
 static void playerOnMovedOutsideScene(Player* p, Scene* s)
@@ -8069,7 +8733,13 @@ static void objVisibility(SceneObject* o, Scene* s)
 	charUpdateVisibility((Character*)o, s);
 	playerOnMovedOutsideScene((Player*)o, s);
 }
-static void objTickFreezeFrame(SceneObject* o, Scene* s, float dt) { playerTickFreezeFrame((Player*)o, s, dt); }
+static void objTickFreezeFrame(SceneObject* o, Scene* s, float dt)
+{
+	Player* p = (Player*)o;
+	if (p->inputRefresh)
+		p->inputRefresh(p->inputRefreshCtx);
+	playerTickFreezeFrame(p, s, dt);
+}
 
 void playerUpdate(Player* p, const PlayerInput* in, float dt)
 {
@@ -8231,6 +8901,8 @@ void playerSetStoryProgress(Player* p, int powerLevel, int score)
 
 void playerIncrementScore(Player* p, int value)
 {
+	if (p->htp.active) // (the Score setter: not a How To Play's player)
+		return;
 	int old = p->score;
 	int now = old + value;
 	p->score = now < 0 ? 0 : now > 999999 ? 999999 : now;
@@ -8322,8 +8994,17 @@ const char* playerStateName(int state)
 	case PLAYER_STATE_GET_UP:               return "GetUp";
 	case PLAYER_STATE_ROLL:                 return "Roll";
 	case PLAYER_STATE_KO:                   return "KO";
+	case PLAYER_STATE_KO_BNO:               return "KO_BNO";
+	case PLAYER_STATE_CHEER_UP:             return "CheerUp";
+	case PLAYER_STATE_CHEERED_UP:           return "CheeredUp";
+	case PLAYER_STATE_CHEERED_UP_NO_EFFECT: return "CheeredUpNoEffect";
+	case PLAYER_STATE_REVIVE:               return "Revive";
+	case PLAYER_STATE_REVIVE_RECOVERY:      return "ReviveRecovery";
+	case PLAYER_STATE_REVIVE_REACTION:      return "ReviveReaction";
 	case PLAYER_STATE_CUTSCENE:             return "Cutscene";
 	case PLAYER_STATE_LEVEL_CELEBRATION:    return "LevelCelebration";
+	case PLAYER_STATE_HOWTOPLAY_HOP:        return "HowToPlayHop";
+	case PLAYER_STATE_HOWTOPLAY_DRAMATIC_PAUSE: return "HowToPlayDramaticPause";
 	case PLAYER_STATE_BACKFLIP:             return "Backflip";
 	case PLAYER_STATE_FLYING_KICK:          return "FlyingKick";
 	case PLAYER_STATE_FLYING_GUILLOTINE:    return "FlyingGuillotine";
