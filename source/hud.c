@@ -2008,6 +2008,8 @@ bool hudPanelZone(const Hud* h, float* x, float* y, float* w, float* hh)
 
 // The score popups' colors (Player.SCORE_POPUP_COLORS)
 static const u32 kScorePopupColors[4] = { 0xFF3FFBFF, 0xFFFE9E27, 0xFFFFFFFF, 0xFFAF0808 };
+// The infinite ninja power popup's colors, its countdown's the first (Player.INFINITE_NINJA_POPUP_COLORS)
+static const u32 kInfiniteNinjaPopupColors[3] = { 0xFF51FFFC, 0xFF51CFFF, 0xFF091CFF };
 
 // Renderer.WrapString: lines broken at the last space before the text gets wider than `width`.
 static int wrapText(const GameFont* f, const char* text, int width, char lines[][48], int maxLines)
@@ -2065,19 +2067,44 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 			animDrawFrame(sheet, 0, animatorFrame(&h->revive), floorf(px + pl->pf->reviveAnimOffset[0]),
 			              floorf(py + pl->pf->reviveAnimOffset[1]), DEPTH, false);
 	}
-	// The score popups: rising and cycling colors
+	// The score popups: rising and cycling colors (infinite ninja power's its own, blinking in its first color once
+	// it's risen)
 	const GameFont* nutshell = h->fonts[0];
 	for (int i = 0; i < pl->scorePopupCount && nutshell; i++) {
 		float t = 0.8f - pl->scorePopups[i].timer;
 		float k = t / 0.5f;
 		k = k < 0 ? 0 : k > 1 ? 1 : k;
-		u32 color = kScorePopupColors[(int)(t / 0.05f) % 4];
+		bool infinite = pl->scorePopups[i].type == 1;
+		int step = (int)(t / 0.05f);
+		u32 color = infinite ? kInfiniteNinjaPopupColors[step % 3] : kScorePopupColors[step % 4];
+		if (infinite && t >= 0.6f) {
+			if (!(fmodf(t - 0.5f - 0.1f, 0.1f) < 0.05f))
+				continue;
+			color = kInfiniteNinjaPopupColors[0];
+		}
 		char lines[4][48];
 		int lineCount = wrapText(nutshell, pl->scorePopups[i].text, 65, lines, 4);
 		float x = px + spawnIDOffset[0];
 		float y = py + spawnIDOffset[1] - k * 12 - (12 * (float)lineCount - 1);
 		for (int l = 0; l < lineCount; l++, y += 12)
 			menuDrawTextAligned(nutshell, lines[l], x, y, 1, 1, color, kBlack);
+	}
+	// Infinite ninja power's seconds left, once its popup's gone: blinking under 2 seconds, faster under 1
+	bool infinitePopup = false;
+	for (int i = 0; i < pl->scorePopupCount; i++)
+		infinitePopup |= pl->scorePopups[i].type == 1;
+	for (int i = 0; i < pl->statusEffectCount && nutshell && !infinitePopup; i++) {
+		if (pl->statusEffects[i].type != PLAYER_STATUS_INFINITE_NINJA_POWER || !pl->statusEffects[i].timed)
+			continue;
+		float left = pl->statusEffects[i].timeRemaining;
+		int seconds = (int)ceilf(left);
+		bool on = left < 1 ? fmodf(left, 0.1f) < 0.05f : left < 2 ? fmodf(left, 0.48f) < 0.24f : true;
+		if (on && seconds > 0) {
+			char text[12];
+			snprintf(text, sizeof(text), "%d", seconds);
+			menuDrawTextAligned(nutshell, text, px + spawnIDOffset[0], py + spawnIDOffset[1] - 12, 1, 1,
+			                    kInfiniteNinjaPopupColors[0], kBlack);
+		}
 	}
 	// The 1-UP: rising, blinking out
 	if (pl->hudOneUpTimer > 0 && h->oneUpSet) {
