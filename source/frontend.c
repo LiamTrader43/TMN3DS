@@ -3479,9 +3479,9 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 static struct {
 	FeMenu*     m;
 	FeMenu*     popup;
-	ButtonGlyph buttonR, window;
+	ButtonGlyph buttonR, buttonX, window;
 	int         header, episodeNumber, episodeTitle, overview, challengesValue, collectiblesValue, bestTime, bestTimeValue;
-	int         buttons, buttonPan, footer, sideOverview, sideReveal, accept, acceptButton, panel, characterSelect;
+	int         buttons, buttonPan, buttonLair, footer, sideOverview, sideReveal, accept, acceptButton, panel, characterSelect;
 	int         sideDescription, revealTitle, revealDescription, revealImage, revealShadow;
 	int         popupDialog, popupBox;
 	bool        popupOpen;
@@ -3518,6 +3518,7 @@ bool mapHudOpen(const char* animProject, int palette)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	loadGlyph(&gMap.buttonR, "ButtonRB");
+	loadGlyph(&gMap.buttonX, "ButtonX");
 	loadGlyph(&gMap.window, "WindowNinePatch");
 	FeMenu* m = gMap.m = gMenus[0] = menuOpen("WorldMap", NULL);
 	gMap.popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
@@ -3535,6 +3536,7 @@ bool mapHudOpen(const char* animProject, int palette)
 	gMap.bestTimeValue = find(m, "StoryBestTimeValue", -1);
 	gMap.buttons = find(m, "ButtonsGroup", -1);
 	gMap.buttonPan = find(m, "ButtonPan", -1);
+	gMap.buttonLair = find(m, "ButtonEnterLair", -1);
 	gMap.footer = find(m, "Footer", -1);
 	gMap.sideOverview = find(m, "SideMissionOverview", -1);
 	gMap.sideReveal = find(m, "SideMissionReveal", -1);
@@ -3548,8 +3550,8 @@ bool mapHudOpen(const char* animProject, int palette)
 	gMap.acceptButton = find(m, "AcceptButtonControl", -1);
 	gMap.characterSelect = find(m, "CharacterSelect", -1);
 	gMap.panel = find(m, "Panel0", -1);
-	// Init / PostReset: the header, the overviews and the reveal hidden; the side missions, the Turtle Lair and the
-	// online search aren't the port's (their buttons hidden). One player: Panel0 only, as it's ready (its character
+	// Init / PostReset: the header, the overviews and the reveal hidden; the online search isn't the port's (its
+	// button hidden). One player: Panel0 only, as it's ready (its character
 	// group shown, no join prompt, no arrows).
 	mapShow(gMap.header, false);
 	mapShow(gMap.episodeNumber, false);
@@ -3557,7 +3559,6 @@ bool mapHudOpen(const char* animProject, int palette)
 	mapShow(gMap.sideOverview, false);
 	mapShow(gMap.sideReveal, false);
 	mapShow(find(m, "ButtonFindPlayers", -1), false);
-	mapShow(find(m, "ButtonEnterLair", -1), false);
 	mapShow(gMap.accept, false);
 	for (int k = 1; k < MAX_PANELS; k++) {
 		char name[8];
@@ -3750,6 +3751,8 @@ void mapHudDraw(const MapHudView* v)
 	mapDrawPart(gMap.characterSelect, right, 0);
 	if (v->buttons && gMap.buttonPan >= 0)
 		mapDrawButton(&gMap.buttonR, gMap.buttonPan, right, bottom);
+	if (v->buttons && gMap.buttonLair >= 0) // (ButtonEnterLair: X, the Turtle Lair, shown with the group)
+		mapDrawButton(&gMap.buttonX, gMap.buttonLair, right, bottom);
 	mapDrawPart(gMap.sideReveal, right / 2, bottom / 2); // (over everything: in the middle of the screen)
 	if (v->revealPrompt)
 		drawPrompts(true, false);
@@ -3793,6 +3796,7 @@ void mapHudClose(void)
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
 	freeGlyph(&gMap.buttonR);
+	freeGlyph(&gMap.buttonX);
 	freeGlyph(&gMap.window);
 	freeAllSets();
 	freeFrontendData();

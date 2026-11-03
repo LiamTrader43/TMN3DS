@@ -194,8 +194,28 @@ static void use(void)
 	}
 }
 
+// The most of a palette row's colors any of its sheets has asked for (a set's sheets go up to different indexes): each
+// asks for that, so drawing one sheet after another of a set needs no second switch for the colors the others add
+// (more entries than a sheet's highest index are never drawn through; a row holds 256)
+#define PAL_ROWS 64
+static struct {
+	const uint8_t* palette;
+	int            colors;
+} gRowColors[PAL_ROWS];
+
 void palBegin(const uint8_t* palette, int colors, const C3D_Tex* tex)
 {
+	if (colors > 0 && tex->fmt != GPU_L4) {
+		unsigned h = (unsigned)((uintptr_t)palette >> 4) % PAL_ROWS;
+		if (gRowColors[h].palette != palette) {
+			gRowColors[h].palette = palette;
+			gRowColors[h].colors = colors;
+		} else if (gRowColors[h].colors > colors) {
+			colors = gRowColors[h].colors;
+		} else {
+			gRowColors[h].colors = colors;
+		}
+	}
 	gArmed = true;
 	gWant = palette;
 	gWantColors = tex->fmt == GPU_L4 ? 16 : colors;

@@ -106,7 +106,7 @@ static void storyPickupFind(int kind, const uint8_t guid[16])
 	else if (saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid))
 		worldMapCollectibleFound(guid);
 	worldMapUpdatePickupStat(kind == PICKUP_CAMEO_PICKUP);
-	saveWrite();
+	saveWriteLater();
 }
 
 // ChallengeInfo.CheckAlreadyCompleted: this stage's record has it
@@ -125,7 +125,7 @@ static void storyChallengeUpdate(void* ctx, const Challenge* c, bool completed)
 	if (completed) {
 		SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
 		if (l && saveAddGuid(l->challenges, &l->challengeCount, (const SaveGuid*)c->data->id))
-			saveWrite();
+			saveWriteLater();
 	}
 	hudChallengeUpdate(gStoryHud, completed, completed ? c->data->completed : c->data->failed);
 }
@@ -158,12 +158,11 @@ static void storyPowerLevelUps(Player* p, Hud* hud)
 	p->powerLevelUps = 0;
 }
 
-// The achievements and stats changed since the save was last written: written now (the engine saves them in the
-// background soon after)
+// The achievements and stats changed since the save was last written: written (in the background, as the engine's)
 static void saveAchievements(void)
 {
 	if (achievementsTakeDirty())
-		saveWrite();
+		saveWriteLater();
 }
 
 // Message 19 (CinematicDone): a character's ending (its name after the last "_") viewed, the endings' stat counting
@@ -205,7 +204,7 @@ static void storyLevelCompleted(int stageNumber, float time)
 	l->completionCount++;
 	if (l->bestTime == -1 || l->bestTime > time) // (SaveGame.INVALID_TIME)
 		l->bestTime = time;
-	saveWrite();
+	saveWriteLater();
 }
 // BasicAnimatedGameObject.ShaderPaletteIndex's default, for objects without their own.
 #define OBJECT_PALETTE 1

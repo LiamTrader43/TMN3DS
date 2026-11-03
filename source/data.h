@@ -28,3 +28,6 @@ void* dataReadFile(const char* rel, size_t* size);
 void* dataReadFileLinear(const char* rel, size_t* size);
 // Loads a .t3x (path relative to TMN_DATA_ROOT) with nearest filtering for pixel-perfect drawing.
 bool dataLoadTexture(const char* rel, C3D_Tex* tex);
+// ...and *top: an L8 sheet's highest texel value, the last of a palette's colors it draws through (255 for another
+// format, or one it couldn't see)
+bool dataLoadTextureTop(const char* rel, C3D_Tex* tex, uint8_t* top);

@@ -2557,8 +2557,20 @@ void worldMapCollectibleFound(const uint8_t id[16])
 	}
 }
 
-void worldMapUpdatePickupStat(bool cameo)
+// The cameos' and collectibles' ids and types (worldmap.txt's C and K lines), read once: what a pickup during play
+// counts by, without an SD card read then
+#define PICKUP_LIST_MAX 96
+static struct {
+	uint8_t id[16];
+	char    type[16];
+	bool    cameo;
+} gPickupList[PICKUP_LIST_MAX];
+static int  gPickupListCount;
+static bool gPickupListRead;
+
+static void readPickupList(void)
 {
+	gPickupListRead = true;
 	size_t size;
 	char* raw = dataReadFile("worldmap.txt", &size);
 	char* t = raw ? realloc(raw, size + 1) : NULL;
@@ -2567,26 +2579,35 @@ void worldMapUpdatePickupStat(bool cameo)
 		return;
 	}
 	t[size] = 0;
-	enum { MAX_TYPES = 32 };
-	char types[MAX_TYPES][16];
-	int typeCount = 0;
 	char* save = NULL;
 	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 		char* f[24];
 		int n = fields(line, f, 24);
-		uint8_t id[16];
-		if (f[0][0] != (cameo ? 'C' : 'K') || n < 3)
+		if ((f[0][0] != 'C' && f[0][0] != 'K') || n < 3 || gPickupListCount >= PICKUP_LIST_MAX)
 			continue;
-		parseGuid(f[1], id);
-		if (!foundInLevels(id, cameo))
+		parseGuid(f[1], gPickupList[gPickupListCount].id);
+		snprintf(gPickupList[gPickupListCount].type, sizeof(gPickupList[0].type), "%s", f[2]);
+		gPickupList[gPickupListCount++].cameo = f[0][0] == 'C';
+	}
+	free(t);
+}
+
+void worldMapUpdatePickupStat(bool cameo)
+{
+	if (!gPickupListRead)
+		readPickupList();
+	enum { MAX_TYPES = 32 };
+	const char* types[MAX_TYPES];
+	int typeCount = 0;
+	for (int i = 0; i < gPickupListCount; i++) {
+		if (gPickupList[i].cameo != cameo || !foundInLevels(gPickupList[i].id, cameo))
 			continue;
 		bool counted = false;
 		for (int k = 0; k < typeCount && !counted; k++)
-			counted = !strcmp(types[k], f[2]);
+			counted = !strcmp(types[k], gPickupList[i].type);
 		if (!counted && typeCount < MAX_TYPES)
-			snprintf(types[typeCount++], sizeof(types[0]), "%s", f[2]);
+			types[typeCount++] = gPickupList[i].type;
 	}
-	free(t);
 	statCatchUp(cameo ? STAT_CAMEOS_FREED : STAT_COLLECTIBLES_PICKED_UP, typeCount);
 }
 

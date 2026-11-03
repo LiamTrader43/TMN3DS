@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <3ds.h>
 
 #include "data.h"
 
@@ -108,9 +109,9 @@ SaveGame* saveGet(void)
 	return &gSave;
 }
 
-bool saveWrite(void)
+// A save written out (the new one beside the old, then in its place)
+static bool writeSave(const SaveGame* s)
 {
-	SaveGame* s = saveGet();
 	FILE* f = fopen(SAVE_TMP_PATH, "wb");
 	if (!f)
 		return false;
@@ -122,6 +123,68 @@ bool saveWrite(void)
 		return false;
 	}
 	return replaceSave();
+}
+
+// The background writer (SaveSystem's: a save requested during play is written by its own thread, the game going on):
+// the save as it was asked for (a copy), written by a thread of lower priority than the game's, which runs while the
+// game's waits for the screen. The file is one writer's at a time; a write asked for later supersedes one not begun.
+static Thread     gWriter;
+static LightEvent gWriteAsked;
+static LightLock  gCopyLock, gFileLock;
+static SaveGame   gCopy, gWriting; // (the one asked for, the one being written: too big for a stack)
+static bool       gCopyPending;
+
+static void writerMain(void* arg)
+{
+	(void)arg;
+	for (;;) {
+		LightEvent_Wait(&gWriteAsked);
+		LightLock_Lock(&gFileLock);
+		LightLock_Lock(&gCopyLock);
+		bool pending = gCopyPending;
+		if (pending)
+			gWriting = gCopy;
+		gCopyPending = false;
+		LightLock_Unlock(&gCopyLock);
+		if (pending)
+			writeSave(&gWriting);
+		LightLock_Unlock(&gFileLock);
+	}
+}
+
+void saveWriteLater(void)
+{
+	if (!gWriter) {
+		LightEvent_Init(&gWriteAsked, RESET_ONESHOT);
+		LightLock_Init(&gCopyLock);
+		LightLock_Init(&gFileLock);
+		s32 prio = 0x30;
+		svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+		gWriter = threadCreate(writerMain, NULL, 16 * 1024, prio + 1, -1, true);
+		if (!gWriter) { // (no thread: written now)
+			saveWrite();
+			return;
+		}
+	}
+	LightLock_Lock(&gCopyLock);
+	gCopy = *saveGet();
+	gCopyPending = true;
+	LightLock_Unlock(&gCopyLock);
+	LightEvent_Signal(&gWriteAsked);
+}
+
+bool saveWrite(void)
+{
+	if (!gWriter)
+		return writeSave(saveGet());
+	// (the writer's write finished first; one it hasn't begun is this one's to make)
+	LightLock_Lock(&gFileLock);
+	LightLock_Lock(&gCopyLock);
+	gCopyPending = false;
+	LightLock_Unlock(&gCopyLock);
+	bool ok = writeSave(saveGet());
+	LightLock_Unlock(&gFileLock);
+	return ok;
 }
 
 SaveHero* saveHero(SaveGame* s, const char* name)

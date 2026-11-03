@@ -1,6 +1,5 @@
 #include "anim.h"
 
-#include <arm_acle.h>
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -9,33 +8,6 @@
 #include "data.h"
 #include "pal.h"
 #include "playlog.h"
-
-// The highest palette index an L8 sheet holds: the last of its palette row's colors its texels draw through (255 for
-// any other sheet, and one in video memory: reading that back is slow). Four texels a word, eight words at a time,
-// looked at one by one only where one is above the highest so far.
-static uint8_t highestIndex(const C3D_Tex* t)
-{
-	uintptr_t at = (uintptr_t)t->data;
-	size_t words = t->size / 4;
-	if (t->fmt != GPU_L8 || (at >= OS_VRAM_VADDR && at < OS_VRAM_VADDR + OS_VRAM_SIZE) || words % 8)
-		return 255;
-	const uint32_t* w = t->data;
-	uint32_t top = 0, spread = 0; // (spread: top in each byte)
-	for (size_t i = 0; i < words && top < 255; i += 8) {
-		uint32_t over = 0;
-#pragma GCC unroll 8
-		for (int k = 0; k < 8; k++)
-			over |= __uqsub8(w[i + k], spread);
-		if (!over)
-			continue;
-		for (int k = 0; k < 32; k++) {
-			uint32_t v = w[i + k / 4] >> (k % 4 * 8) & 0xFF;
-			top = v > top ? v : top;
-		}
-		spread = top * 0x01010101u;
-	}
-	return (uint8_t)top;
-}
 
 // (a set with palette rows draws a sheet through its row's colors up to the sheet's highest index)
 static bool allocSheetTops(AnimSet* set, int n)
@@ -50,10 +22,11 @@ static bool allocSheetTops(AnimSet* set, int n)
 
 static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
 {
-	if (!dataLoadTexture(animString(set, set->sheetNames[i]), t))
+	uint8_t top = 255;
+	if (!dataLoadTextureTop(animString(set, set->sheetNames[i]), t, set->sheetTop ? &top : NULL))
 		return false;
 	if (set->sheetTop)
-		set->sheetTop[i] = highestIndex(t);
+		set->sheetTop[i] = top;
 	return true;
 }
 
