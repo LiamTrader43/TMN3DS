@@ -755,6 +755,19 @@ static void lowerCopy(char* out, size_t size, const char* s)
 	out[i] = 0;
 }
 
+// The boss bars hidden and freed (MainHUD.Init/Reset)
+static void hideBossBars(Hud* h)
+{
+	for (int b = 0; b < 2; b++) {
+		h->boss[b].hasText = false;
+		h->boss[b].text[0] = 0;
+		setVisible(h, h->boss[b].name, false);
+		h->boss[b].shakeTimer = h->boss[b].flashTimer = 0;
+		h->boss[b].shakeDirection = false;
+		h->boss[b].boss = NULL;
+	}
+}
+
 void hudStart(Hud* h, Scene* s, Player* pl)
 {
 	if (!h)
@@ -887,13 +900,8 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 		h->boss[b].tip = find(h, "BossNameBackgroundTip", h->boss[b].name);
 		h->boss[b].back = find(h, "BossBackGaugeBar", h->boss[b].name);
 		h->boss[b].gauge = find(h, "BossGaugeBar", h->boss[b].name);
-		h->boss[b].hasText = false;
-		h->boss[b].text[0] = 0;
-		setVisible(h, h->boss[b].name, false);
-		h->boss[b].shakeTimer = h->boss[b].flashTimer = 0;
-		h->boss[b].shakeDirection = false;
-		h->boss[b].boss = NULL;
 	}
+	hideBossBars(h);
 	setVisible(h, h->balloonTitle, false); // (MainHUD.Init/Reset)
 	setVisible(h, h->chGroup, false);
 	setVisible(h, h->plStripe, false);
@@ -1784,6 +1792,12 @@ static void tickChallengeUpdate(Hud* h, float dt)
 // MainHUD.GetCurrentPowerLevelUpShownTime: shorter with more queued
 static float powerLevelUpShownTime(const Hud* h) { return h->plQueued > 3 ? 1.0f : h->plQueued > 1 ? 2.5f : 5.0f; }
 
+// The power level up's portrait of the character
+static void portraitPath(const char* character, char* path, size_t size)
+{
+	snprintf(path, size, "anim/Menu/LevelComplete/%s/%s.anm", character, character);
+}
+
 // MainHUD.ShowPowerLevelUp: the stripe, its title, the reward's description and details, the character's portrait
 static void showPowerLevelUp(Hud* h, const char* character, int palette, const char* desc, const char* details)
 {
@@ -1793,7 +1807,7 @@ static void showPowerLevelUp(Hud* h, const char* character, int palette, const c
 	if (h->plPlayer >= 0) {
 		HudCtl* c = &h->hud.c[h->plPlayer];
 		char path[96], anim[40];
-		snprintf(path, sizeof(path), "anim/Menu/LevelComplete/%s/%s.anm", character, character);
+		portraitPath(character, path, sizeof(path));
 		snprintf(anim, sizeof(anim), "%sportrait", character);
 		c->set = character[0] ? h->env.dataSet(path) : NULL;
 		c->palette = palette;
@@ -1829,6 +1843,17 @@ void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* des
 		return;
 	}
 	showPowerLevelUp(h, character, palette, description, details);
+}
+
+void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette)
+{
+	if (!h || !h->ok || !h->env.story || !character[0] || h->plPlayer < 0)
+		return;
+	char path[96];
+	portraitPath(character, path, sizeof(path));
+	const AnimSet* set = h->env.dataSet(path);
+	if (set)
+		h->env.preload(set, palette);
 }
 
 static void tickPowerLevelUp(Hud* h, float dt)
@@ -1872,6 +1897,8 @@ void hudRoomChanged(Hud* h)
 	h->plQueued = 0;
 	setVisible(h, h->plStripe, false);
 	h->reminderShown = false;
+	// (the room's own MainHUD got no boss messages before its focus: no boss bars, as the stage's Reset left them)
+	hideBossBars(h);
 }
 
 void hudPausedTick(Hud* h, bool pausedState, float dt)

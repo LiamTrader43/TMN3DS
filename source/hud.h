@@ -33,7 +33,7 @@ void hudStart(Hud* h, Scene* s, struct Player* pl);
 // mode's popups (the challenges' reminder half a second into the stage, out of a cutscene).
 void hudTick(Hud* h, Scene* s, struct Player* pl, const StageCamera* cam, bool busy, float dt);
 // The next room (its scene's own MainHUD, Reset with the stage's start and given focus now): story mode's popups
-// gone, the challenges' reminder to come again.
+// gone, the challenges' reminder to come again, no boss bars (the last room's bosses' gone with it).
 void hudRoomChanged(Hud* h);
 // The HUD screen's parts, each kept to its 3DS screen edge (the game's 480x270 screen's are its own): the panel at
 // the top left, the go arrow at the top right, the boss bars along the bottom, centered.
@@ -49,6 +49,8 @@ void hudChallengeUpdate(Hud* h, bool completed, const char* text);
 // Story mode (MainHUD on message 34): a power level up's reward (its description and details, either may be empty),
 // with the character's portrait (its LevelComplete set, palette row), queued behind one showing
 void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details);
+// Story mode: that portrait loaded now, so a power level up reads nothing from the SD card
+void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette);
 // MainHUD.Tick while the game's paused (pausedState: the pause menu's Paused state, not the options, the move list or
 // the popup): story mode's popups go on, a challenge's cut to its last half second each time Paused is entered
 void hudPausedTick(Hud* h, bool pausedState, float dt);

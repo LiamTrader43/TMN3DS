@@ -4226,6 +4226,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							}
 						}
 						hudStart(hud, scene, pl);
+						if (pl && pl->pf)
+							hudPreloadPowerLevelUp(hud, pl->pf->internalName, gPlayerPalette);
 						// The pause menu, its move list's too, so pausing loads nothing (in the linear heap: the
 						// video memory left to the stage's sheets). Every stage's is the same: kept from the one
 						// before, freed only for the game over's and the credits' menus and as the game ends.

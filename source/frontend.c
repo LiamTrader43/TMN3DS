@@ -5058,6 +5058,7 @@ void lairClose(void)
 #define HTP_CONTROLS_BOX_W 472
 #define HTP_CONTROLS_BOX_H 34
 #define HTP_CONTROLS_LINE  16
+#define HTP_TOP_DY         ((float)(HUD_H - SCREEN_H) / 2) // (the title and the progress: game y on the 3DS's screen)
 
 // A How To Play text laid out (RefreshDisplayedActions: each [action=...] code's place from the line's start)
 typedef struct {
@@ -5222,6 +5223,13 @@ bool htpHudLoad(const GameFont* (*fontSource)(const char* name), bool story)
 		gHowTo.bg->ctl[bracket].dx = (float)(HUD_W - SCREEN_W) / 2;
 		gHowTo.bg->ctl[bracket].dy = (float)(HUD_H - SCREEN_H) / 2;
 	}
+	// (the title and the page's progress from the 3DS screen's top, as from the game screen's, as the pause menu's
+	// titles are: the title's bob not cut off by the 3DS's shorter screen; the title's set with its bob as it ticks)
+	for (int i = 0; i < fg->count; i++) {
+		bool inProgress = gHowTo.progress >= 0 && (i == gHowTo.progress || menuIsInside(&fg->menu, i, gHowTo.progress));
+		if (i == gHowTo.header || inProgress)
+			fg->ctl[i].dy = HTP_TOP_DY;
+	}
 	// (all their pictures loaded now, the arrows' too, and the buttons and icons the texts show)
 	FeMenu* menus[2] = { gHowTo.bg, fg };
 	for (int m = 0; m < 2; m++)
@@ -5336,7 +5344,7 @@ void htpHudTick(HowToPlay* h, u32 held, float dt)
 	// (the header's bob: 3 px up and down)
 	gHowTo.headerTimer += dt;
 	if (gHowTo.header >= 0)
-		gHowTo.fg->ctl[gHowTo.header].dy = (float)sin((double)(gHowTo.headerTimer * 3.0f)) * 3.0f;
+		gHowTo.fg->ctl[gHowTo.header].dy = HTP_TOP_DY + (float)sin((double)(gHowTo.headerTimer * 3.0f)) * 3.0f;
 	// (UpdateActionFlashes: the arrow from its start at each flash added, ticked while flashes show)
 	if (h->flashSerial != gHowTo.flashSerial) {
 		gHowTo.flashSerial = h->flashSerial;
@@ -5403,7 +5411,7 @@ void htpHudDraw(const HowToPlay* h, float ox, float oy)
 		const ButtonGlyph* g = htpGlyph(k ? "ButtonRB" : "ButtonLB");
 		const MenuControlData* d = &m->menu.controls[flips[k]];
 		if (g)
-			drawGlyph(g, ox + d->x - (float)(g->w / 2), oy + d->y - (float)(g->h + 1 - g->h / 2));
+			drawGlyph(g, ox + d->x - (float)(g->w / 2), oy + d->y + c[flips[k]].dy - (float)(g->h + 1 - g->h / 2));
 	}
 	if (gHowTo.controls >= 0 && shown(m, gHowTo.controls)) {
 		const MenuControlData* d = &m->menu.controls[gHowTo.controls];
