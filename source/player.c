@@ -6843,11 +6843,14 @@ static void stateBurntReaction(Ctx* c, int step, float dt)
 		ch->accel = (Vec3){ 0, 0, ch->cls->gravityAcceleration };
 		ch->maxSpeed = (Vec3){ 0, 0, ch->cls->gravityMaxSpeed };
 		playAnimation(p, "HitstunBurntStart", false, 1);
-		int fx = p->vfxLayer.set ? animFind(p->vfxLayer.set, "HitstunBurntFlamefx") : -1; // (its flames, over it)
+		int fx = p->vfxLayer.set ? animFind(p->vfxLayer.set, "HitstunBurntFlamefx") : -1; // (its flames)
 		if (fx >= 0) {
 			animatorSetAnim(&p->vfxLayer, fx);
 			animatorReplay(&p->vfxLayer);
 		}
+		// (their priority the player's + 0.0001: under the depth buffer, beneath him. Their frames are his silhouette
+		// filled with flame, around him as an outline)
+		p->vfxBehind = true;
 		if (charIsFrozen(ch))
 			charSetPaused(ch, true);
 		scenePlaySound(S(p), p->pf->startBurntReactionSound);
@@ -6895,6 +6898,7 @@ static void stateBurntReaction(Ctx* c, int step, float dt)
 		ch->canBeHurt = true;
 		ch->isInvulnerable = true;
 		p->invulnerabilityTimer = gSettings.playerBurntInvulnerabilityDuration;
+		p->vfxBehind = false; // (_vfxLayerAnimatorPriorityOverride = -1)
 		break;
 	}
 }
@@ -8473,6 +8477,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->vfxLayer.audible = &p->c.obj.visibleOnScreen;
 	animatorReset(&p->vfxLayer);
 	p->vfxLayer.visible = false;
+	p->vfxBehind = false;
 	ringInit(&p->ring, p);
 	sceneAdd(s, &p->c.obj);
 	// Player.Reset and what it inherits: the body stops, facing right, with only playfield collision,

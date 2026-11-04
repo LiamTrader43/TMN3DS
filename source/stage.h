@@ -67,6 +67,7 @@ typedef struct {
 	bool           overlayBehind; // (EquipmentRenderInFront false: drawn just beneath it instead)
 	const AnimSet* vfxSet;        // drawn over everything of the actor, untinted (a player's VFX layer), or NULL
 	uint32_t       vfxFrame;
+	bool           vfxBehind;     // (drawn just beneath it instead: a burnt player's flames)
 	float          alpha;         // opacity (Animator.AnimColor's alpha); 0 means opaque
 	bool           colorFade;     // that alpha drawn as Renderer.DrawTexture draws its color's (a BasicAnim's fades)
 	int            ghostCount;    // motion-trail afterimages behind it, each one flat color (screen positions)

@@ -2919,8 +2919,10 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			}
 			// Player.Render: the VFX layer, at the player's animation position and palette.
 			// (Player.Render: the VFX layer in the player's texture too)
-			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette)))
+			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette))) {
 				a->vfxFrame = animatorFrame(&p->vfxLayer);
+				a->vfxBehind = p->vfxBehind;
+			}
 			break;
 		}
 		case OBJ_ENEMY: {

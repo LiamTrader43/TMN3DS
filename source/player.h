@@ -143,6 +143,8 @@ typedef struct Player {
 	bool                 underlayVisible;
 	bool                 underlayOver;    // (IsRenderedOver: drawn over him instead, from OverlayStart to OverlayEnd)
 	Animator             vfxLayer;        // Player._vfxLayerAnimator: "<animation>Fx" (sword slashes), drawn over the player
+	bool                 vfxBehind;       // (_vfxLayerAnimatorPriorityOverride set: the player's priority + 0.0001, the
+	                                      // burnt flames drawn just beneath him)
 	CombatRing           ring;            // the enemies' positions around this player
 
 	bool  spawnDroppingIn;

@@ -650,7 +650,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			bool fadeHidden = false;
 			bool faded = ac->colorFade && !ac->tinted && ac->alpha > 0 && ac->alpha < 1 &&
 			             fadeTint(ac->alpha, &fade, &fadeHidden);
-			if (!faded || ac->hidden || ac->clipped || ac->ghostCount || ac->underlaySet || ac->overlaySet)
+			if (!faded || ac->hidden || ac->clipped || ac->ghostCount || ac->underlaySet || ac->overlaySet ||
+			    (ac->vfxSet && ac->vfxBehind))
 				fadeEnd();
 			// Trail.Render: the afterimages, before (under) the character
 			for (int g = 0; g < ac->ghostCount; g++) {
@@ -662,6 +663,10 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			if (ac->underlaySet && !ac->underlayOver)
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
 				              ac->flipX);
+			// (a burnt player's flames: the player's priority + 0.0001 as the underlay's, drawn after it, so over it at
+			// the same depth; beneath him)
+			if (ac->vfxSet && ac->vfxBehind)
+				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
 			C2D_ImageTint tint;
 			if (ac->tinted)
 				C2D_PlainImageTint(&tint, ac->tint, ac->tintBlend);
@@ -701,7 +706,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				animEndFlash();
 			if (ac->trailMode)
 				animEndTrail();
-			if (ac->vfxSet)
+			if (ac->vfxSet && !ac->vfxBehind)
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
 			if (ac->underlaySet && ac->underlayOver) // (its priority just before the actor's: over its VFX layer too)
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
