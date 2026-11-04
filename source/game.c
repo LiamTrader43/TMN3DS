@@ -66,6 +66,9 @@
 #include "viewers.h"
 #include "worldmap.h"
 #include "../include/level_format.h"
+#ifdef INPUT_RECORDER
+#include "recorder.h"
+#endif
 
 // GamePlayerInfo.SelectedPalette starts at 1 (row 0 is the editor's debug palette).
 #define DEFAULT_PALETTE 1
@@ -269,12 +272,10 @@ static float stickAxis(float v, float old, bool justPressed)
 	return 0;
 }
 
-static PlayerInput readInput(float* oldStickX, float* oldStickY)
+// A frame's input from its buttons (held, down) and circle pad (readStick's)
+static PlayerInput inputFrom(u32 held, u32 down, float sx, float sy, float* oldStickX, float* oldStickY)
 {
 	PlayerInput in = { 0 };
-	u32 held = hidKeysHeld(), down = hidKeysDown();
-	float sx, sy;
-	readStick(&sx, &sy);
 	in.analogX = stickAxis(sx, *oldStickX, false);
 	in.analogY = stickAxis(sy, *oldStickY, false);
 	in.analogPressedX = stickAxis(sx, *oldStickX, true);
@@ -2021,6 +2022,17 @@ static void drawOutlinedText(const char* str, float x, float y, float scale, u32
 	C2D_DrawText(&t, C2D_WithColor, x, y, 0.6f, scale, scale, color);
 }
 
+// A text cast's left edge from its point: Renderer.DrawTextAligned centers or right-aligns it on x only
+static float castTextAlign(const CutsceneCast* c, const GameFont* font)
+{
+	float scale = c->data->scale > 0 ? c->data->scale : 1;
+	float w = fontMeasureWidth(font, c->data->text);
+	return c->data->alignment == 1 ? ceilf(w * 0.5f) * scale : c->data->alignment == 2 ? w * scale : 0;
+}
+
+// (the 3DS's screen is narrower than the game's: a boss banner's texts start at least this far from its left edge)
+#define BANNER_TEXT_MARGIN 4.0f
+
 // CutscenePlayer.RenderOverlay: a playing cutscene drawn over everything, its casts placed on the screen (the
 // boss banners: their sprites and text).
 static void drawCutsceneOverlays(const Scene* s, float camX, float camY, float viewX, float viewY)
@@ -2034,6 +2046,17 @@ static void drawCutsceneOverlays(const Scene* s, float camX, float camY, float v
 		const CutscenePlayer* cp = (const CutscenePlayer*)o;
 		if (!cp->data->renderedAsOverlay || cp->state != 1)
 			continue;
+		// (its texts moved right together, the name and the line under it still lined up, when one would start past
+		// the 3DS screen's left edge: the view, following the player inside the game's wider screen, cuts its left)
+		float textShift = 0;
+		for (int k = 0; k < cp->cs->castCount; k++) {
+			const CutsceneCast* c = &cp->casts[k];
+			const GameFont* font = c->data->kind == CS_CAST_TEXT && c->data->text[0] ? fontNamed(c->data->font) : NULL;
+			if (!font)
+				continue;
+			float left = camX + c->pos.x + c->offset.x - viewX - castTextAlign(c, font);
+			textShift = fmaxf(textShift, BANNER_TEXT_MARGIN - left);
+		}
 		for (int k = 0; k < cp->cs->castCount; k++) {
 			const CutsceneCast* c = &cp->casts[k];
 			if (!c->visible || c->alpha <= 0)
@@ -2054,11 +2077,7 @@ static void drawCutsceneOverlays(const Scene* s, float camX, float camY, float v
 				if (font) {
 					// Renderer.DrawTextAligned: centered or right-aligned on x only (y is the baseline)
 					float scale = c->data->scale > 0 ? c->data->scale : 1;
-					float w = fontMeasureWidth(font, c->data->text);
-					if (c->data->alignment == 1)
-						x -= ceilf(w * 0.5f) * scale;
-					else if (c->data->alignment == 2)
-						x -= w * scale;
+					x += textShift - castTextAlign(c, font);
 					fontDraw(font, c->data->text, x, y, scale, color, outline, 0.6f);
 				} else {
 					// (No such font packed: the system font stands in.)
@@ -3476,9 +3495,327 @@ static bool loadAttacks(void** blob, AttackList* attacks)
 	return true;
 }
 
+// ---- The recorder build's Record and Play the recording (make RECORDER=1; see recorder.h) ----
+//
+// Every stage's load starts a log of the frames the game ticks. Record marks the frame it's picked at; the next pause
+// ends the recording, the log so far kept as the take. Play the recording loads the take's stage again as it started
+// (the same picks, the random generator, the arcade's carried score and lives, story mode's save), runs its frames
+// unseen and silent up to the mark, plays the rest on screen, then pauses where the recording did. The bottom screen
+// says what it's doing; a fingerprint of the game's state every half second tells if the replay went its own way.
+#ifdef INPUT_RECORDER
+
+// What a stage's load starts from (the random generator's: before the load, and after the title card)
+typedef struct {
+	int      stageIndex, character, palette, difficulty, continuesLeft;
+	bool     carry, disableShake;
+	int      score, lives;
+	Random   rngAtLoad, rngAtStart;
+	SaveGame save;
+} RecStart;
+
+enum { REC_OFF, REC_RECORDING, REC_FAST, REC_PLAYING };
+
+static struct {
+	RecLog    live;         // (the stage's frames since its load)
+	RecLog    take;         // (the recording: a live log up to where it ended)
+	uint32_t  takeFrom;     // (the take's frame Record was picked at)
+	bool      takePaused;   // (it ended with a pause, the replay too; else with the stage)
+	uint32_t  recordFrom;   // (the recording's, while it's on)
+	int       state;
+	bool      playLoad;     // (the next load is the take's replay)
+	RecCursor cursor;       // (the take, as it's replayed)
+	uint32_t  frame;        // (the frames ticked since the load)
+	int       idleTicks;    // (the sounds' clock's ticks since the last frame, the game halted)
+	Random    rngAfter;     // (the random generator after the last frame)
+	bool      shakeAfter;   // (gDisableCameraShake then)
+	int       desyncFrame;  // (the replay's first fingerprint not the take's: after that frame; -1: none)
+	bool      loadDiffered; // (the replay's random generator after the title card wasn't the take's)
+	char      message[48];  // (the bottom screen's line, a while)
+	int       messageFrames;
+	u64       fastShown;    // (the fast-forward's progress, last shown)
+} gRec;
+
+static bool recReplaying(void) { return gRec.state == REC_FAST || gRec.state == REC_PLAYING; }
+
+static void recMessage(const char* text)
+{
+	snprintf(gRec.message, sizeof(gRec.message), "%s", text);
+	gRec.messageFrames = 10 * 60;
+}
+
+// "m:ss" of a frame count
+static void recTime(uint32_t frames, char* out, size_t size)
+{
+	unsigned s = frames / 60;
+	snprintf(out, size, "%u:%02u", s / 60, s % 60);
+}
+
+// The replay over (its end, START, a load, the game's end): the game the player's again
+static void recStopReplay(const char* why)
+{
+	if (!recReplaying())
+		return;
+	audioMuteOutput(false);
+	gRec.state = REC_OFF;
+	char t[16], text[48];
+	recTime((uint32_t)(gRec.desyncFrame >= 0 ? gRec.desyncFrame : 0), t, sizeof(t));
+	if (gRec.loadDiffered)
+		snprintf(text, sizeof(text), "%s (off from the start)", why);
+	else if (gRec.desyncFrame >= 0)
+		snprintf(text, sizeof(text), "%s (off from %s on)", why, t);
+	else
+		snprintf(text, sizeof(text), "%s", why);
+	recMessage(text);
+	playlogNote("recorder: %s, replay frame %u of %u, desync %d, load %s", why, gRec.cursor.frame, gRec.take.frames,
+	            gRec.desyncFrame, gRec.loadDiffered ? "differed" : "same");
+}
+
+// The recording's end (the pause, or its stage's end): the live log so far kept as the take
+static void recEndRecording(bool paused)
+{
+	if (gRec.state != REC_RECORDING)
+		return;
+	gRec.state = REC_OFF;
+	char t[16], text[48];
+	if (gRec.frame <= gRec.recordFrom) {
+		recMessage("Nothing recorded");
+	} else if (gRec.live.full || !recLogCopy(&gRec.take, &gRec.live)) {
+		recMessage("Out of memory: not recorded");
+	} else {
+		gRec.takeFrom = gRec.recordFrom;
+		gRec.takePaused = paused;
+		recTime(gRec.take.frames - gRec.takeFrom, t, sizeof(t));
+		snprintf(text, sizeof(text), "Recorded %s", t);
+		recMessage(text);
+		playlogNote("recorder: recorded frames %u to %u, %u runs, %d events (%d with the generator), %.1f KB",
+		            gRec.takeFrom, gRec.take.frames, (unsigned)gRec.take.runCount, gRec.take.eventCount,
+		            gRec.take.rngCount, recLogBytes(&gRec.take) / 1024.0f);
+	}
+}
+
+// A stage's load starting (before anything of it): a recording ends with its stage; the take's replay starts from
+// what the take's load did; every load's start kept in a new live log
+static void recLoadStart(int* stageIndex, int* character)
+{
+	recEndRecording(false);
+	bool replay = gRec.playLoad && gRec.take.start;
+	gRec.playLoad = false;
+	recStopReplay("Replay stopped: the stage ended");
+	if (replay) {
+		const RecStart* t = gRec.take.start;
+		*stageIndex = t->stageIndex;
+		*character = t->character;
+		gPlayerPalette = t->palette;
+		gDifficulty = t->difficulty;
+		gContinuesLeft = t->continuesLeft;
+		gArcadeInfo.carry = t->carry;
+		gArcadeInfo.score = t->score;
+		gArcadeInfo.lives = t->lives;
+		gDisableCameraShake = t->disableShake;
+		gRandom = t->rngAtLoad;
+		if (gStory)
+			*saveGet() = t->save;
+		recCursorStart(&gRec.cursor, &gRec.take);
+		gRec.state = REC_FAST; // (from the load's end: recLoadDone)
+		gRec.desyncFrame = -1;
+		gRec.loadDiffered = false;
+		gRec.messageFrames = 0;
+	}
+	RecStart* s = recLogReset(&gRec.live, sizeof(RecStart)); // (zeroed)
+	if (s) {
+		s->stageIndex = *stageIndex;
+		s->character = *character;
+		s->palette = gPlayerPalette;
+		s->difficulty = gDifficulty;
+		s->continuesLeft = gContinuesLeft;
+		s->carry = gArcadeInfo.carry;
+		s->score = gArcadeInfo.score;
+		s->lives = gArcadeInfo.lives;
+		s->disableShake = gDisableCameraShake;
+		s->rngAtLoad = gRandom;
+		if (gStory)
+			s->save = *saveGet();
+	}
+	gRec.frame = 0;
+}
+
+// The load done (the title card played, the stage's music on): its first frame next
+static void recLoadDone(bool loaded)
+{
+	RecStart* s = gRec.live.start;
+	if (recReplaying()) {
+		const RecStart* t = gRec.take.start;
+		if (!loaded) {
+			recStopReplay("Replay stopped: the stage didn't load");
+		} else {
+			// (a load that went otherwise: the generator as the take's had it all the same, the replay may still hold)
+			if (memcmp(&gRandom, &t->rngAtStart, sizeof(Random))) {
+				gRec.loadDiffered = true;
+				gRandom = t->rngAtStart;
+			}
+			if (gRec.takeFrom > 0) {
+				gRec.state = REC_FAST;
+				audioMuteOutput(true);
+				gRec.fastShown = 0;
+			} else {
+				gRec.state = REC_PLAYING;
+			}
+		}
+	}
+	if (s)
+		s->rngAtStart = gRandom;
+	gRec.rngAfter = gRandom;
+	gRec.shakeAfter = gDisableCameraShake;
+	gRec.idleTicks = 0;
+}
+
+// A frame the game ticks, its input (the player's, or the take's with what happened before it in the take): logged
+// with what happened before it (the game halted meanwhile)
+static void recFrameInput(RecInput* in, Scene* scene)
+{
+	if (recReplaying()) {
+		const RecEvent* ev;
+		RecInput taken;
+		if (recCursorNext(&gRec.cursor, &ev, &taken)) {
+			gRec.idleTicks = 0;
+			if (ev) {
+				for (int i = 0; i < ev->idleTicks; i++)
+					audioTick(FRAME_TIME);
+				gRec.idleTicks = ev->idleTicks;
+				if (ev->shake >= 0) { // (as the pause menu's Options left it)
+					gDisableCameraShake = ev->shake != 0;
+					scene->disableCameraShake = gDisableCameraShake;
+				}
+				if (ev->rng >= 0)
+					gRandom = gRec.take.rngs[ev->rng];
+			}
+			*in = taken;
+		} else {
+			recStopReplay("Replay done");
+		}
+	}
+	bool rngChanged = memcmp(&gRandom, &gRec.rngAfter, sizeof(Random)) != 0;
+	int shake = gDisableCameraShake != gRec.shakeAfter ? gDisableCameraShake : -1;
+	if (gRec.idleTicks || rngChanged || shake >= 0)
+		recLogAddEvent(&gRec.live, gRec.idleTicks, shake, rngChanged ? &gRandom : NULL);
+	gRec.idleTicks = 0;
+	recLogAddFrame(&gRec.live, in);
+	gRec.frame++;
+}
+
+// The game's state in a number: the random generator's place, every object's kind, place and activity, the player's
+static uint32_t recFingerprint(const Scene* s, const Player* pl)
+{
+	uint32_t h = 2166136261u;
+#define REC_MIX(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+	REC_MIX(gRandom.mti);
+	REC_MIX(gRandom.mt[gRandom.mti % 624]);
+	REC_MIX(s->objectCount);
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		uint32_t p[3];
+		memcpy(p, &o->pos, sizeof(p));
+		REC_MIX(o->kind);
+		REC_MIX(o->active);
+		REC_MIX(p[0]);
+		REC_MIX(p[1]);
+		REC_MIX(p[2]);
+	}
+	REC_MIX(pl->c.hp);
+	REC_MIX(pl->c.state);
+	REC_MIX(pl->score);
+	REC_MIX(pl->lifeCount);
+#undef REC_MIX
+	return h;
+}
+
+// The frame ticked: its fingerprint (every REC_PRINT_EVERY frames; a replay's checked against the take's), the
+// fast-forward on screen once it's at the mark
+static void recFrameDone(const Scene* scene, const Player* pl)
+{
+	if (gRec.frame % REC_PRINT_EVERY == 0) {
+		uint32_t print = recFingerprint(scene, pl);
+		recLogAddPrint(&gRec.live, print);
+		int i = (int)(gRec.frame / REC_PRINT_EVERY) - 1;
+		if (recReplaying() && gRec.desyncFrame < 0 && i < gRec.take.printCount && gRec.take.prints[i] != print) {
+			gRec.desyncFrame = (int)gRec.frame - 1;
+			playlogNote("recorder: the replay's fingerprint differs after frame %d", gRec.desyncFrame);
+		}
+	}
+	gRec.rngAfter = gRandom;
+	gRec.shakeAfter = gDisableCameraShake;
+	if (gRec.state == REC_FAST && gRec.cursor.frame >= gRec.takeFrom) {
+		gRec.state = REC_PLAYING;
+		audioMuteOutput(false);
+		consoleClear();
+	}
+}
+
+// The frame's buttons for the menus and the pause: during a replay only START (which stops it), and at the take's
+// end the pause it ended with
+static u32 recLoopDown(u32 down)
+{
+	if (!recReplaying())
+		return down;
+	if (down & KEY_START) {
+		recStopReplay("Replay stopped");
+		return KEY_START;
+	}
+	if (gRec.cursor.frame >= gRec.take.frames) {
+		bool pause = gRec.takePaused;
+		recStopReplay("Replay done");
+		return pause ? KEY_START : 0;
+	}
+	return 0;
+}
+
+// The fast-forward's progress on the bottom screen (and a moment for the other threads now and then)
+static void recShowFast(void)
+{
+	u64 now = svcGetSystemTick();
+	if (gRec.fastShown && now - gRec.fastShown < 250 * CPU_TICKS_PER_MSEC)
+		return;
+	gRec.fastShown = now;
+	printf("\x1b[1;1HGetting to the recording: %u%%\x1b[K", (unsigned)(gRec.cursor.frame * 100ull / gRec.takeFrom));
+	svcSleepThread(1000000);
+}
+
+// The bottom screen's line for the recorder (false: none)
+static bool recStatusLine(char* out, size_t size)
+{
+	char t[16], total[16];
+	if (gRec.state == REC_RECORDING) {
+		recTime(gRec.frame - gRec.recordFrom, t, sizeof(t));
+		snprintf(out, size, "REC %s  (pause to stop)", t);
+	} else if (gRec.state == REC_PLAYING) {
+		recTime(gRec.cursor.frame - gRec.takeFrom, t, sizeof(t));
+		recTime(gRec.take.frames - gRec.takeFrom, total, sizeof(total));
+		snprintf(out, size, "PLAY %s / %s  (START stops it)", t, total);
+	} else if (gRec.messageFrames > 0) {
+		gRec.messageFrames -= 15;
+		snprintf(out, size, "%s", gRec.message);
+	} else {
+		return false;
+	}
+	return true;
+}
+
+static void recFree(void)
+{
+	recStopReplay("Replay stopped");
+	recLogFree(&gRec.live);
+	recLogFree(&gRec.take);
+	memset(&gRec, 0, sizeof(gRec));
+}
+#endif
+
 // ---- Pause menu ----
 
-enum { MENU_RESUME, MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_STATS, MENU_SWEEP, MENU_QUIT,
+enum { MENU_RESUME,
+#ifdef INPUT_RECORDER
+       MENU_RECORD, MENU_PLAY,
+#endif
+       MENU_STAGE, MENU_CHARACTER, MENU_DIFFICULTY, MENU_OVERLAY, MENU_STATS, MENU_SWEEP, MENU_QUIT,
        MENU_COUNT };
 
 typedef struct {
@@ -3499,7 +3836,19 @@ static void printPauseMenu(const PauseMenu* m, char* const* stagePaths, int stag
 		printf("%s ", i == m->item ? "\x1b[33m>" : " ");
 		switch (i) {
 		case MENU_RESUME:    printf("Resume"); break;
-		case MENU_STAGE:     printf("Stage      < %s >", stageCount ? stagePaths[m->stage] + 6 : "none"); break;
+#ifdef INPUT_RECORDER
+		case MENU_RECORD:    printf("Record (until you pause)"); break;
+		case MENU_PLAY:
+			if (gRec.take.start) {
+				char t[16];
+				recTime(gRec.take.frames - gRec.takeFrom, t, sizeof(t));
+				printf("Play the recording (%s)", t);
+			} else {
+				printf("Play the recording (none yet)");
+			}
+			break;
+#endif
+		case MENU_STAGE:    printf("Stage      < %s >", stageCount ? stagePaths[m->stage] + 6 : "none"); break;
 		case MENU_CHARACTER: printf("Character  < %s >", chars->chars[m->character].name); break;
 		case MENU_DIFFICULTY: printf("Difficulty < %s >", kDebugDifficulty[m->difficulty]); break;
 		case MENU_OVERLAY:   printf("Collision overlay  %s", overlay ? "on" : "off"); break;
@@ -4044,6 +4393,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	while (!quit && aptMainLoop()) {
 		if (needLoad) {
 			needLoad = false;
+#ifdef INPUT_RECORDER
+			recLoadStart(&stageIndex, &character); // (a replay's: its stage, character and the rest as they were)
+#endif
 			// (the playtest log: the last stage's entries out while the screen's black, none from the loading)
 			lateLogStage = false;
 			animSetLateLogging(false);
@@ -4300,11 +4652,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					printf("START for the menu.\n");
 				}
 			}
+#ifdef INPUT_RECORDER
+			recLoadDone(loaded);
+#endif
 			statusTimer = 0;
 		}
 
 		hidScanInput();
 		u32 down = hidKeysDown();
+#ifdef INPUT_RECORDER
+		down = recLoopDown(down); // (a replay's: the player's START only, which stops it)
+#endif
 		if (menu.open) {
 			// The game is paused while the menu is open.
 			bool changed = true;
@@ -4343,6 +4701,34 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						paused = false;
 					}
 					break;
+#ifdef INPUT_RECORDER
+				case MENU_RECORD: // (the game on again from here, recorded until the next pause)
+					if (!loaded) {
+						changed = false;
+						break;
+					}
+					menu.open = false;
+					if (paused) {
+						pauseClose();
+						paused = false;
+					}
+					if (gRec.live.full || !gRec.live.start) {
+						recMessage("Out of memory: can't record");
+					} else {
+						gRec.recordFrom = gRec.frame;
+						gRec.state = REC_RECORDING;
+					}
+					break;
+				case MENU_PLAY: // (the take's stage loaded again: recLoadStart)
+					if (!gRec.take.start) {
+						changed = false;
+						break;
+					}
+					gRec.playLoad = true;
+					needLoad = true;
+					menu.open = false;
+					break;
+#endif
 				case MENU_STAGE:
 				case MENU_CHARACTER:
 				case MENU_DIFFICULTY:
@@ -4447,9 +4833,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			animSetLateLogging(logging);
 			// (the log written out a few frames later, the menu already shown: an SD card write can take long)
 			logWriteIn = PAUSE_LOG_WRITE_FRAMES;
+#ifdef INPUT_RECORDER
+			if (paused) // (the recording's end)
+				recEndRecording(true);
+#endif
 		}
-		if (paused || menu.open || quitFade >= 0)
+		if (paused || menu.open || quitFade >= 0) {
 			audioTick(FRAME_TIME);
+#ifdef INPUT_RECORDER
+			gRec.idleTicks++; // (the game halted, the sounds' clock on: the next frame's event)
+#endif
+		}
 		// (not the pause menu's own sheets: only the stage's are late loads)
 		animSetLateLogging(lateLogStage && !paused && !menu.open && quitFade < 0);
 
@@ -4476,9 +4870,21 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// (From the stage's end on, the context switch's fade: ContextManager doesn't tick the stage any more.)
 		bool halted = menu.open || paused || quitFade >= 0;
 		if (!halted && hudState >= 6) {
+			u32 simDown = down, simHeld = hidKeysHeld(); // (the frame's buttons for the game)
+#ifdef INPUT_RECORDER
+			{
+				RecInput rin = { simHeld, simDown, 0, 0 };
+				recFrameInput(&rin, scene);
+				simDown = rin.down;
+				simHeld = rin.held;
+			}
+#endif
 			audioTick(FRAME_TIME);
-			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
+			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
+#ifdef INPUT_RECORDER
+			recFrameDone(scene, pl);
+#endif
 			if (hudState == 11) {
 				gArcadeSessionTime += scene->timeInStage; // (ApplyLevelEndArcadeStats)
 				// The CreditsMenu, its own context: the stage gone first, then the credits loaded, then the menu
@@ -4567,7 +4973,20 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				continue;
 			}
 		} else if (!halted) {
-			PlayerInput in = readInput(&oldStickX, &oldStickY);
+			u32 simDown = down, simHeld = hidKeysHeld(); // (the frame's buttons and circle pad for the game)
+			float sx, sy;
+			readStick(&sx, &sy);
+#ifdef INPUT_RECORDER
+			{
+				RecInput rin = { simHeld, simDown, sx, sy };
+				recFrameInput(&rin, scene);
+				simDown = rin.down;
+				simHeld = rin.held;
+				sx = rin.sx;
+				sy = rin.sy;
+			}
+#endif
+			PlayerInput in = inputFrom(simHeld, simDown, sx, sy, &oldStickX, &oldStickY);
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
 			playerSetInput(pl, &in);
@@ -4677,7 +5096,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
-			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, down, hidKeysHeld(),
+			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
 #ifdef PLAYTEST
 			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
@@ -4701,11 +5120,26 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				}
 			}
 			goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
-			hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0);
+			hudButtonsPressed(hud, (simDown & KEY_A) != 0, (simDown & KEY_X) != 0);
 			if (gStory) // (message 34's popups)
 				storyPowerLevelUps(pl, hud);
 			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+#ifdef INPUT_RECORDER
+			recFrameDone(scene, pl);
+#endif
 		}
+#ifdef INPUT_RECORDER
+		if (gRec.state == REC_FAST && !halted) {
+			// (getting to the recording: nothing drawn, no waiting for the screen; but the frame's actors still made, as
+			// the drawing would: their boards' places, which the game's logic reads back, are set there)
+			animSetSheetEvictor(evictEffectSheet);
+			animNextFrame();
+			gViewX = view.x;
+			sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+			recShowFast();
+			continue;
+		}
+#endif
 
 		animSetSheetEvictor(evictEffectSheet);
 		animNextFrame();
@@ -4810,12 +5244,23 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// (the sweep's table stays)
 		} else if (!menu.open && --statusTimer <= 0 && !stats) {
 			statusTimer = 15;
+#ifdef INPUT_RECORDER
+			char recLine[64];
+			if (recStatusLine(recLine, sizeof(recLine))) // (the recorder's line: written over, not cleared first)
+				printf("\x1b[1;1H%s\x1b[K", recLine);
+			else
+#endif
 			// (an empty bottom screen: the clear draws every cell, long enough on the Old 3DS to drop a frame, so only
 			// when something's been printed since the last one)
 			if (console->cursorX != 1 || console->cursorY != 1)
 				consoleClear();
 		} else if (!menu.open && statusTimer <= 0) {
 			statusTimer = 15;
+#ifdef INPUT_RECORDER
+			char recLine[64];
+			if (recStatusLine(recLine, sizeof(recLine)))
+				printf("\x1b[30;1H%s\x1b[K", recLine);
+#endif
 			int enemies = 0;
 			for (int i = 0; i < scene->objectCount; i++)
 				if (scene->objects[i]->kind == OBJ_ENEMY && scene->objects[i]->active)
@@ -4862,6 +5307,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (paused)
 		pauseClose();
+#ifdef INPUT_RECORDER
+	recFree(); // (a recording's only for the game it was made in)
+#endif
 	pauseFree();
 	animSetLateLogging(false);
 	audioSetWakeVoice(NULL); // (the menus: a random character's)

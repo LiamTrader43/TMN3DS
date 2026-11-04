@@ -3675,8 +3675,14 @@ void mapHudTick(float dt)
 		menuTick(gMap.m, dt);
 }
 
-// ButtonControl.Render (left aligned): the action's button, then its text (upper case) with a drop shadow under it
-static void mapDrawButton(const ButtonGlyph* g, int i, float ox, float oy)
+// (the 3DS's: the Turtle Lair prompt's right edge this far left of Pan Camera's, about 17 px between its text and the R
+// button. The game centers it on its place, 40 px from Pan Camera, which looked too far apart on the smaller screen)
+#define MAP_LAIR_GAP 12.0f
+
+// ButtonControl.Render: the action's button, then its text (upper case) with a drop shadow under it, the two placed at
+// x, y by `alignment` (0 left, 1 centered, 2 right: the control's Alignement; GetWidth: the text's width, the button's
+// and 2)
+static void mapDrawButton(const ButtonGlyph* g, int i, float x, float y, int alignment)
 {
 	const MenuControlData* d = &gMap.m->menu.controls[i];
 	const GameFont* f = font(d->font);
@@ -3685,14 +3691,21 @@ static void mapDrawButton(const ButtonGlyph* g, int i, float ox, float oy)
 	char text[64];
 	snprintf(text, sizeof(text), "%s", d->text);
 	upper(text);
-	float x = ox + d->x, y = oy + d->y;
+	float width = fontMeasureWidth(f, text) + (float)g->w + 2;
+	if (alignment == 1)
+		x -= (float)((int)width / 2);
+	else if (alignment == 2)
+		x -= width;
 	float tx = x + (float)g->w + kTextOffset[0], ty = y + kTextOffset[1];
 	if (d->dropShadowOffset[0] != 0 || d->dropShadowOffset[1] != 0)
 		menuDrawTextAligned(f, text, tx + d->dropShadowOffset[0], ty + d->dropShadowOffset[1], 0, 1,
 		                    menuColor(d->dropShadowColor), menuColor(d->outlineColor));
 	menuDrawTextAligned(f, text, tx, ty, 0, 1, menuColor(d->textColor), menuColor(d->outlineColor));
+	// (RenderButtonCombo at the control's place less half the text and button heights' difference, rounded up; the
+	// button's bottom a pixel above that: ButtonRender.Render, HeightFromBaseLine - BaseLine 0 for a GameFont. No
+	// quarter-height drop: that's ButtonDisplay's)
 	float th = (float)fontGlyphHeight(f, 'A');
-	float by = (float)(int)((float)g->h / 4.0f) + kButtonOffset[1] - ceilf((th - (float)g->h) / 2.0f);
+	float by = -ceilf((th - (float)g->h) / 2.0f);
 	drawGlyph(g, x, floorf(y + by) - (float)g->h - 1);
 }
 
@@ -3749,10 +3762,14 @@ void mapHudDraw(const MapHudView* v)
 	mapDrawPart(gMap.overview, 0, 0);
 	mapDrawPart(gMap.sideOverview, 0, 0);
 	mapDrawPart(gMap.characterSelect, right, 0);
-	if (v->buttons && gMap.buttonPan >= 0)
-		mapDrawButton(&gMap.buttonR, gMap.buttonPan, right, bottom);
-	if (v->buttons && gMap.buttonLair >= 0) // (ButtonEnterLair: X, the Turtle Lair, shown with the group)
-		mapDrawButton(&gMap.buttonX, gMap.buttonLair, right, bottom);
+	if (v->buttons && gMap.buttonPan >= 0 && gMap.buttonLair >= 0) {
+		const MenuControlData* pan = &m->menu.controls[gMap.buttonPan];
+		const MenuControlData* lair = &m->menu.controls[gMap.buttonLair];
+		float panX = right + pan->x;
+		mapDrawButton(&gMap.buttonR, gMap.buttonPan, panX, bottom + pan->y, pan->alignment);
+		// (ButtonEnterLair: X, the Turtle Lair, shown with the group; its right edge MAP_LAIR_GAP left of Pan Camera)
+		mapDrawButton(&gMap.buttonX, gMap.buttonLair, panX - MAP_LAIR_GAP, bottom + lair->y, 2);
+	}
 	mapDrawPart(gMap.sideReveal, right / 2, bottom / 2); // (over everything: in the middle of the screen)
 	if (v->revealPrompt)
 		drawPrompts(true, false);

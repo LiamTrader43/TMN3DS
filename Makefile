@@ -72,6 +72,10 @@ endif
 ifneq ($(STEREO3D),)
 CFLAGS	+=	-DSTEREO_3D
 endif
+# RECORDER=1: the debug menu's Record and Play the recording (source/recorder.h; for filming without a tripod)
+ifneq ($(RECORDER),)
+CFLAGS	+=	-DINPUT_RECORDER
+endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 

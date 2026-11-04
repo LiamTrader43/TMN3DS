@@ -58,6 +58,8 @@ void audioStopMusic(float fadeDuration);
 // AudioManager.MasterVolume, MusicVolume, SoundVolume, VoiceOverVolume (0 to 1; the options'), kept across audioInit
 void audioSetVolumes(float master, float music, float sound, float voice);
 void audioGetVolumes(float* master, float* music, float* sound, float* voice);
+// The DSP's output silent or not, nothing of the sounds' own state changed (the recorder build's fast-forward)
+void audioMuteOutput(bool mute);
 const char* audioCurrentMusic(void);
 // A song read whole into memory now (the regular heap): played from there, not streamed from the card. Kept until
 // audioFreePreloadedMusic (or audioExit), which stops it first if it's the one playing.

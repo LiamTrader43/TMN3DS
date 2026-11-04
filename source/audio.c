@@ -727,6 +727,12 @@ void audioExit(void)
 
 bool audioHasDSP(void) { return A.dsp; }
 
+void audioMuteOutput(bool mute)
+{
+	if (A.dsp)
+		ndspSetMasterVol(mute ? 0.0f : 1.0f);
+}
+
 void audioSetRandom(const AudioRandom* random)
 {
 	if (random)

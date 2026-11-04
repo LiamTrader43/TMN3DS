@@ -113,7 +113,8 @@ def pack_menu(json_dir, romfs_dir, name):
     out = bytearray(b"TMNU" + struct.pack("<I", len(controls)))
     for o, parent in controls:
         pos = o.get("Position") or [0, 0, 0]
-        align = o.get("TextAlignement") or o.get("Alignment") or "Left"
+        # (a ButtonControl's is "Alignement")
+        align = o.get("TextAlignement") or o.get("Alignment") or o.get("Alignement") or "Left"
         rec = (s(o.get("Name"), 32, "name") + s(TYPE_ALIASES.get(o["type"], o["type"]), 24, "type") + s(o.get("TextFont"), 24, "font") +
                s(short_text(o), 64, "text") + s(o.get("OverrideString"), 32, "override") +
                struct.pack("<3fi", pos[0], pos[1], o.get("Scale") or 1, ALIGN.get(align, 0)) +
