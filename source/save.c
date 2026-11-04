@@ -109,8 +109,28 @@ SaveGame* saveGet(void)
 	return &gSave;
 }
 
+// (a write going on, and one made since saveWasWriting last looked: set by whichever thread writes)
+static volatile bool gWritingNow, gWroteSince;
+
+bool saveWasWriting(void)
+{
+	bool w = gWroteSince || gWritingNow;
+	gWroteSince = false;
+	return w;
+}
+
+static bool writeSaveFile(const SaveGame* s);
+
 // A save written out (the new one beside the old, then in its place)
 static bool writeSave(const SaveGame* s)
+{
+	gWritingNow = gWroteSince = true;
+	bool ok = writeSaveFile(s);
+	gWritingNow = false;
+	return ok;
+}
+
+static bool writeSaveFile(const SaveGame* s)
 {
 	FILE* f = fopen(SAVE_TMP_PATH, "wb");
 	if (!f)

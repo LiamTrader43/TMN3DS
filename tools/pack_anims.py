@@ -174,13 +174,20 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False, kee
                                math.trunc(fr["pos"][0]), math.trunc(fr["pos"][1]), rw, rh))
 
     # The palettes as drawn: a character's rows (its sheets RGBA5551 once: each channel's top 5 bits, widened as the
-    # GPU does; alpha on or off), else the set's own colors (sheets.py), index 0 clear
+    # GPU does; alpha on or off), else the set's own colors (sheets.py), index 0 clear. A row's translucent colors
+    # (only the world map's player panels have any: their name's shading) keep their alpha, their color unpremultiplied
+    # (XNA's content is premultiplied, the port blends straight alpha), exactly as sheets.py keeps translucent images.
     if palette is not None:
         rows = np.ascontiguousarray(palette[:, :256]).astype(np.uint8)
         table = np.zeros((rows.shape[0], 1, 256, 4), np.uint8)
         c5 = rows[..., :3] >> 3
         table[:, 0, :, :3] = c5 << 3 | c5 >> 2
         table[:, 0, :, 3] = np.where(rows[..., 3] > 0, 255, 0)
+        a = rows[..., 3:4].astype(np.float64)
+        partial = (a > 0) & (a < 255)
+        straight = np.clip(np.round(rows[..., :3] * 255.0 / np.maximum(a, 1)), 0, 255).astype(np.uint8)
+        table[:, 0, :, :3] = np.where(partial, straight, table[:, 0, :, :3])
+        table[:, 0, :, 3] = np.where(partial[..., 0], rows[..., 3], table[:, 0, :, 3])
     elif atlas.palettes:
         table = np.zeros((1, len(atlas.palettes), 256, 4), np.uint8)
         for g, colors in enumerate(atlas.palettes):

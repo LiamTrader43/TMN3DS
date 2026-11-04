@@ -20,6 +20,7 @@
 #include "howtoplay.h"
 #include "logos.h"
 #include "menu.h"
+#include "saveicon.h"
 #include "settings.h"
 #include "video.h"
 
@@ -2282,6 +2283,7 @@ void frontendLoadSettings(void)
 
 static void saveSettings(void)
 {
+	saveIconNotify(); // (RequestSave(SettingsSaveGame): the saving icon)
 	FILE* f = fopen(SETTINGS_PATH, "w");
 	if (!f)
 		return;

@@ -10,6 +10,7 @@
 #include "frontend.h"
 #include "pal.h"
 #include "save.h"
+#include "saveicon.h"
 #include "stage.h"
 #include "story.h"
 #include "viewers.h"
@@ -106,6 +107,7 @@ int main(void)
 	palInit(); // (the index sheets' palettes: measured on this GPU)
 	consoleInit(GFX_BOTTOM, NULL);
 	C3D_RenderTarget* top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+	saveIconInit(top); // (ContextManager.Init's SavingHUD)
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
 	achievementsBind(saveGet()); // (AchievementManager.Init: the achievements and stats in the save)

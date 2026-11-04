@@ -168,6 +168,10 @@ static void saveAchievements(void)
 		saveWriteLater();
 }
 
+// Stage.Uninit in arcade mode: RequestSave(StatsAchievementsSave), the save written whether anything changed or not.
+// SaveSystem waits out a load: the next arcade stage's comes after its title card (the others' screens load at once).
+static bool gArcadeSaveAfterLoad;
+
 // Message 19 (CinematicDone): a character's ending (its name after the last "_") viewed, the endings' stat counting
 // the heroes who've had theirs
 static void cinematicDone(const char* path)
@@ -4622,6 +4626,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					retried += pauseRetrySheets();
 					dataUseVideoMemory(true);
 					animResetLateLoads(); // (the card's own sheets aren't the level's)
+					if (gArcadeSaveAfterLoad) { // (the stage before's Stage.Uninit save, its load over)
+						gArcadeSaveAfterLoad = false;
+						saveWriteLater();
+					}
 					{
 						char context[32];
 						const char* n = strstr(stagePaths[stageIndex], "Stage_");
@@ -4791,6 +4799,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					storyKeepHero(pl);
 					saveWrite();
 					story->ended = quitToMap ? STORY_END_MAP : STORY_END_MAIN_MENU;
+				} else {
+					saveWriteLater(); // (Stage.Uninit's)
 				}
 				saveAchievements();
 				continue;
@@ -4900,6 +4910,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				loaded = stageLoaded = false;
 				audioFreeBanks();
 				animSetLateLogging(false); // (the credits' and what follows' own sheets: not the stage's late loads)
+				if (!story)
+					saveWriteLater(); // (Stage.Uninit's)
 				playCredits(top);
 				playlogNote("credits over");
 				quit = true;
@@ -4942,6 +4954,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					quit = true;
 					continue;
 				}
+				saveWriteLater(); // (Stage.Uninit's)
 				int r = frontendGameOver(top, &gContinuesLeft);
 				if (r == 1) {
 					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
@@ -4964,6 +4977,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				gArcadeInfo.carry = true;
 				gArcadeInfo.score = pl->score;
 				gArcadeInfo.lives = pl->lifeCount;
+				gArcadeSaveAfterLoad = true; // (Stage.Uninit's save)
 				char want[16];
 				snprintf(want, sizeof(want), "Stage_%02d", gNextStage);
 				for (int k = 0; k < stageCount; k++)

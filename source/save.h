@@ -63,6 +63,8 @@ SaveGame* saveGet(void);
 bool saveWrite(void);
 // ...during play: a copy of it, written by a thread of its own as the game goes on (no hitch on the game's frames)
 void saveWriteLater(void);
+// SaveSystem.Saving for the saving icon: a write going on now, or one made since the last time this was asked
+bool saveWasWriting(void);
 // SaveGame.ResetStory: the stages' progress and the story's settings (the heroes' power levels stay)
 void saveResetStory(SaveGame* s);
 // SaveGame.ResetHeroProgression: every hero back to a score and power level of 0
