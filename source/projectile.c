@@ -15,6 +15,10 @@
 
 #define P(c) ((Projectile*)(c))
 
+static const AnimSet* gWarningSet; // (the Throwables' warning markers': HUD\Warning)
+
+void projectileSetWarningSet(const AnimSet* set) { gWarningSet = set; }
+
 static bool isThrowable(const Projectile* p) { return p->data->isThrowable; }
 static int signOf(float v) { return (v > 0) - (v < 0); }
 
@@ -794,6 +798,11 @@ static void runState(Character* ch, Scene* s, uint8_t st, int step, float dt)
 			if (!d->warningAnimation[0] && !d->visibleWhenWaiting)
 				animatorStop(&c->anim);
 			p->warningMarkerVisible = d->showWarningMarker;
+			p->markerPos = c->obj.pos; // (_markerPos: before the autoscroll's lead below)
+			if (!p->marker.set && gWarningSet) { // (Init's CurrentAnimationName, the first time it's needed)
+				animatorInit(&p->marker, gWarningSet);
+				animatorSetAnim(&p->marker, animFind(gWarningSet, "Groundmarker"));
+			}
 			// An autoscroll stage moves the drop ahead by how far the scroll takes it while it falls
 			AutoScroll* as = sceneAutoScroll(s);
 			if (as && as->maxSpeed.x != 0) {
@@ -925,6 +934,8 @@ static void projReset(SceneObject* o, Scene* s)
 	// Throwable
 	if (isThrowable(p)) {
 		p->warningMarkerVisible = false;
+		if (s->map) // (_markerOffset: how high above the ground it's placed)
+			p->markerOffsetY = o->pos.z - (float)physicsHeightAt(s->map, o->pos.x, o->pos.y, NULL);
 		p->trigger = NULL;
 		if (!o->startActive)
 			charSetState(c, s, THROWABLE_WAITING_FOR_TRIGGER);
@@ -1072,6 +1083,14 @@ static void projTick(SceneObject* o, Scene* s, float dt)
 		missileTick(p, s);
 	if (isCDMissile(p))
 		cdMissileTick(p, s);
+	// Throwable.Tick: its warning marker's animation; the marker gone once the drop is near its floor (its shadow's,
+	// the body's floor when it has a shadow)
+	if (p->warningMarkerVisible) {
+		if (p->marker.set)
+			animatorTick(&p->marker, dt);
+		if (o->pos.z - (p->data->hasShadow ? c->floorHeight : 0) < 96)
+			p->warningMarkerVisible = false;
+	}
 }
 
 // Rectangle.Contains(Vector2)
@@ -1339,6 +1358,7 @@ void projectileInit(Projectile* p, const LvlProjectile* data, const LvlObject* o
 	c->canDoDamage = true;
 	c->visible = true;
 	p->triggeredAttack = attackAt(attacks, data->triggeredAttack);
+	p->shadowOverrideAnim = set && data->shadowOverrideAnimation[0] ? animFind(set, data->shadowOverrideAnimation) : -1;
 	if (data->trailProject >= 0 && particles) {
 		particleFXInitOwned(&p->trail, data->trailProject, particles, s);
 		p->hasTrail = p->trail.systemCount > 0;

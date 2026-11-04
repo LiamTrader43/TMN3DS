@@ -76,9 +76,9 @@ void animDrawFrameScaled(const AnimSet* set, int variant, uint32_t frame, float 
 void animDrawFrameEx(const AnimSet* set, uint32_t frame, float x, float y, float depth, bool flipX, bool flipY,
                      float rotation, const C2D_ImageTint* tint);
 // Draws a frame's full rectangle (as the game defines it) squashed into the box at (left, top) of size
-// w x h, as one flat color with the sprite's shape (the game's character shadows).
-void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool flipX, float left, float top, float w,
-                        float h, float depth, u32 color);
+// w x h, as one flat color with the sprite's shape (the game's character shadows), mirrored either way.
+void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool flipX, bool flipY, float left, float top,
+                        float w, float h, float depth, u32 color);
 // Draws one sheet piece covering [left, left + w) x [top, top + h), optionally mirrored in place (palette: an index
 // sheet's, 256 RGBA8; NULL for a direct color sheet).
 void animDrawPiece(C3D_Tex* tex, const TanmPiece* pc, float left, float top, float depth, bool flipX, bool flipY,

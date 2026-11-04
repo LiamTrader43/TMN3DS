@@ -729,6 +729,7 @@ def main():
             # CharacterInfo.PickupVO: None, Pizza, NinjaPower, SuperPizza, Sushi
             values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
             values["@statusEffectType"] = STATUS_EFFECT_TYPES.index(p.get("StatusEffectType") or "Count")
+            values["@hasShadow"] = o["type"] == "FlyingPizza" and p.get("HasShadow", True)
             if o["type"] in ("CameoPickup", "SideMissionCollectible"):  # (story mode's)
                 values["@storyId"] = p.get("Id") or ""
                 values["@storyIdleAnim"] = p.get("IdleAnim", "Idle")

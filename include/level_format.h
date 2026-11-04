@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 12
+#define LVL_VERSION 13
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -1798,8 +1798,9 @@ typedef struct {
 	float    postPickupDuration;
 	char     voiceOverOnPickup[48];
 	char     celebrationMessage[64];
+	int32_t  hasShadow;
 } LvlPickup;
-_Static_assert(sizeof(LvlPickup) == 656, "LvlPickup layout");
+_Static_assert(sizeof(LvlPickup) == 660, "LvlPickup layout");
 
 typedef struct {
 	char     animSet[96];
@@ -2420,8 +2421,10 @@ typedef struct {
 	int32_t  showWarningMarker;
 	int32_t  attackTargets;
 	int32_t  blockWaveCompletion;
+	int32_t  hasShadow;
+	char     shadowOverrideAnimation[32];
 } LvlProjectile;
-_Static_assert(sizeof(LvlProjectile) == 1080, "LvlProjectile layout");
+_Static_assert(sizeof(LvlProjectile) == 1116, "LvlProjectile layout");
 
 typedef struct {
 	char     preDeathSound[48];

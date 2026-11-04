@@ -416,7 +416,8 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	float floorZ = ac->floorHeight;
 	if ((int)ac->z < 0 || (int)floorZ < 0)
 		return;
-	const TanmFrame* f = &ac->set->frames[ac->frame];
+	uint32_t frame = ac->hasShadowFrame ? ac->shadowFrame : ac->frame;
+	const TanmFrame* f = &ac->set->frames[frame];
 	if (f->rectW <= 0)
 		return;
 	float air = fmaxf(ac->z - fmaxf(floorZ, 0), 0);
@@ -425,6 +426,8 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	float offX = (float)-f->rectX, offY = (float)-f->rectY;
 	if (ac->flipX)
 		offX = (float)f->rectW - offX;
+	if (ac->shadowFlipY)
+		offY = (float)f->rectH - offY;
 	float w = (float)f->rectW, h = (float)f->rectH * 0.25f;
 	if (air >= 20) {
 		w *= 0.75f;
@@ -432,7 +435,7 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	}
 	h = fmaxf((float)(int)h, 3);
 	offY = offY * 0.25f + (float)(int)(4.0f + air * 0.0f);
-	animDrawSilhouette(ac->set, 0, ac->frame, ac->flipX, shadowX - offX - viewX, shadowY - offY - viewY, w, h, 0.5f,
+	animDrawSilhouette(ac->set, 0, frame, ac->flipX, ac->shadowFlipY, shadowX - offX - viewX, shadowY - offY - viewY, w, h, 0.5f,
 	                   C2D_Color32f(0, 0, 0, SHADOW_OPACITY));
 }
 

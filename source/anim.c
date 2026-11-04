@@ -472,15 +472,22 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		return true;
 	}
 	case PLACE_SILHOUETTE: {
-		// The piece's place within the frame's rectangle, mirrored with it.
+		// The piece's place within the frame's rectangle, mirrored with it (either way).
 		const TanmFrame* f = p->frame;
 		int localX = pc->offX - f->rectX, localY = pc->offY - f->rectY;
 		if (p->flipX)
 			localX = f->rectW - localX - pc->w;
+		if (p->flipY)
+			localY = f->rectH - localY - pc->h;
 		float left = p->x + localX * p->kx, top = p->y + localY * p->ky;
 		if (offScreen(left, top, pc->w * p->kx, pc->h * p->ky))
 			return false;
 		Tex3DS_SubTexture sub = pieceSub(tex, pc, p->flipX);
+		if (p->flipY) { // (its rows the other way up)
+			float t = sub.top;
+			sub.top = sub.bottom;
+			sub.bottom = t;
+		}
 		C2D_Image img = { tex, &sub };
 		C2D_DrawImageAt(img, left, top, p->depth, tint, p->kx, p->ky);
 		return true;
@@ -659,8 +666,8 @@ void animDrawFrameEx(const AnimSet* set, uint32_t frame, float x, float y, float
 	drawFrame(set, &set->frameImages[frame], tint, &p);
 }
 
-void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool flipX, float left, float top, float w,
-                        float h, float depth, u32 color)
+void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool flipX, bool flipY, float left, float top,
+                        float w, float h, float depth, u32 color)
 {
 	const TanmFrame* f = &set->frames[frame];
 	if (f->rectW <= 0 || f->rectH <= 0)
@@ -668,7 +675,7 @@ void animDrawSilhouette(const AnimSet* set, int variant, uint32_t frame, bool fl
 	C2D_ImageTint tint;
 	C2D_PlainImageTint(&tint, color, 1.0f);
 	Placement p = { .kind = PLACE_SILHOUETTE, .depth = depth, .x = floorf(left), .y = floorf(top), .flipX = flipX,
-	                .kx = w / f->rectW, .ky = h / f->rectH, .frame = f };
+	                .flipY = flipY, .kx = w / f->rectW, .ky = h / f->rectH, .frame = f };
 	drawFrame(set, frameImage(set, variant, frame), &tint, &p);
 }
 

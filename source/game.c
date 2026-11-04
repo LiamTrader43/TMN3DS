@@ -970,10 +970,11 @@ static void preloadAttackProjectile(const Level* L, Scene* s, const AttackStats*
 						d->preActiveDiagonalUpAnimation, d->preActiveDiagonalDownAnimation, d->deathAnimation,
 						d->deathGroundAnimation, d->postDeathAnimation, d->idleAnimation, d->warningAnimation,
 						animString(pr->c.anim.set, pr->c.anim.set->anims[0].name),
+						d->hasShadow ? d->shadowOverrideAnimation : NULL, // (its shadow's own animation)
 					};
 					const char* named[18];
 					int n = 0;
-					for (int q = 0; q < 16; q++)
+					for (int q = 0; q < 17; q++)
 						if (names[q] && names[q][0])
 							named[n++] = names[q];
 					preloadSheets(pr->c.anim.set, OBJECT_PALETTE, named, n);
@@ -1090,6 +1091,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	enemySetDizzySet(dataSet("anim/FX/Dizzy/Dizzy.anm"));
 	enemySetWarningSet(gWarningData = dataSet("anim/HUD/Warning/Warning.anm"));
 	hazardSetWarningSet(gWarningData);
+	projectileSetWarningSet(gWarningData);
 	L->groups = (LevelGroups){ (const LvlGroup*)(lvl + lh->groupsOffset), (const int32_t*)(lvl + lh->groupMembersOffset),
 	                           (int)lh->groupCount };
 	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the scene's own
@@ -1616,6 +1618,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// (...and the hazards' on an autoscroll stage)
 	for (uint32_t i = 0; i < lh->hazardCount && lh->autoScrollCount > 0; i++)
 		warning |= L->hazards[i].data->playWarningInAutoscroll;
+	// (...and the falling objects' warning markers)
+	for (uint32_t i = 0; i < lh->projectileCount; i++)
+		warning |= L->projectiles[i].data && L->projectiles[i].data->isThrowable && L->projectiles[i].data->showWarningMarker;
 	if (warning)
 		preloadSheets(dataSet("anim/HUD/Warning/Warning.anm"), 0, NULL, 0);
 	// The effects placed in the stage (switched on by its camera blocks: the warnings in the board stages; the vacuum
@@ -2270,6 +2275,23 @@ static void drawEnemyWarnings(const Scene* s, float drawX, float drawY)
 			animDrawFrame(set, 0, animatorFrame(w), o->pos.x < cx ? 0.0f : 400.0f, o->pos.y - o->pos.z - drawY, 0.9f, false);
 	}
 	(void)drawX;
+}
+
+// Throwable.RenderHUD: a falling object's warning marker on the ground under where it warned from (where it was, at
+// its height, then down by how high above the ground it was placed)
+static void drawThrowableMarkers(const Scene* s, float drawX, float drawY)
+{
+	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_PROJECTILE)
+			continue;
+		const Projectile* p = (const Projectile*)s->objects[i];
+		if (!p->c.obj.active || !p->warningMarkerVisible || !p->marker.set)
+			continue;
+		const AnimSet* set = sheetSet(p->marker.set, 0);
+		if (set)
+			animDrawFrame(set, 0, animatorFrame(&p->marker), p->markerPos.x - drawX,
+			              p->markerPos.y - p->markerPos.z + p->markerOffsetY - drawY, 0.9f, false);
+	}
 }
 
 // ChromeDome.Render's first-person view (FakeHUD: over the stage, under the HUD): his fist, then his helmet's view and
@@ -3301,8 +3323,20 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			}
 			break;
 		}
-		case OBJ_PROJECTILE:
-			ok = characterActor((const Character*)o, OBJECT_PALETTE, ((const Projectile*)o)->data->isThrowable, a);
+		case OBJ_PROJECTILE: {
+			// Projectile.RenderShadow: the level's default shadow (none where that's a reticle: a stage spawning over pits),
+			// flipped as it is, from its shadow animation if it has one (GetDrawArguments: the same frame, clamped)
+			const Projectile* pj = (const Projectile*)o;
+			ok = characterActor((const Character*)o, OBJECT_PALETTE, pj->data->hasShadow && !s->allowSpawningOverPits, a);
+			if (ok && a->shadow) {
+				a->shadowFlipY = pj->verticalFlipped;
+				if (pj->shadowOverrideAnim >= 0) {
+					const TanmAnim* sa = &pj->c.anim.set->anims[pj->shadowOverrideAnim];
+					int k = pj->c.anim.frame < (int)sa->frameCount ? pj->c.anim.frame : (int)sa->frameCount - 1;
+					a->hasShadowFrame = sa->frameCount > 0;
+					a->shadowFrame = sa->firstFrame + (uint32_t)(k > 0 ? k : 0);
+				}
+			}
 			// SplinterSuperFlyingKick.Render: its motion trail's afterimages, under it
 			if (ok) {
 				extern int projectileMotionTrailGhosts(const Projectile* p, PlayerTrailGhost* out, int max);
@@ -3314,6 +3348,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				a->ghostCount = ng;
 			}
 			break;
+		}
 		case OBJ_FX: {
 			// (on its render priority's layer: the warnings over the foreground, some effects behind the actors)
 			const FX* fx = (const FX*)o;
@@ -3377,9 +3412,24 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			const Pickup* p = (const Pickup*)o;
 			int row = pickupShouldRenderFlash(p) ? p->data->flashPalette : p->data->shaderPaletteIndex;
 			const AnimSet* set = p->visible && p->anim.visible ? sheetSet(p->anim.set, row) : NULL;
-			if ((ok = set != NULL))
+			if ((ok = set != NULL)) {
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&p->anim), .x = o->pos.x + p->animOffset.x,
 				                   .y = o->pos.y + p->animOffset.y, .z = o->pos.z + p->animOffset.z, .flipX = o->flipped };
+				// FlyingPizza.RenderShadow: on screen, the level's default shadow (none where that's a reticle) on the
+				// floor under it: its body's, or with the body off the playfield's height where it is
+				if (p->data->hasShadow && o->visibleOnScreen && !s->allowSpawningOverPits) {
+					a->shadow = true;
+					if (s->map && p->bodyEnabled) {
+						const Rect* b = &p->data->collisionBox;
+						uint16_t flags;
+						bool empty;
+						a->floorHeight = physicsFindFloor(s->map, (BodyBox){ b->x, b->y, b->w, b->h }, o->pos.x, o->pos.y,
+						                                  &flags, &empty);
+					} else if (s->map) {
+						a->floorHeight = (float)physicsHeightAt(s->map, o->pos.x, o->pos.y, NULL);
+					}
+				}
+			}
 			if (ok && p->steam.visible && n + 1 < max) {
 				const AnimSet* ss = sheetSet(p->steam.set, p->data->shaderPaletteIndex);
 				if (ss) {
@@ -3786,17 +3836,16 @@ static void recShowFast(void)
 	svcSleepThread(1000000);
 }
 
-// The bottom screen's line for the recorder (false: none)
+// The bottom screen's line for the recorder (false: none). The replay on screen has none: the bottom screen stays blank
+// while it's filmed (its messages wait until it's over)
 static bool recStatusLine(char* out, size_t size)
 {
-	char t[16], total[16];
+	char t[16];
 	if (gRec.state == REC_RECORDING) {
 		recTime(gRec.frame - gRec.recordFrom, t, sizeof(t));
 		snprintf(out, size, "REC %s  (pause to stop)", t);
 	} else if (gRec.state == REC_PLAYING) {
-		recTime(gRec.cursor.frame - gRec.takeFrom, t, sizeof(t));
-		recTime(gRec.take.frames - gRec.takeFrom, total, sizeof(total));
-		snprintf(out, size, "PLAY %s / %s  (START stops it)", t, total);
+		return false;
 	} else if (gRec.messageFrames > 0) {
 		gRec.messageFrames -= 15;
 		snprintf(out, size, "%s", gRec.message);
@@ -5181,6 +5230,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 			drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
 			drawEnemyWarnings(scene, drawX, drawY);
+			drawThrowableMarkers(scene, drawX, drawY);
 			drawSpeechBubbles(scene, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
 			if (gPlayerIn)
@@ -5523,6 +5573,7 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	memcpy(st->foregroundColor, scene->foregroundOverlay.output, 4);
 	stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 	drawEnemyWarnings(scene, drawX, drawY);
+	drawThrowableMarkers(scene, drawX, drawY);
 	// Player.RenderOverlay, each player's (drawn by its panel's HUD): the co-op's revive bubble and button
 	for (int i = 0; i < scene->playerCount; i++) {
 		const HtpChar* hc = htpCharOf(scene->players[i]);

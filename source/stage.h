@@ -87,6 +87,9 @@ typedef struct {
 	uint8_t        trailColor[4];
 	bool           shadow;        // the game's silhouette shadow on the ground at floorHeight
 	float          floorHeight;
+	bool           shadowFlipY;   // (its shadow source's VerticalFlipped: a projectile's)
+	bool           hasShadowFrame; // the shadow drawn from shadowFrame instead of frame (ShadowOverrideAnimation)
+	uint32_t       shadowFrame;
 	const AnimSet* boardSet;      // its board (riding, RenderFlat): drawn flat with the shadows, at boardX/boardY, or NULL
 	uint32_t       boardFrame;
 	float          boardX, boardY;

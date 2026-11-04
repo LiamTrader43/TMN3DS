@@ -32,10 +32,18 @@ typedef struct Projectile {
 	bool                 hasDirtyRef;
 	bool                 deathComplete, isDeathByGroundHit, wasDeflected, playedPreActive, hasPlayedPostDeathSound;
 	int                  bounceCounter, bounceTotal;
+	// Its shadow's animation (ShadowOverrideAnimation's index in its set; -1: its own current one)
+	int                  shadowOverrideAnim;
 	// Throwable
 	SceneObject*         trigger;
 	SceneObject*         deathFX, *postDeathFX; // the death particle effects it waits for
 	bool                 warningMarkerVisible;
+	// (drawing only) its warning marker (HUD\Warning's Groundmarker): where it was when it warned, how high above the
+	// ground it was placed (Reset's _markerOffset), and the marker's animator (projectileSetWarningSet's set; ticked while
+	// it shows, never restarted)
+	Vec3                 markerPos;
+	float                markerOffsetY;
+	Animator             marker;
 	// SplinterSuperFlyingKick, Boomerang: where it was thrown from (InitialPosition)
 	Vec3                 throwStart;
 	// Boomerang: how far it flies before turning back (its thrower's range), and its way back
@@ -80,6 +88,8 @@ static inline bool projectileClassIsFreezable(int projClass)
 void projectileInit(Projectile* p, const LvlProjectile* data, const LvlObject* obj, const AnimSet* set,
                     const AttackList* attacks, const ParticleLibrary* particles, Scene* s);
 void projectileFree(Projectile* p);
+// The HUD's warning set (HUD\Warning): the Throwables' warning markers (NULL, as in the tests: none)
+void projectileSetWarningSet(const AnimSet* set);
 
 // Projectile.Throw (Throwable's: its triggered attack, if any, replaces the one given; then it flies).
 void projectileThrow(Projectile* p, Scene* s, SceneObject* owner, const AttackStats* attack, Vec3 acceleration, Vec3 speed,
