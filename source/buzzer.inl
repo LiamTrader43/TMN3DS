@@ -205,7 +205,7 @@ static void buzzerStateRoaming(Enemy* e, Scene* s, int step, float dt)
 			c->collisionMask |= COL_CAMERA;
 		float dx = e->wanderDest[0] - pos(e).x, dy = e->wanderDest[1] - pos(e).y;
 		normalize(&dx, &dy);
-		walkInDirection(e, dx, dy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+		walkInDirection(e, dx, dy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		buzzerBob(e, dt);
 		if (!checkBuzzerAttackInRange(e, s) && e->uturnStateTimer >= F(e)->uturnForwardDuration)
 			startUTurnState(e, s, BUZZER_UTURN_DIAGONAL);

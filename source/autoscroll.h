@@ -80,6 +80,8 @@ typedef struct Sequencer {
 // After every level object has joined the scene: CameraBlockSequencer.Init (the blocks go inactive).
 void sequencerInit(Sequencer* q, const LvlSequencer* data, const LvlObject* obj, Scene* s);
 void sequencerSetup(Sequencer* q, Scene* s);
+// CameraBlockSequencer.GetLevelProgression (its blocks done so far, as a share)
+float sequencerLevelProgression(const SceneObject* o);
 
 // AutoScrollArrangement
 enum { ARRANGEMENT_WAIT_FOR_ACTIVATION, ARRANGEMENT_FADING_OUT, ARRANGEMENT_FADED_OUT, ARRANGEMENT_FADING_IN,

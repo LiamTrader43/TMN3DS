@@ -190,7 +190,7 @@ static void krangStateSplitUpRoam(Enemy* e, Scene* s, int step, float dt)
 				break;
 			}
 		}
-		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * f * 1.0f, c->cls->walkAcceleration * f * 1.0f); // (CurrentMovementSpeedFactor: 1)
+		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * f * enemyMoveFactor(e), c->cls->walkAcceleration * f * enemyMoveFactor(e));
 		b->roamer.attackReady = true;
 		if (e->hasSeekDestination) {
 			if (isEnraged(e))
@@ -456,7 +456,7 @@ static void ktHandleSeekMovement(Enemy* t, float* outX, float* outY)
 		dx = 0;
 	if (fabsf(dy) < 1e-07f)
 		dy = 0;
-	moveInDirection(t, dx, dy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, shouldFaceSeekMovement(t) && !c->cls->turnAnim[0]);
+	moveInDirection(t, dx, dy, c->cls->walkSpeed * enemyMoveFactor(t), c->cls->walkAcceleration * enemyMoveFactor(t), shouldFaceSeekMovement(t) && !c->cls->turnAnim[0]);
 	if (shouldFaceSeekMovement(t) && c->cls->turnAnim[0] && c->maxSpeed.x != 0) {
 		int n = signi(c->maxSpeed.x);
 		if (n != charHValue(c)) {
@@ -606,7 +606,7 @@ static void ktStateRoaming(Enemy* t, Scene* s, int step, float dt)
 			}
 		}
 		r->timer += dt;
-		roamerUpdateRoaming(t, s, dt, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f);
+		roamerUpdateRoaming(t, s, dt, c->cls->walkSpeed * enemyMoveFactor(t), c->cls->walkAcceleration * enemyMoveFactor(t));
 		if (t->hasSeekDestination && t->target) {
 			float n = dist2(pos(t).x, pos(t).y, t->target->c.obj.pos.x, t->target->c.obj.pos.y);
 			if (F(t)->alwaysFaceTargetDist < 0 || n < t->alwaysFaceTargetDistSqr)

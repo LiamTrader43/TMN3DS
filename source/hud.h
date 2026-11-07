@@ -19,6 +19,7 @@ typedef struct {
 	const GameFont* (*font)(const char* name);
 	void (*preload)(const AnimSet* data, int palette);            // ...every sheet of it loaded now
 	bool story;                                                   // GameInfo.GameMode: Story (its popups)
+	bool survival;                                                // ...Survival (its HUD, its boss bars)
 } HudEnv;
 
 typedef struct Hud Hud;
@@ -64,3 +65,13 @@ void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
 void hudPanelDraw(Hud* h, float ox, float oy);
 // GetCharacterPanelZone: its character panel's frame, on the game's screen
 bool hudPanelZone(const Hud* h, float* x, float* y, float* w, float* hh);
+
+// MainHUD's survival part (HudEnv.survival), what the dimension's manager (survival.c's SurvivalHud) has it show: the
+// crystal shards' counter and the perk's gauge, the messages, the arena modifier, the dimension control panel's
+// labels, the perk's popup, the crystal rewards flying in, the portal collapse. hudSurvivalStart at each dimension's
+// start (its manager's Init), hudSurvivalTick after the manager's frame, hudSurvivalDraw over the game ((ox, oy): the
+// camera frame's top left on the 3DS screen, for what's over the arena).
+struct Survival;
+void hudSurvivalStart(Hud* h, struct Survival* sm);
+void hudSurvivalTick(Hud* h, struct Survival* sm, float dt);
+void hudSurvivalDraw(Hud* h, const struct Survival* sm, float ox, float oy);

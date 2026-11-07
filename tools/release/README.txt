@@ -19,3 +19,7 @@ Steps
 5. Start TMN3DS from the Homebrew Launcher.
 
 If the build stops, the log in the window says why. "Check tools" makes sure everything it needs is there.
+
+DLC: Survival mode comes from the Dimension Shellshock DLC, and Steam only downloads its files when you own it. A build
+from a copy of the game without them has no Survival in the main menu (the log says "DLC Dimension Shellshock
+(Survival): not in the game's install, left out"). Buy and install the DLC, then build again to get it.

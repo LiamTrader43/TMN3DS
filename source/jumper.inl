@@ -254,14 +254,14 @@ static void mouserHandleSeekMovement(Enemy* e, Scene* s, float dt, float* outX, 
 	c->localTimer -= dt;
 	if (c->localTimer < 0 && animIs(e, idle)) {
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		charSetFlipped(c, vx < 0);
 		play(e, "JumpAntic");
 		return;
 	}
 	if (isOnGround(e) && !animIs(e, idle) && !animIs(e, "JumpAntic") && !animIs(e, "JumpImpact")) {
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "JumpImpact");
 		spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 	}
@@ -302,7 +302,8 @@ static void mouserStateSeeking(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	if (step == STEP_TICK && isMotherMouser(e)) {
 		e->spawnTimer -= dt;
-		if (e->spawnTimer <= 0 && animIs(e, getIdleAnim(c)) && e->spawnedMouserCount < F(e)->mouserSpawnMaxInstances) {
+		if (e->spawnTimer <= 0 && animIs(e, getIdleAnim(c)) && e->spawnedMouserCount < F(e)->mouserSpawnMaxInstances &&
+		    (!gSurvival || e->lifetimeSpawnedMouserCount < F(e)->survivalLifetimeSpawnMaxInstances)) {
 			changeState(e, s, MOTHER_MOUSER_SPAWN_MOUSER);
 			e->spawnTimer = sceneRandomFloat(s, "MotherMouser.StateSeeking", F(e)->mouserSpawnDelay.min, F(e)->mouserSpawnDelay.max);
 			return;
@@ -329,8 +330,8 @@ static void jumperStateAttackDefault(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR: {
 		c->currentAttack = e->defaultAttack;
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		charFaceObject(c, e->target ? &e->target->c.obj : NULL);
 		Vec3 t = e->target ? e->target->c.obj.pos : (Vec3){ 0, 0, 0 };
 		e->targetJumpAttackPos = (Vec3){ t.x + (!c->obj.flipped ? -38.0f : 38.0f), t.y, t.z + 48.0f };
@@ -339,7 +340,7 @@ static void jumperStateAttackDefault(Enemy* e, Scene* s, int step, float dt)
 	}
 	case STEP_TICK: {
 		if (isOnGround(e) && animIs(e, "JumpDown")) {
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			play(e, "JumpImpact");
 			spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 		}
@@ -357,12 +358,12 @@ static void jumperStateAttackDefault(Enemy* e, Scene* s, int step, float dt)
 					                  fabs((double)z * sin(a)) / (double)f->attackDistanceToTimeRatio[1]);
 					if (t > 0) {
 						float sp = num / t;
-						float vz = (z - c->cls->gravityAcceleration * 0.5f * t * t) / t;
+						float vz = (z - charGravityAccel(c) * 0.5f * t * t) / t;
 						float lo = f->attackDistanceToTimeRatio[1] / 1.5f, hi = f->attackDistanceToTimeRatio[1] * 2.0f;
 						vz = vz < lo ? lo : vz > hi ? hi : vz;
 						c->speed = (Vec3){ nx * sp, ny * sp, vz };
-						c->maxSpeed = (Vec3){ nx * sp, ny * sp, c->cls->gravityMaxSpeed };
-						c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+						c->maxSpeed = (Vec3){ nx * sp, ny * sp, charGravityMax(c) };
+						c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 						break;
 					}
 				}
@@ -447,8 +448,8 @@ static void motherMouserStateBiteGrab(Enemy* e, Scene* s, int step, float dt)
 	Player* t = e->target;
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel.z = c->cls->gravityAcceleration;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel.z = charGravityAccel(c);
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->currentAttack = jumperGrabAttack(e);
 		if (t)
 			playerStartBigBiteGrab(t, e, c->currentAttack, F(e)->biteGrabDamageDelay, F(e)->biteGrabDamageRepetitions);
@@ -478,8 +479,8 @@ static void jumperStateBiteGrabRecovery(Enemy* e, Scene* s, int step, float dt)
 	}
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		moveInDirection(e, (float)charHValue(c), 0, c->cls->walkSpeed, 0, false);
 		c->speed.z = F(e)->jumpVerticalSpeed;
 		play(e, F(e)->grabRecoveryAnim);
@@ -503,7 +504,7 @@ static void mouserStateCharge(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->currentAttack = mouserChargeAttack(e);
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->affectedByPassiveSpeed = false;
 		if (!e->isRunInCharge)
 			charFaceObject(c, e->target ? &e->target->c.obj : NULL);
@@ -533,11 +534,11 @@ static void mouserStateCharge(Enemy* e, Scene* s, int step, float dt)
 		}
 		if (animIs(e, "ChargeBite")) {
 			if (isOnGround(e) && f->chargeBiteJumpVerticalSpeed > 0) {
-				c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 				play(e, "JumpImpact");
 				spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 			} else if (c->anim.finished) {
-				c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 				play(e, "ChargeEnd");
 			}
 		} else if (c->anim.finished && (animIs(e, "JumpImpact") || animIs(e, "ChargeEnd"))) {
@@ -550,8 +551,8 @@ static void mouserStateCharge(Enemy* e, Scene* s, int step, float dt)
 	}
 	case STEP_DESTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e);
 		enemyStopAttack(c, s, false);
 		if (e->isRunInCharge) {
@@ -579,8 +580,8 @@ static void mouserStateHopIn(Enemy* e, Scene* s, int step, float dt)
 		e->hopInInitialFacingRight = !c->obj.flipped;
 		charSetBodyEnabled(c, s, true);
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->collideWithBoundaryX = false;
 		c->collisionMask &= ~COL_CAMERA;
 		setTarget(e, s, NULL);
@@ -617,7 +618,8 @@ static void motherMouserSpawnMouser(Enemy* e, Scene* s, Vec3 p, bool flipped)
 		sceneSetActive(s, &m->c.obj, false); // ("spawned outside the screen: Force Despawn")
 		return;
 	}
-	m->trigger = TRIG_CAMERA_VIEW; // (its rank: the pool's already)
+	enemySetRank(m, s, e->rank); // (survival: its mother's rank)
+	m->trigger = TRIG_CAMERA_VIEW;
 	m->strategy = STRAT_WAIT;
 	charSetFlipped(&m->c, flipped);
 	if (e->spawnedMouserCount < (int)(sizeof(e->spawnedMousers) / sizeof(e->spawnedMousers[0])))

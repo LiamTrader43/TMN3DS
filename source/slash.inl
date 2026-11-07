@@ -296,8 +296,8 @@ static void slashThrowBoulder(Enemy* e, Scene* s)
 	float hv = c->obj.flipped ? -1.0f : 1.0f;
 	Vec3 v = { d->slashThrowHorizontalSpeed * hv, 0, d->slashThrowVerticalSpeed };
 	const AttackStats* pa = sl->throwableThrowAttack ? attackAt(s->attacks, sl->throwableThrowAttack->projectileAttack) : NULL;
-	projectileThrow(sl->throwable, s, &c->obj, pa, (Vec3){ 0, 0, c->cls->gravityAcceleration }, v,
-	                (Vec3){ v.x, v.y, c->cls->gravityMaxSpeed });
+	projectileThrow(sl->throwable, s, &c->obj, pa, (Vec3){ 0, 0, charGravityAccel(c) }, v,
+	                (Vec3){ v.x, v.y, charGravityMax(c) });
 	sl->throwable = NULL;
 }
 
@@ -361,8 +361,8 @@ static void slashStateStandardAttack(Enemy* e, Scene* s, int step, float dt)
 	henchStateStandardAttack(e, s, step, dt);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ c->cls->walkAcceleration, c->cls->walkAcceleration, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ c->cls->walkAcceleration, c->cls->walkAcceleration, charGravityAccel(c) };
 		c->hasAttackLoopTimer = false;
 		c->collisionMask |= COL_CAMERA;
 		break;
@@ -372,15 +372,15 @@ static void slashStateStandardAttack(Enemy* e, Scene* s, int step, float dt)
 			if (e->target) {
 				float vx = e->target->c.obj.pos.x - pos(e).x, vy = e->target->c.obj.pos.y - pos(e).y;
 				normalize(&vx, &vy);
-				c->maxSpeed = (Vec3){ a->displacement.speed * vx, a->displacement.speed * vy, c->cls->gravityMaxSpeed };
-				c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+				c->maxSpeed = (Vec3){ a->displacement.speed * vx, a->displacement.speed * vy, charGravityMax(c) };
+				c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 			}
 			c->hasAttackLoopTimer = true;
 			c->attackLoopTimer = a->displacement.speed > 0 ? BD(e)->spinningStrikeDistance / a->displacement.speed : 1;
 		}
 		if (before == ATTACK_DELIVERY && c->attackState == ATTACK_RECOVERY) {
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ c->cls->walkAcceleration, c->cls->walkAcceleration, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+			c->accel = (Vec3){ c->cls->walkAcceleration, c->cls->walkAcceleration, charGravityAccel(c) };
 		}
 		if (!c->stateChanged && charHasCollidedWithPlayfieldOnX(c)) {
 			c->hasAttackLoopTimer = true;
@@ -389,7 +389,8 @@ static void slashStateStandardAttack(Enemy* e, Scene* s, int step, float dt)
 		break;
 	}
 	case STEP_DESTRUCTOR:
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		break;
 	}
 }
@@ -403,8 +404,8 @@ static void slashStateGrabAntic(Enemy* e, Scene* s, int step, float dt)
 		c->hasArmor = true;
 		c->currentAttack = slashAttack(e, BD(e)->grabAnticAttack);
 		c->speed = (Vec3){ c->cls->groundHorizontalBounce.speed * (float)(-charHValue(c)), 0, c->cls->groundVerticalBounce.speed };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		sl->checkGrab = false;
 		break;
 	case STEP_TICK:
@@ -501,7 +502,8 @@ static void slashStateGrab(Enemy* e, Scene* s, int step, float dt)
 		c->hasArmorNoKO = false;
 		c->currentAttack = NULL;
 		c->currentAttackDamage.valid = false;
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		sl->hasGrabbedPlayer = false;
 		break;
 	}
@@ -535,8 +537,8 @@ static void slashStateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_DESTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		c->hasArmorNoKO = false;
 		break;
 	}
@@ -622,8 +624,8 @@ static void slashStateDeadlyCollapseLand(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR: {
 		c->hasArmor = true;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		play(e, "Deadlycollapsedrop");
 		bool visible = c->anim.visible; // (SpawnThrowable: picked up, shown as he is)
 		SceneObject* o = sceneSpawnPooled(s, BD(e)->slashThrowablePool, slashSpawnPosition(e));
@@ -690,7 +692,7 @@ static void slashStateShellDefense(Enemy* e, Scene* s, int step, float dt)
 			}
 			Impulse h = d->shellDefenseHorizontalBounce, v = d->shellDefenseVerticalBounce;
 			c->speed = (Vec3){ h.speed * vx, h.speed * vy, v.speed };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			c->accel = (Vec3){ h.deceleration, h.deceleration, v.deceleration };
 			sl->shellDefenseBounceCount++;
 			damageInfoRefresh(&c->currentAttackDamage, false);

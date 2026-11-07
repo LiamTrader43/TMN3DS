@@ -33,6 +33,9 @@ typedef struct {
 	Vec3    hopControl, hopPos;
 	float   hopTimer, hopDuration, hopProgress;
 	float   zoomStart; // ZoomAnimation: its cast's scale as it started
+	// Hop's Target / SpawnPlayer's SpawnTargetPosition set while playing (survival's manager moves its intro's)
+	bool    overridePos;
+	Vec3    overrideTarget;
 } CutsceneActionState;
 
 typedef struct CutscenePlayer {

@@ -139,7 +139,7 @@ static void jetpackHandleSeekMovement(Enemy* e, float* outX, float* outY)
 	float dx, dy;
 	vector2FromAngle(((vx != 0 || vy != 0) ? vector2Angle(vx, vy) : 0.0f) + e->seekAngleOffset, &dx, &dy);
 	bool turnAnim = c->cls->turnAnim[0] != 0;
-	moveInDirection(e, dx, dy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, shouldFaceSeekMovement(e) && !turnAnim);
+	moveInDirection(e, dx, dy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), shouldFaceSeekMovement(e) && !turnAnim);
 	if (shouldFaceSeekMovement(e) && turnAnim && c->maxSpeed.x != 0) {
 		int n = signi(c->maxSpeed.x);
 		if (n != charHValue(c)) {

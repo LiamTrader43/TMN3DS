@@ -72,6 +72,8 @@ void cameraSetBlock(StageCamera* c, const int zone[4], float pathMin, float path
 // Releases it (BeatEmUpCamera.StopCamBlock): the path progress jumps to the point nearest the camera's
 // center.
 void cameraClearBlock(StageCamera* c);
+// Survival: the camera at a wave's block (StartWave), taken over by the manager from then on
+void cameraSurvivalPlace(StageCamera* c, float x, float y);
 // WaypointContainer-based nearest point in flat projection (GetClosestPos, CameraProjectionMode.Flat).
 float cameraFlatRatio(const StageCamera* c, float x, float y);
 

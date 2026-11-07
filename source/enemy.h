@@ -33,6 +33,12 @@ bool enemyIsShieldActive(const struct Enemy* e);
 
 // What the players' super flying kicks do to an enemy they catch.
 bool enemyIsInStateKO(const struct Enemy* e);
+// Survival: Enemy.SetRank (message 139), IsKO (dead), Kill (CleanupAfterArena's), the rank overlays' sets
+void enemySetRank(struct Enemy* e, Scene* s, int rank);
+bool enemyIsKO(const struct Enemy* e);
+void enemyKill(struct Enemy* e, Scene* s);
+// (the overlay sets by path: the host loads them; NULL: none)
+extern const AnimSet* (*gEnemyRankOverlayLoader)(const char* path);
 bool enemyIsInStateKnockdown(const struct Enemy* e);
 void enemyPauseKnockdownHit(struct Enemy* e);   // Character.PauseKnockdownHit (offline)
 void enemyResetKnockdownHit(struct Enemy* e);   // Character.ResetKnockdownHit
@@ -139,8 +145,8 @@ typedef struct Enemy {
 	bool              applyReactionDamageOnKnockdownBounce; // the slam's damage lands with the fall
 	// RoadkillRodney: its wander spot (GroupHorizontalWanderUser), its lasso grab, and the rope it draws
 	const AttackStats* specialAttack;
-	const AttackStats* specialAttack2; // (RoadkillRodneyTurbo's grenade drop)
-	const AttackStats* specialAttack3; // (a stampeding rat's)
+	const AttackStats* specialAttack2; // (RoadkillRodneyTurbo's grenade drop; RoadkillRodneySurvival's rank 2 one)
+	const AttackStats* specialAttack3; // (a stampeding rat's; RoadkillRodneySurvival's rank 3 grenade drop)
 	const AttackStats* specialAttack4; // (Triceraton's and Zorax's poke trigger)
 	bool               selectNewWanderSpot, wanderHasToken;
 	int                wanderSide, wanderHeight;
@@ -211,6 +217,13 @@ typedef struct Enemy {
 	// Enemy._dizzyFX: the stars drawn at the "Dizzy" anchor of the frames that have one (drawing only)
 	Animator          dizzyFX;
 	bool              hasDizzyFX;
+	// Survival: its rank (Enemy.Rank: 0 none, 1..3), its palette now (CurrentAnimationTextureID: a rank's), its rank's
+	// overlay (its armor: drawing), whether it can blow up (CanBeExplodingEnemy)
+	int               rank;
+	int               paletteIndex;
+	const AnimSet*    rankOverlaySet;
+	int               rankOverlayPalette;
+	bool              canBeExplodingEnemy;
 } Enemy;
 
 // The dizzy stars' animation set (FX\Dizzy\Dizzy), for the enemies set up after this (NULL: none).
@@ -239,6 +252,8 @@ void enemyOnProjectileHit(Enemy* e, const struct Projectile* p, const AttackResu
 void enemyFreeBoss(Enemy* e); // (and a Knucklehead's roamer)
 void enemySetBossGroups(const struct LevelGroups* groups);
 bool enemyIsBoss(const Enemy* e);
+// Character.HurtDirect (SuperShredder's: nothing under his mutagen; the Paradox Shredder's burst counts it)
+void enemyHurtDirect(Enemy* e, int damage);
 // An EnemySpawn (with its spawn FSM): not a boss, not a FootBlimp
 bool enemyHasSpawnFSM(const Enemy* e);
 // Enemy.FaceInstigatorOnHit: hit, it turns to its hitter (not Wingnut)
@@ -248,6 +263,7 @@ bool enemyCanUseKOHitVFX(const struct Enemy* e);
 // The boss bar: whether the boss has started (its intro over: message 80's Started), and its name on the bar.
 bool enemyBossHUDStarted(const Enemy* e);
 bool enemyBossHUDGaugeHidden(const Enemy* e); // (Krang.StateKO, 2 s on: message 80, GaugeHide)
+void enemyBossHideHUDGauge(Enemy* e);          // (message 80, GaugeHide: its bar hidden; drawing only)
 const char* enemyBossHUDName(const Enemy* e);
 // Bebop's blast effect, drawn at his first anchor while it plays (NULL otherwise).
 const Animator* enemyBossOverlay(const Enemy* e);

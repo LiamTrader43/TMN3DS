@@ -37,10 +37,15 @@ typedef struct Pickup {
 	CollisionResult  col;
 	// FlyingPizza
 	bool             wasVisibleOnScreen;
+	Vec3             dirtyRef;          // (GameObject2d.Dirty: moved since the last frame's layer pass)
+	float            floorHeight;       // RigidBody.FloorHeight (the camera pass's, a crystal shard's)
+	bool             hasDirtyRef;
 	// PartyPizza
 	bool             isPartyForm;
 	int              previousPlayerCount;
 	float            morphTimer;
+	// CrystalShardPickup: its bounces so far, its reward
+	int              bounceCount, reward;
 	// Story mode's CameoPickup and SideMissionCollectible: their post-pickup and celebration message
 	bool             postPickupStarted;
 	float            postPickupTimer;
@@ -58,6 +63,10 @@ bool pickupCelebration(const Pickup* p, float camX, float camY, float textW, flo
                        float* alpha, float* x, float* y);
 
 void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const AnimSet* set, Scene* s);
+// Survival: a crystal shard; Pickup.ForcePickup (collected by no one); Despawn (gone)
+bool pickupIsCrystalShard(const Pickup* p);
+void pickupForcePickup(Pickup* p, Scene* s);
+void pickupDespawn(Pickup* p, Scene* s);
 // RigidBody.Tick for a pickup: its displacement and its passive push (the scroll's, once) move it, against the
 // playfield
 void pickupMove(Pickup* p, float dt);

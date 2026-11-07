@@ -37,6 +37,8 @@ typedef struct {
 extern const FlashAnim gFlashHurt;
 // GameSettings' enemy death flash animations, built from the settings by flashBuildSettingsAnims.
 extern FlashAnim gEnemyDeathFlash, gEnemyDeathDimStart, gEnemyDeathDimLoop, gEnemyDeathDimStop;
+// Survival: a player's mutation morph starting and ending (GameSettings')
+extern FlashAnim gFlashMutationMorphStart, gFlashMutationMorphStop;
 // HealthBlinkPlayer's pulse (the player's red blink at low health), built with them.
 extern FlashAnim gPlayerHealthBlink;
 // HealthBlinkBoss's pulses: standard, faster, fastest.

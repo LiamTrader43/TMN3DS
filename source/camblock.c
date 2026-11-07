@@ -16,6 +16,7 @@
 #include "spawncoord.h"
 #include "hazard.h"
 #include "fx.h"
+#include "survival.h"
 
 // WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty).
 static int currentDifficulty(const Scene* s)
@@ -134,7 +135,7 @@ static int getNextWaveIndex(const CamBlock* b)
 static const LvlWave* currentWave(const CamBlock* b)
 {
 	if (b->data->introWave >= 0 && !b->hasPlayedIntroWave)
-		return NULL; // (no level has intro waves: the packer checks)
+		return &b->waves[b->data->introWave]; // (survival's: the intro cutscene)
 	if (b->currentWaveIndex < 0 || b->currentWaveIndex >= b->data->waveCount)
 		return NULL;
 	return &b->waves[b->currentWaveIndex];
@@ -169,8 +170,9 @@ static bool internalStartWave(CamBlock* b, Scene* s)
 	if (!w)
 		return false;
 	const LvlGroup* g = group(b, w->group);
+	bool intro = b->data->introWave >= 0 && w == &b->waves[b->data->introWave];
 	if (g) {
-		if (!b->duplicate[b->currentWaveIndex]) {
+		if (intro || !b->duplicate[b->currentWaveIndex]) {
 			SceneObject* toPostReset[CAMBLOCK_MAX_CONTENT];
 			int n = 0;
 			for (int i = 0; i < g->memberCount; i++) {
@@ -216,6 +218,8 @@ static bool internalStartWave(CamBlock* b, Scene* s)
 			}
 		}
 	}
+	if (g && gSurvival) // (survival: the wave's enemies get their ranks)
+		survivalApplyEnemyRanks(gSurvival);
 	if (w->delayToNextWave > 0) {
 		b->forceDelayNextWave = shouldWaveForceDelayNext(b, s, w);
 		b->delayNextWaveTimer = w->delayToNextWave;
@@ -228,6 +232,22 @@ static bool startWave(CamBlock* b, Scene* s)
 	if (b->data->introWave < 0 || b->hasPlayedIntroWave)
 		b->currentWaveIndex = getNextWaveIndex(b);
 	return internalStartWave(b, s);
+}
+
+// HasNextWave
+static bool hasNextWave(const CamBlock* b)
+{
+	if (b->data->introWave >= 0 && !b->hasPlayedIntroWave)
+		return true;
+	int n = getNextWaveIndex(b);
+	return n >= 0 && n < b->data->waveCount;
+}
+
+void camBlockForceStartIntroWave(CamBlock* b, Scene* s)
+{
+	b->hasPlayedIntroWave = false;
+	b->currentWaveIndex = -1;
+	startWave(b, s);
 }
 
 void camBlockAddToWave(CamBlock* b, SceneObject* o)
@@ -247,8 +267,10 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 {
 	switch (st) {
 	case CAMBLOCK_IDLE:
-		// (with a camera path, blocks are triggered by the camera; without one, once its center is well inside)
-		if (step == 1 && s->camera->waypointCount == 0 && (!s->currentCameraBlock || s->currentCameraBlock == &b->obj)) {
+		// (with a camera path, blocks are triggered by the camera; without one, once its center is well inside; survival's
+		// are triggered by its manager)
+		if (step == 1 && !(gSurvival && gSurvival->info->manuallyTriggerCameraBlocks) && s->camera->waypointCount == 0 &&
+		    (!s->currentCameraBlock || s->currentCameraBlock == &b->obj)) {
 			float cx = s->camera->x + CAMERA_FRAME_W / 2.0f, cy = s->camera->y + CAMERA_FRAME_H / 2.0f;
 			Rect r = { b->data->zone.x + (int)b->obj.pos.x, b->data->zone.y + (int)b->obj.pos.y, b->data->zone.w, b->data->zone.h };
 			if (rectContainsPoint(rectInflate(r, -96, -96), cx, cy))
@@ -262,7 +284,7 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 			                            b->data->wanderScreenOffsetPositionBottom);
 			b->localTimer = b->data->delayStart;
 		} else if (step == 1) {
-			if (b->data->isManagedManually) {
+			if (b->managedManually) {
 				changeState(b, s, CAMBLOCK_ACTIVE);
 				break;
 			}
@@ -284,7 +306,7 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 			sceneBroadcast(s, &b->obj, MSG_CAMBLOCK_ACTIVE_START, NULL);
 		} else if (step == 1) {
 			b->delayNextWaveTimer -= dt;
-			if (b->data->isManagedManually)
+			if (b->managedManually)
 				break;
 			bool next = true;
 			const LvlWave* w = currentWave(b);
@@ -293,13 +315,17 @@ static void runState(CamBlock* b, Scene* s, uint8_t st, int step, float dt)
 				for (int i = 0; i < b->contentCount; i++)
 					if (shouldCountWaveObject(b->content[i]))
 						n++;
-				if (n > w->enemyThresholdToNextWave || b->forceDelayNextWave)
+				// (survival: a block's last wave waits for every one of its enemies)
+				int threshold = !gSurvival || hasNextWave(b) ? w->enemyThresholdToNextWave : 0;
+				if (n > threshold || b->forceDelayNextWave)
 					next = false;
 				if (w->delayToNextWave > 0 && b->delayNextWaveTimer <= 0)
 					next = true;
 			}
 			if (!next || s->currentCameraBlock != &b->obj)
 				break;
+			if (b->data->introWave >= 0 && w == &b->waves[b->data->introWave])
+				b->hasPlayedIntroWave = true;
 			if (!startWave(b, s))
 				changeState(b, s, CAMBLOCK_DONE);
 		} else if (step == 3) {
@@ -431,6 +457,7 @@ void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, co
 	b->endBlocks = endBlocks;
 	b->groups = groups;
 	b->difficulty = 1;
+	b->managedManually = data->isManagedManually;
 	sceneAdd(s, &b->obj);
 }
 
@@ -564,6 +591,8 @@ static void cameraTick(SceneObject* o, Scene* s, float dt)
 		if (camBlockDone((CamBlock*)s->currentCameraBlock)) {
 			cameraClearBlock(s->camera);
 			s->currentCameraBlock = NULL;
+			if (gSurvival)
+				survivalOnWaveCleared(gSurvival);
 		}
 		return;
 	}
@@ -571,7 +600,8 @@ static void cameraTick(SceneObject* o, Scene* s, float dt)
 		return;
 	CamBlock* b = c->blocks[0];
 	if (b->data->pathPosRatio < s->camera->pathRatio || b->data->triggerPoint == TRIGGERED_AT_IGNORE_WAYPOINTS) {
-		camBlockTrigger(b, s);
+		if (!gSurvival)
+			camBlockTrigger(b, s);
 		memmove(&c->blocks[0], &c->blocks[1], (size_t)(c->blockCount - 1) * sizeof(c->blocks[0]));
 		c->blockCount--;
 	}

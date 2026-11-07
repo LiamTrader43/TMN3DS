@@ -31,6 +31,7 @@ static class SceneTrace
     const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     static int _fxBossFrom = -1; // (SCNFX=boss)
     static object _contextFade; // (ContextManager._fadeFX)
+    static string _emWatchLast; // (SCNEMWATCH)
     static readonly Dictionary<object, string> _chgState = new Dictionary<object, string>(); // (SCNCHG)
 
     public static void Run(string contentDir, int stageIndex, string character, float spawnX, float spawnY, float spawnZ,
@@ -296,6 +297,410 @@ static class SceneTrace
         scene.Init();
         scene.Reset();
         return scene;
+    }
+
+    // Survival mode as character select starts it (CharacterSelect.StartSurvival: GameInfo.StartSurvival, the dimension it
+    // picked or `dimension`), its context made current and Init (SurvivalManager.Init loads the dimension's packed scene,
+    // Init and Reset). The wave randomizer (SurvivalInfo.WaveRandomizer, seeded from the clock in the game) seeded with
+    // `waveSeed`; SCNWAVERNG=<path> logs its draws as SCNRNG does the global one's. A fresh save for the player (its
+    // crystals give the survival power level bonuses).
+    public static Paris.Game.System.SurvivalContext SetupSurvival(int seed, int waveSeed, string character, string dimension,
+        out PlayerTrace.ScriptedController controller, out Paris.System.Input.InputActionManager inputActions)
+    {
+        PlayerTrace.InitGameGlobals();
+        Paris.Engine.Data.EngineSettings.Singleton.GameLoaded();
+        Paris.Game.Data.GameSettings.Singleton.GameLoaded();
+        var renderer = new Paris.Engine.Graphics.Renderer(GameData.Graphics.GraphicsDevice, true, GameData.Game.Window);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_graphics", All).SetValue(renderer, GameData.Graphics);
+        typeof(Paris.Engine.Graphics.Renderer).GetField("_game", All).SetValue(renderer, GameData.Game);
+        renderer.Init();
+        try { renderer.LoadFonts(Paris.Engine.Data.EngineSettings.Singleton.GameFontList); }
+        catch (Exception e) { Console.WriteLine($"fonts: {e.GetType().Name}: {e.Message}"); }
+        Paris.ParisMath.Randomize(seed);
+        if (Environment.GetEnvironmentVariable("SCNRNG") is string rngLog && rngLog != "")
+        {
+            TracingTwister.Open(rngLog);
+            typeof(Paris.ParisMath).GetField("_random", All).SetValue(null, new TracingTwister(seed));
+        }
+        // (the game's startup loads these: Paris.Initialize)
+        if (Paris.Game.System.Progression.PowerLevelList.Singleton == null) Paris.Game.System.Progression.PowerLevelList.Load();
+        if (Paris.Game.System.SurvivalDimensionList.Singleton == null) Paris.Game.System.SurvivalDimensionList.Load();
+        if (Paris.Game.System.SurvivalWaveList.Singleton == null) Paris.Game.System.SurvivalWaveList.Load();
+        if (Paris.Game.System.Progression.SurvivalPowerLevelList.Singleton == null) Paris.Game.System.Progression.SurvivalPowerLevelList.Load();
+        var gameInfo = Paris.Game.GameInfo.Singleton;
+        gameInfo.GameMode = Paris.Game.GameMode.Survival;
+        new Paris.System.Input.InputManager().Init();
+        // (the game's startup sets these up: Paris.StartInit / Initialize. Localization and the asset packs for MainHUD's
+        // pause menu options; no packs loaded: English only)
+        Paris.Engine.System.Localisation.LocManager.Singleton.Init(Paris.Game.Data.LocData.LANGUAGES, Paris.Game.Data.LocData.LANGUAGES_NAMES,
+            Paris.Game.Data.LocData.LANGUAGES_LOCALES);
+        if (Paris.Engine.System.AssetPacks.AssetPackManager.Singleton == null) Paris.Engine.System.AssetPacks.AssetPackManager.Create();
+        inputActions = new Paris.System.Input.InputActionManager();
+        inputActions.Load(Paris.Engine.Data.EngineSettings.Singleton.ActionSets);
+        inputActions.Init();
+        inputActions.Reset();
+        controller = new PlayerTrace.ScriptedController();
+        controller.Reset();
+        var info = new Paris.Game.System.GamePlayerInfo(ParisInputType.Controller1, 0, controller, null);
+        info.Reset();
+        var characters = Paris.Game.System.CharacterManager.Singleton.Characters;
+        info.SelectedCharacter = (byte)characters.FindIndex(c => string.Equals(c.ActorTemplate, @"Player\" + character, StringComparison.OrdinalIgnoreCase));
+        var save = new Paris.Game.SaveGame(0);
+        Paris.Engine.StatsManagerBase.Singleton.CanUpdateStats = false;
+        var stats = new List<Paris.Engine.Stat>();
+        for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
+        typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
+        // SCNCRYSTALS=a,b,c,d,e,f: the hero's survival crystals per dimension (its survival power level)
+        if (Environment.GetEnvironmentVariable("SCNCRYSTALS") is string cr && cr != "")
+        {
+            var parts = cr.Split(',');
+            for (int i = 0; i < parts.Length && i < 6; i++) save.Heroes[info.SelectedCharacter].SurvivalCrystals[i] = byte.Parse(parts[i]);
+        }
+        info.Save = save;
+        var pm = Paris.Engine.System.PlayerManager.Singleton;
+        ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);
+        static object Unfocused(Type t)
+        {
+            var o = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
+            var fsm = new Paris.System.FSM.FSM();
+            fsm.AddState((step, dt) => { });
+            fsm.SetState(0);
+            typeof(Paris.Engine.Menu.MenuBase).GetField("_fsm", All).SetValue(o, fsm);
+            return o;
+        }
+        // (the real multiplayer dash: MainHUD.Reset resets it. Its menu loaded, not focused)
+        var dash = new Paris.Game.Menu.MultiplayerDash();
+        dash.Init();
+        typeof(Paris.Game.GameContextManager).GetField("_multiDash", All).SetValue(Paris.Engine.Context.ContextManager.Singleton, dash);
+        dash.Reset();
+        typeof(Paris.Engine.System.DLC.DLCManager).GetField("_singleton", All).SetValue(null,
+            Unfocused(typeof(Paris.Game.System.DLC.GameDLCManager)));
+        // The wave randomizer, seeded
+        var survival = gameInfo.SurvivalInfo;
+        survival.WaveRandomizer = Environment.GetEnvironmentVariable("SCNWAVERNG") is string waveLog && waveLog != ""
+            ? new TracingTwister(waveSeed, waveLog) : new Paris.MersenneTwister(waveSeed);
+        // CharacterSelect.StartSurvival (and LaunchGame's: no intro, the oracle skips its cutscene)
+        gameInfo.StartSurvival();
+        if (!string.IsNullOrEmpty(dimension))
+        {
+            var d = Paris.Game.System.SurvivalDimensionList.Singleton.GetDimensionByName(dimension);
+            if (d == null) throw new ArgumentException("no dimension " + dimension);
+            survival.CurrentDimension = d;
+            if (!survival.DimensionsVisited.Contains(d)) survival.DimensionsVisited.Add(d);
+        }
+        Console.WriteLine($"survival: {characters[info.SelectedCharacter].ActorTemplate}, dimension {survival.CurrentDimension?.Name}, level {survival.Level}, seeds {seed}/{waveSeed}");
+        // The context as ContextManager.LoadContext makes it: current, then Init (the manager loads the dimension)
+        var cm = Paris.Engine.Context.ContextManager.Singleton;
+        // (ContextManager.Init's popup: MainHUD asks whether it's showing)
+        if (cm.Popup == null)
+        {
+            var popup = new Paris.Engine.System.Popup();
+            popup.Init();
+            popup.Reset();
+            typeof(Paris.Engine.Context.ContextManager).GetField("_popup", All).SetValue(cm, popup);
+        }
+        var context = new Paris.Game.System.SurvivalContext();
+        var infoType = typeof(Paris.Engine.Context.ContextManager).GetNestedType("ContextInfo", All);
+        var ci = Activator.CreateInstance(infoType, true);
+        infoType.GetField("Context").SetValue(ci, context);
+        infoType.GetField("Content").SetValue(ci, cm.GlobalContentManager);
+        infoType.GetField("Path").SetValue(ci, typeof(Paris.Game.System.SurvivalContext).AssemblyQualifiedName);
+        ((IList)typeof(Paris.Engine.Context.ContextManager).GetField("_contextInfo", All).GetValue(cm)).Add(ci);
+        Paris.Engine.Audio.AudioManager.Singleton.Init();
+        context.Init();
+        return context;
+    }
+
+    // Survival mode run headless (TMNTExtract <game> survival <Character> <out.scn> <frames> <seed> <waveSeed>), every
+    // frame recorded as the stage oracle does plus the survival manager's state. ContextManager.Tick is reproduced
+    // (its fade, a context switch's fade out, the switch, the frames it skips), with the loading done in place as when
+    // ContextManager.ThreadedLoad is off (the game's -nothread option): TravelToDimension's next dimension is a new
+    // SurvivalContext. The run stops when the game leaves survival (the results, the main menu).
+    // SCNDIMENSION=<name>: the first dimension (else the game's pick). SCNLIVES as for stages.
+    public static void RunSurvival(string contentDir, string character, string outPath, int frames, int seed, int waveSeed)
+    {
+        var context = SetupSurvival(seed, waveSeed, character, Environment.GetEnvironmentVariable("SCNDIMENSION"), out var controller, out var inputActions);
+        var cm = Paris.Engine.Context.ContextManager.Singleton;
+        var cmType = typeof(Paris.Engine.Context.ContextManager);
+        var fade = (Paris.Engine.Graphics.FadeFX)cmType.GetField("_fadeFX", All).GetValue(cm);
+        var loadingStateField = cmType.GetField("_loadingState", All);
+        var requestFadeOutField = cmType.GetField("_requestFadeOut", All);
+        var nextContextField = cmType.GetField("_nextContext", All);
+        var stateType = loadingStateField.FieldType;
+        object LS(string n) => Enum.Parse(stateType, n);
+        string LoadingState() => loadingStateField.GetValue(cm).ToString();
+        bool justDoneLoading = false;
+        // The context switch's end, as SwitchToContext(next, add) does it with ThreadedLoad off: LoadContext (Init, Reset,
+        // Load), DoneLoading (StartContextFadeIn, RequestFadeIn 0.3, ContextLoaded), StartContextFadeIn again.
+        void DoneLoading(Paris.Engine.Context.Context ctx)
+        {
+            justDoneLoading = true;
+            loadingStateField.SetValue(cm, LS("FadeIn"));
+            ctx.ContextFadeIn();
+            cm.RequestFadeIn(0.3f);
+            Paris.Engine.Messaging.MessageSystem.Singleton.SendMessage(null, 13, null, sendOverNetwork: false, reliable: false);
+            loadingStateField.SetValue(cm, LS("FadeIn"));
+            ctx.ContextFadeIn();
+        }
+        // (the game came from character select's 1 s fade to black: faded out when the context loads)
+        fade.StartFade(0f, Color.Black);
+        requestFadeOutField.SetValue(cm, false);
+        context.Reset();
+        context.Load();
+        DoneLoading(context);
+        bool ended = false;
+        // One frame of ContextManager.Tick (minus its UI: messages, the saving icon, popups, the loading animation)
+        void ContextTick(float dt)
+        {
+            Paris.CheatManager.Singleton.Tick(dt);
+            if (justDoneLoading)
+            {
+                justDoneLoading = false;
+                return;
+            }
+            if (fade.FadeStateChanged)
+            {
+                if (fade.Fadestate == Paris.Engine.Graphics.FadeState.FadedOut)
+                {
+                    if (!(bool)requestFadeOutField.GetValue(cm) && LoadingState() == "FadeOut")
+                    {
+                        string next = (string)nextContextField.GetValue(cm);
+                        if (next != typeof(Paris.Game.System.SurvivalContext).AssemblyQualifiedName)
+                        {
+                            Console.WriteLine($"left survival for {next.Split(',')[0]}");
+                            ended = true;
+                            return;
+                        }
+                        // (the new context's setup draws labeled as a setup's: frame -2 - this frame, which the port's
+                        // scene test takes while it loads the next dimension, as it does the first's)
+                        int switchFrame = TracingTwister.Frame;
+                        TracingTwister.Frame = -2 - switchFrame;
+                        Paris.Engine.System.PlayerManager.Singleton.ResetReady();
+                        context.Uninit(); // (KillCurrentContext)
+                        context = new Paris.Game.System.SurvivalContext();
+                        var infos = (IList)cmType.GetField("_contextInfo", All).GetValue(cm);
+                        var ci = infos[infos.Count - 1];
+                        ci.GetType().GetField("Context").SetValue(ci, context);
+                        context.Init();
+                        context.Reset();
+                        context.Load();
+                        DoneLoading(context);
+                        TracingTwister.Frame = switchFrame;
+                        Console.WriteLine($"  dimension {Paris.Game.GameInfo.Singleton.SurvivalInfo.CurrentDimension?.Name} level {Paris.Game.GameInfo.Singleton.SurvivalInfo.Level}");
+                    }
+                }
+                else if (fade.Fadestate == Paris.Engine.Graphics.FadeState.FadedIn)
+                {
+                    requestFadeOutField.SetValue(cm, false);
+                    if (LoadingState() == "FadeIn")
+                    {
+                        loadingStateField.SetValue(cm, LS("None"));
+                        return;
+                    }
+                }
+            }
+            fade.Tick(dt);
+            if (LoadingState() != "FadeOut")
+                context.Tick(dt);
+        }
+        const float dt = 1f / 60f;
+        var bot = new Bot(seed);
+        var recorder = new Recorder();
+        long waveDraws = 0;
+        int lastWaveMti = -1;
+        recorder.Extra = () =>
+        {
+            var m = context.Manager;
+            // (the wave randomizer's draws, as the recorder counts the global one's)
+            int wmti = (int)typeof(Paris.MersenneTwister).GetField("_mti", All).GetValue(Paris.Game.GameInfo.Singleton.SurvivalInfo.WaveRandomizer);
+            if (lastWaveMti >= 0) waveDraws += ((wmti - lastWaveMti) % 624 + 624) % 624;
+            lastWaveMti = wmti;
+            var info = Paris.Game.GameInfo.Singleton.SurvivalInfo;
+            var mfsm = (Paris.System.FSM.FSM)typeof(Paris.Game.System.SurvivalManager).GetField("_fsm", All).GetValue(m);
+            var dims = Paris.Game.System.SurvivalDimensionList.Singleton.Items;
+            var row = new List<float> { mfsm.CurrentState, info.WaveCount, info.ArenaCount, info.CrystalShardCount, info.CrystalShardsRequired,
+                info.Level, (int)info.ActiveModifier, dims.IndexOf(info.CurrentDimension), (int)fade.Fadestate,
+                (int)Enum.Parse(stateType, LoadingState()), (float)typeof(Paris.Game.System.SurvivalManager).GetField("_timer", All).GetValue(m),
+                waveDraws };
+            // SCNHUDDEBUG=1: the HUD's crystal meter icon and its first reward shards (visible, x, y), after the base row
+            if (Environment.GetEnvironmentVariable("SCNHUDDEBUG") == "1" && Paris.Engine.Scene.Scene2d.Active?.HUD is Paris.Game.HUD.MainHUD hud)
+            {
+                var icon = (Paris.Engine.Menu.Control.AnimatedObjectControl)typeof(Paris.Game.HUD.MainHUD).GetField("_crystalShardsIcon", All).GetValue(hud);
+                var shards = (System.Collections.IList)typeof(Paris.Game.HUD.MainHUD).GetField("_crystalShardRewardControls", All).GetValue(hud);
+                row.Add(icon.Position.X); row.Add(icon.Position.Y);
+                for (int i = 0; i < 4 && i < shards.Count; i++)
+                {
+                    var sc = (Paris.Engine.Menu.Control.AnimatedObjectControl)shards[i];
+                    row.Add(sc.Visible ? 1 : 0); row.Add(sc.Position.X); row.Add(sc.Position.Y);
+                }
+            }
+            return row.ToArray();
+        };
+        int prevHeld = 0;
+        Vector2 prevDigital = Vector2.Zero;
+        bool livesSet = false;
+        int lastState = -1, lastPlayerState = -1;
+        string lastPerks = "";
+        // (SCNREALAUDIO=1: the sounds on the audio thread, as before; the run then isn't repeatable)
+        if (Environment.GetEnvironmentVariable("SCNREALAUDIO") != "1")
+            GameTimeAudio.Install();
+        SpawnProbe.Install();
+        for (int f = 0; f < frames && !ended; f++)
+        {
+            GameTimeAudio.Frame = f;
+            SpawnProbe.Frame = f;
+            var scene = Scene2d.Active;
+            var player = scene?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault();
+            if (!livesSet && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int lives) && player?.GamePInfo != null)
+            {
+                player.GamePInfo.Lives = lives;
+                livesSet = true;
+            }
+            var (dir, held) = bot.Next(scene, player);
+            controller.Analog = controller.AnalogPressed = Vector2.Zero;
+            controller.Digital = dir;
+            controller.DigitalPressed = new Vector2(dir.X != 0 && dir.X != prevDigital.X ? dir.X : 0,
+                                                   dir.Y != 0 && dir.Y != prevDigital.Y ? dir.Y : 0);
+            controller.Held = held;
+            controller.Pressed = held & ~prevHeld;
+            prevHeld = held;
+            prevDigital = dir;
+            Paris.System.Input.InputManager.Singleton.Tick(dt);
+            inputActions.Tick(dt);
+            try { ContextTick(dt); }
+            catch (Exception e)
+            {
+                Console.WriteLine($"stopped at frame {f}: {e.GetType().Name} in {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name}");
+                if (Environment.GetEnvironmentVariable("SCNSTACK") == "1") Console.WriteLine(e);
+                break;
+            }
+            if (ended) break;
+            Paris.Engine.System.PlayerManager.Singleton.Tick(dt);
+            Paris.Engine.Audio.AudioManager.Singleton.Tick(dt, true);
+            Paris.Game.GameInfo.Singleton.Tick(dt);
+            // SCNCREATOR=<name part> SCNCREATORF=<frame>: those objects' Creator, type and pool flag that frame
+            if (Environment.GetEnvironmentVariable("SCNCREATOR") is string crName && int.TryParse(Environment.GetEnvironmentVariable("SCNCREATORF"), out int crf) && f == crf)
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Engine.GameObject2d go && go.Name != null && go.Name.Contains(crName))
+                        Console.WriteLine($"  f{f} CREATOR {go.Name} {go.GetType().Name} active {go.Active} pool {go.PoolObject} creator {go.Creator?.Name} ({go.Creator?.GetType().Name}) id {go.Id}");
+            // SCNINFO=<frame>[,<frame>...]: the SurvivalInfo's perk stamps, last perk arena, arena count, Ultra Rad players
+            if (Environment.GetEnvironmentVariable("SCNINFO") is string infoFrames && infoFrames.Split(',').Contains(f.ToString()))
+            {
+                var si = Paris.Game.GameInfo.Singleton.SurvivalInfo;
+                Console.WriteLine($"  f{f} INFO arena {si.ArenaCount} lastPerks {si.LastArenaPerks} stamps [{string.Join(",", si.PerkStartingArenaStamp.Select(x => x?.ToString() ?? "-"))}] ultraRad [{string.Join(",", si.PlayerIDUltraRadActive)}] lastPizza {si.LastArenaPartyPizza}");
+                // (each player's mutation: loaded/active indices, applied, and its status effects)
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.Player pl)
+                    {
+                        var gpi = pl.GamePInfo;
+                        var fx = new List<string>();
+                        for (int k = 0; k < (int)Paris.Game.Actor.Player.StatusEffectTypes.Count; k++)
+                            if (pl.HasStatusEffect((Paris.Game.Actor.Player.StatusEffectTypes)k)) fx.Add(((Paris.Game.Actor.Player.StatusEffectTypes)k).ToString());
+                        var msm = typeof(Paris.Game.Actor.Player).GetProperty("MovementSpeedMultiplier", All)?.GetValue(pl);
+                        Console.WriteLine($"  f{f} PLAYER {pl.Name} active {pl.Active} loadedMut {gpi?.LoadedMutationIndex} activeMut {gpi?.ActiveMutationIndex} applied {pl.IsMutationApplied} effects [{string.Join(",", fx)}] speedMul {msm} combo {pl.ComboPoints} hp {pl.HP}");
+                    }
+            }
+            // SCNRECT=<name part> SCNRECTF=<first frame> SCNRECTN=<count>: those characters' frame rects (local), their
+            // equipment's, and the camera's screen zone
+            if (Environment.GetEnvironmentVariable("SCNRECT") is string rectName && int.TryParse(Environment.GetEnvironmentVariable("SCNRECTF"), out int rf) &&
+                f >= rf && f < rf + (int.TryParse(Environment.GetEnvironmentVariable("SCNRECTN"), out int rn) ? rn : 3))
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.Character rc && rc.Name != null && rc.Name.Contains(rectName) && rc.Active)
+                    {
+                        var eq = (Paris.Engine.Graphics.Animations.AnimatedObject2d)typeof(Paris.Game.Actor.Character).GetField("_equipmentAnimator", All).GetValue(rc);
+                        Console.WriteLine($"  f{f} RECT {rc.Name} anim {rc.Animator.CurrentAnimationName}:{rc.Animator.CurrentFrameID} rect {rc.Animator.GetCurrentFrameRect(global: false)} flip {rc.HorizontalFlipped} equip {(eq == null ? "-" : $"{eq.Visible} {eq.CurrentAnimationName}:{eq.CurrentFrameID} {eq.GetCurrentFrameRect(global: false)} flip {eq.HorizontalFlipped}")} zone {Scene2d.Active.CurrentCamera.GetScreenZone()} pos {rc.Position}");
+                        var bc = rc.BodyComponent;
+                        Console.WriteLine($"     body {bc.Enabled} passive {bc.PlayfieldPassiveSpeed} affected {bc.IsAffectedByPlayfieldPassiveSpeed} spd {bc.Displacement.Speed} max {bc.Displacement.MaxSpeed} acc {bc.Displacement.Acceleration} type {rc.GetType().Name} inter {bc.IntermediatePosition} prev {bc.PreviousPosition} movedByTick {bc.IsMovedByTick} bx {bc.CollideWithBoundaryX} pfc {bc.PlayfieldCollision} mask {bc.CollisionMask} camoff {bc.CameraBoundsOffsetHorizontal} camcol {bc.CameraCollision} box {bc.CollisionRect} tiles {bc.CollideWithTiles}");
+                    }
+            // SCNEMWATCH=<pool index>: each change of that global particle emitter (active, system, entries' last angles)
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNEMWATCH"), out int emw))
+            {
+                var poolObj = typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_globalEmitterPool", All).GetValue(null);
+                var epool = (IList)poolObj.GetType().GetField("_pooledObjects", All).GetValue(poolObj);
+                if (emw < epool.Count)
+                {
+                    var e = epool[emw];
+                    var et = e.GetType();
+                    var ents = (IList)et.GetField("_entries", All).GetValue(e);
+                    var la = new List<string>();
+                    foreach (var en in ents)
+                        la.Add(((Paris.Engine.Graphics.ParticleInstanceEntry)en).LastAngle?.ToString() ?? "null");
+                    var sys = et.GetProperty("System", All)?.GetValue(e) ?? et.GetField("System", All)?.GetValue(e);
+                    var pat = et.GetProperty("Pattern", All)?.GetValue(e) ?? et.GetField("Pattern", All)?.GetValue(e);
+                    string s = $"active {((Paris.Engine.System.Utilities.IPoolable)e).Active} sys {sys?.GetHashCode()} pattern {pat} last {string.Join("/", la)} pool {epool.Count}";
+                    if (s != _emWatchLast) Console.WriteLine($"  f{f} EM#{emw} {s}");
+                    _emWatchLast = s;
+                }
+            }
+            // SCNFX=<first frame> SCNFXN=<count>: the particle effects alive over those frames (with their emitters' ages)
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNFX"), out int sfx) && f >= sfx &&
+                f < sfx + (int.TryParse(Environment.GetEnvironmentVariable("SCNFXN"), out int sfxN) ? sfxN : 6))
+                foreach (var go in Scene2d.Active.GameObject2dList.Select(g => g.GameObject))
+                    if (go is Paris.Engine.Graphics.ParticleFX pfx && pfx.Active)
+                    {
+                        var insts = (IList)typeof(Paris.Engine.Graphics.ParticleFX).GetField("_particleSystemInstances", All).GetValue(pfx);
+                        var parts = new List<string>();
+                        foreach (var inst in insts)
+                        {
+                            var ps = (Paris.Engine.Graphics.ParticleSystem)inst.GetType().GetField("ParticleSystem").GetValue(inst);
+                            var em = (IList)typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_emitters", All).GetValue(ps);
+                            var pt = (IList)typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_particles", All).GetValue(ps);
+                            var ages = new List<string>();
+                            var epool = (IList)typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_globalEmitterPool", All).GetValue(null)
+                                .GetType().GetField("_pooledObjects", All).GetValue(typeof(Paris.Engine.Graphics.ParticleSystem).GetField("_globalEmitterPool", All).GetValue(null));
+                            foreach (var e in em)
+                            {
+                                var ents = (IList)e.GetType().GetField("_entries", All).GetValue(e);
+                                var la = new List<string>();
+                                foreach (var en in ents)
+                                    la.Add(((Paris.Engine.Graphics.ParticleInstanceEntry)en).LastAngle?.ToString() ?? "null");
+                                ages.Add(((float)e.GetType().GetField("_timeAlive", All).GetValue(e)).ToString("F4") + $" #{epool.IndexOf(e)} last {string.Join("/", la)}");
+                            }
+                            parts.Add($"em {em.Count} [{string.Join(",", ages)}] pt {pt.Count}");
+                        }
+                        Console.WriteLine($"  f{f} PFX {pfx.Name} {string.Join("; ", parts)} pos {pfx.Position}");
+                    }
+            // The frame's Render (skipped while faded out), for what the logic reads back from it: PlayerMutation.Render
+            // is the only place (past its Reset) that faces the mutation's animator the player's way, and its attack and
+            // vulnerability boxes are that animator's.
+            if (fade.Fadestate != Paris.Engine.Graphics.FadeState.FadedOut && Scene2d.Active != null && Environment.GetEnvironmentVariable("SCNNOMUTRENDER") != "1")
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.Player pl && pl.Active && pl.Initialized && Scene2d.Active.ShouldProcessGameObject(pl) &&
+                        (bool)typeof(Paris.Game.Actor.Player).GetProperty("ShouldRenderMutation", All).GetValue(pl))
+                    {
+                        var an = pl.Mutation.Animator;
+                        if (Environment.GetEnvironmentVariable("SCNMUTLOG") == "1" && (an.HorizontalFlipped != pl.HorizontalFlipped || f % 600 == 0))
+                            Console.WriteLine($"  f{f} mutation render sync flip {an.HorizontalFlipped} -> {pl.HorizontalFlipped} applied {pl.IsMutationApplied}");
+                        an.HorizontalFlipped = pl.HorizontalFlipped;
+                        an.SetPosition(pl.Position + pl.AnimationOffset);
+                    }
+            recorder.Record(Scene2d.Active, controller);
+            TracingTwister.Frame = f + 1;
+            var mfsm =(Paris.System.FSM.FSM)typeof(Paris.Game.System.SurvivalManager).GetField("_fsm", All).GetValue(context.Manager);
+            if (mfsm.CurrentState != lastState)
+            {
+                var info = Paris.Game.GameInfo.Singleton.SurvivalInfo;
+                Console.WriteLine($"  f{f} survival {(Paris.Game.System.SurvivalManager.State)mfsm.CurrentState} wave {info.WaveCount} arena {info.ArenaCount} crystals {info.CrystalShardCount}/{info.CrystalShardsRequired} level {info.Level} modifier {info.ActiveModifier} wave {context.Manager.CurrentWave?.ScenePath.Split('\\').Last()} hp {player?.HP} lives {player?.LifeCount}");
+                lastState = mfsm.CurrentState;
+            }
+            // (the player's perks as they change, and each Trickster teleport: StateTeleportRandom 87)
+            if (player != null)
+            {
+                var fx = new List<string>();
+                for (int k = (int)Paris.Game.Actor.Player.StatusEffectTypes.Vampire; k < (int)Paris.Game.Actor.Player.StatusEffectTypes.Count; k++)
+                    if (player.HasStatusEffect((Paris.Game.Actor.Player.StatusEffectTypes)k)) fx.Add(((Paris.Game.Actor.Player.StatusEffectTypes)k).ToString());
+                string perks = string.Join(",", fx);
+                if (perks != lastPerks)
+                    Console.WriteLine($"  f{f} PERKS [{perks}]");
+                lastPerks = perks;
+                int pstate = ((Paris.System.FSM.FSM)typeof(Paris.Game.Actor.Player).GetField("_fsm", All).GetValue(player)).CurrentState;
+                if (pstate == 87 && lastPlayerState != 87)
+                    Console.WriteLine($"  f{f} TELEPORT");
+                lastPlayerState = pstate;
+            }
+        }
+        recorder.Write(outPath, Vector3.Zero);
+        TracingTwister.Close();
     }
 
     static int _lastScore = -1;
@@ -720,12 +1125,37 @@ static class SceneTrace
                 return _special.Dequeue();
             }
             // SCNTAUNT=1: with no enemy around and no ninja power stack, taunt now and then (it fills the bar).
-            if (target == null && Environment.GetEnvironmentVariable("SCNTAUNT") == "1" && player.NinjaPowerStackCount == 0 &&
-                _rng.NextDouble() < 0.03)
+            // SCNTAUNT=2: also in a fight, now and then (the Trickster perk: untouchable while taunting, then a teleport)
+            string tauntMode = Environment.GetEnvironmentVariable("SCNTAUNT");
+            if (((target == null && tauntMode == "1" && player.NinjaPowerStackCount == 0 && _rng.NextDouble() < 0.03) ||
+                 (tauntMode == "2" && _rng.NextDouble() < (target == null ? 0.03 : 0.01))))
             {
                 for (int i = 0; i < 2; i++) _special.Enqueue((Vector2.Zero, PlayerTrace.ButtonTaunt));
                 for (int i = 0; i < 90; i++) _special.Enqueue((Vector2.Zero, 0));
                 return _special.Dequeue();
+            }
+            // Survival: no enemy left and portals open (a reward or the dimension portals): walk into one (the first
+            // open one in the scene's order, or SCNPORTAL=1 the second; SCNPERKPICK=<SurvivalRewardType names, comma
+            // separated>: one of those rewards whenever one's offered, the first named first)
+            if (target == null && Paris.Game.GameInfo.Singleton.GameMode == Paris.Game.GameMode.Survival)
+            {
+                var open = scene.GetGameObjectsOfType<Paris.Game.Actor.SurvivalPortal>().Cast<Paris.Game.Actor.SurvivalPortal>()
+                    .Where(sp => sp.Active && sp.IsOpen).ToList();
+                if (open.Count > 0)
+                {
+                    int pick = Environment.GetEnvironmentVariable("SCNPORTAL") == "1" && open.Count > 1 ? 1 : 0;
+                    if (Environment.GetEnvironmentVariable("SCNPERKPICK") is string wanted)
+                        foreach (string w in wanted.Split(',').Reverse())
+                        {
+                            int k = open.FindIndex(sp => sp.RewardType.ToString() == w);
+                            if (k >= 0)
+                                pick = k;
+                        }
+                    var to = open[pick].Position;
+                    float px = to.X - player.Position.X, py = to.Y - player.Position.Y;
+                    return (new Vector2(Math.Abs(px) > 2 ? Math.Sign(px) : 0, Math.Abs(py) > 2 ? -Math.Sign(py) : 0), 0);
+                }
+                return (Vector2.Zero, 0);
             }
             if (target == null)
                 return (new Vector2(1, 0), 0);
@@ -806,6 +1236,8 @@ static class SceneTrace
     class Recorder
     {
         readonly List<float[]> _frames = new();
+        // (values appended at the end of each frame's row: the survival manager's state)
+        public Func<float[]> Extra;
         readonly Dictionary<object, int> _ids = new(ReferenceEqualityComparer.Instance);
         readonly List<string> _types = new();
         long _draws;
@@ -895,6 +1327,12 @@ static class SceneTrace
                     slot == null ? -1 : (int)slot.Type * 16 + slot.ID, ch.IsVisibleOnScreen ? 1 : 0, ch.Animator.Delay,
                     listIndex.TryGetValue(ch, out int li) ? li : -1 });
             }
+            if (Extra != null)
+            {
+                var extra = Extra();
+                row.Add(extra.Length);
+                row.AddRange(extra);
+            }
             _frames.Add(row.ToArray());
         }
 
@@ -921,55 +1359,80 @@ static class SceneTrace
     // and the raw 32-bit value, so the port's tests can hand each call site its own recorded values.
     // Binary: "TRNG", version, then records (int frame, int site, uint value) until a -1 frame, then the
     // site names.
+    // A twister logging each draw (frame, site, value): the global one's log through the static Open/Close; another one
+    // (the survival wave randomizer) with its own log (the constructor with a path; CloseAll closes those too).
     class TracingTwister : Paris.MersenneTwister
     {
-        public static BinaryWriter Log;
+        class Sink
+        {
+            public BinaryWriter Log;
+            public readonly Dictionary<string, int> Sites = new();
+            public readonly List<string> SiteNames = new();
+            public void Open(string path)
+            {
+                Log = new BinaryWriter(File.Create(path));
+                Log.Write(0x474E5254u); // "TRNG"
+                Log.Write(1);
+            }
+            public void Close()
+            {
+                if (Log == null) return;
+                Log.Write(-1);
+                Log.Write(SiteNames.Count);
+                foreach (var n in SiteNames) Log.Write(n);
+                Log.Dispose();
+                Log = null;
+            }
+        }
+        static readonly Sink _global = new();
+        static readonly List<Sink> _others = new();
+        public static BinaryWriter Log => _global.Log;
         public static int Frame;
         public static long Count;
-        static readonly Dictionary<string, int> _sites = new();
-        static readonly List<string> _siteNames = new();
-        public TracingTwister(int seed) : base(seed) { }
-
-        public static void Open(string path)
+        readonly Sink _sink;
+        public TracingTwister(int seed) : base(seed) { _sink = _global; }
+        public TracingTwister(int seed, string path) : base(seed)
         {
-            Log = new BinaryWriter(File.Create(path));
-            Log.Write(0x474E5254u); // "TRNG"
-            Log.Write(1);
+            _sink = new Sink();
+            _sink.Open(path);
+            _others.Add(_sink);
         }
+
+        public static void Open(string path) => _global.Open(path);
 
         public static void Close()
         {
-            if (Log == null) return;
-            Log.Write(-1);
-            Log.Write(_siteNames.Count);
-            foreach (var n in _siteNames) Log.Write(n);
-            Log.Dispose();
-            Log = null;
+            _global.Close();
+            foreach (var s in _others) s.Close();
+            _others.Clear();
         }
 
-        static int Site()
+        static readonly int StackDepth = int.TryParse(Environment.GetEnvironmentVariable("SCNSTACKDEPTH"), out int sd) ? sd : 4;
+
+        int Site()
         {
             var frames = new System.Diagnostics.StackTrace(2).GetFrames();
             string name = string.Join(" < ", frames.Select(f => f.GetMethod()).Where(m => m != null &&
                 m.DeclaringType?.Namespace?.StartsWith("Paris") == true && m.DeclaringType != typeof(Paris.ParisMath) &&
                 !m.DeclaringType.Name.Contains("RandomSource") && !m.DeclaringType.Name.StartsWith("Range") &&
                 m.DeclaringType != typeof(TracingTwister))
-                .Take(4).Select(m => $"{m.DeclaringType.Name}.{m.Name}"));
-            if (!_sites.TryGetValue(name, out int id))
+                .Take(StackDepth).Select(m => $"{m.DeclaringType.Name}.{m.Name}"));
+            if (!_sink.Sites.TryGetValue(name, out int id))
             {
-                id = _siteNames.Count;
-                _sites[name] = id;
-                _siteNames.Add(name);
+                id = _sink.SiteNames.Count;
+                _sink.Sites[name] = id;
+                _sink.SiteNames.Add(name);
             }
             return id;
         }
 
         void Record(double d)
         {
-            Count++;
-            Log.Write(Frame);
-            Log.Write(Site());
-            Log.Write((uint)(d * 4294967296.0));
+            if (_sink == _global) Count++;
+            if (_sink.Log == null) return;
+            _sink.Log.Write(Frame);
+            _sink.Log.Write(Site());
+            _sink.Log.Write((uint)(d * 4294967296.0));
         }
 
         public override double NextDouble()

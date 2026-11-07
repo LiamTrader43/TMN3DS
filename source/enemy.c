@@ -1,4 +1,5 @@
 #include "enemy.h"
+#include "survival.h"
 #include "spawncoord.h"
 
 #include <float.h>
@@ -39,7 +40,7 @@ static uint8_t knockdownKOStateOf(const struct Enemy* e)
 {
 	int k = e->data->e.kind; // (Knucklehead, Tokka, Rahzar, Tempestra, Wingnut: straight to their KO)
 	if (k == ENEMY_KNUCKLEHEAD || k == ENEMY_TOKKA || k == ENEMY_RAHZAR || k == ENEMY_TEMPESTRA || k == ENEMY_WINGNUT ||
-	    k == ENEMY_STATUE_OF_TYRANNY || k == ENEMY_SUPER_SHREDDER)
+	    k == ENEMY_STATUE_OF_TYRANNY || k == ENEMY_SUPER_SHREDDER || k == ENEMY_PARADOX_SHREDDER)
 		return ENEMY_KO;
 	return isMoto(e) ? 40 : ENEMY_KNOCKDOWN_FALL;
 }
@@ -247,6 +248,10 @@ static void pmOnHurtEnd(Enemy* e, Scene* s);
 static bool pmOnAttackEnd(Enemy* e, Scene* s);
 static bool pmRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
 static bool isMotherMouser(const Enemy* e);
+// Enemy.CurrentMovementSpeedFactor and CurrentAttackCooldownFactor (survival: the faster enemies modifier, the ranks; 1
+// otherwise)
+static float enemyMoveFactor(const Enemy* e);
+static float enemyCooldownFactor(const Enemy* e);
 static void jumperReset(Enemy* e);
 static bool jumperTryStartAttack(Enemy* e, bool priority);
 static bool mouserNeedsTokenToAttack(const Enemy* e);
@@ -283,9 +288,12 @@ static bool isBow(const Enemy* e);
 static bool isArbalest(const Enemy* e);
 enum { ARBALEST_RELOADING = 40 }; // FootArbalest.FootArbalestState
 static bool isGuandao(const Enemy* e);
+static bool isTorch(const Enemy* e);
+static void torchOnAttackEnd(Enemy* e, Scene* s);
+enum { TORCH_POKE_STATE = 41 };
 enum { GUANDAO_STUCK = 40 }; // FootGuandao.FootGuandaoState
 static bool guandaoRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
-static void guandaoOnAttackOutcome(Enemy* e, const AttackResult* r);
+static void guandaoOnAttackOutcome(Enemy* e, Scene* s, const AttackResult* r);
 static bool isElite(const Enemy* e);
 static bool isLeatherhead(const Enemy* e);
 static void leatherheadInit(Enemy* e);
@@ -335,13 +343,21 @@ static Vec3 jetpackAdjustPosition(Character* c, Vec3 p);
 static void jetpackHPChanged(Character* c);
 // Enemy.CanBeAffectedByPlayfieldPassiveSpeed (FootMotorcycle: never)
 static bool canBeAffectedByPassiveSpeed(const Enemy* e) { return !isMoto(e); }
-// FootKatana, and FootLieutenant (a FootKatana that counters what it blocks)
-static bool isKatanaKind(int kind) { return kind == ENEMY_FOOT_KATANA || kind == ENEMY_FOOT_LIEUTENANT; }
-static bool isLieutenant(const Enemy* e) { return e->data->e.kind == ENEMY_FOOT_LIEUTENANT; }
+// FootKatana, FootLieutenant (a FootKatana that counters what it blocks) and FootBaton (a FootLieutenant that
+// doesn't: it blocks instead of some attacks, and hits a player it blocked)
+static bool isKatanaKind(int kind)
+{
+	return kind == ENEMY_FOOT_KATANA || kind == ENEMY_FOOT_LIEUTENANT || kind == ENEMY_FOOT_BATON;
+}
+static bool isLieutenant(const Enemy* e)
+{
+	return e->data->e.kind == ENEMY_FOOT_LIEUTENANT || e->data->e.kind == ENEMY_FOOT_BATON;
+}
+static bool isBaton(const Enemy* e) { return e->data->e.kind == ENEMY_FOOT_BATON; }
 static bool shouldFaceSeekMovement(const Enemy* e)
 {
 	return !isBlocker(e) && !isKatanaKind(e->data->e.kind) && e->data->e.kind != ENEMY_KNUCKLEHEAD &&
-	       e->data->e.kind != ENEMY_FOOT_GUANDAO && e->data->e.kind != ENEMY_TRICERATON && e->data->e.kind != ENEMY_SERVIBOT &&
+	       !isGuandao(e) && e->data->e.kind != ENEMY_TRICERATON && e->data->e.kind != ENEMY_SERVIBOT &&
 	       e->data->e.kind != ENEMY_STONE_WARRIOR && e->data->e.kind != ENEMY_STONE_WARRIOR_GRENADIER &&
 	       e->data->e.kind != ENEMY_TRICERATON_ENFORCER;
 }
@@ -354,7 +370,7 @@ static bool isReadyToAttack(const Enemy* e)
 		return cdIsReadyToAttack(e);
 	if (isBlocker(e) && e->htpActive) // (FootBlocking: never, in How To Play)
 		return false;
-	if (isBlocker(e) || isKatanaKind(e->data->e.kind) || e->data->e.kind == ENEMY_FOOT_GUANDAO) {
+	if (isBlocker(e) || isKatanaKind(e->data->e.kind) || isGuandao(e)) {
 		// FootBlocking, FootKatana, FootGuandao: not while its target faces it, unless that one stands on the ground
 		// doing nothing.
 		const Player* t = e->target;
@@ -373,9 +389,20 @@ static bool isFullyOnScreen(const Enemy* e, const Scene* s)
 static Vec3 pos(const Enemy* e) { return e->c.obj.pos; }
 static void spawnDustFX(Enemy* e, Scene* s, const char* smallAnim, const char* largeAnim, float yOffset);
 
+static bool isReadyToAttack(const Enemy* e);
+static CombatRing* ring(Player* p);
+
 float enemyCurrentAttackReachX(const Enemy* e)
 {
-	return (float)(e->currentAttackReach.w + e->currentAttackReach.x) + F(e)->attackReachExtensionX;
+	float reach = (float)(e->currentAttackReach.w + e->currentAttackReach.x) + F(e)->attackReachExtensionX;
+	// FootBoomerang / FootArbalest in survival: ready, its target's ring with no token out, it closes in as its cooldown
+	// runs out
+	if (gSurvival && (isBoomerang(e) || isArbalest(e)) && isReadyToAttack(e) && e->target && ring(e->target)->tokenHolderCount == 0) {
+		float min = isBoomerang(e) ? F(e)->boomerangRange.min : F(e)->arbalestRange.min;
+		float a = e->attackCooldownTimer * 50.0f, b = 0.0f - (reach - min * 0.3f);
+		reach += a > b ? a : b;
+	}
+	return reach;
 }
 
 bool enemyAttackReachXMin(const Enemy* e, float* min)
@@ -560,11 +587,21 @@ static void setSeekDestination(Enemy* e, bool has, float x, float y)
 	e->lastDistToSeekDestSqr = FLT_MAX;
 }
 
+// (EnemySpawn.RequestSlotToken / RequestPlayerToken: a rank 2 or 3 enemy asks as its rank says)
+static bool rankPriority(const Enemy* e, bool priority)
+{
+	if (e->rank == 2)
+		return F(e)->rank2IsAggressive != 0;
+	if (e->rank == 3)
+		return F(e)->rank3IsAggressive != 0;
+	return priority;
+}
+
 static bool requestSlotToken(Enemy* e, bool priority)
 {
 	if (!e->slot)
 		return false;
-	return ringRequestToken(e->slot->ring, e, priority); // (ranks only change this in survival)
+	return ringRequestToken(e->slot->ring, e, rankPriority(e, priority));
 }
 
 static bool needsTokenToAttack(const Enemy* e)
@@ -577,7 +614,8 @@ static bool needsTokenToAttack(const Enemy* e)
 	       !(isWhip(e) && e->isDoingRunInAttack) && (!isMouserFamily(e) || mouserNeedsTokenToAttack(e)) &&
 	       (!isSpear(e) || spearNeedsToken(e)) && (!isTriceraton(e) || triNeedsToken(e)) &&
 	       (!(isStoneWarrior(e) || isDynamite(e)) || swNeedsToken(e)) &&
-	       !(e->boss && isZorax(e) && e->c.state == 33); // (Zorax: not for its poke)
+	       !(e->boss && isZorax(e) && e->c.state == 33) && // (Zorax: not for its poke)
+	       !(isTorch(e) && e->c.state == TORCH_POKE_STATE); // (FootTorch: nor for its)
 }
 
 static bool tryStartAttack(Enemy* e, bool priority)
@@ -593,9 +631,9 @@ static bool tryStartAttack(Enemy* e, bool priority)
 	if (isBow(e)) // FootBow.TryStartAttack: whenever it's ready
 		return isReadyToAttack(e);
 	if (isRodney(e) || isBuzzer(e)) // RoadkillRodney's and Buzzer's TryStartAttack: a token from its target (RequestPlayerToken)
-		return e->target && isReadyToAttack(e) && ringRequestToken(ring(e->target), e, priority);
+		return e->target && isReadyToAttack(e) && ringRequestToken(ring(e->target), e, rankPriority(e, priority));
 	if (isMoto(e)) // FootMotorcycle.TryStartAttack (IgnoreToken: no token needed)
-		return e->target && isReadyToAttack(e) && (F(e)->ignoreToken || ringRequestToken(ring(e->target), e, priority));
+		return e->target && isReadyToAttack(e) && (F(e)->ignoreToken || ringRequestToken(ring(e->target), e, rankPriority(e, priority)));
 	if (isReadyToAttack(e) && e->target && e->slot && e->slot->type == SLOT_ATTACK) {
 		if (needsTokenToAttack(e))
 			return requestSlotToken(e, priority);
@@ -635,12 +673,12 @@ static Vec3 slotPos(const Enemy* e, const Scene* s) { return slotPosition(e->slo
 static void applyInitialAttackCooldown(Enemy* e, const Scene* s)
 {
 	e->attackCooldownTimer = e->hasAttackCooldownInitialOverride ? e->attackCooldownInitialOverride
-	                                                             : F(e)->attackCooldownInitial[s->difficulty] * 1.0f;
+	                                                             : F(e)->attackCooldownInitial[s->difficulty] * enemyCooldownFactor(e);
 }
 
 static void applyNormalAttackCooldown(Enemy* e, const Scene* s)
 {
-	e->attackCooldownTimer = e->hasAttackCooldownOverride ? e->attackCooldownOverride : F(e)->attackCooldown[s->difficulty] * 1.0f;
+	e->attackCooldownTimer = e->hasAttackCooldownOverride ? e->attackCooldownOverride : F(e)->attackCooldown[s->difficulty] * enemyCooldownFactor(e);
 }
 
 static void enterCombat(Enemy* e, Scene* s)
@@ -764,7 +802,7 @@ static void handleSeekMovement(Enemy* e, Scene* s, float dt, float* outX, float*
 		normalize(&vx, &vy);
 	}
 	bool turnAnim = e->c.cls->turnAnim[0] != 0;
-	walkInDirection(e, vx, vy, e->c.cls->walkSpeed * 1.0f, e->c.cls->walkAcceleration * 1.0f,
+	walkInDirection(e, vx, vy, e->c.cls->walkSpeed * enemyMoveFactor(e), e->c.cls->walkAcceleration * enemyMoveFactor(e),
 	                shouldFaceSeekMovement(e) && !turnAnim);
 	if (shouldFaceSeekMovement(e) && turnAnim && e->c.maxSpeed.x != 0) {
 		int n = signi(e->c.maxSpeed.x);
@@ -854,6 +892,18 @@ static void selectDefaultAttackState(Enemy* e, Scene* s)
 {
 	if (kunaiSelectDefaultAttackState(e, s))
 		return;
+	// FootBaton: now and then it blocks instead (its token and slot given up)
+	if (isBaton(e) && e->slot && e->slot->type == SLOT_ATTACK && e->target) {
+		float num = (float)(F(e)->weightBlock + F(e)->weightAttackForBlock);
+		if (num > 0 && (float)sceneRandomDouble(s, "FootBaton.SelectDefaultAttackState") < (float)F(e)->weightBlock / num) {
+			if (e->slot && ringHasToken(e->slot->ring, e)) {
+				ringReleaseToken(e->slot->ring, e, true);
+				enemyReleaseCurrentSlot(e, s);
+			}
+			changeState(e, s, ENEMY_BLOCKING);
+			return;
+		}
+	}
 	// FootDynamite in How To Play, allowed to attack: its one bomb, then never again
 	if (isDynamite(e) && e->htpActive && e->htpCanAttack) {
 		if (!e->htpPerformedAttack) {
@@ -878,10 +928,14 @@ static void selectDefaultAttackState(Enemy* e, Scene* s)
 }
 
 static bool shredderNextStateIsAttack(const Enemy* e);
+static bool isParadoxShredder(const Enemy* e);
+bool enemyParadoxNextStateIsAttack(const Enemy* e);
 static bool isNextStateAnAttackState(const Enemy* e)
 {
 	if (isShredder(e)) // (Shredder's: from a slash that landed)
 		return shredderNextStateIsAttack(e);
+	if (e->boss && isParadoxShredder(e)) // (ParadoxShredder's: from a combo hit that landed)
+		return enemyParadoxNextStateIsAttack(e);
 	if (e->boss) // (Enemy's: never; EnemySpawn's has the attack states)
 		return false;
 	uint8_t n = e->c.nextState;
@@ -938,8 +992,8 @@ static void throwThrowable(Enemy* e, Scene* s)
 	Vec3 v = { f->throwHorizontalSpeed * (float)charHValue(c), 0, f->throwVerticalSpeed };
 	bool g = f->throwableUseGravity;
 	projectileThrow(e->throwable, s, &c->obj, e->throwAttack ? attackAt(s->attacks, e->throwAttack->projectileAttack) : NULL,
-	                (Vec3){ 0, 0, g ? c->cls->gravityAcceleration : 0 }, v,
-	                (Vec3){ v.x, v.y, g ? c->cls->gravityMaxSpeed : 0 });
+	                (Vec3){ 0, 0, g ? charGravityAccel(c) : 0 }, v,
+	                (Vec3){ v.x, v.y, g ? charGravityMax(c) : 0 });
 	e->throwable = NULL;
 }
 
@@ -1009,6 +1063,8 @@ static void baseStateIdle(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		startIdleMovement(e);
 		charStartHandleRunToIdle(&e->c, getIdleAnim(&e->c));
+		if (gSurvival)
+			e->c.collisionMask |= COL_CAMERA;
 		break;
 	case STEP_TICK:
 		if (!charUpdateHandleRunToIdle(&e->c, getIdleAnim(&e->c)))
@@ -1107,7 +1163,7 @@ static void stateHurt(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, F(e)->hitstunAnim);
 		charStartNormalHit(c, s, false);
 		if (enemyFaceInstigatorOnHit(e)) // (FaceInstigatorOnHit)
@@ -1138,7 +1194,7 @@ static void stateSlip(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, F(e)->slipAnim);
 		charEnableFallOffBottomIfKO(c);
 		break;
@@ -1283,8 +1339,8 @@ static void stateJump(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ f->jumpHorizontalImpulse.speed * e->jumpDir[0], f->jumpHorizontalImpulse.speed * e->jumpDir[1],
 		                   f->jumpVerticalSpeed };
-		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
+		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
 		play(e, has(e, f->jumpAnticAnim) ? f->jumpAnticAnim : f->jumpUpAnim);
 		c->isWaitingForCollisionUpdate = true;
 		break;
@@ -1462,7 +1518,7 @@ static void stateInactive(Enemy* e, Scene* s, int step, float dt)
 		// CanBeHurtInactive
 		c->canBeHurt = !isMoto(e) && (c->collisionMask & COL_PLAYFIELD) && e->strategy != STRAT_WAIT_AND_WALK_IN_DOWNWARDS &&
 		               e->strategy != STRAT_WAIT_AND_WALK_IN_DOWNWARDS_AND_ATTACK;
-		c->affectedByPassiveSpeed = true;
+		c->affectedByPassiveSpeed = !gSurvival;
 		break;
 	case STEP_DESTRUCTOR:
 		c->canBeHurt = true;
@@ -1531,8 +1587,8 @@ static void stateRunIn(Enemy* e, Scene* s, int step, float dt)
 		if (!hasReachedSeekDestination(e)) {
 			float dx = e->seekDestination[0] - pos(e).x, dy = e->seekDestination[1] - pos(e).y;
 			normalize(&dx, &dy);
-			runInDirection(e, s, dx, dy, (f->runInUseWalkSpeed ? c->cls->walkSpeed : c->cls->runSpeed) * 1.0f,
-			               (f->runInUseWalkSpeed ? c->cls->walkAcceleration : c->cls->runAcceleration) * 1.0f);
+			runInDirection(e, s, dx, dy, (f->runInUseWalkSpeed ? c->cls->walkSpeed : c->cls->runSpeed) * enemyMoveFactor(e),
+			               (f->runInUseWalkSpeed ? c->cls->walkAcceleration : c->cls->runAcceleration) * enemyMoveFactor(e));
 		} else {
 			switch (e->strategy) {
 			case STRAT_RUN_IN_JUMP_KICK:
@@ -1582,6 +1638,8 @@ static void stateRunIn(Enemy* e, Scene* s, int step, float dt)
 	case STEP_DESTRUCTOR:
 		c->collideWithBoundaryX = true;
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e); // (CanBeAffectedByPlayfieldPassiveSpeed)
+		if (gSurvival)
+			c->collisionMask |= COL_CAMERA;
 		if (e->strategy == STRAT_RUN_IN_UPWARD)
 			c->collideWithBoundaryY = true;
 		charEndRunning(c, s);
@@ -1605,7 +1663,7 @@ static void stateWalkInDownwards(Enemy* e, Scene* s, int step, float dt)
 		if (!hasReachedSeekDestination(e)) {
 			float dx = e->seekDestination[0] - pos(e).x, dy = e->seekDestination[1] - pos(e).y;
 			normalize(&dx, &dy);
-			walkInDirection(e, dx, dy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+			walkInDirection(e, dx, dy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 			break;
 		}
 		bool done = true;
@@ -1664,11 +1722,11 @@ static void stateJumpKick(Enemy* e, Scene* s, int step, float dt)
 			float vx = 1.0f * (float)charHValue(c), vy = 0.0f * (float)charHValue(c);
 			c->speed = (Vec3){ vx * f->jumpKickHorizontalImpulse.speed, vy * f->jumpKickHorizontalImpulse.speed, f->jumpKickVerticalSpeed };
 			if (f->jumpKickHorizontalImpulse.deceleration == 0)
-				c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 			else
-				c->maxSpeed = (Vec3){ 0.0f * c->cls->gravityMaxSpeed, 0.0f * c->cls->gravityMaxSpeed, 1.0f * c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ 0.0f * charGravityMax(c), 0.0f * charGravityMax(c), 1.0f * charGravityMax(c) };
 			c->accel = (Vec3){ f->jumpKickHorizontalImpulse.deceleration, f->jumpKickHorizontalImpulse.deceleration,
-			                   c->cls->gravityAcceleration };
+			                   charGravityAccel(c) };
 			FX* fx = spawnFXAt(e, s, gSettings.environmentalVFXPath, -0.1f, "DustJump");
 			if (fx)
 				fx->obj.flipped = c->obj.flipped;
@@ -1683,7 +1741,7 @@ static void stateJumpKick(Enemy* e, Scene* s, int step, float dt)
 		if (c->attackState == ATTACK_STATE_DELIVERY && !charIsFrozen(c)) {
 			if (charIsOnGround(c)) {
 				c->cvt->onAttackRecoveryStart(c, s);
-				c->maxSpeed = (Vec3){ 0.0f * c->cls->gravityMaxSpeed, 0.0f * c->cls->gravityMaxSpeed, 1.0f * c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ 0.0f * charGravityMax(c), 0.0f * charGravityMax(c), 1.0f * charGravityMax(c) };
 				play(e, c->currentAttack->animRecovery);
 				spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 			} else {
@@ -1699,7 +1757,8 @@ static void stateJumpKick(Enemy* e, Scene* s, int step, float dt)
 	}
 	case STEP_DESTRUCTOR:
 		enemyStopAttack(c, s, false);
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		if (e->strategy == STRAT_RUN_IN_JUMP_KICK)
 			e->hasFinishedRunInJumpKick = true;
 		e->hasTriedToCounterAttack = false;
@@ -1907,7 +1966,7 @@ static void stateIdle(Enemy* e, Scene* s, int step, float dt)
 			changeState(e, s, ENEMY_QUICK_MELEE_ATTACK);
 			return;
 		}
-		if ((isBlocker(e) || isKatana(e)) && isAboutToGetHit(e, s)) { // FootBlocking, FootKatana
+		if ((isBlocker(e) || (isKatana(e) && !isBaton(e))) && isAboutToGetHit(e, s)) { // FootBlocking, FootKatana
 			changeState(e, s, ENEMY_BLOCKING);
 			return;
 		}
@@ -2160,7 +2219,7 @@ static void stateSeeking(Enemy* e, Scene* s, int step, float dt)
 					if (e->isSeekingBuzzPosition) {
 						if (!e->htpMagnetized) {
 							float r = sceneRandomFloat(s, "EnemySpawn.StateSeeking", f->attackCooldownMinAfterBuzz.min,
-							                           f->attackCooldownMinAfterBuzz.max) * 1.0f;
+							                           f->attackCooldownMinAfterBuzz.max) * enemyCooldownFactor(e);
 							e->attackCooldownTimer = fmaxf(e->attackCooldownTimer, r);
 						}
 						e->hasReachedBuzzPosition = true;
@@ -2314,8 +2373,8 @@ static void stateJumpToPosition(Enemy* e, Scene* s, int step, float dt)
 		if (c->obj.flipped) // (InvertFacing)
 			d.x = -d.x;
 		c->speed = (Vec3){ d.x * f->jumpToPositionSpeed, d.y * f->jumpToPositionSpeed, d.z * f->jumpToPositionSpeed };
-		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		c->affectedByPassiveSpeed = false;
 		if (e->strategy == STRAT_STONE_WARRIOR_JUMP_FROM_PIT) // (StoneWarrior.StateJumpToPosition, after)
 			swOpenNearestLavaPit(e, s);
@@ -2357,6 +2416,8 @@ static void stateJumpToPosition(Enemy* e, Scene* s, int step, float dt)
 		break;
 	case STEP_DESTRUCTOR:
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e); // (CanBeAffectedByPlayfieldPassiveSpeed)
+		if (gSurvival)
+			c->collisionMask |= COL_CAMERA;
 		break;
 	}
 }
@@ -2371,8 +2432,8 @@ static void stateRetreating(Enemy* e, Scene* s, int step, float dt)
 		if (e->slot)
 			e->wantsToReleaseCurrentSlot = true;
 		c->speed = (Vec3){ f->retreatHorizontalImpulse.speed * (float)(-charHValue(c)), 0, f->retreatVerticalSpeed };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ f->retreatHorizontalImpulse.deceleration, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ f->retreatHorizontalImpulse.deceleration, 0, charGravityAccel(c) };
 		play(e, "RetreatStart");
 		{
 			FX* fx = spawnFXAt(e, s, gSettings.environmentalVFXPath, 0.1f, "DustSliding");
@@ -2391,7 +2452,7 @@ static void stateRetreating(Enemy* e, Scene* s, int step, float dt)
 		           pos(e).z - (float)physicsHeightAt(s->map, pos(e).x, pos(e).y, NULL) < 8) {
 			play(e, "RetreatMidairEnd");
 		} else if (charIsOnGround(c)) {
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 			if (!animIs(e, "RetreatLanding")) {
 				play(e, "RetreatLanding");
 				spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
@@ -2401,7 +2462,8 @@ static void stateRetreating(Enemy* e, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_DESTRUCTOR:
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		break;
 	}
 }
@@ -2598,6 +2660,8 @@ static void rewardPlayerKO(Enemy* e, Scene* s, Player* instigator)
 	e->koInstigator = instigator;
 	if (instigator)
 		instigator->enemiesDefeated++;
+	if (instigator && gSurvival && playerHasStatusEffect(instigator, PLAYER_STATUS_VAMPIRE)) // (survival's Vampire perk)
+		playerHeal(instigator, gSurvival->data->vampireHPGainPerKill);
 	if (isShredderClone(e)) // (Shredder.SpawnClone sets its clones' NoReward)
 		return;
 	if (isBoss(e)) {
@@ -2641,13 +2705,13 @@ static void doGrabToKnockdown(Enemy* e, Scene* s)
 {
 	Character* c = C(e);
 	const DamageInfo* d = &c->reactionDamage;
-	float k = c->cls->knockdownImpulseScale;
+	float k = charKnockdownImpulseScale(c);
 	c->speed = (Vec3){ d->knockdownHorizontalImpulse.speed * (float)(-charHValue(c)) * k, 0.0f * k,
 	                   d->knockdownVerticalImpulse.speed * k };
 	float mx = d->knockdownHorizontalImpulse.deceleration == 0 ? c->speed.x : 0;
 	float my = d->knockdownHorizontalImpulse.deceleration == 0 ? c->speed.y : 0;
-	c->maxSpeed = (Vec3){ mx * k, my * k, c->cls->gravityMaxSpeed };
-	c->accel = (Vec3){ fabsf(d->knockdownHorizontalImpulse.deceleration), 0, c->cls->gravityAcceleration };
+	c->maxSpeed = (Vec3){ mx * k, my * k, charGravityMax(c) };
+	c->accel = (Vec3){ fabsf(d->knockdownHorizontalImpulse.deceleration), 0, charGravityAccel(c) };
 	if (c->obj.visibleOnScreen)
 		c->collisionMask |= COL_CAMERA;
 	c->checkKnockdownPushbackMirror = true;
@@ -2813,7 +2877,7 @@ static void stateGrab(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		if (enemyStartGrab(e, s)) {
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			play(e, F(e)->grabAnim);
 		}
 		break;
@@ -2837,7 +2901,7 @@ static void stateBlocking(Enemy* e, Scene* s, int step, float dt)
 	if (isLieutenant(e)) {
 		if (step == STEP_CONSTRUCTOR) {
 			c->lastAttacker = NULL;
-		} else if (step == STEP_TICK && !charIsFrozen(c) && c->lastAttacker && c->lastAttacker->kind == OBJ_PLAYER &&
+		} else if (step == STEP_TICK && !isBaton(e) && !charIsFrozen(c) && c->lastAttacker && c->lastAttacker->kind == OBJ_PLAYER &&
 		           charIsFacing(c, c->lastAttacker)) {
 			setTarget(e, s, (Player*)c->lastAttacker);
 			changeState(e, s, ENEMY_COUNTER_ATTACK);
@@ -2935,7 +2999,7 @@ static void stateMoveToJump(Enemy* e, Scene* s, int step, float dt)
 			changeState(e, s, ENEMY_IDLE);
 			break;
 		}
-		walkInDirection(e, 0.0f * sgn, 1.0f * sgn, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+		walkInDirection(e, 0.0f * sgn, 1.0f * sgn, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		if (dy >= c->currentAttack->depth.min && dy <= c->currentAttack->depth.max) {
 			c->wasStateInterrupted = false;
 			changeState(e, s, ENEMY_KATANA_JUMP_STAB);
@@ -2959,8 +3023,8 @@ static void stateJumpStab(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR: {
 		c->currentAttack = e->isDoingJumpStabForSpawnStrategy ? e->jumpStabAttackStrategy : e->jumpStabAttack;
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "JumpUp");
 		c->isWaitingForCollisionUpdate = true;
 		c->wasStateInterrupted = true;
@@ -2996,12 +3060,12 @@ static void stateJumpStab(Enemy* e, Scene* s, int step, float dt)
 			                     fabs((double)z * sin((double)ang)) / (double)f->jumpStabDistanceToTimeRatio[1]);
 			if (time > 0) {
 				float h = len / time;
-				float vz = (0.0f - (z - c->cls->gravityAcceleration * 0.5f * time * time)) / time;
+				float vz = (0.0f - (z - charGravityAccel(c) * 0.5f * time * time)) / time;
 				float lo = f->jumpStabDistanceToTimeRatio[1] / 1.5f, hi = f->jumpStabDistanceToTimeRatio[1] * 2.0f;
 				vz = vz < lo ? lo : vz > hi ? hi : vz;
 				c->speed = (Vec3){ nx * h, ny * h, vz };
-				c->maxSpeed = (Vec3){ nx * h, ny * h, c->cls->gravityMaxSpeed };
-				c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+				c->maxSpeed = (Vec3){ nx * h, ny * h, charGravityMax(c) };
+				c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 				if (!e->isDoingJumpStabForSpawnStrategy) {
 					FX* fx = spawnFXAt(e, s, gSettings.environmentalVFXPath, -0.1f, "DustJump");
 					if (fx)
@@ -3035,7 +3099,8 @@ static void stateJumpStab(Enemy* e, Scene* s, int step, float dt)
 	case STEP_DESTRUCTOR:
 		if (c->wasStateInterrupted)
 			c->cvt->stopAttack(c, s, false);
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		e->isDoingJumpStabForSpawnStrategy = false;
 		break;
 	}
@@ -3047,8 +3112,8 @@ static void stateJumpStabLanding(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "KatanaDownstabland1");
 		spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 		c->localTimer = F(e)->jumpStabLandingDuration;
@@ -3219,6 +3284,7 @@ static void onAttackEnd(Enemy* e, Scene* s)
 		return;
 	if (isPizzaMonster(e) && pmOnAttackEnd(e, s))
 		return;
+	torchOnAttackEnd(e, s);
 	if (isGuandao(e) && e->hasAttackMissed) { // FootGuandao.OnAttackEnd
 		changeState(e, s, GUANDAO_STUCK);
 		return;
@@ -3423,6 +3489,7 @@ static bool shredderCounters(Enemy* e, Scene* s, const DamageInfo* d);
 static bool isSuperShredder(const Enemy* e);
 static void superShredderBeforeHurt(Enemy* e, Scene* s);
 static bool ssInvincible(const Enemy* e);
+static void ssOnHurtAmount(Enemy* e, int amount);
 static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 {
 	if (isShredder((Enemy*)c) && shredderCounters((Enemy*)c, s, d)) // (Shredder.Hurt: countered, not hurt)
@@ -3440,6 +3507,8 @@ static bool enemyHurt(Character* c, Scene* s, const DamageInfo* d)
 	}
 	bool wasAlive = !charIsDead(c);
 	bool hurt = charHurt(c, s, d) || mutagen;
+	if (hurt && isSuperShredder((Enemy*)c) && d && d->valid) // (SuperShredder.Hurt(int): Character.Hurt's amount)
+		ssOnHurtAmount((Enemy*)c, (d->damageProperties & DAMAGE_FLAG_NO_IMMEDIATE_DAMAGE) ? 0 : (int)charGetDamage(d, c));
 	if (hurt) {
 		extern void playerIncreaseCombo(Player * p, bool increaseNP);
 		// NonPlayerCharacter.GetDamageOwner: the player, or the player behind a projectile (whoever deflected it, else
@@ -3678,7 +3747,69 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 		extern void superShredderAnimationEvent(Enemy* e, Scene* s, const char* event);
 		superShredderAnimationEvent((Enemy*)c, s, event);
 	}
-	// (SpawnDrop and DeathExplode: survival and the custom game's exploding enemies only.)
+	if (gSurvival && !strcmp(event, "DeathExplode")) { // (the exploding enemies modifier's blast)
+		Enemy* e = (Enemy*)c;
+		if (e->canBeExplodingEnemy && gSurvival->info->modifierExplodingEnemies) {
+			const AttackStats* blast = s->attacks ? attackFind(s->attacks, "ExplodingEnemyBlast") : NULL;
+			if (blast)
+				projectileSpawnEx(s, &c->obj, blast, c->obj.pos, (Vec3){ 0, 0, 0 }, (Vec3){ 0, 0, 0 }, (Vec3){ 0, 0, 0 });
+		}
+	} else if (gSurvival && !strcmp(event, "SpawnDrop")) { // (CheckSpawnEnemyPickup: a crystal shard now and then)
+		Enemy* e = (Enemy*)c;
+		// (by CameraBlockTrigger.GetCurrentDifficulty: one player, two or three, four or more)
+		int dn = s->playerCount <= 1 ? 0 : s->playerCount <= 3 ? 1 : 2;
+		if (!gSurvival->info->kidsMode && F(e)->checkSurvivalPickupDrop &&
+		    sceneRandomDouble(s, "Enemy.CheckSpawnEnemyPickup") < (double)gSurvival->data->crystalShardDropChance[dn].v)
+			sceneSpawnPooled(s, gSurvival->data->crystalShardPickupPool, c->obj.pos);
+	}
+}
+
+const AnimSet* (*gEnemyRankOverlayLoader)(const char* path);
+
+// Enemy.ComputeMaxHP (SetupMaxHP: its own, or its rank's)
+static void computeRankMaxHP(Enemy* e)
+{
+	Character* c = C(e);
+	c->maxHP = c->cls->maxHP;
+	if (e->rank == 2 && F(e)->rank2MaxHP > 0)
+		c->maxHP = F(e)->rank2MaxHP;
+	else if (e->rank == 3 && F(e)->rank3MaxHP > 0)
+		c->maxHP = F(e)->rank3MaxHP;
+}
+
+void enemySetRank(Enemy* e, Scene* s, int rank)
+{
+	(void)s;
+	Character* c = C(e);
+	e->rank = rank;
+	computeRankMaxHP(e);
+	if (!charIsDead(c))
+		c->hp = c->maxHP;
+	if (rank > 1) {
+		e->paletteIndex = rank == 2 ? F(e)->rank2ShaderPaletteIndex : F(e)->rank3ShaderPaletteIndex;
+		const char* set = rank == 2 ? F(e)->rank2OverlayAnimSet : F(e)->rank3OverlayAnimSet;
+		if (set[0]) {
+			e->rankOverlaySet = gEnemyRankOverlayLoader ? gEnemyRankOverlayLoader(set) : NULL;
+			e->rankOverlayPalette = rank == 2 ? F(e)->rank2OverlayShaderPaletteIndex : F(e)->rank3OverlayShaderPaletteIndex;
+		}
+	} else {
+		e->paletteIndex = F(e)->shaderPaletteIndex;
+		e->rankOverlaySet = NULL;
+	}
+	if (F(e)->kind == ENEMY_ROADKILL_RODNEY_SURVIVAL) // (RoadkillRodneySurvival.SetRank: its first grenades' delay)
+		e->grenadeDropTimer = rank == 2 ? sceneRandomFloat(s, "RoadkillRodneySurvival.SetRank", F(e)->grenadeDropDelayRank2.min,
+		                                                  F(e)->grenadeDropDelayRank2.max)
+		                    : rank == 3 ? sceneRandomFloat(s, "RoadkillRodneySurvival.SetRank", F(e)->grenadeDropDelayRank3.min,
+		                                                   F(e)->grenadeDropDelayRank3.max)
+		                                : 0;
+}
+
+bool enemyIsKO(const Enemy* e) { return charIsDead(&e->c); }
+
+void enemyKill(Enemy* e, Scene* s)
+{
+	if (!isInStateKO(C(e)))
+		changeState(e, s, koStateOf(e));
 }
 
 static void runState(Character* c, Scene* s, uint8_t st, int step, float dt);
@@ -3729,6 +3860,7 @@ static void ratKingOnAttackOutcome(Enemy* e, Scene* s, const AttackResult* r);
 static bool isBebopPair(const Enemy* e);
 static void bebopPairOnAttackOutcome(Enemy* e, Scene* s, const AttackResult* r);
 static void superShredderOnAttackOutcome(Enemy* e, const AttackResult* r);
+static void psOnAttackOutcome(Enemy* e, const AttackResult* r);
 static void cvtOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 {
 	if (isBoss((Enemy*)c) && isRatKing((Enemy*)c))
@@ -3739,6 +3871,8 @@ static void cvtOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 		shredderOnAttackOutcome((Enemy*)c, s, r);
 	if (isSuperShredder((Enemy*)c))
 		superShredderOnAttackOutcome((Enemy*)c, r);
+	if (isParadoxShredder((Enemy*)c)) // (ParadoxShredder.OnAttackOutcome, after the rest)
+		psOnAttackOutcome((Enemy*)c, r);
 	if (isBebopPair((Enemy*)c))
 		bebopPairOnAttackOutcome((Enemy*)c, s, r);
 	if (isMouserFamily((Enemy*)c))
@@ -3748,7 +3882,7 @@ static void cvtOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 	if (isSpear((Enemy*)c))
 		spearOnAttackOutcome((Enemy*)c, s, r);
 	if (isGuandao((Enemy*)c))
-		guandaoOnAttackOutcome((Enemy*)c, r);
+		guandaoOnAttackOutcome((Enemy*)c, s, r);
 	if (isLeatherhead((Enemy*)c))
 		leatherheadOnAttackOutcome((Enemy*)c, s, r);
 	if (isMouserModel3((Enemy*)c))
@@ -3821,6 +3955,15 @@ static void cvtOnAttackBlock(Character* c, Scene* s, const AttackResult* r)
 	}
 	if (isBoss((Enemy*)c) && isZorax((Enemy*)c))
 		zoraxOnAttackBlock((Enemy*)c, s, r);
+	// FootBaton.OnAttackBlock: a player it blocked takes its block's hit
+	if (isBaton((Enemy*)c) && r->damage.valid && r->damage.owner && r->damage.owner->kind == OBJ_PLAYER &&
+	    ((Enemy*)c)->specialAttack) {
+		Character* pc = (Character*)r->damage.owner;
+		DamageInfo d = damageInfoGenerate(((Enemy*)c)->specialAttack, &c->obj);
+		d.faceInstigatorOnHit = false;
+		d.depth = charVulnBoxDepth(pc);
+		charApplyAttackDirect(pc, s, c->obj.pos, &d, -1);
+	}
 }
 
 static bool cvtCanAlwaysBlock(const Character* c)
@@ -3962,8 +4105,8 @@ static void runState(Character* c, Scene* s, uint8_t st, int step, float dt)
 		if (st == ENEMY_HURT && step == STEP_POSTTICK && c->hasStartedHitReaction && charOnGround(c)) {
 			// RoadkillRodney.StateHurt: landed from its hop, it stops
 			stateHurt(e, s, step, dt);
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 			return;
 		}
 	}
@@ -4571,6 +4714,13 @@ static void enemyReset(SceneObject* o, Scene* s)
 		arbalestPreReset(e);
 	c->maxHP = c->cls->maxHP; // (Enemy.Reset's ComputeMaxHP: its own again, a boss's player and difficulty gain gone)
 	charReset(c, s);
+	// (SetRank(0): no rank, its own palette)
+	e->rank = 0;
+	e->paletteIndex = F(e)->shaderPaletteIndex;
+	e->rankOverlaySet = NULL;
+	if (F(e)->kind == ENEMY_ROADKILL_RODNEY_SURVIVAL)
+		e->grenadeDropTimer = 0;
+	e->canBeExplodingEnemy = true; // (Character.Reset)
 	if (e->hasDizzyFX)
 		animatorReset(&e->dizzyFX);
 	if (!c->obj.active)
@@ -4726,7 +4876,10 @@ static void enemyTick(SceneObject* o, Scene* s, float dt)
 	if (e->hasDizzyFX)
 		animatorTick(&e->dizzyFX, dt);
 	tickEnemyDeathFlash(e);
-	// Enemy.Tick
+	// Enemy.Tick (survival's strong winds: an enemy fully on screen keeps to the camera from then on)
+	if (gSurvival && gSurvival->info->activeModifier == MODIFIER_STRONG_WINDS && c->collideWithBoundaryX &&
+	    isFullyOnScreen(e, s) && c->cls->canCollideWithCamera)
+		c->collisionMask |= COL_CAMERA;
 	if ((!isBoss(e) || isLeatherhead(e) || isStatue(e) || (c->state != 24 && c->state != 25)) && // (CanProcessAttackCooldown: not in a henchman's charge)
 	    (!isTriceraton(e) || triCanProcessAttackCooldown(e)) && // (Triceraton: nor in its charges)
 	    (!isStoneWarrior(e) || c->state != 40)) // (StoneWarrior: nor in its charge)
@@ -4797,7 +4950,7 @@ static void enemyVisibility(SceneObject* o, Scene* s)
 	// NonPlayerCharacter.OnMovedOutsideScene: fallen into a pit, it's killed (EnemySpawn.CanDieInPits: a kite-in
 	// one only once in combat)
 	bool canDieInPits = !isWingnut(e) && (isPlainEnemy(e) || e->strategy != STRAT_KITE_IN || e->spawnState == SPAWN_COMBAT);
-	if (o->active && o->pos.z <= -128 && canDieInPits) {
+	if (o->active && o->pos.z <= -128 && canDieInPits && !s->justSpawning) {
 		if (c->isThrownByOpponent || isInStateKnockdown(c)) // (message 38: the stage's challenges)
 			challengesEnemyInPit(s);
 		if (!isInStateKO(c))
@@ -4864,7 +5017,10 @@ static void enemyRegainFocus(SceneObject* o, Scene* s)
 		enemyReset(o, s);
 }
 
+static void enemyAddMessageLinks(SceneObject* o, Scene* s) { addMessageLinks((Enemy*)o, s); }
+
 static const ObjectVT enemyObjVT = {
+	.addMessageLinks = enemyAddMessageLinks,
 	.loseFocus = enemyLoseFocus,
 	.regainFocus = enemyRegainFocus,
 	.reset = enemyReset,
@@ -4892,6 +5048,8 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 	}
 	e->data = data;
 	charClassFromLevel(&e->cls, &data->cls);
+	// (their own GravityAcceleration/GravityMaxSpeed overrides: survival's low gravity passes them by)
+	e->cls.ownGravity = isBaxter(e) || isJetpack(e) || isKrangTorso(e) || isWingnut(e);
 	Character* c = C(e);
 	c->className = obj->type; // (GetType().Name: the challenges' enemy groups)
 	c->obj.vt = &enemyObjVT;
@@ -4950,6 +5108,9 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 	} else if (data->e.kind == ENEMY_FOOT_LIEUTENANT) { // (FootLieutenant.Init)
 		e->jumpStabAttack = attackFind(attacks, "FootLieutenantJumpStab");
 		e->jumpStabAttackStrategy = attackFind(attacks, "FootLieutenantJumpStabStrategy");
+	} else if (data->e.kind == ENEMY_FOOT_BATON) { // (FootBaton.Init)
+		e->jumpStabAttack = attackFind(attacks, "FootBatonJumpStab");
+		e->jumpStabAttackStrategy = attackFind(attacks, "FootBatonJumpStabStrategy");
 	}
 	if (data->e.kind == ENEMY_KNUCKLEHEAD)
 		knuckleheadInit(e);
@@ -5065,4 +5226,17 @@ bool enemyEquipmentBehind(const Enemy* e)
 	if (isKnucklehead(e) || (e->boss && isBaxter(e)))
 		return true;
 	return e->boss && isChromeDome(e) && cdEquipmentBehind(e);
+}
+
+static float enemyMoveFactor(const Enemy* e)
+{
+	if (!gSurvival)
+		return 1.0f;
+	float faster = gSurvival->info->modifierFasterEnemies ? F(e)->customModeFasterEnemiesSpeedFactor : 1.0f;
+	return faster * (e->rank <= 1 ? 1.0f : e->rank == 2 ? F(e)->rank2SpeedFactor : F(e)->rank3SpeedFactor);
+}
+
+static float enemyCooldownFactor(const Enemy* e)
+{
+	return e->rank <= 1 ? 1.0f : e->rank == 2 ? F(e)->rank2CooldownFactor : F(e)->rank3CooldownFactor;
 }

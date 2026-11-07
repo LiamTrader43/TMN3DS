@@ -102,7 +102,7 @@ static void sbStateTeleportOut(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "Phaseout");
 		e->sbHasTeleportTimer = false;
 		break;
@@ -168,7 +168,7 @@ static void sbStateVulnerable(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		c->currentHit = c->pendingHit;
 		e->sbCanAlwaysBlock = false;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		if (c->previousState == ENEMY_KNOCKDOWN_FALL) {
 			play(e, "Backidle");
 		} else if (!animIs(e, F(e)->hitstunAnim)) {

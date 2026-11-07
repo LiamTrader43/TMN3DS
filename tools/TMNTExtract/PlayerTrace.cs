@@ -151,7 +151,7 @@ static class PlayerTrace
         // An offline network manager (the real one starts online services); attacks check it for co-op moves,
         // and the stage reports its online presence to it. Its constructor isn't run, so give it the empty
         // collections and the lock objects its field initializers would (adding a player locks its members).
-        var network = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Paris.Engine.System.Networking.NetworkManager));
+        var network = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(OfflineNetworkManager));
         for (var t = network.GetType(); t != null; t = t.BaseType)
             foreach (var field in t.GetFields(All | BindingFlags.DeclaredOnly))
             {
@@ -500,4 +500,11 @@ static class PlayerTrace
                 w.Write(v);
         Console.WriteLine($"{scenePath}: {rows.Count} frames");
     }
+}
+
+// The offline network manager's type: the game's, minus the online lobby calls (survival's GameInfo.StartSurvival and
+// SurvivalInfo.CheckShouldLockLobby lock the lobby through Epic's interface, which isn't there).
+class OfflineNetworkManager : Paris.Engine.System.Networking.NetworkManager
+{
+    public override void ChangeLobbyLocked(bool isLocked) { }
 }

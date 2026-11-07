@@ -70,6 +70,7 @@ typedef enum {
 	OBJ_BAXTER_LASER, // BaxterLaser (statichazard.h: a Character underneath)
 	OBJ_TEXTURE,      // TextureGameObject with a triggered fade (fx.h)
 	OBJ_HOWTOPLAY_SEQUENCE, // HowToPlaySequence (howtoplay.h)
+	OBJ_SURVIVAL_PORTAL, // SurvivalPortal and SurvivalSpawnPortal (survival.h)
 } ObjectKind;
 
 typedef struct {
@@ -85,6 +86,8 @@ typedef struct {
 	void (*loseFocus)(SceneObject* o, Scene* s);
 	void (*regainFocus)(SceneObject* o, Scene* s);
 	void (*postRegainFocus)(SceneObject* o, Scene* s);
+	// Optional: its Init's AddMessageLinks again (survival puts wave members back in the scene's list: Init relinks them)
+	void (*addMessageLinks)(SceneObject* o, Scene* s);
 } ObjectVT;
 
 // GameObject2d: what every object in the scene has.
@@ -116,19 +119,19 @@ static inline bool sceneHasBody(const SceneObject* o)
 	       o->kind == OBJ_HAZARD || o->kind == OBJ_FROG_COASTER || o->kind == OBJ_BAXTER_LASER;
 }
 
-#define SCENE_MAX_OBJECTS 512
+#define SCENE_MAX_OBJECTS 1536 // (a survival dimension: ~1100 level objects, its pools' spawned ones)
 #define SCENE_MAX_PLAYERS 4
 
 // Scene.objectInfo: an object's kind in its low bits (above them: scene.c's passes)
-#define SCENE_INFO_KIND 0x1F
-_Static_assert(OBJ_TEXTURE <= SCENE_INFO_KIND, "an object's kind fits in Scene.objectInfo");
+#define SCENE_INFO_KIND 0x3F
+_Static_assert(OBJ_SURVIVAL_PORTAL <= SCENE_INFO_KIND, "an object's kind fits in Scene.objectInfo");
 
 struct Character;
 struct Player;
 
 // GameObjectPoolManager's pool for one template: objects ready to spawn, in pool order.
-#define SCENE_MAX_POOLS          256
-#define SCENE_MAX_POOLED_OBJECTS 2048 // (all the pools' objects, one after another in Scene.poolObjects)
+#define SCENE_MAX_POOLS          512 // (a survival dimension: up to 446)
+#define SCENE_MAX_POOLED_OBJECTS 3072 // (all the pools' objects, one after another in Scene.poolObjects)
 typedef struct {
 	const char*   key;
 	SceneObject** objects;      // its slice of Scene.poolObjects
@@ -198,6 +201,10 @@ struct Scene {
 	int                 poolObjectCount;
 	struct Player*      players[SCENE_MAX_PLAYERS];
 	int                 playerCount;
+	// (GetGameObjectsOfType<Player>'s cache for this tick: the players in the list as the tick began, kept even if
+	// one leaves it later in the frame)
+	struct Player*      tickPlayers[SCENE_MAX_PLAYERS];
+	int                 tickPlayerCount;
 	StageCamera*        camera;
 	const CollisionMap* map;
 	const AttackList*   attacks;
@@ -239,6 +246,9 @@ struct Scene {
 	int                 spawnDisablerCount;
 	float               delayEnableSpawn;
 	bool                attemptedToSpawnPlayersOnce;
+	bool                spawnerOff;                  // Scene2d._spawnerEnabled false (survival turns it off and on)
+	bool                justSpawning;                // (GameObject2d.JustSpawned: only the visibility, no OnMovedOutsideScene)
+	bool                spawnerOffOnStart;           // (SpawnerEnabledOnStart false: what Scene2d.Reset sets it back to)
 	int                 spawnPointCount;
 	int                 spawnPointIndex[SCENE_MAX_SPAWN_POINTS];
 	Vec3                spawnPoints[SCENE_MAX_SPAWN_POINTS];
@@ -275,8 +285,6 @@ struct Scene {
 	// recorded ones)
 	uint32_t          (*randomUnrecorded)(void* ctx, const char* site);
 	void*               randomCtx;
-	RandomizedFX        randomizedFX[SCENE_MAX_RANDOMIZED_FX];
-	int                 randomizedFXCount;
 	// GameCamera2d's shake: it only moves the picture, by shakeOffset.
 	float               shakeX, shakeY, shakeTimer, shakePerTickX, shakePerTickY;
 	float               shakeOffsetX, shakeOffsetY;
@@ -322,6 +330,9 @@ float sceneRandomFloat(Scene* s, const char* site, float start, float end); // G
 void sceneLink(Scene* s, int message, SceneObject* o);
 void sceneSendTo(Scene* s, SceneObject* sender, SceneObject* recipient, int message, const void* param);
 void sceneBroadcast(Scene* s, SceneObject* sender, int message, const void* param);
+// MessageSystem.UnlinkAll (ParisObject.Uninit), and the object's AddMessageLinks again (its Init: at the lists' ends)
+void sceneUnlinkAll(Scene* s, SceneObject* o);
+void sceneRelink(Scene* s, SceneObject* o);
 
 // CollisionManager.InvalidateGameObject: the object's attack/defense eligibility is rechecked before the
 // next attack collisions.
@@ -407,6 +418,8 @@ typedef struct ContextFade {
 	uint8_t state;
 	float   timer, duration;
 	uint8_t color[4];
+	bool    changed;       // FadeFX.FadeStateChanged: its state set since the last tick began
+	bool    requestFadeOut; // ContextManager._requestFadeOut: faded out on request (not for a context switch)
 } ContextFade;
 extern ContextFade gContextFade;
 void  contextFadeReset(void);                                 // (FadeFX.Reset)

@@ -18,6 +18,7 @@
 /build_release/
 /build_playtest/
 /build_recorder/
+/build_survtest/
 *.3dsx
 *.elf
 *.smdh

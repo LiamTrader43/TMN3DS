@@ -261,6 +261,35 @@ static class LevelExport
         Console.WriteLine($"{scenePath}: {oi} objects");
     }
 
+    // Survival mode's global data: the dimensions (Survival\Dimensions), the waves (Survival\Waves), the survival power
+    // levels, the player mutations (the boss transformations), as the game loads them at startup.
+    //   TMNTExtract <gameDir> survivaldata <out.json>
+    public static void RunSurvivalData(string outPath)
+    {
+        PlayerTrace.InitGameGlobals();
+        Paris.Game.System.SurvivalDimensionList.Load();
+        Paris.Game.System.SurvivalWaveList.Load();
+        Paris.Game.System.Progression.SurvivalPowerLevelList.Load();
+        var sb = new StringBuilder();
+        var w = new JsonOut(sb);
+        w.BeginObject();
+        w.Key("dimensions"); w.BeginArray();
+        foreach (var d in Paris.Game.System.SurvivalDimensionList.Singleton.Items) Dump(w, d, 1, false);
+        w.EndArray();
+        w.Key("waves"); w.BeginArray();
+        foreach (var x in Paris.Game.System.SurvivalWaveList.Singleton.Items) Dump(w, x, 1, false);
+        w.EndArray();
+        w.Key("powerLevels"); w.BeginArray();
+        foreach (var x in Paris.Game.System.Progression.SurvivalPowerLevelList.Singleton.Items) Dump(w, x, 1, false);
+        w.EndArray();
+        w.Key("mutations"); w.BeginArray();
+        foreach (var x in Paris.Game.Data.PlayerMutationList.Singleton.Items) Dump(w, x, 1, false);
+        w.EndArray();
+        w.EndObject();
+        File.WriteAllText(outPath, sb.ToString());
+        Console.WriteLine($"{outPath}: {Paris.Game.System.SurvivalDimensionList.Singleton.Items.Count} dimensions, {Paris.Game.System.SurvivalWaveList.Singleton.Items.Count} waves");
+    }
+
     public static void RunStrings(string outPath, IEnumerable<string> ids)
     {
         var loc = Paris.Engine.Context.ContextManager.Singleton.LoadContent<List<List<string>>>(
@@ -319,11 +348,19 @@ static class LevelExport
     // sceneIndex: which of the stage's scenes (rooms) to dump; another than the first is entered as Stage.GotoRoom does.
     // stageIndex -1: the How To Play's scene instead (GameContextHowToPlay, as SceneTrace.SetupHowToPlay sets it up: no
     // player yet, its sequences add theirs).
-    public static void Run(int stageIndex, string outPath, int sceneIndex = 0)
+    public static void Run(int stageIndex, string outPath, int sceneIndex = 0, string survivalDimension = null)
     {
-        bool howToPlay = stageIndex < 0;
+        bool howToPlay = stageIndex < 0 && survivalDimension == null;
+        bool survival = survivalDimension != null;
         string scenePath;
-        if (howToPlay)
+        if (survival)
+        {
+            // (a survival dimension: its packed scene as SurvivalManager.LoadDimension sets it up, every wave's objects
+            // still in the list: OnDimensionLoaded takes them out next)
+            SceneTrace.SetupSurvival(1, 1, "Leo", survivalDimension, out _, out _);
+            scenePath = Paris.Game.GameInfo.Singleton.SurvivalInfo.CurrentDimension.PackedScenePath;
+        }
+        else if (howToPlay)
         {
             SceneTrace.SetupHowToPlay(1, out _, out _);
             scenePath = Paris.Game.Data.GameSettings.Singleton.GameContextHowToPlay;
@@ -344,8 +381,8 @@ static class LevelExport
         // (SCNSTORY=1: exported in story mode, its objects as Scene2d.Init leaves them in a story game)
         w.Key("gameMode"); w.Value(Paris.Game.GameInfo.Singleton.GameMode.ToString());
         // The stage's voice lines (Stage.Reset's generic intro line, GameContextManager's title card one)
-        w.Key("skipGenericIntroVO"); w.Value(!howToPlay && Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
-        w.Key("titleCardVO"); w.Value(howToPlay ? "" : Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
+        w.Key("skipGenericIntroVO"); w.Value(!howToPlay && !survival && Paris.Game.GameInfo.Singleton.CurrentStageData.SkipGenericIntroVO);
+        w.Key("titleCardVO"); w.Value(howToPlay || survival ? "" : Paris.Game.GameInfo.Singleton.CurrentStageData.TitleCardVO?.ID ?? "");
         // Every object in the game's tick order (the scene's object list after setup).
         w.Key("objects");
         w.BeginArray();
@@ -490,6 +527,124 @@ static class LevelExport
         int oi = 0;
         foreach (var god in scene.GameObject2dList)
             if (god.GameObject != null) indexOf[god.GameObject] = oi++;
+        // A survival dimension: what SurvivalManager.OnDimensionLoaded gathers (its CameraBlockInfo per camera block, in
+        // its order: the spawn points, the spawn portal and the portals in the block's zone, the background groups whose
+        // members' visibility zones meet it), and the intro cutscene player, as object indices / group names
+        if (survival)
+        {
+            w.Key("survival"); w.BeginObject();
+            var intro = scene.GetGameObject2dByName("SurvivalIntroCutscenePlayer");
+            w.Key("introCutscenePlayer"); w.Value(intro != null && indexOf.TryGetValue(intro, out int ii) ? ii : -1);
+            w.Key("dimension"); Dump(w, Paris.Game.GameInfo.Singleton.SurvivalInfo.CurrentDimension, 1, false);
+            // (MainHUD's controls the survival game logic reads: the crystal meter's icon, where the reward shards fly)
+            if (scene.HUD is Paris.Game.HUD.MainHUD mh)
+            {
+                var hudMenu = (Paris.Engine.GameMenu)typeof(Paris.Game.HUD.MainHUD).GetField("_hud", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(mh);
+                var icon = (Paris.Engine.Menu.Control.AnimatedObjectControl)hudMenu.GetMenuObjectByName("SurvivalShardsIcon");
+                w.Key("hudShardsIcon"); w.BeginObject();
+                w.Key("position"); w.BeginArray(); w.Value(icon.Position.X); w.Value(icon.Position.Y); w.Value(icon.Position.Z); w.EndArray();
+                w.Key("initialPosition"); w.BeginArray(); w.Value(icon.InitialPosition.X); w.Value(icon.InitialPosition.Y); w.Value(icon.InitialPosition.Z); w.EndArray();
+                w.Key("position2D"); w.BeginArray(); w.Value(icon.Position2D.X); w.Value(icon.Position2D.Y); w.EndArray();
+                // (MainHUD.SetCrystalShardsCount: the icon's group shifts by the counter's default width less that of
+                // "<count/10>9/<max>" (MenuTextControl.GetSize: the font's MeasureString times its scale), for every
+                // requirement the game can have (50, 75 .. 250, then 255) and every count/10)
+                var countText = (Paris.Engine.Menu.Control.MenuTextControl)hudMenu.GetMenuObjectByName("SurvivalShardsCount");
+                var leftSide = (Paris.Engine.MenuObject)hudMenu.GetMenuObjectByName("SurvivalShardsLeftSide");
+                w.Key("countDefaultSize"); w.Value((float)typeof(Paris.Game.HUD.MainHUD).GetField("_crystalShardsCountDefaultTextSize", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(mh));
+                w.Key("leftSideInitialX"); w.Value(leftSide.InitialPosition.X);
+                w.Key("leftSideX"); w.Value(leftSide.Position.X);
+                bool inLeftSide = false;
+                for (var o = (Paris.Engine.MenuObject)icon; o != null; o = o.Parent as Paris.Engine.MenuObject)
+                    inLeftSide |= o == leftSide;
+                w.Key("iconInLeftSide"); w.Value(inLeftSide);
+                string saved = countText.OverrideString;
+                w.Key("countWidths"); w.BeginArray();
+                for (int mx = 50; mx <= 275; mx += 25)
+                {
+                    int max = Math.Min(mx, 255);
+                    w.BeginArray();
+                    for (int n = 0; n <= 26; n++)
+                    {
+                        countText.OverrideString = n == 0 ? $"9/{max}" : $"{n}9/{max}";
+                        w.Value(countText.GetSize().X);
+                    }
+                    w.EndArray();
+                }
+                w.EndArray();
+                // (each character's width alone, and a sample of whole counters, to compute any "<count>/<max>")
+                w.Key("charWidths"); w.BeginObject();
+                foreach (char ch in "0123456789/")
+                {
+                    countText.OverrideString = ch.ToString();
+                    w.Key(ch.ToString()); w.Value(countText.GetSize().X);
+                }
+                w.EndObject();
+                w.Key("countSamples"); w.BeginArray();
+                foreach (int max in new[] { 50, 60, 70, 80, 90, 100, 110, 150, 199, 255 })
+                    for (int n = 0; n <= max + 30; n += 7)
+                    {
+                        countText.OverrideString = $"{n}/{max}";
+                        w.BeginArray(); w.Value(countText.OverrideString); w.Value(countText.GetSize().X); w.EndArray();
+                    }
+                w.EndArray();
+                countText.OverrideString = saved;
+                w.EndObject();
+            }
+            var bgZones = new List<(string name, Rectangle zone)>();
+            foreach (var g in scene.Groups)
+            {
+                if (!(g.Name.StartsWith("#BG") || g.Name.StartsWith("#StandardArena") || g.Name.StartsWith("#GimmickArena")))
+                    continue;
+                Rectangle r = Rectangle.Empty;
+                foreach (var m in g.Members)
+                {
+                    var go = scene.Registry.Resolve(m.Key);
+                    if (go == null) continue;
+                    var vz = go.GetVisibilityZone();
+                    r = r.IsEmpty ? vz : Rectangle.Union(r, vz);
+                }
+                bgZones.Add((g.Name, r));
+            }
+            w.Key("camBlocks"); w.BeginArray();
+            foreach (Paris.Game.Triggers.CameraBlockTrigger cb in scene.GetGameObjectsOfType<Paris.Game.Triggers.CameraBlockTrigger>())
+            {
+                w.BeginObject();
+                w.Key("camBlock"); w.Value(indexOf[cb]);
+                var zone = cb.ZoneAtWorldPos;
+                w.Key("zone"); w.BeginArray(); w.Value(zone.X); w.Value(zone.Y); w.Value(zone.Width); w.Value(zone.Height); w.EndArray();
+                var spawnPoints = new List<int>();
+                var portals = new List<int>();
+                int spawnPortal = -1;
+                foreach (var god in scene.GameObject2dList)
+                {
+                    var go = god.GameObject;
+                    if (go is Paris.Engine.GameObject.PlayerSpawnPoint sp && Paris.ParisMath.Contains(zone, sp.Position2D)) spawnPoints.Add(indexOf[go]);
+                    else if (go is Paris.Game.Actor.SurvivalSpawnPortal ssp && Paris.ParisMath.Contains(zone, ssp.Position2D)) spawnPortal = indexOf[go];
+                    else if (go is Paris.Game.Actor.SurvivalPortal spo && Paris.ParisMath.Contains(zone, spo.Position2D)) portals.Add(indexOf[go]);
+                }
+                w.Key("spawnPoints"); w.BeginArray(); foreach (var x in spawnPoints) w.Value(x); w.EndArray();
+                w.Key("spawnPortal"); w.Value(spawnPortal);
+                w.Key("portals"); w.BeginArray(); foreach (var x in portals) w.Value(x); w.EndArray();
+                w.Key("backgroundGroups"); w.BeginArray();
+                foreach (var (name, z) in bgZones) if (zone.Intersects(z)) w.Value(name);
+                w.EndArray();
+                w.EndObject();
+            }
+            w.EndArray();
+            // (the dimension's waves, as GetWavesByDimensionID lists them; the wave list's every one with its name prefix)
+            w.Key("waves"); w.BeginArray();
+            foreach (var wv in Paris.Game.System.SurvivalWaveList.Singleton.GetWavesByDimensionID(Paris.Game.GameInfo.Singleton.SurvivalInfo.CurrentDimension.Name))
+            {
+                w.BeginObject();
+                w.Key("scenePath"); w.Value(wv.ScenePath);
+                w.Key("namePrefix"); w.Value(wv.NamePrefix);
+                w.Key("waveType"); w.Value(wv.WaveType.ToString());
+                w.Key("dimensionID"); w.Value(wv.DimensionID);
+                w.EndObject();
+            }
+            w.EndArray();
+            w.EndObject();
+        }
         w.Key("groups");
         w.BeginObject();
         foreach (var g in scene.Groups)

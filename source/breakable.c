@@ -163,10 +163,10 @@ static void stateBumped(Breakable* b, Scene* s, int step, float dt)
 		float dx = (float)cos((double)a), dy = (float)sin((double)a); // (ParisMath.Vector2FromAngle)
 		b->bumpDirection[0] = fabsf(dx) < 1e-07f ? 0 : dx;
 		b->bumpDirection[1] = fabsf(dy) < 1e-07f ? 0 : dy;
-		c->accel = (Vec3){ d->bumpBounceDecelXY, d->bumpBounceDecelXY, c->cls->gravityAcceleration };
+		c->accel = (Vec3){ d->bumpBounceDecelXY, d->bumpBounceDecelXY, charGravityAccel(c) };
 		c->speed = (Vec3){ b->bumpBaseSpeed[0] + b->bumpDirection[0] * d->bumpLaunchImpulseXY,
 		                   b->bumpBaseSpeed[1] + b->bumpDirection[1] * d->bumpLaunchImpulseXY, d->bumpLaunchImpulseZ };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed * 1.2f };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) * 1.2f };
 		charPlayAnimation(c, d->bumpAnimation, false, 1);
 		c->localTimer = 0;
 		b->bumpBounceCounter = 0;
@@ -575,8 +575,8 @@ static void stateDeath(Breakable* b, Scene* s, int step, float dt)
 		}
 		if (!impulseIsEmpty(D(b)->deathHorizontalImpulse) || D(b)->deathVerticalSpeed != 0) {
 			c->speed = (Vec3){ D(b)->deathHorizontalImpulse.speed * (float)charHValue(c), 0, D(b)->deathVerticalSpeed };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ D(b)->deathHorizontalImpulse.deceleration, 0, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+			c->accel = (Vec3){ D(b)->deathHorizontalImpulse.deceleration, 0, charGravityAccel(c) };
 		}
 		c->localTimer = 0;
 		if (b->deathInstigator && b->deathInstigator->kind == OBJ_PLAYER)
@@ -862,8 +862,8 @@ static void brkReset(SceneObject* o, Scene* s)
 		c->collisionMask = COL_PLAYFIELD;
 	}
 	bool g = D(b)->useGravity;
-	c->accel = (Vec3){ 0, 0, g ? c->cls->gravityAcceleration : 0 };
-	c->maxSpeed = (Vec3){ 0, 0, g ? c->cls->gravityMaxSpeed : 0 };
+	c->accel = (Vec3){ 0, 0, g ? charGravityAccel(c) : 0 };
+	c->maxSpeed = (Vec3){ 0, 0, g ? charGravityMax(c) : 0 };
 	c->speed = (Vec3){ 0, 0, 0 };
 	c->animOffset = (Vec3){ D(b)->manualAnimationOffset[0], D(b)->manualAnimationOffset[1], D(b)->manualAnimationOffset[2] };
 	b->bumpBounceCounter = b->bumpBounceMaxCount = 0;
@@ -935,7 +935,7 @@ static void brkVisibility(SceneObject* o, Scene* s)
 	Character* c = &b->c;
 	charUpdateVisibility(c, s);
 	// NonPlayerCharacter.OnMovedOutsideScene: fallen into a pit, it's killed
-	if (o->active && o->pos.z <= -128 && !(c->state >= BREAKABLE_PRE_DEATH && c->state <= BREAKABLE_POST_DEATH)) {
+	if (o->active && o->pos.z <= -128 && !s->justSpawning && !(c->state >= BREAKABLE_PRE_DEATH && c->state <= BREAKABLE_POST_DEATH)) {
 		c->hp = c->minHP;
 		c->pendingHit = (AttackResult){ .valid = true, .result = RESULT_UNAFFECTED, .victim = &c->obj };
 		changeState(b, s, BREAKABLE_PRE_DEATH);
@@ -993,3 +993,6 @@ void breakableInit(Breakable* b, const LvlBreakable* data, const LvlObject* obj,
 		sceneAdd(s, &c->obj);
 	}
 }
+
+bool breakableIsTurret(const Breakable* b) { return D(b)->isTurret; }
+bool breakableIsKO(const Breakable* b) { return charIsDead(&b->c); }

@@ -98,8 +98,8 @@ static void riderSetup(Enemy* r, Scene* s, bool flipped)
 	rc->obj.flipped = flipped;
 	rc->collisionMask |= COL_CAMERA;
 	rc->speed = (Vec3){ rf->riderSpawnHorizontalSpeed * (float)(-charHValue(rc)), 0, rf->riderSpawnVerticalSpeed };
-	rc->maxSpeed = (Vec3){ rc->speed.x, 0, rc->cls->gravityMaxSpeed };
-	rc->accel = (Vec3){ 0, 0, rc->cls->gravityAcceleration };
+	rc->maxSpeed = (Vec3){ rc->speed.x, 0, charGravityMax(rc) };
+	rc->accel = (Vec3){ 0, 0, charGravityAccel(rc) };
 	play(r, rf->knockdownAscendingAnim);
 }
 
@@ -111,6 +111,7 @@ static void spawnRider(Enemy* e, Scene* s, Vec3 at, bool flipped)
 		Character* rc = C(r);
 		riderSetup(r, s, flipped);
 		charRepositionOutsideWalls(rc, s);
+		enemySetRank(r, s, e->rank); // (survival: its motorcycle's rank)
 		if (s->currentCameraBlock)
 			camBlockAddToWave((CamBlock*)s->currentCameraBlock, o);
 	}

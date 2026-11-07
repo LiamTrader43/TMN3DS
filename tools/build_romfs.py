@@ -93,14 +93,15 @@ FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline"
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission", "HowToPlayBG",
-         "HowToPlayFG", "TurtleLair", "CharacterUnlocked"]
+         "HowToPlayFG", "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
-MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,TitleScreen", "CharacterSelect",
-              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup", "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe",
+MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait,TitleScreen", "CharacterSelect",
+              "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup",
+              "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe,SurvivalGroup,SurvivalPerkStripe,SurvivalPortalCollapseGroup",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
               "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG",
-              "TurtleLair", "CharacterUnlocked"]
+              "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
 # The DLCs' characters (CharacterInfo.DLCRequirement). Their files come with the game on Steam, owned or not (the game
@@ -111,6 +112,24 @@ MOVES = ["Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "
          "SomersaultSlice", "FlyingKick", "SlidingKick", "EscapeRoll", "WakeupRoll", "SpecialAttack", "SuperDiveKick",
          "SuperFlyingKick", "Taunt", "RadicalMode", "CheerUp", "Reanimate", "SandwichAttack", "TubularSpin",
          "HomerunSwing"]
+# Survival: its dimensions (SurvivalDimensionList's, TMNTExtract survivaldata: each one's packed scene a level of its
+# own, Survival_<Name>.lvl, and a stage, stage/Survival/Dimension_<name>_BasePacked.stg), its perks
+# (Player.StatusEffectTypes from Vampire) and arena modifiers (SurvivalInfo.ArenaModifier) for their strings, the sounds
+# its code plays by name, its cutscenes
+SURVIVAL_PERKS = ["Vampire", "Brute", "AllIn", "Trickster", "UltraRad", "Chef", "Rush", "Healthier"]
+SURVIVAL_MODIFIERS = ["FasterEnemies", "ExplodingEnemies", "LowGravity", "BouncingEnemies", "MissileAttacks", "StrongWinds"]
+SURVIVAL_SOUNDS = ["StageModifier_LowGravity", "CrystalShardAdd", "Object_NinpoPizza", "Object_PowerPizza", "Object_Pizza",
+                   "StrongWind", "Object_PartyPizza", "CrystalShard_PortalSpawn", "CrystalShard_Complete", "CrystalSpiral",
+                   "SurvivalGameOver", "Player_SurvivalPerkSound", "VO\\GoMessage"]
+SURVIVAL_CUTSCENES = ["SurvivalStoryIntro", "SurvivalStoryEnding", "SurvivalGameOverEnding"]
+# Survival is the Dimension Shellshock DLC's (MainMenu: DLCManager.IsUnlocked(0)). Its depot (2348930), downloaded only
+# when the DLC is owned, has the dimensions' scenes, tilesets and backgrounds and survival's music; the rest (its data,
+# menus, enemies, cutscenes) comes with the game. An install without the depot gets a build without survival: its
+# levels, stages, banks, cutscenes, menus and menu music left out (the 3DS main menu then has no Survival).
+SURVIVAL_DLC = "Dimension Shellshock"
+SURVIVAL_MENUS = ["CrystalCollection", "DimensionSkip", "SurvivalResults"]
+SURVIVAL_MENU_MUSIC = ["Survival_Result:Survival_Result_Intro",
+                       "Survival_CrystalCollection:Survival_CrystalCollection_Intro"]
 # The How To Play's scene (GameSettings.GameContextHowToPlay)
 HOW_TO_PLAY_SCENE = "2d\\Level\\Scene2d\\HowToPlay"
 # Story mode's side missions: their NPCs (WorldMapSideMissionWaypoint.NPCName) and the collectibles they ask for
@@ -164,6 +183,19 @@ STRINGS = {
                     ["mnuFormatScore", "mnuRewardGainPoints"],
     # The Turtle Lair's: the library's collectibles and cameos, "found in"; the dojo's achievements (its rooms' titles
     # and labels come with the menu)
+    # Survival's: the main menu's, the pause menu's, the HUD's (the perks, the modifiers, the dimensions' names), the
+    # crystal collection's, the dimension skip's, the results' and their unlock banners'
+    "SurvivalStrings": ["mnuSurvivalMode", "mnuStartGame", "mnuCrystalCollection", "mnuSurvivalQuitRun",
+                        "mnuSurvivalQuitRunWarning", "mnuRewardUnlocked", "mnuRewardLocked", "mnuMaxShort", "mnuTryAgain",
+                        "mnuCongratulations", "mnuContinueAbandon", "mnuLevelUp", "mnuSetReward", "mnuUnlockPalette",
+                        "mnuDimensionSkip", "mnuDimensionSkipDesc", "mnuCrystals", "mnuPowerLevelUpHPreward",
+                        "mnuPowerLevelUpNinjaPowerreward",
+                        "mnuPowerLevelUpLifereward", "mnuSurvivalPowerLevelExtraHP", "mnuSurvivalPowerLevelExtraNP",
+                        "mnuSurvivalPowerLevelExtraNPRadical", "mnuSurvivalPowerLevelExtraLife", "mnuPalette",
+                        "mnuPerkReward"] +
+                       ["mnuPerk%s%s" % (k, d) for k in SURVIVAL_PERKS for d in ("", "Desc")] +
+                       ["mnu" + m for m in SURVIVAL_MODIFIERS] +
+                       ["mnuDimension" + d for d in ("Usagi", "Comics", "Future", "Gaming", "Aftermath", "Paradox")],
     "TurtleLairStrings": ["mnuFoundIn", "mnuFoundInPlural"] +
                          ["mnuNPC%s%s" % (c, k) for c in SIDE_MISSION_COLLECTIBLES for k in ("NameSingular", "Desc")] +
                          ["mnuNPC%s%s" % (c, k) for c in CAMEOS for k in ("Name", "Desc")] +
@@ -171,7 +203,7 @@ STRINGS = {
 }
 # The menus' sound bank: the sounds their code plays (the menus' moves and the characters' and the title's lines; the
 # character unlock's)
-MENU_SOUNDS = ["Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
+MENU_SOUNDS = ["Menus\\SideMissionComplete", "Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
                "Menus\\MainMenu_Confirm", "Menus\\MainMenu_Move", "VO\\Leo\\CharacterSelect", "VO\\TitlePressStart",
                "VO\\TitleScreen"] + ["VO\\%s\\Selected" % c for c in CHARACTERS] + [
                "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")] + ["VO\\LevelComplete"]
@@ -182,7 +214,8 @@ SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
               "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X",
               "MISC_Side_Mission_Loop:MISC_Side_Mission_Intro",
-              "MISC_How_To_Play_Loop:MISC_How_To_Play_Intro", "MISC_Turtle_Lair_Loop:MISC_Turtle_Lair_Intro"]
+              "MISC_How_To_Play_Loop:MISC_How_To_Play_Intro", "MISC_Turtle_Lair_Loop:MISC_Turtle_Lair_Intro"
+              ] + SURVIVAL_MENU_MUSIC
 
 
 class BuildError(Exception):
@@ -206,6 +239,7 @@ class Build:
         self.cancel = cancel or threading.Event()
         self.on_jobs = None  # (done, total): the running step's jobs (run sets it for its progress)
         self._characters = None
+        self._survival = None
 
     def ext(self, *parts):
         return os.path.join(self.work, *parts)
@@ -314,10 +348,43 @@ class Build:
         """The characters' character select lines (the menus' and the wake-up line's banks)"""
         return ["VO\\%s\\Selected" % c for c in self.characters()]
 
+    def survival(self):
+        """Whether the build has survival: the install has the Dimension Shellshock depot's files (every dimension's
+        packed scene, survival's menu music); logged the first time it's asked (after the export's survival data)"""
+        if self._survival is None:
+            missing = survival_missing(self.game, self.survival_dimensions())
+            self._survival = not missing
+            if not missing:
+                self.log("DLC %s (Survival): found" % SURVIVAL_DLC)
+            elif len(missing) < len(self.survival_dimensions()) + len(SURVIVAL_MENU_MUSIC):
+                self.log("DLC %s (Survival): only some of its files are in the game's install (no %s), left out: "
+                         "check its files (Steam: Properties, Installed Files, Verify integrity of game files)"
+                         % (SURVIVAL_DLC, missing[0]))
+            else:
+                self.log("DLC %s (Survival): not in the game's install, left out" % SURVIVAL_DLC)
+        return self._survival
+
+    def menus(self):
+        """MENUS, survival's left out without it"""
+        return [m for m in MENUS if self.survival() or m not in SURVIVAL_MENUS]
+
+    def menu_packs(self):
+        """MENU_PACKS, survival's menus left out without it"""
+        return [p for p in MENU_PACKS if self.survival() or p.split(":")[0].split("=")[0] not in SURVIVAL_MENUS]
+
+    def menu_music(self):
+        """MENU_MUSIC, survival's songs left out without it"""
+        return [m for m in MENU_MUSIC if self.survival() or m not in SURVIVAL_MENU_MUSIC]
+
     # ---- What's been exported ----
 
     def stage_list(self):
         return [s for s in json.load(open(self.ext("stagelist.json"), encoding="utf-8")) if s["Index"] > 0]
+
+    def survival_dimensions(self):
+        """Survival's dimensions (SurvivalDimensionList's: TMNTExtract survivaldata), each one's name"""
+        data = json.load(open(self.ext("survival", "survival_data.json"), encoding="utf-8"))
+        return [d["Name"] for d in data["dimensions"]]
 
     def level_parts(self, n, folder="level"):
         """A stage's level export: its first room's file and its other rooms' (folder level_story: story mode's)"""
@@ -334,6 +401,8 @@ class Build:
         side mission completed), each stage's ending, the characters'"""
         out = [("StoryIntro", "Cutscenes\\StoryIntro"), ("PizzaParty", "Cutscenes\\PizzaParty"),
                ("StatueEnding", "Cutscenes\\StatueEnding")]
+        if self.survival():
+            out += [(n, "Cutscenes\\" + n) for n in SURVIVAL_CUTSCENES]
         for s in self.stage_list():
             if s["GeneralEnding"]:
                 out.append((s["GeneralEnding"].split("\\")[-1], s["GeneralEnding"]))
@@ -407,6 +476,16 @@ def character_files(game_dir, character):
         ("Characters", character + ".zpbn"), ("2d", "Animations", "Players", project, project + ".zpbn")))
 
 
+def survival_missing(game_dir, dimensions):
+    """The Dimension Shellshock depot's files the build reads that the install doesn't have (the dimensions' packed
+    scenes, survival's menu music): empty when they're all there"""
+    content = os.path.join(game_dir, "Content")
+    files = [os.path.join("2d", "Level", "Scene2d", "Survival", "Dimension_%s_BasePacked.zpbn" % d.lower())
+             for d in dimensions]
+    files += [os.path.join("Audio", "Music", m.split(":")[0] + ".ogg") for m in SURVIVAL_MENU_MUSIC]
+    return [f for f in files if not os.path.isfile(os.path.join(content, f))]
+
+
 def check_game(game_dir):
     """An error message if game_dir isn't a Shredder's Revenge install, else None"""
     for f in ("TMNT.exe", "ParisEngine.dll", os.path.join("Content", "StageData", "StagesData.zpbn")):
@@ -422,7 +501,8 @@ def step_export(b):
     b.parallel([b.extract_job("stage list", "stagelist", b.ext("stagelist.json")),
                 b.extract_job("intros", "intros", b.ext("intros.json")),
                 b.extract_job("sound list", "sounds", b.ext("audio", "sounds.json")),
-                b.extract_job("story", "story", b.ext("story.json"), *STORY_STRINGS)], EXPORT_WORKERS)
+                b.extract_job("story", "story", b.ext("story.json"), *STORY_STRINGS),
+                b.extract_job("survival data", "survivaldata", b.ext("survival", "survival_data.json"))], EXPORT_WORKERS)
     jobs = [b.extract_job("animations", "anims", b.ext("anims")),
             b.extract_job("stages", "stages", b.ext("stages")),
             b.extract_job("credits", "credits", b.ext("credits.json"))]
@@ -435,13 +515,19 @@ def step_export(b):
             # (story mode's: the level as a story game starts it, its own objects in, the arcade's out)
             jobs.append(dict(b.extract_job(name[:-5] + " story", "level", n, b.ext("level_story", name), k,
                                            env={"SCNSTORY": "1"}), cost=8))
+    # Survival's dimensions: each one's packed scene as a level (its waves in it) and as a stage
+    for d in b.survival_dimensions() if b.survival() else []:
+        jobs.append(dict(b.extract_job("survival " + d, "level", "survival:" + d, b.ext("survival", d + ".json")), cost=8))
+        jobs.append(b.extract_job("survival stage " + d, "sceneobjects",
+                                  "2d\\Level\\Scene2d\\Survival\\Dimension_%s_BasePacked" % d.lower(),
+                                  b.ext("survival_stage"), "%s_objects.json" % d.lower()))
     # The story mode's world map: its scene (for pack_stages) and its waypoints, paths and zones (for pack_worldmap)
     jobs.append(b.extract_job("world map", "worldmap", b.ext("worldmap")))
     # The How To Play's scene: as a level (its sequences, their enemies, the players' pools) and as a stage
     jobs.append(dict(b.extract_job("how to play", "level", "howtoplay", b.ext("level", "HowToPlay.json")), cost=8))
     jobs.append(b.extract_job("how to play stage", "sceneobjects", HOW_TO_PLAY_SCENE, b.ext("howtoplay"), "howtoplay.json"))
     jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json")) for f in FONTS]
-    jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in MENUS]
+    jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in b.menus()]
     jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in b.strings().items()]
     jobs += [b.extract_job(name, "cutscene", path, b.ext("cutscenes", name + ".json")) for name, path in b.cutscenes()]
     # (the characters' movement and attack values: TMNTExtract's player trace, PLYVALUES, a short run each)
@@ -503,12 +589,27 @@ def step_pack(b):
             env["EXTRA_CUTSCENES"] = "StoryEnding,PizzaParty"
         jobs.append(b.pack_job("sounds " + name, "pack_sounds.py", b.game, b.out, merged_level(b, n), name, env=env,
                                cost=30 if i == 0 else 4))
+    # Survival's dimensions: their stages (stage/Survival/), each one's bank and music (the dimension's songs, the
+    # sounds its code plays)
+    if b.survival():
+        jobs.append(b.pack_job("survival stages", "pack_stages.py", b.game, b.ext("survival_stage"), b.out, "Survival",
+                               cost=3))
+        for d in b.survival_dimensions():
+            jobs.append(b.pack_job("sounds Survival_" + d, "pack_sounds.py", b.game, b.out,
+                                   b.ext("survival", d + ".json"), "Survival_" + d, cost=4,
+                                   env={"SOUND_CACHE": cache, "SKIP_CHARACTER_BANKS": "1",
+                                        "EXTRA_SOUNDS": ",".join(SURVIVAL_SOUNDS),
+                                        "SURVIVAL_DATA": b.ext("survival", "survival_data.json"),
+                                        "SURVIVAL_DIMENSION": d}))
+        # ...and its cutscenes' (the story intro, ending and game over ending: their sounds and music)
+        jobs.append(b.pack_job("sounds SurvivalCutscenes", "pack_story_audio.py", b.game, b.out, "SurvivalCutscenes",
+                               *SURVIVAL_CUTSCENES, env={"SOUND_CACHE": cache, "NO_CREDITS": "1"}, cost=2))
     # The story intro's bank (and the credits' music); the menus' bank and music
     jobs.append(b.pack_job("sounds Story", "pack_story_audio.py", b.game, b.out, "Story", "StoryIntro",
                            env={"SOUND_CACHE": cache}, cost=4))
     jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=4,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(menu_sounds(b)),
-                                "EXTRA_MUSIC": ",".join(MENU_MUSIC), "NO_CREDITS": "1"}))
+                                "EXTRA_MUSIC": ",".join(b.menu_music()), "NO_CREDITS": "1"}))
     # The port's wake-up voice lines (the characters' character select lines: audio.c's WAKE_BANK)
     jobs.append(b.pack_job("sounds Wake", "pack_story_audio.py", b.game, b.out, "Wake", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(b.selected_lines()),
@@ -527,7 +628,7 @@ def step_pack(b):
     jobs.append(b.pack_job("sounds SideMission", "pack_story_audio.py", b.game, b.out, "SideMission", cost=2,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(SIDE_MISSION_SOUNDS), "NO_CREDITS": "1"}))
     jobs += [b.pack_job("fonts", "pack_fonts.py", b.game, b.ext("fonts"), b.out, *FONTS),
-             b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *MENU_PACKS),
+             b.pack_job("menus", "pack_menu.py", b.ext("menu"), b.out, *b.menu_packs()),
              b.pack_job("buttons", "pack_buttons.py", b.game, b.out, b.ext("fonts")),
              b.pack_job("frontend", "pack_frontend.py", b.work, b.out),
              b.pack_job("cutscenes", "pack_cutscene.py", b.ext("cutscenes"), b.out, *[n for n, _ in b.cutscenes()]),
@@ -556,6 +657,9 @@ def step_levels(b):
                                os.path.join(b.out, "level", "Stage_%02d_story.lvl" % st["Index"]), *story[1:]))
     jobs.append(b.pack_job("how to play level", "pack_level.py", b.ext("level", "HowToPlay.json"),
                            os.path.join(b.out, "level", "HowToPlay.lvl")))
+    for d in b.survival_dimensions() if b.survival() else []:
+        jobs.append(b.pack_job("survival level " + d, "pack_level.py", b.ext("survival", d + ".json"),
+                               os.path.join(b.out, "level", "Survival_%s.lvl" % d), cost=3))
     jobs += [b.pack_job("attacks", "pack_attacks.py", b.ext("level", "Stage_01.json"), os.path.join(b.out, "attacks.bin")),
              b.pack_job("characters", "pack_characters.py", b.ext("characters"), b.out),
              b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out)]
@@ -587,7 +691,8 @@ def run(b, first=None, only=None, progress=None):
         steps = steps[keys.index(first):]
     os.makedirs(b.out, exist_ok=True)
     # (TMNTExtract writes into folders that are there)
-    for d in ("audio", "level", "level_story", "worldmap", "howtoplay", "menu", "fonts", "cutscenes", "characters"):
+    for d in ("audio", "level", "level_story", "worldmap", "howtoplay", "menu", "fonts", "cutscenes", "characters",
+              "survival", "survival_stage"):
         os.makedirs(b.ext(d), exist_ok=True)
     started = time.time()
     b.log("(%d jobs at once exporting, %d packing)" % (EXPORT_WORKERS, PACK_WORKERS))

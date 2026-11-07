@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 13
+#define LVL_VERSION 14
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -54,6 +54,8 @@ typedef struct {
 	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 	uint32_t textureCount, texturesOffset;        // LvlTexture[]
 	uint32_t howToPlayCount, howToPlayOffset;     // LvlHowToPlaySequence[]
+	uint32_t survivalPortalCount, survivalPortalsOffset; // LvlSurvivalPortal[]
+	uint32_t survivalOffset;                      // LvlSurvival (a survival dimension's: its settings, camera blocks, waves), or 0
 } LvlHeader;
 
 // LvlObject.kind
@@ -64,7 +66,7 @@ enum {
 	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
 	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
 	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE, LVL_OBJ_TEXTURE,
-	LVL_OBJ_HOWTOPLAY_SEQUENCE,
+	LVL_OBJ_HOWTOPLAY_SEQUENCE, LVL_OBJ_SURVIVAL_PORTAL,
 };
 
 // LvlHowToPlayEvent.movementTarget besides a level object's index: the sequence's players
@@ -77,6 +79,7 @@ enum {
 	CS_SET_COLLISIONS, CS_SPAWN_PLAYER, CS_SHAKE_CAMERA, CS_ALPHA_FADE, CS_HOP, CS_FADE_AMBIENT_COLORS, CS_PAUSE_ANIMATION,
 	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC, CS_CAMERA_FADE, CS_ZOOM_ANIMATION,
 	CS_REFRESH_PLAYER_CASTS, CS_DESPAWN, CS_SET_ACTIVE, CS_SPAWN_GAMEOBJECT, CS_COLOR_FADE, CS_LEVEL_COMPLETE,
+	CS_SURVIVAL_SPAWN_IN, CS_SURVIVAL_GENERATE_PORTALS, CS_WAIT_ANIMATION_FINISH,
 };
 enum { EASE_LINEAR, EASE_SINE, EASE_QUADRATIC, EASE_CUBIC, EASE_QUARTIC, EASE_QUINTIC, EASE_ELASTIC, EASE_BOUNCE, EASE_BACK,
        EASE_STEP };
@@ -589,8 +592,34 @@ typedef struct {
 	Range    shootRange;
 	float    vulnerableDelay;
 	int32_t  spawnCoordinator;
+	int32_t  rank2MaxHP;
+	int32_t  rank3MaxHP;
+	int32_t  rank2IsAggressive;
+	int32_t  rank3IsAggressive;
+	float    rank2DamageMulti;
+	float    rank3DamageMulti;
+	float    rank2SpeedFactor;
+	float    rank3SpeedFactor;
+	float    rank2CooldownFactor;
+	float    rank3CooldownFactor;
+	int32_t  rank2ShaderPaletteIndex;
+	int32_t  rank3ShaderPaletteIndex;
+	int32_t  rank2OverlayShaderPaletteIndex;
+	int32_t  rank3OverlayShaderPaletteIndex;
+	char     rank2OverlayAnimSet[96];
+	char     rank3OverlayAnimSet[96];
+	float    customModeFasterEnemiesSpeedFactor;
+	int32_t  canBeExplodingEnemy;
+	int32_t  checkSurvivalPickupDrop;
+	int32_t  survivalLifetimeSpawnMaxInstances; // (MotherMouser's)
+	Range    grenadeDropDelayRank2;
+	Range    grenadeDropDelayRank3;
+	int32_t  grenadeCountRank2;
+	int32_t  grenadeCountRank3;
+	int32_t  weightBlock;
+	int32_t  weightAttackForBlock;
 } LvlEnemyFields;
-_Static_assert(sizeof(LvlEnemyFields) == 3628, "LvlEnemyFields layout");
+_Static_assert(sizeof(LvlEnemyFields) == 3924, "LvlEnemyFields layout");
 
 typedef struct {
 	char     ninjaPowerBar1FilledSound[32];
@@ -756,8 +785,10 @@ typedef struct {
 	int32_t  introWave;
 	int32_t  firstEndBlock;
 	int32_t  endBlockCount;
+	int32_t  hasSurvivalBoss;
+	float    cameraBounceFactor;
 } LvlCamBlock;
-_Static_assert(sizeof(LvlCamBlock) == 76, "LvlCamBlock layout");
+_Static_assert(sizeof(LvlCamBlock) == 84, "LvlCamBlock layout");
 
 typedef struct {
 	int32_t  scoreCost;
@@ -797,6 +828,7 @@ typedef struct {
 	float    grabReactionShakeAmplitude;
 	float    frozenDamageDelay;
 	int32_t  frozenDamageRepetitions;
+	int32_t  frozenDamageParadoxShredderRepetitions;
 	float    jumpGravityAcceleration;
 	float    maxHopStepSize;
 	float    enemyReachableHeight;
@@ -1058,7 +1090,7 @@ typedef struct {
 	char     cheerUpFXPath[32];
 	char     reviveFXPath[32];
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 23568, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 23572, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -1092,8 +1124,12 @@ typedef struct {
 	float    decorPos[3];
 	uint8_t  animationColor[4];
 	uint8_t  triggeredColor[4];
+	int32_t  isSurvivalBackground;
+	char     victoryAnimation[48];
+	char     defeatAnimation[48];
+	char     hideWhenCharacterInScene[32];
 } LvlBasicAnim;
-_Static_assert(sizeof(LvlBasicAnim) == 268, "LvlBasicAnim layout");
+_Static_assert(sizeof(LvlBasicAnim) == 400, "LvlBasicAnim layout");
 
 typedef struct {
 	uint8_t  textureColor[4];
@@ -1700,6 +1736,12 @@ typedef struct {
 	int32_t  ssMutagenAttack;
 	int32_t  ssGrabAnticAttack;
 	int32_t  ssThrowAttack;
+	int32_t  ssFireTrailAttack;   // (the fire trail's flames: Super Shredder's the burst's, Paradox Shredder's his own)
+	// ParadoxShredder (survival's final boss: a Super Shredder without shadow link, counter clones or stun)
+	int32_t  psParadox;
+	int32_t  psComboAttack1Grudge, psComboAttack2, psComboAttack3;
+	Range    psMutagenDefectStandardAttackCountRequirement, psTeleportStandardAttackCountRequirement;
+	float    psTeleportBurstAttackChance;
 	int32_t  ssAfterImagePool;
 	int32_t  ssClonePool;
 	int32_t  ssParticlePool;
@@ -1761,7 +1803,7 @@ typedef struct {
 	float    shCloneSpawn2[3];
 	float    shCloneSpawn3[3];
 } LvlBoss;
-_Static_assert(sizeof(LvlBoss) == 6636, "LvlBoss layout");
+_Static_assert(sizeof(LvlBoss) == 6676, "LvlBoss layout");
 
 typedef struct {
 	int32_t  kind;
@@ -1799,8 +1841,12 @@ typedef struct {
 	char     voiceOverOnPickup[48];
 	char     celebrationMessage[64];
 	int32_t  hasShadow;
+	float    initialUpwardSpeed;
+	float    bounceCountMax;
+	char     spawnSound[48];
+	char     pickupFXPath[48];
 } LvlPickup;
-_Static_assert(sizeof(LvlPickup) == 660, "LvlPickup layout");
+_Static_assert(sizeof(LvlPickup) == 764, "LvlPickup layout");
 
 typedef struct {
 	char     animSet[96];
@@ -1885,8 +1931,9 @@ typedef struct {
 	int32_t  expandSize;
 	int32_t  expandSpacing;
 	int32_t  playWarningInAutoscroll;
+	int32_t  survivalEnabledOutsideArena;
 } LvlHazard;
-_Static_assert(sizeof(LvlHazard) == 1040, "LvlHazard layout");
+_Static_assert(sizeof(LvlHazard) == 1044, "LvlHazard layout");
 
 typedef struct {
 	char     name[32];
@@ -2127,6 +2174,280 @@ typedef struct {
 	int32_t  index;
 } LvlIndex;
 _Static_assert(sizeof(LvlIndex) == 4, "LvlIndex layout");
+
+typedef struct {
+	int32_t  v;
+} LvlInt;
+_Static_assert(sizeof(LvlInt) == 4, "LvlInt layout");
+
+typedef struct {
+	float    v;
+} LvlFloat;
+_Static_assert(sizeof(LvlFloat) == 4, "LvlFloat layout");
+
+typedef struct {
+	char     animSet[96];
+	float    portalReach[2];
+	float    spawnHeightOffset;
+	char     openedSound[32];
+	int32_t  isSpawnPortal;
+	int32_t  faceRightOnStart;
+} LvlSurvivalPortal;
+_Static_assert(sizeof(LvlSurvivalPortal) == 148, "LvlSurvivalPortal layout");
+
+typedef struct {
+	int32_t  camBlock;
+	Rect     zone;
+	int32_t  spawnPointCount;
+	LvlIndex spawnPoints[8];
+	int32_t  spawnPortal;
+	int32_t  portalCount;
+	LvlIndex portals[4];
+	int32_t  backgroundGroupCount;
+	LvlIndex backgroundGroups[8];
+} LvlSurvivalCamBlock;
+_Static_assert(sizeof(LvlSurvivalCamBlock) == 116, "LvlSurvivalCamBlock layout");
+
+typedef struct {
+	char     namePrefix[48];
+	int32_t  waveType;
+	int32_t  camBlock;
+} LvlSurvivalWave;
+_Static_assert(sizeof(LvlSurvivalWave) == 56, "LvlSurvivalWave layout");
+
+// SurvivalPowerLevelStats: at that crystal total, its unlock (SurvivalPowerLevelUnlockType: 1 ExtraNP, 2 ExtraHP,
+// 3 ExtraLife, 4 DimensionSkip, 5 PaletteUnlock) and amount
+enum { SURVIVAL_UNLOCK_NONE, SURVIVAL_UNLOCK_EXTRA_NP, SURVIVAL_UNLOCK_EXTRA_HP, SURVIVAL_UNLOCK_EXTRA_LIFE,
+       SURVIVAL_UNLOCK_DIMENSION_SKIP, SURVIVAL_UNLOCK_PALETTE };
+typedef struct {
+	int32_t  type, amount, crystalRequirement;
+} LvlSurvivalPowerLevel;
+_Static_assert(sizeof(LvlSurvivalPowerLevel) == 12, "LvlSurvivalPowerLevel layout");
+
+// PlayerMutationInfo (survival's boss transformations: Rocksteady, Bebop, Shredder)
+typedef struct {
+	char     internalName[16];
+	int32_t  maxHP;
+	float    walkSpeed;
+	float    walkAcceleration;
+	int32_t  runStartSpeedUsed;
+	float    runStartSpeed;
+	float    runSpeed;
+	float    runAcceleration;
+	int32_t  sprintCanHover;
+	float    sprintHoverOffset[3];
+	float    sprintHoverIntensity;
+	float    sprintHoverSpeed;
+	float    sprintMinimumDuration;
+	float    sprintMaximumDuration;
+	char     animSet[96];
+	char     idleAnim[32];
+	char     walkAnim[32];
+	char     sprintAnim[32];
+	char     hitWallAnim[32];
+	char     hitWallRecoveryAnim[32];
+	char     jumpAnim[32];
+	char     fallAnim[32];
+	char     landAnim[32];
+	char     hurtAnim[32];
+	char     knockdownAscendingAnim[32];
+	char     knockdownDescendingAnim[32];
+	char     downAnim[32];
+	char     getUpAnim[32];
+	char     heavySwingChargingAnim[32];
+	char     heavySwingAttackTimeoutAnim[32];
+	char     specialCounterChargingAnim[32];
+	char     specialCounterChargeTimeoutAnim[32];
+	char     celebrationAnim[32];
+	char     diveBounceAnim[32];
+	float    heavySwingChargeFXOffset[3];
+	float    heavySwingChargeSparkFXOffset[3];
+	int32_t  celebrationReturnToIdle;
+	float    playerSpawnIDOffset[2];
+	int32_t  standardAttack;
+	int32_t  standardMovingAttack;
+	int32_t  standardAirAttack;
+	int32_t  standardAttackFinisher;
+	int32_t  standardMovingAttackFinisher;
+	int32_t  sprintAttack;
+	int32_t  heavySwingAttack;
+	int32_t  heavySwingAttackCharged;
+	int32_t  specialAttack;
+	int32_t  diveAttack;
+	float    standardAttackFinisherVOChance;
+	float    heavySwingChargingDuration;
+	float    heavySwingTimeoutTimeLimit;
+	float    heavySwingLungeSpeed;
+	float    heavySwingLungeDeceleration;
+	int32_t  heavySwingLungeEnabled;
+	int32_t  specialIsCounter;
+	float    specialAttackDurationOverride;
+	float    specialCounterTimeoutTimeLimit;
+	float    specialAttackRechargeSpeed;
+	float    height;
+	float    diveKickBounceImpulse;
+	float    diveKickBounceAccel;
+	float    diveKickMinDuration;
+	int32_t  diveKickNoDive;
+	int32_t  diveKickNoBounce;
+	char     activateTrap[48];
+	char     levelIntroSound[48];
+	char     comboFinisherSound[48];
+	char     spawnSound[48];
+	char     tauntSound[48];
+	char     fallInManholeSound[48];
+	char     revivingSound[48];
+	char     ninjaPowerDepletedSound[48];
+	char     kOSound[48];
+	char     victorySound[48];
+	char     knockDown[48];
+	char     pizzaPickupSound[48];
+	char     ninjaPowerPizzaPickupSound[48];
+	char     superPizzaPickupSound[48];
+	char     sushiPickupSound[48];
+} LvlMutation;
+_Static_assert(sizeof(LvlMutation) == 1640, "LvlMutation layout");
+
+typedef struct {
+	char     name[16];
+	int32_t  dimensionNumber;
+	float    levelsAvailable[2];
+	int32_t  canImportCommonWaves;
+	int32_t  hasFinalBoss;
+	int32_t  foregroundVisibleBeforeIntro;
+	char     nextDimension[16];
+	char     music[48];
+	char     musicIntro[48];
+	char     musicAlt[48];
+	char     musicAltIntro[48];
+} LvlSurvivalDimension;
+_Static_assert(sizeof(LvlSurvivalDimension) == 248, "LvlSurvivalDimension layout");
+
+typedef struct {
+	int32_t  dimension;
+	int32_t  dimensionCount;
+	LvlSurvivalDimension dimensions[8];
+	int32_t  introCutscenePlayer;
+	int32_t  introGroup;
+	int32_t  camBlockCount;
+	LvlSurvivalCamBlock camBlocks[72];
+	int32_t  waveCount;
+	LvlSurvivalWave waves[64];
+	int32_t  dimensionSkipLevelMax;
+	int32_t  startingLifeCount;
+	float    bossBattleStartingChance;
+	float    bossBattleCumulativeChance;
+	float    infiniteNinjaPowerDuration;
+	float    whirlwindDuration;
+	float    portalMaxDuration;
+	int32_t  waveCountLock;
+	LvlFloat rank1Weights[12];
+	LvlFloat rank2Weights[12];
+	LvlFloat rank3Weights[12];
+	int32_t  rank1WeightCount;
+	int32_t  rank2WeightCount;
+	int32_t  rank3WeightCount;
+	int32_t  partyPizzaArenaCooldown;
+	int32_t  partyPizzaArenaForceDropThreshold;
+	int32_t  perksArenaCooldown;
+	float    vampireHPLossPerSec;
+	int32_t  vampireHPGainPerKill;
+	LvlInt perkDurations[8];
+	float    bruteEnemyDamageMulti;
+	float    brutePlayerDamageMulti;
+	float    allInEnemyDamageMulti;
+	int32_t  startingCrystalsRequired;
+	int32_t  incrementCrystalsRequired;
+	int32_t  crystalShardsSmall;
+	int32_t  crystalShardsMedium;
+	int32_t  crystalShardsLarge;
+	int32_t  crystalShardsKidsMode;
+	int32_t  travelDeeperScore;
+	float    chefPickupSpawnDistance;
+	int32_t  chefComboPointsStep;
+	float    rushSpeedMultiplierMax;
+	float    rushComboPointsFactor;
+	int32_t  healthierHPGain;
+	LvlFloat rewardWeights[17];
+	LvlFloat modifierChance[8];
+	int32_t  modifierChanceCount;
+	float    modifierChanceAddBeyond;
+	float    modifierChanceMax;
+	LvlFloat crystalShardDropChance[3];
+	float    lowGravityAcceleration;
+	float    lowGravityMaxSpeed;
+	float    lowGravityJumpAcceleration;
+	float    lowGravityDiveKick;
+	float    lowGravitySuperDiveKick;
+	float    lowGravityFlyingGuillotine;
+	float    lowGravityRisingKick;
+	float    bouncingEnemiesPushbackFactor;
+	float    missileAttackInitialCooldown;
+	float    missileAttackCooldown;
+	Range    missileAttackCount;
+	float    missileAttackSpawnDelay;
+	float    strongWindSpeed;
+	float    strongWindAcceleration;
+	float    strongWindInitialCooldown;
+	float    strongWindIntroDuration;
+	float    strongWindCooldown;
+	float    strongWindDuration;
+	float    arenaPendingDuration;
+	float    newDimensionWaitDuration;
+	float    newDimensionDisplayDuration;
+	float    spawnPortalOpenDuration;
+	float    rewardPortalSuckInIntensity;
+	float    rewardPortalSuckInDuration;
+	int32_t  rewardPortalMoveEaseDirection;
+	int32_t  rewardPortalMoveEaseType;
+	float    rewardPortalMoveDuration;
+	float    hudSpawnCrystalShardInitialSpeed;
+	float    hudSpawnCrystalShardDelay;
+	float    hudSpawnCrystalShardSpeedIncrease;
+	float    hudSpawnCrystalShardOrientationFactor;
+	float    hudCrystalSpinSpeed;
+	float    hudCrystalSpinSpeedIncrease;
+	float    hudCrystalSpinCircleShrinkSpeed;
+	float    hudCrystalSpinCenterShiftFactor;
+	char     perkSound[32];
+	float    pendingCelebrationDuration;
+	float    gameOverCollapseShake[2];
+	float    preArenaDuration;
+	float    backgroundFadeInDuration;
+	float    bossDeathShakeDuration;
+	float    bossPostDeathWaitDuration;
+	int32_t  rewardBossTransformationPortalTier;
+	float    foregroundFadeDelayAfterNormalIntro;
+	float    foregroundFadeDelayAfterMutationIntro;
+	float    koSurvivalGameOver;
+	int32_t  chefPickupPool;
+	int32_t  crystalShardPickupPool;
+	int32_t  strongWindsFXPool;
+	int32_t  strongWindsIntroFXPool;
+	int32_t  lightmoteTrailPool;
+	int32_t  crystalSpinTrailPool;  // (MainHUD's FX\SurvivalCrystalSpinTrail: the crystal spin's trail)
+	int32_t  missileAttack;
+	float    hudShardsIcon[2];
+	float    hudCountDefaultSize;
+	float    hudLeftSideInitialX;
+	int32_t  hudIconInLeftSide;
+	float    hudCharWidths[11];   // ('0'..'9', '/': a counter "<count>/<max>" is its characters' widths less one per gap)
+	LvlMutation mutations[3];
+	int32_t  mutationCount;
+	int32_t  mutationMorphFXPool;
+	int32_t  rocksteadyMutationBlastSpreadCount;
+	int32_t  rocksteadyMutationBlastSpreadAngle;
+	int32_t  rocksteadyMutationSpecialGrenadeCount;
+	float    reviveMutatedInstigatorHUDOffset[2];
+	char     bebopMutationBlastFXSet[96];
+	// SurvivalPowerLevelList (Content/Survival/SurvivalPowerLevels): what a hero's crystal total unlocks
+	int32_t  powerLevelCount;
+	LvlSurvivalPowerLevel powerLevels[12];
+	// MainHUD's SurvivalPortalCollapseHole and ...Overlay (the game over's collapse: done once both have finished)
+	char     collapseAnimSet[96];
+	char     collapseHoleAnim[32], collapseOverlayAnim[32];
+} LvlSurvival;
+_Static_assert(sizeof(LvlSurvival) == 20032, "LvlSurvival layout");
 
 typedef struct {
 	char     animSet[96];
@@ -2540,7 +2861,9 @@ enum { ROOM_EXIT_WALK, ROOM_EXIT_RUN, ROOM_EXIT_JUMP };
 
 enum { TRANSITION_AXIS_HORIZONTAL, TRANSITION_AXIS_VERTICAL };
 
-enum { ENEMY_FOOT_SOLDIER, ENEMY_FOOT_SHORT_MELEE, ENEMY_FOOT_KATANA, ENEMY_FOOT_THROWER, ENEMY_FOOT_BLOCKING, ENEMY_BEBOP, ENEMY_FOOT_AXE, ENEMY_FOOT_BOOMERANG, ENEMY_ROADKILL_RODNEY, ENEMY_FOOT_MOTORCYCLE, ENEMY_FOOT_MOTORCYCLE_RIDER, ENEMY_ROCKSTEADY, ENEMY_BUZZER_LASER, ENEMY_BUZZER_DYNAMITE, ENEMY_TENDERIZER, ENEMY_FOOT_JETPACK, ENEMY_FOOT_BOW, ENEMY_FOOT_WHIP, ENEMY_ROADKILL_RODNEY_TURBO, ENEMY_DIRTBAG, ENEMY_GROUNDCHUCK, ENEMY_FOOT_KUNAI, ENEMY_MOUSER, ENEMY_MOTHER_MOUSER, ENEMY_RAT, ENEMY_RAT_KING, ENEMY_FOOT_BALL_AND_CHAIN, ENEMY_KNUCKLEHEAD, ENEMY_TOKKA, ENEMY_RAHZAR, ENEMY_TEMPESTRA, ENEMY_FOOT_SPEAR, ENEMY_FOOT_LIEUTENANT, ENEMY_FOOT_BLIMP, ENEMY_WINGNUT, ENEMY_FOOT_GUANDAO, ENEMY_FOOT_ARBALEST, ENEMY_FOOT_ELITE, ENEMY_LEATHERHEAD, ENEMY_MOUSER_MODEL3, ENEMY_METALHEAD, ENEMY_TRICERATON, ENEMY_TRICERATON_ENFORCER, ENEMY_ZORAX, ENEMY_SERVIBOT, ENEMY_BAXTER, ENEMY_FOOT_DYNAMITE, ENEMY_STONE_WARRIOR, ENEMY_STONE_WARRIOR_GRENADIER, ENEMY_GENERAL_TRAAG, ENEMY_CHROME_DOME, ENEMY_PIZZA_MONSTER, ENEMY_SLASH, ENEMY_KRANG, ENEMY_KRANG_TORSO, ENEMY_SHREDDER, ENEMY_STATUE_OF_TYRANNY, ENEMY_SUPER_SHREDDER };
+enum { SURVIVAL_WAVE_MODERATE_BATTLE, SURVIVAL_WAVE_HARD_BATTLE, SURVIVAL_WAVE_BOSS_BATTLE, SURVIVAL_WAVE_FINAL_BOSS_BATTLE };
+
+enum { ENEMY_FOOT_SOLDIER, ENEMY_FOOT_SHORT_MELEE, ENEMY_FOOT_KATANA, ENEMY_FOOT_THROWER, ENEMY_FOOT_BLOCKING, ENEMY_BEBOP, ENEMY_FOOT_AXE, ENEMY_FOOT_BOOMERANG, ENEMY_ROADKILL_RODNEY, ENEMY_FOOT_MOTORCYCLE, ENEMY_FOOT_MOTORCYCLE_RIDER, ENEMY_ROCKSTEADY, ENEMY_BUZZER_LASER, ENEMY_BUZZER_DYNAMITE, ENEMY_TENDERIZER, ENEMY_FOOT_JETPACK, ENEMY_FOOT_BOW, ENEMY_FOOT_WHIP, ENEMY_ROADKILL_RODNEY_TURBO, ENEMY_DIRTBAG, ENEMY_GROUNDCHUCK, ENEMY_FOOT_KUNAI, ENEMY_MOUSER, ENEMY_MOTHER_MOUSER, ENEMY_RAT, ENEMY_RAT_KING, ENEMY_FOOT_BALL_AND_CHAIN, ENEMY_KNUCKLEHEAD, ENEMY_TOKKA, ENEMY_RAHZAR, ENEMY_TEMPESTRA, ENEMY_FOOT_SPEAR, ENEMY_FOOT_LIEUTENANT, ENEMY_FOOT_BLIMP, ENEMY_WINGNUT, ENEMY_FOOT_GUANDAO, ENEMY_FOOT_ARBALEST, ENEMY_FOOT_ELITE, ENEMY_LEATHERHEAD, ENEMY_MOUSER_MODEL3, ENEMY_METALHEAD, ENEMY_TRICERATON, ENEMY_TRICERATON_ENFORCER, ENEMY_ZORAX, ENEMY_SERVIBOT, ENEMY_BAXTER, ENEMY_FOOT_DYNAMITE, ENEMY_STONE_WARRIOR, ENEMY_STONE_WARRIOR_GRENADIER, ENEMY_GENERAL_TRAAG, ENEMY_CHROME_DOME, ENEMY_PIZZA_MONSTER, ENEMY_SLASH, ENEMY_KRANG, ENEMY_KRANG_TORSO, ENEMY_SHREDDER, ENEMY_STATUE_OF_TYRANNY, ENEMY_SUPER_SHREDDER, ENEMY_FOOT_BATON, ENEMY_FOOT_TORCH, ENEMY_FOOT_HAMMER, ENEMY_ROADKILL_RODNEY_SURVIVAL, ENEMY_PARADOX_SHREDDER };
 
 enum { CURVE_SMOOTH, CURVE_STEP };
 
@@ -2548,7 +2871,7 @@ enum { CURVE_LOOP_CONSTANT, CURVE_LOOP_CYCLE, CURVE_LOOP_CYCLE_OFFSET, CURVE_LOO
 
 enum { UTURN_NONE, UTURN_UPWARD, UTURN_DOWNWARD };
 
-enum { PICKUP_PIZZA, PICKUP_PARTY_PIZZA, PICKUP_SCORE_PICKUP, PICKUP_CAMEO_PICKUP, PICKUP_SIDE_MISSION_COLLECTIBLE, PICKUP_STATUS_EFFECT_PIZZA, PICKUP_BOX_PICKUP, PICKUP_PICKUP, PICKUP_FLYING_PIZZA };
+enum { PICKUP_PIZZA, PICKUP_PARTY_PIZZA, PICKUP_SCORE_PICKUP, PICKUP_CAMEO_PICKUP, PICKUP_SIDE_MISSION_COLLECTIBLE, PICKUP_STATUS_EFFECT_PIZZA, PICKUP_BOX_PICKUP, PICKUP_PICKUP, PICKUP_FLYING_PIZZA, PICKUP_CRYSTAL_SHARD_PICKUP };
 
 enum { ATTACK_TARGET_PLAYERS_AND_ENEMIES, ATTACK_TARGET_ENEMIES, ATTACK_TARGET_PLAYERS, ATTACK_TARGET_NOT_SET };
 

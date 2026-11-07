@@ -295,6 +295,7 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 								if (pos.z < groundHeight) {
 									res->correction.z = push.z;
 									res->landed = true;
+									res->type |= mapTileMask(m, cell);
 								}
 								if (move.z != 0) {
 									pos.z = groundHeight;
@@ -326,8 +327,10 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 								}
 							}
 							float* rec = axisOf(&res->correction, axis);
-							if (fabsf(p) > fabsf(*rec))
+							if (fabsf(p) > fabsf(*rec)) {
 								*rec += p;
+								res->type |= mapTileMask(m, cell);
+							}
 						}
 						hit |= applied;
 					} while (0);
@@ -357,21 +360,25 @@ Vec3 physicsCollideEx(const CollisionMap* m, BodyBox box, Vec3 start, Vec3 targe
 	float right = (float)(box.x + box.w), bottom = (float)(box.y + box.h);
 	if (boundaryX && pos.x + box.x < 0) {
 		float d = -pos.x - box.x;
+		res->type |= FLAG_PHYSICALS;
 		res->correction.x = d;
 		pos.x += d;
 	}
 	if (boundaryX && pos.x + right > mapW) {
 		float d = -(pos.x + right - mapW);
+		res->type |= FLAG_PHYSICALS;
 		res->correction.x = d;
 		pos.x += d;
 	}
 	if (boundaryY && pos.y + box.y < 0) {
 		float d = -pos.y - box.y;
+		res->type |= FLAG_PHYSICALS;
 		res->correction.y = d;
 		pos.y += d;
 	}
 	if (boundaryY && pos.y + bottom > mapH) {
 		float d = -(pos.y + bottom - mapH);
+		res->type |= FLAG_PHYSICALS;
 		res->correction.y = d;
 		pos.y += d;
 	}

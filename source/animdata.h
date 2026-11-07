@@ -111,6 +111,10 @@ uint32_t    animatorFrame(const Animator* a); // absolute index into set->frames
 float       animTimeUntilMessage(const Animator* a, const char* message);
 // The current animation's total duration (CurrentAnimationDuration).
 float       animCurrentDuration(const Animator* a);
+// GetAnimationDuration(anim): an animation's whole duration (0: none); GetAnimationDuration(anim, lastFrame): its frames
+// before lastFrame
+float       animDurationOf(const Animator* a, int anim);
+float       animDurationUntil(const Animator* a, int anim, int lastFrame);
 // IndexOfMessage / LastIndexOfMessage: the first frame from startFrame (or the last one at or before it)
 // carrying an event message; -1 if none.
 int         animMessageIndex(const Animator* a, int anim, const char* message, int startFrame, bool backwards);

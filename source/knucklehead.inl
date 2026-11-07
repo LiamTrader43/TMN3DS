@@ -123,7 +123,7 @@ static void knuckleheadStateRoaming(Enemy* e, Scene* s, int step, float dt)
 			changeState(e, s, KNUCKLEHEAD_DROP_ASCENDING_START);
 			break;
 		}
-		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f);
+		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e));
 		if (e->hasSeekDestination && e->target) {
 			float n = dist2(pos(e).x, pos(e).y, e->target->c.obj.pos.x, e->target->c.obj.pos.y);
 			if (F(e)->alwaysFaceTargetDist < 0 || n < e->alwaysFaceTargetDistSqr)

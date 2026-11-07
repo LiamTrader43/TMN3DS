@@ -463,9 +463,9 @@ static void shredderStateLegendarySavateLanding(Enemy* e, Scene* s, int step, fl
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		c->speed = (Vec3){ 0, 0, fminf(0, c->speed.z) };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		shSetAnim(e, BD(e)->shSavateLandingAnim);
 		break;
 	case STEP_TICK:
@@ -480,8 +480,8 @@ static void shredderStateCounter(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->localTimer = 0;
 		shSetAnim(e, BD(e)->shCounterAnim);
 		break;
@@ -502,8 +502,8 @@ static void shredderStateThunderAttack(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->hasArmor = true;
 		c->canBeHurt = false;
 		c->currentAttack = sh->thunderAttack;
@@ -527,8 +527,8 @@ static void shredderStateSummonShadowClones(Enemy* e, Scene* s, int step, float 
 	const LvlBoss* d = BD(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		shSetAnim(e, d->shVanishAnim);
 		c->localTimer = 0;
 		c->hasArmor = true;
@@ -590,9 +590,9 @@ static void shredderStateCloneKO(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		charDie(c);
 		shSetAnim(e, BD(e)->shCloneKOAnim);
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		c->speed = (Vec3){ 0, 0, fminf(c->speed.z, 0) };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		break;
 	case STEP_TICK:
 		if (c->anim.finished)

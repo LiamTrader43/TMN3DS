@@ -58,7 +58,9 @@ static bool whipTryStartAttack(Enemy* e, Scene* s, bool priority)
 
 static bool testWhipAttackGrab(const Enemy* e, const Player* p)
 {
-	return p && e->hasLassoBox && charCanCurrentlyBeGrabbed(&p->c) && hitsPlayer(e, e->lassoBox, e->specialAttack, p);
+	// (a mutated player: hit instead of grabbed)
+	return p && e->hasLassoBox && (playerIsMutationApplied(p) || charCanCurrentlyBeGrabbed(&p->c)) &&
+	       hitsPlayer(e, e->lassoBox, e->specialAttack, p);
 }
 
 static void startWhipGrabRecovery(Enemy* e, Scene* s) { changeState(e, s, WHIP_ATTACK_RECOVERY); }
@@ -109,9 +111,14 @@ static bool whipRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 				}
 				e->lassoBox = offsetExt(e, (Rect){ (int)ax, (int)ay, 1, 1 });
 				e->hasLassoBox = true;
-				if (testWhipAttackGrab(e, e->target))
-					changeState(e, s, WHIP_GRAB); // (no mutations)
-				else
+				if (testWhipAttackGrab(e, e->target)) {
+					if (playerIsMutationApplied(e->target)) { // (a mutation's hurt by it, the whip comes back)
+						charApplyAttackDirect(&e->target->c, s, e->target->c.obj.pos, &c->currentAttackDamage, -1);
+						changeState(e, s, WHIP_ATTACK_RECOVERY);
+					} else {
+						changeState(e, s, WHIP_GRAB);
+					}
+				} else
 					changeState(e, s, WHIP_ATTACK_MISS); // (message 67 to itself)
 			} else {
 				charUpdateAttack(c, s, dt, HOMING_NORMAL);

@@ -36,10 +36,10 @@ void sceneFree(Scene* s)
 
 // The passes of sceneTick an object takes part in (Scene.objectInfo, above its kind)
 enum {
-	INFO_TICK = 0x20,  // a pre-tick or a tick
-	INFO_POST = 0x40,  // a post-tick
-	INFO_VIS = 0x80,   // a visibility update
-	INFO_BODY = 0x100, // a body (sceneHasBody)
+	INFO_TICK = 0x40,  // a pre-tick or a tick
+	INFO_POST = 0x80,  // a post-tick
+	INFO_VIS = 0x100,  // a visibility update
+	INFO_BODY = 0x200, // a body (sceneHasBody)
 };
 
 static uint16_t infoOf(const SceneObject* o)
@@ -184,7 +184,7 @@ void sceneStopRequestSpawnerDisabled(Scene* s, SceneObject* o)
 }
 
 // Scene2d.SpawnerEnabled (SpawnerEnabledOnStart: on)
-static bool spawnerEnabled(const Scene* s) { return s->spawnDisablerCount == 0 && s->delayEnableSpawn <= 0; }
+static bool spawnerEnabled(const Scene* s) { return !s->spawnerOff && s->spawnDisablerCount == 0 && s->delayEnableSpawn <= 0; }
 
 // Scene2d.GetSpawnPosition: the first spawn point, or the player's own, where it is (or on screen). (Without
 // any: where the other players are, or a floor found from the screen's bottom; not with one player spawning
@@ -243,6 +243,7 @@ void sceneReset(Scene* s)
 	s->disableCameraShake = gDisableCameraShake; // (and the shaking as the options have it)
 	memset(s->bubbles, 0, sizeof(s->bubbles)); // (the pooled speech bubbles back to their pool)
 	// (Scene2d.Reset: the spawner back to on (SpawnerEnabledOnStart), nothing disabling it, before the objects reset)
+	s->spawnerOff = s->spawnerOffOnStart;
 	s->spawnDisablerCount = 0;
 	s->attemptedToSpawnPlayersOnce = false;
 	s->allowSpawningOverPits = false; // (then the autoscroll controller's reset, with the objects)
@@ -340,9 +341,12 @@ SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos)
 		o->vt->reset(o, s);
 	if (o->vt->postReset)
 		o->vt->postReset(o, s);
-	// JustSpawned
-	if (o->vt->updateVisibility)
+	// JustSpawned (RecomputeVisibleAudibleOnScreen only: OnMovedOutsideScene is the layer's tick's)
+	if (o->vt->updateVisibility) {
+		s->justSpawning = true;
 		o->vt->updateVisibility(o, s);
+		s->justSpawning = false;
+	}
 	if (o->kind == OBJ_BREAKABLE) {
 		extern void breakableJustSpawned(struct Breakable * b, Scene * s);
 		breakableJustSpawned((struct Breakable*)o, s);
@@ -427,6 +431,23 @@ void sceneLink(Scene* s, int message, SceneObject* o)
 		s->linkCap[message] = cap;
 	}
 	s->links[message][s->linkCount[message]++] = o;
+}
+
+void sceneUnlinkAll(Scene* s, SceneObject* o)
+{
+	for (int m = 0; m < 256; m++) {
+		int n = 0;
+		for (int i = 0; i < s->linkCount[m]; i++)
+			if (s->links[m][i] != o)
+				s->links[m][n++] = s->links[m][i];
+		s->linkCount[m] = n;
+	}
+}
+
+void sceneRelink(Scene* s, SceneObject* o)
+{
+	if (o->vt && o->vt->addMessageLinks)
+		o->vt->addMessageLinks(o, s);
 }
 
 void sceneSendTo(Scene* s, SceneObject* sender, SceneObject* recipient, int message, const void* param)
@@ -797,6 +818,10 @@ void sceneTick(Scene* s, float dt)
 	for (int i = 0; i < s->whipDelayCount; i++)
 		s->whipDelayTimers[i] -= dt;
 	s->tickSerial++; // (Scene2d.Tick: ResetCache)
+	s->tickPlayerCount = 0;
+	for (int i = 0; i < s->playerCount; i++)
+		if (((SceneObject*)s->players[i])->active)
+			s->tickPlayers[s->tickPlayerCount++] = s->players[i];
 	// Scene2d.TickFreezeFrame: the whole scene holds (objects only get their freeze-frame tick).
 	s->frozeThisFrame = s->freezeFrameDuration > 0;
 	if (s->freezeFrameDuration > 0) {
@@ -1072,6 +1097,8 @@ void contextFadeReset(void)
 
 void contextFadeOut(float duration, const uint8_t color[4])
 {
+	gContextFade.changed = true; // (the Fadestate setter)
+	gContextFade.requestFadeOut = true;
 	if (duration > 0) {
 		gContextFade.duration = duration;
 		gContextFade.timer = duration;
@@ -1084,6 +1111,8 @@ void contextFadeOut(float duration, const uint8_t color[4])
 
 void contextFadeIn(float duration)
 {
+	gContextFade.changed = true;
+	gContextFade.requestFadeOut = false;
 	if (duration > 0) {
 		gContextFade.state = FADER_FADING_IN;
 		gContextFade.duration = duration;
@@ -1095,10 +1124,13 @@ void contextFadeIn(float duration)
 
 void contextFadeTick(float dt)
 {
+	gContextFade.changed = false;
 	if (gContextFade.state == FADER_FADING_IN || gContextFade.state == FADER_FADING_OUT) {
 		gContextFade.timer -= dt;
-		if (gContextFade.timer <= 0)
+		if (gContextFade.timer <= 0) {
 			gContextFade.state = gContextFade.state != FADER_FADING_IN ? FADER_FADED_OUT : FADER_FADED_IN;
+			gContextFade.changed = true;
+		}
 	}
 }
 

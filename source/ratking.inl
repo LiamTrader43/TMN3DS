@@ -548,8 +548,8 @@ static void ratKingStateGrabAntic(Enemy* e, Scene* s, int step, float dt)
 		c->hasArmor = true;
 		c->currentAttack = ratKingAttack(e, BD(e)->grabAnticAttack);
 		c->speed = (Vec3){ c->cls->groundHorizontalBounce.speed * (float)(-charHValue(c)), 0, c->cls->groundVerticalBounce.speed };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		b->checkGrab = false;
 		break;
 	case STEP_TICK:

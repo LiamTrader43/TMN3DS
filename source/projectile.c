@@ -316,8 +316,8 @@ Projectile* projectileSpawn(Scene* s, SceneObject* owner, const AttackStats* att
 	Vec3 v = { attack->projSpeed[0] * dir.x, attack->projSpeed[1] * dir.y, attack->projSpeed[2] * dir.z };
 	Vec3 m = { attack->projMaxSpeed[0] * dir.x, attack->projMaxSpeed[1] * dir.y, attack->projMaxSpeed[2] * dir.z };
 	if (attack->applyGameGravityAndMaxSpeed) {
-		a.z = gSettings.gravityAcceleration;
-		m.z = gSettings.gravityMaxSpeed;
+		a.z = gLowGravity.active ? gLowGravity.accel : gSettings.gravityAcceleration;
+		m.z = gLowGravity.active ? gLowGravity.maxSpeed : gSettings.gravityMaxSpeed;
 	}
 	projectileThrow(p, s, owner, attack, a, v, m);
 	// (Userdata: the shooter's animation number; Karai's special plays it from her own.)
@@ -875,6 +875,7 @@ static void projReset(SceneObject* o, Scene* s)
 	sceneInvalidate(s, o);
 	o->pos = c->previousPos = o->initialPos;
 	animatorReset(&c->anim);
+	p->verticalFlipped = false; // (Animator.Reset)
 	c->visible = true;
 	c->timeOffGround = 0;
 	o->flipped = !d->faceRightOnStart;

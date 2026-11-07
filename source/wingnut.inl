@@ -715,8 +715,8 @@ static bool wingnutDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float
 			b->deathShakeTimer -= dt;
 			if (b->deathShakeTimer <= 0 && !animIs(e, F(e)->koAnim)) {
 				c->speed = (Vec3){ 0, 0, 120 };
-				c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
-				c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+				c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
+				c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 				play(e, F(e)->koAnim);
 			} else if (animIs(e, F(e)->koAnim) && c->obj.pos.z == c->obj.initialPos.z) {
 				bossDeathChangeState(e, s, WINGNUT_DEATH_GOING_DOWN);
@@ -738,8 +738,8 @@ static bool wingnutDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float
 			if (b->hasBlastFX)
 				animatorReplay(&b->blastFX);
 			c->speed = (Vec3){ 50.0f * h, 0, 100 };
-			c->accel = (Vec3){ 60, 0, c->cls->gravityAcceleration };
-			c->maxSpeed = (Vec3){ 10.0f * h, 0, c->cls->gravityMaxSpeed };
+			c->accel = (Vec3){ 60, 0, charGravityAccel(c) };
+			c->maxSpeed = (Vec3){ 10.0f * h, 0, charGravityMax(c) };
 			break;
 		case STEP_TICK:
 			w->fxFlipH = c->obj.flipped;

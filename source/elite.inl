@@ -83,8 +83,8 @@ static void eliteStateJumpAttack(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		c->currentAttack = e->specialAttack;
 		c->speed = (Vec3){ f->jumpHorizontalImpulse.speed * (float)(-charHValue(c)), 0, f->jumpVerticalSpeed };
-		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
+		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
 		play(e, "JumpUp");
 		c->localTimer = f->kunaiThrowAttackDelayAfterJump;
 		c->canBeHurt = false;
@@ -114,7 +114,8 @@ static void eliteStateJumpAttack(Enemy* e, Scene* s, int step, float dt)
 		break;
 	case STEP_DESTRUCTOR:
 		c->canBeHurt = true;
-		c->collisionMask &= (uint16_t)~COL_CAMERA; // (not in survival)
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		break;
 	}
 }

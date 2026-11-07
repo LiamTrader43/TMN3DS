@@ -9,6 +9,7 @@
 static uint8_t kHurtColors[3][4] = { { 193, 33, 0, 255 }, { 0, 0, 0, 0 }, { 193, 33, 0, 255 } };
 const FlashAnim gFlashHurt = { 0.03f, FLASH_MODE_FLASH, 3, kHurtColors };
 
+FlashAnim gFlashMutationMorphStart, gFlashMutationMorphStop;
 FlashAnim gEnemyDeathFlash, gEnemyDeathDimStart, gEnemyDeathDimLoop, gEnemyDeathDimStop;
 FlashAnim gPlayerHealthBlink;
 FlashAnim gBossHealthBlink[3];
@@ -133,6 +134,10 @@ void flashBuildSettingsAnims(void)
 	createLerp(&gEnemyDeathDimLoop, FLASH_MODE_ALPHA_BLEND, g->enemyDeathDimEndColor, g->enemyDeathDimEndColor, 0, 30, 0);
 	createLerp(&gEnemyDeathDimStop, FLASH_MODE_ALPHA_BLEND, g->enemyDeathDimEndColor, kTransparent, 0,
 	           g->enemyDeathDimFadeOutDuration, 0);
+	// (GameSettings.PlayerMutationMorphStartAnimation / StopAnimation)
+	static const uint8_t white[4] = { 255, 255, 255, 255 };
+	createLerp(&gFlashMutationMorphStart, FLASH_MODE_ALPHA_BLEND, kTransparent, white, 0, 0.3f, 0.1f);
+	createLerp(&gFlashMutationMorphStop, FLASH_MODE_ALPHA_BLEND, white, kTransparent, 0.06f, 0.3f, 0);
 	createPulse(&gPlayerHealthBlink, FLASH_MODE_FLASH, g->playerHealthBlinkColor, g->playerHealthBlinkFadeInDuration,
 	            g->playerHealthBlinkFadeInHoldDuration, g->playerHealthBlinkFadeOutDuration,
 	            g->playerHealthBlinkFadeOutHoldDuration, g->playerHealthBlinkOpacityStepCount);
@@ -214,3 +219,10 @@ bool flashCurrent(const TintedFlash* f, uint8_t color[4], uint8_t* mode)
 	*mode = a->mode;
 	return true;
 }
+
+// TintedFlashAnimation.SUCKINSURVIVALPORTAL and SPITOUTSURVIVALPORTAL (white at rising / falling alphas)
+static uint8_t gSuckInColors[3][4] = { { 255, 255, 255, 84 }, { 255, 255, 255, 171 }, { 255, 255, 255, 255 } };
+static uint8_t gSpitOutColors[6][4] = { { 255, 255, 255, 255 }, { 255, 255, 255, 204 }, { 255, 255, 255, 153 },
+                                        { 255, 255, 255, 102 }, { 255, 255, 255, 51 }, { 0, 0, 0, 0 } };
+const FlashAnim gFlashSuckInSurvivalPortal = { 0.033f, FLASH_MODE_FLASH, 3, gSuckInColors };
+const FlashAnim gFlashSpitOutSurvivalPortal = { 0.033f, FLASH_MODE_FLASH, 6, gSpitOutColors };

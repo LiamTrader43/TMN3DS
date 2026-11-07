@@ -30,6 +30,7 @@ ENEMY_ATTACKS = {
     "FootBlocking": ["FootBlockingAttack", None, None, None, None, None, "FootBlockingAttack"],
     "FootAxe": ["FootAxeAttack", None, None, None, None, None, None],
     "RoadkillRodney": ["RoadkillRodneyMelee", None, None, None, None, None, None],
+    "RoadkillRodneySurvival": ["RoadkillRodneyMelee", None, None, None, None, None, None],
     "FootMotorcycle": ["FootMotoAttack", None, None, None, None, None, None],
     "FootMotorcycleRider": ["FootBasicAttack", "FootBasicAttack2", "FootBasicAttackFinisher", None, None, "FootCounterAttack",
                             "FootBasicAttack"],
@@ -63,10 +64,15 @@ ENEMY_ATTACKS = {
     # (FootSpear.Reset: its default attack its melee; FootLieutenant.Init: its own melee and counter over FootKatana's)
     "FootSpear": ["FootSpearAttack", None, None, None, None, None, "FootSpearAttack"],
     "FootLieutenant": ["FootLieutenantAttack", None, None, None, None, "FootLieutenantCounterAttack", "FootLieutenantAttack"],
+    # (FootBaton.Init: a FootLieutenant with its own melee and counter)
+    "FootBaton": ["FootBatonAttack", None, None, None, None, "FootBatonCounterAttack", "FootBatonAttack"],
     "FootBlimp": [None, None, None, None, None, None, None],
     "Wingnut": ["WingnutTornadoAttack", None, None, None, None, None, None],
     # (FootGuandao.Reset / FootArbalest.Reset / FootElite.Reset: the default attack; the melee their own)
     "FootGuandao": ["FootGuandaoAttack", None, None, None, None, None, "FootGuandaoAttack"],
+    # (FootTorch.Init / FootHammer.Init: FootGuandaos with their own melee)
+    "FootTorch": ["FootTorchAttack", None, None, None, None, None, "FootTorchAttack"],
+    "FootHammer": ["FootHammerAttack", None, None, None, None, None, "FootHammerAttack"],
     "FootArbalest": ["FootArbalestShoot", None, None, None, None, None, "FootArbalestAttack"],
     "FootElite": ["FootEliteAttack", None, None, None, None, None, "FootEliteAttack"],
     "Leatherhead": ["LeatherheadTailSlap", None, None, None, None, None, None],
@@ -92,9 +98,16 @@ ENEMY_ATTACKS = {
     "Shredder": ["ShredderSlash1", None, None, None, None, None, None],
     "StatueOfTyranny": [None, None, None, None, None, None, None],
     "SuperShredder": ["SuperShredderShadowCounter", None, None, None, None, None, None],
+    "ParadoxShredder": ["ParadoxShredderStandardAttack", None, None, None, None, None, None],
     # (KrangTorso.Init: its beam the default attack and its melee)
     "KrangTorso": ["KrangBeamAttack", None, None, None, None, None, "KrangBeamAttack"],
 }
+# Enemy classes whose ShouldCheckSurvivalPickupDrop is false (their overrides)
+NO_SURVIVAL_PICKUP_DROP = {"Boss", "FootMotorcycle", "JumperGrabber"}
+BREAKABLE_TYPES = ("Breakable", "BalloonMiniGame", "MetalheadGroundDud", "Turret", "MovingTurret", "BreakableDeactivator",
+                   "SuperShredderClone")
+# (their classes, for pooled ones of a class no scene object has)
+NO_DROP_FALLBACK = {"Mouser": ["JumperGrabber"], "MotherMouser": ["JumperGrabber"], "Rat": ["JumperGrabber"]}
 # Player.StatusEffectTypes
 STATUS_EFFECT_TYPES = ["Whirlwind", "InfiniteNinjaPower", "Mutation", "Vampire", "Brute", "AllIn", "Trickster", "UltraRad",
                        "Chef", "Rush", "Healthier", "Count"]
@@ -136,7 +149,9 @@ BOSS_ATTACKS = {"Bebop": ["BebopPunch", "BebopTackle", "BebopBlast", "BebopLaser
                 # (StatueOfTyranny.Init: its attacks apart)
                 "StatueOfTyranny": [None, None, None, None, None, None],
                 # (SuperShredder.Init: his shadow counter; the rest apart)
-                "SuperShredder": ["SuperShredderShadowCounter", None, None, None, None, None]}
+                "SuperShredder": ["SuperShredderShadowCounter", None, None, None, None, None],
+                # (ParadoxShredder.Init: his standard attack; his combo's next ones apart)
+                "ParadoxShredder": ["ParadoxShredderStandardAttack", None, None, None, None, None]}
 
 
 def fx_anim_path(set_path):
@@ -251,6 +266,7 @@ def main():
     room_exits = []
     exotics = []
     how_to_play = []
+    survival_portals = []
     # Cutscenes, their casts and their actions (every chapter's, in order).
     cutscenes, cutscene_casts, cutscene_actions, cutscene_players, cutscene_vos = [], [], [], [], []
     cutscene_index = {}
@@ -330,6 +346,7 @@ def main():
         name_indexes[o["room"]].setdefault(o["props"].get("Name"), i - rm["first"])
     # Pools (enemies, projectiles, effects...), after the scenes' objects.
     scene_count = len(level["objects"])
+    type_bases = {o["type"]: o["baseTypes"] for o in level["objects"] if o.get("baseTypes")}
     by_id = {o["props"].get("Id"): i for i, o in enumerate(level["objects"])}
     pool_index, pooled = {}, []
     # GameObjectPoolManager.AddOwnedPool (RatKing.StateIntro: each player's own rats, for the stampede's bites; one
@@ -348,6 +365,8 @@ def main():
                       for d in o["props"].get("Drops") or []}
     spawned_items |= {o["props"].get("GroundDudPath") for pl in level["pools"] for o in pl["objects"]
                       if o["type"] == "MetalheadMissile"}
+    if "survival" in level:  # (SurvivalManager.Init's pools: the chef's pickups, the crystal shards)
+        spawned_items |= {"Survival\\ChefPickup", "Survival\\CrystalShardPickup"}
     if any(o["type"] == "ChromeDome" for o in level["objects"]):  # (ChromeDome.BarrelPath: the barrel he drops)
         spawned_items.add("Enemy\\Boss\\ChromeDomeBarrel")
     if any(o["type"] == "SuperShredder" for o in level["objects"]):  # (SuperShredder.Init: his turrets and their sparks)
@@ -355,6 +374,8 @@ def main():
     for pl in level["pools"]:
         if pl["key"] in spawned_items and pl["objects"]:
             pass
+        elif pl["key"].startswith("SceneInstance:") and pl["objects"] and pl["objects"][0]["type"] in BREAKABLE_TYPES:
+            pass  # (a camera block's repeated wave: copies of its breakables, a survival arena's turrets)
         elif not pl["objects"] or (pl["objects"][0]["type"] not in ENEMY_ATTACKS and pl["objects"][0]["type"] not in PROJECTILE_TYPES and
                                  pl["objects"][0]["type"] not in FX_TYPES and pl["objects"][0]["type"] != "AnimatedSpawner" and
                                  not (pl["objects"][0]["type"] == "Manhole" and "Boss" in pl["key"])):  # (Dirtbag's hole traps)
@@ -398,8 +419,12 @@ def main():
             values["@kind"] = o["type"]
             values["@boss"] = -1
             values["@specialAttack"] = {"RoadkillRodney": "RoadkillRodneyLassoGrab", "RoadkillRodneyTurbo": "RoadkillRodneyLassoGrab",
+                                        "RoadkillRodneySurvival": "RoadkillRodneyLassoGrab",
                                         "FootMotorcycle": "FootMotoExplosion", "FootWhip": "FootWhipGrabAttack"}.get(o["type"])
-            values["@specialAttack2"] = {"RoadkillRodneyTurbo": "RoadkillRodneyTurboGrenadeDrop"}.get(o["type"])
+            values["@specialAttack2"] = {"RoadkillRodneyTurbo": "RoadkillRodneyTurboGrenadeDrop",
+                                         "RoadkillRodneySurvival": "RoadkillRodneySurvivalRank2GrenadeDrop"}.get(o["type"])
+            if o["type"] == "RoadkillRodneySurvival":
+                values["@specialAttack3"] = "RoadkillRodneySurvivalRank3GrenadeDrop"
             if o["type"] == "FootKunai":
                 values["@specialAttack"] = "FootKunaiThrow"
             if o["type"] in ("Mouser", "MotherMouser", "Rat"):  # (Mouser.Init / MotherMouser.Init)
@@ -415,8 +440,14 @@ def main():
                 values["@specialAttack"] = "FootSpearCharge"
                 values["@specialAttack2"] = "FootSpearPoke"
                 values["@specialAttack3"] = "FootSpearIdle"
-            if o["type"] == "FootGuandao":  # (its idle guandao always hurts)
+            if o["type"] in ("FootGuandao", "FootHammer"):  # (its idle guandao always hurts; FootHammer's never does)
                 values["@specialAttack3"] = "FootGuandaoIdle"
+            if o["type"] == "FootTorch":  # (FootTorch.Init: its idle torch, the fire it leaves after a miss, its poke)
+                values["@specialAttack3"] = "FootTorchIdle"
+                values["@specialAttack"] = "FootTorchFireProjectile"
+                values["@specialAttack2"] = "FootTorchPoke"
+            if o["type"] == "FootBaton":  # (FootBaton.Init: the hit a blocked player takes)
+                values["@specialAttack"] = "FootBatonBlockAttack"
             if o["type"] == "MouserModel3":  # (its grab and throw, the mousers it lets out)
                 values["@specialAttack"] = "MouserModel3Grab"
                 values["@specialAttack2"] = "MouserModel3Throw"
@@ -464,6 +495,7 @@ def main():
             if o["type"] == "MotherMouser":
                 values["@mouserSpawnMaxInstances"] = p["MouserSpawnMaxInstances"]["Values"][0]  # (MultiplayerInt.Get)
                 values["@mousersToSpawn"] = p["MousersToSpawn"]["Values"][0]
+                values["@survivalLifetimeSpawnMaxInstances"] = p.get("SurvivalLifetimeSpawnMaxInstances", 20)
                 values["@mouserSpawnPool"] = pool_index.get(p.get("MouserSpawnPath") or "", -1)
             values["@slideAnim"] = p.get("SlideAnim") or "MotorcycleFall"
             values["@riderPool"] = pool_index.get(p.get("RiderPath") or "", -1)
@@ -472,6 +504,12 @@ def main():
             values["@laneCount"] = len(lanes)
             values["@spawnCoordinator"] = name_index.get(o.get("spawnCoordinator"), -1) if o.get("spawnCoordinator") else -1
             values["@initialAnim"] = o.get("animatorAnim") or ""
+            values["@rank2OverlayAnimSet"] = anim_or_empty(p.get("Rank2OverlayAnimationSet"))
+            values["@rank3OverlayAnimSet"] = anim_or_empty(p.get("Rank3OverlayAnimationSet"))
+            # (Enemy.ShouldCheckSurvivalPickupDrop: false for Boss, FootMotorcycle and JumperGrabber and theirs)
+            # (a pool's object has no baseTypes in the export: those of a scene object of its class)
+            bases = o.get("baseTypes") or type_bases.get(o["type"]) or NO_DROP_FALLBACK.get(o["type"], [])
+            values["@checkSurvivalPickupDrop"] = not ({o["type"], *bases} & NO_SURVIVAL_PICKUP_DROP)
             if o["type"] in BOSS_ATTACKS:
                 values["@boss"] = len(bosses)
                 bv = dict(p)
@@ -494,7 +532,7 @@ def main():
                 bv["@bossPostDeathWaitDuration"] = level["gameSettings"]["BossPostDeathWaitDuration"]
                 bv["@blastFXAnimSet"] = anim_or_empty(p.get("BlastFXAnimationSet") or
                                                       (p.get("SpecialFXAnimationPath") if o["type"] == "Wingnut" else None))
-                bv["@shouldChangeMusic"] = (o["type"] not in ("Krang", "Rahzar", "Tokka", "SuperShredder") and  # (their ShouldChangeMusic)
+                bv["@shouldChangeMusic"] = (o["type"] not in ("Krang", "Rahzar", "Tokka", "SuperShredder", "ParadoxShredder") and  # (their ShouldChangeMusic)
                                             not (o["type"] == "Shredder" and p.get("PoolObject")))
                 if o["type"] == "RatKing":  # (RatKing.Init: its grab, swing and throw; its rat pools)
                     bv["@grabAnticAttack"] = "RatKingGrab"
@@ -552,8 +590,15 @@ def main():
                         for k in ("AttackPositionTopLeft", "AttackPositionTopRight", "AttackPositionBottomLeft",
                                   "AttackPositionBottomRight"):
                             bv[k] = main[0][k]
-                if o["type"] == "SuperShredder":  # (SuperShredder.Init)
-                    bv["@ssBurstAttack"] = "SuperShredderBurstProjectile"
+                if o["type"] in ("SuperShredder", "ParadoxShredder"):  # (SuperShredder.Init)
+                    paradox = o["type"] == "ParadoxShredder"  # (ParadoxShredder.Init: his own attacks)
+                    bv["@ssBurstAttack"] = "ParadoxShredderBurstProjectile" if paradox else "SuperShredderBurstProjectile"
+                    bv["@ssFireTrailAttack"] = "ParadoxShredderFireTrailProjectile" if paradox else "SuperShredderBurstProjectile"
+                    bv["@psParadox"] = paradox
+                    if paradox:
+                        bv["@psComboAttack1Grudge"] = "ParadoxShredderStandardAttackGrudge"
+                        bv["@psComboAttack2"] = "ParadoxShredderStandardAttack2"
+                        bv["@psComboAttack3"] = "ParadoxShredderStandardAttack3"
                     bv["@ssMutagenAttack"] = "SuperShredderMutagen"
                     bv["@ssGrabAnticAttack"] = "SuperShredderGrab"
                     bv["@ssThrowAttack"] = "SuperShredderThrow"
@@ -626,19 +671,21 @@ def main():
             rec += struct.pack("<3i", attack_index["FootBasicSlammedOnOthers"], attack_index["FootBasicSuplexedOnOthers"],
                                attack_index["EnemyThrownOnOthers"])
             enemies.append(rec)
-        elif o["type"] == "CameraBlockTrigger":
+        elif o["type"] in ("CameraBlockTrigger", "SurvivalCameraBlockTrigger"):
             kind, data = 2, len(camblocks)
             values = dict(p)
             values["@firstWave"] = len(waves)
             values["@waveCount"] = len(p["Waves"])
-            values["@introWave"] = -1 if p["IntroWave"] is None else 1 / 0  # (no intro waves on these stages)
+            # (an intro wave: packed after the block's waves, introWave its index there; only survival's have one)
+            values["@introWave"] = -1 if p["IntroWave"] is None else len(p["Waves"])
+            values["@cameraBounceFactor"] = p.get("CameraBounceFactor", 1.0)
             values["@firstEndBlock"] = len(end_blocks)
             values["@endBlockCount"] = len(p["EndOfBlockActivation"])
             for e in p["EndOfBlockActivation"]:
                 end_blocks.append(lf.pack(lf.WAVE_FIELDS, {"@group": group_index.get(e["Group"], -1), "StartActive": e["StartActive"],
                                                            "EnemyThresholdToNextWave": 0, "DelayToNextWave": 0,
                                                            "AvailableDifficulty": "All"}, attack_index))
-            for w in p["Waves"]:
+            for w in p["Waves"] + ([p["IntroWave"]] if p["IntroWave"] is not None else []):
                 wv = dict(w)
                 wv["@group"] = group_index.get(w["Group"], -1)
                 waves.append(lf.pack(lf.WAVE_FIELDS, wv, attack_index))
@@ -663,8 +710,7 @@ def main():
             values["@trailProject"] = project_index.get(p.get("TrailParticleSystemPath") or "", -1)
             values["@hasPostDeathFX"] = bool(p.get("PostDeathParticleFXPath"))
             projectiles.append(lf.pack(lf.PROJECTILE_FIELDS, values, attack_index))
-        elif o["type"] in ("Breakable", "BalloonMiniGame", "MetalheadGroundDud", "Turret", "MovingTurret", "BreakableDeactivator",
-                           "SuperShredderClone"):
+        elif o["type"] in BREAKABLE_TYPES:
             kind, data = 8, len(breakables)
             values = dict(p)
             values["@isTurret"] = o["type"] in ("Turret", "MovingTurret")
@@ -688,7 +734,7 @@ def main():
             values["@deathTrigger"] = name_index.get(p.get("DeathTriggerHandle") or "", -1)
             breakables.append(lf.pack(lf.CHAR_FIELDS, values, attack_index) + lf.pack(lf.BREAKABLE_FIELDS, values, attack_index))
         elif o["type"] in ("BasicAnimatedGameObject", "BasicShadowAnimatedGameObject", "TriggerableBasicAnim",
-                           "CutsceneTenderizer"):
+                           "CutsceneTenderizer", "BasicSurvivalBackgroundObject"):
             kind, data = 12, len(basic_anims)
             values = dict(p)
             values["@animSet"] = (prop_copies.get(prop_subsets.set_rel(p.get("AnimationSet"))) or
@@ -699,6 +745,7 @@ def main():
             values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
             values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
             values["@isTriggerable"] = o["type"] == "TriggerableBasicAnim"
+            values["@isSurvivalBackground"] = o["type"] == "BasicSurvivalBackgroundObject"
             values["@decorPos"] = decor_pos(o, p)
             values["AnimationColor"], values["TriggeredColor"] = fade_colors(p, "AnimationColor")
             basic_anims.append(lf.pack(lf.BASICANIM_FIELDS, values, attack_index))
@@ -729,7 +776,8 @@ def main():
             # CharacterInfo.PickupVO: None, Pizza, NinjaPower, SuperPizza, Sushi
             values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
             values["@statusEffectType"] = STATUS_EFFECT_TYPES.index(p.get("StatusEffectType") or "Count")
-            values["@hasShadow"] = o["type"] == "FlyingPizza" and p.get("HasShadow", True)
+            values["@hasShadow"] = (o["type"] == "FlyingPizza" and p.get("HasShadow", True)) or \
+                                   (o["type"] == "CrystalShardPickup" and p.get("HasShadow", True))
             if o["type"] in ("CameoPickup", "SideMissionCollectible"):  # (story mode's)
                 values["@storyId"] = p.get("Id") or ""
                 values["@storyIdleAnim"] = p.get("IdleAnim", "Idle")
@@ -854,6 +902,12 @@ def main():
             values["@animSet"] = anim_path(p["AnimationSet"])
             values["@renderPriority"] = p.get("InstanceRenderPriority") or p.get("ClassRenderPriority") or ""
             coordinators.append(lf.pack(lf.SPAWN_COORDINATOR_FIELDS, values, attack_index))
+        elif o["type"] in ("SurvivalPortal", "SurvivalSpawnPortal"):
+            kind, data = lf_kind("LVL_OBJ_SURVIVAL_PORTAL"), len(survival_portals)
+            values = dict(p)
+            values["@animSet"] = anim_path(p["AnimationSet"])
+            values["@isSpawnPortal"] = o["type"] == "SurvivalSpawnPortal"
+            survival_portals.append(lf.pack(lf.SURVIVAL_PORTAL_FIELDS, values, attack_index))
         elif o["type"] == "FX":
             kind, data = 10, len(fxs)
             values = dict(p)
@@ -969,6 +1023,7 @@ def main():
     settings_values["@scorePopupFormat"] = strings.get("mnuScorePopupFormat", "+{0} Pts.")
     settings_values["@infiniteNinjaPopupText"] = strings.get("mnuInfiniteNinjaPowerPopup", "Infinite Ninja Power!")
     settings = lf.pack(lf.SETTINGS_FIELDS, settings_values, attack_index)
+    survival = pack_survival(level, group_index, pool_index, attack_index) if "survival" in level else b""
 
     players = b""
     for name, p in level["players"].items():
@@ -1014,8 +1069,8 @@ def main():
                 b"".join(bosses), b"".join(pickups), b"".join(cutscene_vos), b"".join(coordinators), b"".join(hazards),
                 b"".join(autoscrolls), b"".join(sequencers), b"".join(arrangements), b"".join(vehicle_spawners),
                 b"".join(static_hazards), b"".join(rooms), b"".join(room_exits), b"".join(exotics), b"".join(textures),
-                b"".join(how_to_play)]
-    header_size = 4 * 88
+                b"".join(how_to_play), b"".join(survival_portals), survival]
+    header_size = 4 * 96
     offsets, pos = [], header_size
     for sec in sections:
         offsets.append(pos)
@@ -1054,6 +1109,8 @@ def main():
     hdr += struct.pack("<II", len(exotics), offsets[39])
     hdr += struct.pack("<II", len(textures), offsets[40])
     hdr += struct.pack("<II", len(how_to_play), offsets[41])
+    hdr += struct.pack("<II", len(survival_portals), offsets[42])
+    hdr += struct.pack("<I", offsets[43] if survival else 0)
     hdr += bytes(header_size - len(hdr))
     assert len(hdr) == header_size
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1068,6 +1125,119 @@ def main():
 TITLE_CARD_LOCATIONS = ["ChannelSix", "Streets", "Broadway", "CentralPark", "Sewers", "CrystalPalace", "Rooftops",
                         "Skyline", "ConeyIsland", "SiliconAlley", "Museum", "Lab", "Balaraphon", "Asteroid", "Hideout",
                         "TimeSquare"]
+
+
+def lf_kind(name):
+    """A LvlObject kind's number by its LVL_OBJ_ name (in level_format.h's enum)"""
+    header = lf.HEADER
+    i = header.index("enum {\n\tLVL_OBJ_OTHER")
+    names = [n.strip() for n in header[i + len("enum {"):header.index("};", i)].replace("\n", " ").replace("\t", " ").split(",")]
+    return [n for n in names if n].index(name)
+
+
+def pack_survival(level, group_index, pool_index, attack_index):
+    """LvlSurvival: the dimension (TMNTExtract level survival:<name>'s "survival"), every dimension
+    (extracted/survival/survival_data.json), the survival game settings"""
+    sv = level["survival"]
+    gs = level["gameSettings"]
+    data = json.load(open(os.path.join(EXTRACTED, "survival", "survival_data.json"), encoding="utf-8"))
+    dims = data["dimensions"]
+    names = [d["Name"] for d in dims]
+    values = dict(gs)
+    values["@dimension"] = names.index(sv["dimension"]["Name"])
+    values["@dimensionCount"] = len(dims)
+    values["@dimensions"] = dims
+    values["introCutscenePlayer"] = sv["introCutscenePlayer"]
+    values["@introGroup"] = group_index.get("#Cutscene_SurvivalIntro", -1)
+    cbs = []
+    for c in sv["camBlocks"]:
+        assert len(c["spawnPoints"]) <= 8 and len(c["portals"]) <= 4 and len(c["backgroundGroups"]) <= 8, c
+        cbs.append({"camBlock": c["camBlock"], "zone": c["zone"], "spawnPortal": c["spawnPortal"],
+                    "@spawnPointCount": len(c["spawnPoints"]), "@spawnPoints": [{"@index": x} for x in c["spawnPoints"]],
+                    "@portalCount": len(c["portals"]), "@portals": [{"@index": x} for x in c["portals"]],
+                    "@backgroundGroupCount": len(c["backgroundGroups"]),
+                    "@backgroundGroups": [{"@index": group_index[g]} for g in c["backgroundGroups"]]})
+    values["@camBlockCount"] = len(cbs)
+    values["@camBlocks"] = cbs
+    # (each wave's camera block: FindCameraBlockForWave, the first non-pool object named for it that is a camera block,
+    # or a camera block sequencer (its first block))
+    objs = level["objects"]
+    waves = []
+    for w in sv["waves"]:
+        cb = -1
+        for i, o in enumerate(objs):
+            if o.get("pool") or not (o["props"].get("Name") or "").startswith(w["namePrefix"]):
+                continue
+            if o["type"] in ("CameraBlockTrigger", "SurvivalCameraBlockTrigger"):
+                cb = i
+                break
+            if o["type"] == "CameraBlockSequencer":
+                first = (o["props"].get("CamBlocks") or [None])[0]
+                cb = next((k for k, q in enumerate(objs) if q["props"].get("Id") == (first or {}).get("Id")), -1) if first else -1
+                break
+        waves.append({"namePrefix": w["namePrefix"], "waveType": w["waveType"], "@camBlock": cb})
+    values["@waveCount"] = len(waves)
+    values["@waves"] = waves
+    for r in (1, 2, 3):
+        lst = gs[f"SurvivalSoloEnemyRank{r}WeightsPerLevel"]
+        values[f"@rank{r}Weights"] = [{"v": x} for x in lst]
+        values[f"@rank{r}WeightCount"] = len(lst)
+    values["@perkDurations"] = [{"v": x} for x in gs["SurvivalPerkDurations"]]
+    values["@rewardWeights"] = [{"v": x} for x in gs["SurvivalRewardWeights"]]
+    values["@modifierChance"] = [{"v": x} for x in gs["SurvivalModifierChance"]]
+    values["@modifierChanceCount"] = len(gs["SurvivalModifierChance"])
+    values["@crystalShardDropChance"] = [{"v": x} for x in gs["SurvivalCrystalShardDropChance"]]
+    values["@chefPickupPool"] = pool_index.get(gs["SurvivalChefPickup"], -1)
+    values["@crystalShardPickupPool"] = pool_index.get(gs["SurvivalCrystalShardPickup"], -1)
+    # (the player mutations: their attacks by name, their sets)
+    muts = []
+    for m in data["mutations"]:
+        mv = dict(m)
+        mv["@animSet"] = anim_path(m["AnimationSetPath"])
+        for n, k in [("standardAttack", "StandardAttackName"), ("standardMovingAttack", "StandardMovingAttackName"), ("standardAirAttack", "StandardAirAttackName"), ("standardAttackFinisher", "StandardAttackFinisherName"), ("standardMovingAttackFinisher", "StandardMovingAttackFinisherName"), ("sprintAttack", "SprintAttackName"), ("heavySwingAttack", "HeavySwingAttackName"), ("heavySwingAttackCharged", "HeavySwingAttackChargedName"), ("specialAttack", "SpecialAttackName"), ("diveAttack", "DiveAttack")]:
+            mv["@" + n] = m.get(k) or None
+        muts.append(mv)
+    values["@mutations"] = muts
+    values["@mutationCount"] = len(muts)
+    unlock = {"None": 0, "ExtraNP": 1, "ExtraHP": 2, "ExtraLife": 3, "DimensionSkip": 4, "PaletteUnlock": 5}
+    pls = [{"@type": unlock[p["Type"]], "@amount": p["Amount"], "@crystalRequirement": p["CrystalRequirement"]}
+           for p in data["powerLevels"]]
+    assert len(pls) <= 12, len(pls)
+    values["@powerLevels"] = pls
+    values["@powerLevelCount"] = len(pls)
+    # (MainHUD's collapse controls, from the HUD menu)
+    hud = json.load(open(os.path.join(EXTRACTED, "menu", "HUD.json"), encoding="utf-8"))
+    ctl = {}
+    def find_controls(o):
+        if isinstance(o, dict):
+            if o.get("Name") in ("SurvivalPortalCollapseHole", "SurvivalPortalCollapseOverlay"):
+                ctl[o["Name"]] = o
+            for v in o.values():
+                find_controls(v)
+        elif isinstance(o, list):
+            for v in o:
+                find_controls(v)
+    find_controls(hud)
+    hole, over = ctl["SurvivalPortalCollapseHole"], ctl["SurvivalPortalCollapseOverlay"]
+    assert hole["AnimationPath"] == over["AnimationPath"]
+    values["@collapseAnimSet"] = anim_path(hole["AnimationPath"])
+    values["@collapseHoleAnim"] = hole["StartAnim"]
+    values["@collapseOverlayAnim"] = over["StartAnim"]
+    values["@mutationMorphFXPool"] = pool_index.get(gs.get("PlayerMutationMorphFXPath", "FX\\MutationFX"), -1)
+    values["@bebopMutationBlastFXSet"] = anim_path("2d\\Animations\\Bosses\\Bebop\\GunProjectile\\GunProjectile")
+    values["@strongWindsFXPool"] = pool_index.get(gs["SurvivalStrongWindsFX"], -1)
+    values["@strongWindsIntroFXPool"] = pool_index.get(gs["SurvivalStrongWindsIntroFX"], -1)
+    values["@lightmoteTrailPool"] = pool_index.get("FX\\SurvivalGameOverPlayerLightmoteTrail", -1)
+    values["@crystalSpinTrailPool"] = pool_index.get("FX\\SurvivalCrystalSpinTrail", -1)
+    values["@missileAttack"] = "SurvivalMissileAttackProjectile"
+    values["@hudShardsIcon"] = sv["hudShardsIcon"]["position2D"]
+    hi = sv["hudShardsIcon"]
+    values["@hudCountDefaultSize"] = hi["countDefaultSize"]
+    values["@hudLeftSideInitialX"] = hi["leftSideInitialX"]
+    values["@hudIconInLeftSide"] = hi["iconInLeftSide"]
+    cw = hi["charWidths"]
+    values["@hudCharWidths"] = [cw[c] for c in "0123456789/"]
+    return lf.pack(lf.SURVIVAL_FIELDS, values, attack_index)
 
 
 def write_title_cards(level, path):

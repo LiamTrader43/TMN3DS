@@ -59,7 +59,7 @@ static void spearStateMoveToCharge(Enemy* e, Scene* s, int step, float dt)
 			changeState(e, s, ENEMY_IDLE);
 			break;
 		}
-		moveInDirection(e, 0, signf(n), c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+		moveInDirection(e, 0, signf(n), c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		if (rangeIsWithin(c->currentAttack->depth, n)) {
 			c->wasStateInterrupted = false;
 			changeState(e, s, SPEAR_CHARGE);
@@ -81,7 +81,7 @@ static void spearStateCharge(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->currentAttack = e->specialAttack;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->collideWithBoundaryX = false;
 		c->affectedByPassiveSpeed = false;
 		if (e->isRunInCharge) {
@@ -107,8 +107,8 @@ static void spearStateCharge(Enemy* e, Scene* s, int step, float dt)
 			physicsHeightAt(s->map, pos(e).x, pos(e).y, &f);
 			e->spearDelayRunInGravity = (f & 0x0200) != 0;
 			if (!e->spearDelayRunInGravity) {
-				c->accel.z = c->cls->gravityAcceleration;
-				c->maxSpeed.z = c->cls->gravityMaxSpeed;
+				c->accel.z = charGravityAccel(c);
+				c->maxSpeed.z = charGravityMax(c);
 			}
 		}
 		if ((c->anim.finished && animIs(e, c->currentAttack->anim)) || e->isRunInCharge)
@@ -122,7 +122,10 @@ static void spearStateCharge(Enemy* e, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_DESTRUCTOR:
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
+		else
+			c->collisionMask |= COL_CAMERA;
 		c->collideWithBoundaryX = true;
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e);
 		c->cvt->stopAttack(c, s, false);
@@ -140,8 +143,8 @@ static void spearStateChargeBounce(Enemy* e, Scene* s, int step, float dt)
 		scenePlaySound(s, f->chargeBounceSound);
 		play(e, "SpearBounce");
 		c->speed = (Vec3){ f->chargeBounceDisplacement.speed * (float)(-charHValue(c)), 0, 0 };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ f->chargeBounceDisplacement.deceleration, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ f->chargeBounceDisplacement.deceleration, 0, charGravityAccel(c) };
 		c->localTimer = 0;
 		break;
 	case STEP_TICK:

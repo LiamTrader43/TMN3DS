@@ -85,8 +85,13 @@ enum {
 	RODNEY_LASSO_ATTACK_RECOVERY, RODNEY_POST_ATTACK_IDLE, RODNEY_TURN, TURBO_GRENADE_DROP,
 };
 
-static bool isRodney(const Enemy* e) { return e->data->e.kind == ENEMY_ROADKILL_RODNEY || e->data->e.kind == ENEMY_ROADKILL_RODNEY_TURBO; }
+static bool isRodney(const Enemy* e)
+{
+	return e->data->e.kind == ENEMY_ROADKILL_RODNEY || e->data->e.kind == ENEMY_ROADKILL_RODNEY_TURBO ||
+	       e->data->e.kind == ENEMY_ROADKILL_RODNEY_SURVIVAL;
+}
 static bool isRodneyTurbo(const Enemy* e) { return e->data->e.kind == ENEMY_ROADKILL_RODNEY_TURBO; }
+static bool isRodneySurvival(const Enemy* e) { return e->data->e.kind == ENEMY_ROADKILL_RODNEY_SURVIVAL; }
 
 // Animator.CurrentAnimationName (no flipped version, no replay)
 static void setAnimationName(Enemy* e, const char* name)
@@ -135,7 +140,8 @@ static Rect lassoGrabBox(const Enemy* e)
 
 static bool testLassoAttackGrab(const Enemy* e, const Player* p)
 {
-	return p && charCanCurrentlyBeGrabbed(&p->c) && hitsPlayer(e, e->lassoBox, e->specialAttack, p);
+	// (a mutated player: hit instead of grabbed)
+	return p && (playerIsMutationApplied(p) || charCanCurrentlyBeGrabbed(&p->c)) && hitsPlayer(e, e->lassoBox, e->specialAttack, p);
 }
 
 // LassoObject: the rope's tiles from Rodney's anchor to the victim (or its full length, with a tip, on a miss).
@@ -226,9 +232,14 @@ static void lassoAttackTick(Enemy* e, Scene* s, float dt)
 	if (animIs(e, c->currentAttack->anim) && c->anim.finished) {
 		e->lassoBox = lassoGrabBox(e);
 		e->hasLassoBox = true;
-		if (testLassoAttackGrab(e, e->target))
-			changeState(e, s, RODNEY_LASSO_GRAB); // (no mutations)
-		else
+		if (testLassoAttackGrab(e, e->target)) {
+			if (playerIsMutationApplied(e->target)) { // (a mutation's hurt by it, the lasso comes back)
+				charApplyAttackDirect(&e->target->c, s, e->target->c.obj.pos, &c->currentAttackDamage, -1);
+				changeState(e, s, RODNEY_LASSO_ATTACK_RECOVERY);
+			} else {
+				changeState(e, s, RODNEY_LASSO_GRAB);
+			}
+		} else
 			changeState(e, s, RODNEY_LASSO_GRAB_MISS);
 	} else {
 		charUpdateAttack(c, s, dt, HOMING_NORMAL);
@@ -238,14 +249,16 @@ static void lassoAttackTick(Enemy* e, Scene* s, float dt)
 // RoadkillRodneyTurbo.ShootProjectileAttack: its grenades, all around it
 static bool turboShoot(Enemy* e, Scene* s)
 {
-	if (!isRodneyTurbo(e))
+	if (!isRodneyTurbo(e) && !isRodneySurvival(e))
 		return false;
 	Character* c = C(e);
 	const AttackStats* cur = c->currentAttack;
 	if (!cur || cur->projectileAttack < 0)
 		return true;
 	const AttackStats* pa = attackAt(s->attacks, cur->projectileAttack);
-	int n = F(e)->grenadeCount;
+	// (RoadkillRodneySurvival: CurrentGrenadeCount, its rank's)
+	int n = !isRodneySurvival(e) ? F(e)->grenadeCount
+	        : e->rank == 2 ? F(e)->grenadeCountRank2 : e->rank == 3 ? F(e)->grenadeCountRank3 : 0;
 	for (int i = 0; i < n; i++) {
 		float radian = (float)i * ((float)3.14159265358979323846 * 2.0f) / (float)n + (float)3.14159265358979323846 / 4.0f;
 		float x = (float)cos((double)radian), y = (float)sin((double)radian); // (ParisMath.Vector2FromAngle)
@@ -263,12 +276,12 @@ static void rodneyRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 	Character* c = C(e);
 	const LvlEnemyFields* f = F(e);
 	switch (st) {
-	case TURBO_GRENADE_DROP: // RoadkillRodneyTurbo.StateGrenadeDrop
+	case TURBO_GRENADE_DROP: // RoadkillRodneyTurbo.StateGrenadeDrop (RoadkillRodneySurvival's: its rank's drop)
 		if (step == STEP_CONSTRUCTOR) {
-			c->currentAttack = e->specialAttack2;
+			c->currentAttack = isRodneySurvival(e) && e->rank != 2 ? e->specialAttack3 : e->specialAttack2;
 			if (isFullyOnScreen(e, s))
 				c->collisionMask |= COL_CAMERA;
-		} else if (step == STEP_DESTRUCTOR) {
+		} else if (step == STEP_DESTRUCTOR && !gSurvival) {
 			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		}
 		baseStateAttack(e, s, step, dt);
@@ -287,7 +300,7 @@ static void rodneyRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			c->attackLoopTimer = d * (float)f->attackAnimationLoopCount;
 			if (isFullyOnScreen(e, s))
 				c->collisionMask |= COL_CAMERA;
-		} else if (step == STEP_DESTRUCTOR) {
+		} else if (step == STEP_DESTRUCTOR && !gSurvival) {
 			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		}
 		baseStateAttack(e, s, step, dt);
@@ -389,7 +402,7 @@ static void rodneyRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			play(e, "Turnaround");
 			wanderReleaseToken(e);
 			e->selectNewWanderSpot = true;
@@ -462,10 +475,10 @@ static void rodneyStateRoaming(Enemy* e, Scene* s, int step, float dt)
 		float dx = e->wanderDest[0] - pos(e).x, dy = e->wanderDest[1] - pos(e).y;
 		if (dx != 0 || dy != 0)
 			normalize(&dx, &dy);
-		walkInDirection(e, dx, dy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+		walkInDirection(e, dx, dy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		if (charHasCollidedWithPlayfieldOnX(c)) {
 			float sy = (float)((dy > 0) - (dy < 0));
-			walkInDirection(e, 0.0f * sy, 1.0f * sy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, true);
+			walkInDirection(e, 0.0f * sy, 1.0f * sy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		}
 		Player* t = NULL;
 		Rect reach = offsetExt(e, charGetAttackReach(c, e->defaultAttack));
@@ -490,7 +503,7 @@ static void rodneyStateRoaming(Enemy* e, Scene* s, int step, float dt)
 				break;
 			}
 		setTarget(e, s, t);
-		if (e->target && ring(e->target)->tokenHolderCount == 0 && tryStartAttack(e, false))
+		if (e->target && !playerIsMutationApplied(e->target) && ring(e->target)->tokenHolderCount == 0 && tryStartAttack(e, false))
 			changeState(e, s, RODNEY_LASSO_ATTACK);
 		break;
 	}
@@ -498,6 +511,16 @@ static void rodneyStateRoaming(Enemy* e, Scene* s, int step, float dt)
 		if (e->wanderHasToken && wanderHasReachedDestination(e))
 			changeState(e, s, RODNEY_TURN);
 		break;
+	}
+	// RoadkillRodneySurvival.StateRoaming (after Rodney's): ranked, its grenades every so often (its rank's delay)
+	if (isRodneySurvival(e) && step == STEP_TICK && !c->stateChanged && e->rank > 1 && e->grenadeDropTimer > 0) {
+		e->grenadeDropTimer -= dt;
+		if (e->grenadeDropTimer <= 0 && isReadyToAttack(e)) {
+			if (isFullyOnScreen(e, s))
+				changeState(e, s, TURBO_GRENADE_DROP);
+			const Range* r = e->rank == 2 ? &F(e)->grenadeDropDelayRank2 : &F(e)->grenadeDropDelayRank3;
+			e->grenadeDropTimer = sceneRandomFloat(s, "RoadkillRodneySurvival.StateRoaming", r->min, r->max);
+		}
 	}
 	// RoadkillRodneyTurbo.StateRoaming (after Rodney's): its grenades every so often, when it's all on screen
 	if (isRodneyTurbo(e) && step == STEP_TICK && !c->stateChanged) {
@@ -518,6 +541,6 @@ static void rodneyAfterApplyPushback(Character* c, Character* instigator)
 	if (!isRodney(e) || !instigator)
 		return;
 	c->speed.z = F(e)->pushbackVerticalSpeed;
-	c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-	c->accel.z = c->cls->gravityAcceleration;
+	c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+	c->accel.z = charGravityAccel(c);
 }

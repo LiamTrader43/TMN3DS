@@ -311,7 +311,7 @@ static void triStartCharge(Enemy* e, Scene* s, bool fromOutsideScreen)
 {
 	Character* c = C(e);
 	c->currentAttack = e->specialAttack;
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 	startAttack(e, s);
 	c->hasAttackLoopTimer = false;
 	if (fromOutsideScreen) {
@@ -363,7 +363,7 @@ static void triStateCharge(Enemy* e, Scene* s, int step, float dt)
 			}
 			float sp = c->cls->runSpeed;
 			c->speed = (Vec3){ sp * vx, sp * vy, 0 };
-			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 		}
 		charUpdateAttack(c, s, dt, HOMING_NORMAL);
 		if (e->triIsStampedeCharge && !e->triDespawnAfterStampede && c->collideWithNoTiles && isFullyOnScreen(e, s) &&
@@ -394,7 +394,10 @@ static void triStateCharge(Enemy* e, Scene* s, int step, float dt)
 		c->canBeMovedByClientAttack = true;
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e);
 		c->hasArmor = false;
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
+		else
+			c->collisionMask |= COL_CAMERA;
 		c->cvt->stopAttack(c, s, false);
 		e->triIsStampedeCharge = false;
 		e->triDespawnAfterStampede = false;
@@ -414,7 +417,7 @@ static void triStateRunInCharge(Enemy* e, Scene* s, int step, float dt)
 	case STEP_TICK: {
 		float sp = c->cls->runSpeed * (float)charHValue(c);
 		c->speed = (Vec3){ sp, 0, 0 };
-		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 		charUpdateAttack(c, s, dt, HOMING_NORMAL);
 		if (c->collideWithNoTiles && isFullyOnScreen(e, s) && !triCollidingWithPlayfield(e, s))
 			c->collideWithNoTiles = false;
@@ -429,7 +432,10 @@ static void triStateRunInCharge(Enemy* e, Scene* s, int step, float dt)
 	}
 	case STEP_DESTRUCTOR:
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e);
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
+		else
+			c->collisionMask |= COL_CAMERA;
 		c->cvt->stopAttack(c, s, false);
 		break;
 	}

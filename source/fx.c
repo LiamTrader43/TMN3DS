@@ -174,19 +174,23 @@ SceneObject* sceneSpawnByPath(Scene* s, const char* path, Vec3 pos)
 	return sceneSpawnPooled(s, scenePoolIndex(s, path), pos);
 }
 
+// GameInfo._randomizedFXSequences: the game's for the whole session (every stage, room and survival dimension's)
+static RandomizedFX gRandomizedFX[SCENE_MAX_RANDOMIZED_FX];
+static int          gRandomizedFXCount;
+
 const char* sceneSelectRandomizedFX(Scene* s, const LvlPathList* list)
 {
 	if (list->count <= 0)
 		return "";
-	// The list's sequence (GameInfo._randomizedFXSequences, by list).
+	// The list's sequence (by list).
 	RandomizedFX* seq = NULL;
-	for (int i = 0; i < s->randomizedFXCount && !seq; i++)
-		if (s->randomizedFX[i].list == list)
-			seq = &s->randomizedFX[i];
+	for (int i = 0; i < gRandomizedFXCount && !seq; i++)
+		if (gRandomizedFX[i].list == list)
+			seq = &gRandomizedFX[i];
 	if (!seq) {
-		if (s->randomizedFXCount >= SCENE_MAX_RANDOMIZED_FX)
+		if (gRandomizedFXCount >= SCENE_MAX_RANDOMIZED_FX)
 			return list->paths[0];
-		seq = &s->randomizedFX[s->randomizedFXCount++];
+		seq = &gRandomizedFX[gRandomizedFXCount++];
 		seq->list = list;
 		seq->orderCount = 0;
 	}
@@ -317,7 +321,16 @@ void attackResultSpawnHitFX(Scene* s, const AttackResult* r)
 	int ry = sceneRandomInt(s, "AttackResultEx.SpawnHitFX", ov.y, ov.y + ov.h);
 	Vec3 pos = { (float)rx, victim->pos.y + 0.1f, (float)ry - 0.1f };
 	bool heavy = r->damage.valid && r->damage.attack && r->damage.attack->isHeavyHit;
-	// (The frozen-mutation spark is for mutated players.) Enemy.CanUseKOHitVFX: not FootMotorcycle.
+	extern bool playerIsMutationApplied(const struct Player* p);
+	if (r->damage.valid && victim->kind == OBJ_PLAYER && playerIsMutationApplied((const struct Player*)victim) &&
+	    (r->damage.damageType == DAMAGE_FREEZE || r->damage.damageType == DAMAGE_PARADOX_CRYSTAL_FREEZE)) {
+		FX* ice = fxSpawn(s, gSettings.hitstunFrozenVFXPath, (Vec3){ victim->pos.x, victim->pos.y + 0.1f, victim->pos.z });
+		if (ice) {
+			fxPlay(ice, r->damage.damageType == DAMAGE_PARADOX_CRYSTAL_FREEZE ? "HitstunFrozenCrystalEndVfx" : "HitstunFrozenEndVfx");
+			ice->obj.flipped = victim->flipped;
+		}
+	}
+	// Enemy.CanUseKOHitVFX: not FootMotorcycle.
 	bool koVFX = victim->kind != OBJ_ENEMY || enemyCanUseKOHitVFX((const struct Enemy*)victim);
 	const char* path = koVFX && r->victimHasJustDied ? sceneSelectRandomizedFX(s, &gSettings.particleKOVFXPath)
 	                   : heavy            ? sceneSelectRandomizedFX(s, &gSettings.particleHitHeavyVFXPath)
@@ -522,7 +535,19 @@ static void basicAnimMessage(SceneObject* o, Scene* s, SceneObject* sender, int 
 	}
 }
 
+// (Init's AddMessageLinks again: an object whose triggered color differs from its own)
+static void fadeRelink(const TriggeredFade* f, SceneObject* o, Scene* s)
+{
+	if (f->own != f->triggered) {
+		sceneLink(s, MSG_CAMBLOCK_ACTIVE_START, o);
+		sceneLink(s, MSG_CAMBLOCK_ACTIVE_END, o);
+	}
+}
+
+static void basicAnimAddMessageLinks(SceneObject* o, Scene* s) { fadeRelink(&((BasicAnim*)o)->fade, o, s); }
+
 static const ObjectVT basicAnimVT = {
+	.addMessageLinks = basicAnimAddMessageLinks,
 	.reset = basicAnimReset,
 	.tick = basicAnimTick,
 	.message = basicAnimMessage,
@@ -576,7 +601,10 @@ static void textureMessage(SceneObject* o, Scene* s, SceneObject* sender, int me
 	fadeMessage(&((TextureObject*)o)->fade, message);
 }
 
+static void textureAddMessageLinks(SceneObject* o, Scene* s) { fadeRelink(&((TextureObject*)o)->fade, o, s); }
+
 static const ObjectVT textureVT = {
+	.addMessageLinks = textureAddMessageLinks,
 	.reset = textureReset,
 	.tick = textureTick,
 	.message = textureMessage,

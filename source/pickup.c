@@ -8,6 +8,7 @@
 #include "fx.h"
 #include "player.h"
 #include "settings.h"
+#include "survival.h"
 
 enum { PICKUP_IDLE, PICKUP_COLLECTED, PICKUP_HELD_BY_NPC, PARTY_WAIT_FOR_GAME_LOAD, PARTY_MORPH };
 
@@ -32,6 +33,7 @@ static bool isBox(const Pickup* p) { return D(p)->kind <= PICKUP_BOX_PICKUP && D
                                             D(p)->kind != PICKUP_SIDE_MISSION_COLLECTIBLE; }
 static bool isParty(const Pickup* p) { return D(p)->kind == PICKUP_PARTY_PIZZA; }
 static bool isFlying(const Pickup* p) { return D(p)->kind == PICKUP_FLYING_PIZZA; }
+static bool isCrystal(const Pickup* p) { return D(p)->kind == PICKUP_CRYSTAL_SHARD_PICKUP; }
 
 static void setAnim(Animator* a, const char* name) { animatorSetAnim(a, animFind(a->set, name)); }
 static bool animValid(const Pickup* p, const char* name) { return name[0] && animFind(p->anim.set, name) >= 0; } // (AnimationID.IsValid)
@@ -75,6 +77,7 @@ static bool canPickup(const Pickup* p, const Player* pl)
 	case PICKUP_SCORE_PICKUP:
 	case PICKUP_STATUS_EFFECT_PIZZA:
 	case PICKUP_SIDE_MISSION_COLLECTIBLE:
+	case PICKUP_CRYSTAL_SHARD_PICKUP:
 		return pl && !charIsDead(&pl->c);
 	default:
 		return true;
@@ -148,6 +151,12 @@ static void applyPickupEffect(Pickup* p)
 	case PICKUP_SIDE_MISSION_COLLECTIBLE: // (SideMissionCollectible: picked up, in the save)
 		if (gPickupStoryFind)
 			gPickupStoryFind(D(p)->kind, D(p)->storyId);
+		break;
+	case PICKUP_CRYSTAL_SHARD_PICKUP: // (CrystalShardPickup: its shards counted in; its effect)
+		if (gSurvival && (canPickup(p, pl) || p->isAnonymous))
+			survivalAddCrystalShards(gSurvival, p->reward, true);
+		fxSpawn(p->scene, D(p)->pickupFXPath, (Vec3){ p->obj.pos.x + p->animOffset.x, p->obj.pos.y + p->animOffset.y,
+		                                             p->obj.pos.z + p->animOffset.z });
 		break;
 	default:
 		break;
@@ -351,6 +360,44 @@ static void boxStateIdle(Pickup* p, int step, float dt)
 	}
 }
 
+// CrystalShardPickup.StateIdle (after Pickup's): it jumps up, bounces a couple of times, then settles; once it has
+// been on screen and isn't anymore, it's gone
+static void crystalStateIdle(Pickup* p, int step)
+{
+	switch (step) {
+	case STEP_CONSTRUCTOR: {
+		bool low = gSurvival && gSurvival->info->modifierLowGravity; // (GameInfo.IsLowGravity)
+		float accel = low ? gSurvival->data->lowGravityAcceleration : gSettings.gravityAcceleration;
+		float maxSpeed = low ? gSurvival->data->lowGravityMaxSpeed : gSettings.gravityMaxSpeed;
+		p->speed = (Vec3){ 0, 0, D(p)->initialUpwardSpeed };
+		p->maxSpeed = (Vec3){ 0, 0, maxSpeed };
+		p->accel = (Vec3){ 0, 0, accel };
+		fxSpawn(p->scene, D(p)->pickupFXPath, p->obj.pos);
+		scenePlaySound(p->scene, D(p)->spawnSound);
+		p->animOffset = (Vec3){ 0, -8, 0 };
+		break;
+	}
+	case STEP_TICK:
+		if (p->wasVisibleOnScreen && !p->obj.visibleOnScreen) {
+			despawn(p); // (Active = false)
+			break;
+		}
+		if (collidedOnZ(p)) {
+			if ((float)p->bounceCount < D(p)->bounceCountMax) {
+				p->bounceCount++;
+				p->speed.z = D(p)->initialUpwardSpeed * (1.0f / (float)(p->bounceCount + 1));
+			} else {
+				p->accel = (Vec3){ 0, 0, gSettings.gravityAcceleration * 0.05f };
+				p->maxSpeed = (Vec3){ 0, 0, gSettings.gravityMaxSpeed * 0.01f };
+				p->speed.z = D(p)->initialUpwardSpeed * (1.0f / (float)(p->bounceCount + 1)) * 0.2f;
+			}
+		}
+		p->wasVisibleOnScreen = p->obj.visibleOnScreen;
+		p->animOffset = (Vec3){ 0, -8, 0 };
+		break;
+	}
+}
+
 // FlyingPizza.StateIdle (after Pickup's): once it has been on screen and isn't anymore, it's gone
 static void flyingStateIdle(Pickup* p, int step)
 {
@@ -543,6 +590,8 @@ static void runState(Pickup* p, uint8_t st, int step, float dt)
 			partyStateIdle(p, step, dt);
 		if (isFlying(p))
 			flyingStateIdle(p, step);
+		if (isCrystal(p))
+			crystalStateIdle(p, step);
 		break;
 	case PICKUP_COLLECTED:
 		if (isCameo(p))
@@ -551,6 +600,8 @@ static void runState(Pickup* p, uint8_t st, int step, float dt)
 			collectibleStateCollected(p, step, dt);
 		else
 			stateCollected(p, step, dt);
+		if (isCrystal(p) && (step == STEP_CONSTRUCTOR || step == STEP_TICK))
+			p->animOffset = (Vec3){ 0, -8, 0 };
 		break;
 	case PARTY_WAIT_FOR_GAME_LOAD:
 		if (step == STEP_CONSTRUCTOR) {
@@ -627,6 +678,16 @@ static void pickupReset(SceneObject* o, Scene* s)
 		setAnim(&p->anim, D(p)->unopenedIdleAnim);
 		p->wasVisibleOnScreen = false;
 	}
+	if (isCrystal(p)) { // CrystalShardPickup.Reset (its palette the dimension's: drawing)
+		p->reward = 1;
+		if (gSurvival) {
+			int lv = gSurvival->info->level - 1; // (SurvivalCrystalShardDropAmount: 1 at every level)
+			(void)lv;
+		}
+		setAnim(&p->anim, "ShardPickup");
+		p->wasVisibleOnScreen = false;
+		p->bounceCount = 0;
+	}
 	// CameoPickup.Reset and SideMissionCollectible.Reset: their idle animation; gone in an arcade game, and in story
 	// mode once found (the save's)
 	if (isCameo(p) || isCollectible(p)) {
@@ -668,6 +729,17 @@ static void pickupVisibility(SceneObject* o, Scene* s)
 	Rect r = { x + (int)ax, f->rectY + (int)ay, w, f->rectH };
 	Rect z = sceneScreenZone(s);
 	o->visibleOnScreen = rectIntersects(r, z);
+	// CrystalShardPickup.OnMovedOutsideScene (GameObjectLayer: an active one that moved, off the stage or down a pit):
+	// it's gone. (Not on the frame it spawns: JustSpawned only recomputes visibility.)
+	bool dirty = !p->hasDirtyRef || o->pos.x != p->dirtyRef.x || o->pos.y != p->dirtyRef.y || o->pos.z != p->dirtyRef.z;
+	p->dirtyRef = o->pos;
+	p->hasDirtyRef = true;
+	if (!isCrystal(p) || !o->active || !dirty || s->justSpawning)
+		return;
+	int lw = s->map->width * s->map->tileSize, lh = s->map->height * s->map->tileSize;
+	bool outside = r.w > 0 && r.h > 0 && !rectIntersects(r, (Rect){ 0, 0, lw, lh });
+	if (outside || o->pos.z <= -128)
+		despawn(p);
 }
 
 // Pickup.LoseFocus: one on its way to a player is theirs now
@@ -708,10 +780,17 @@ void pickupMove(Pickup* p, float dt)
 		p->passiveSpeed = (Vec3){ 0, 0, 0 };
 		BodyBox box = { D(p)->collisionBox.x, D(p)->collisionBox.y, D(p)->collisionBox.w, D(p)->collisionBox.h };
 		p->col = (CollisionResult){ 0 };
+		// (CrystalShardPickup.Reset adds CAMERA: held within the camera's screen zone first)
+		const StageCamera* cam = p->scene->camera;
+		if (isCrystal(p) && cam) {
+			CameraBounds cb = { .x = (int)cam->x, .y = (int)cam->y, .w = CAMERA_FRAME_W, .h = CAMERA_FRAME_H };
+			moved = physicsCameraCollision(box, moved, p->floorHeight, moved.z, &cb, &p->col);
+		}
 		physicsSetBodySpeed(p->speed);
 		Vec3 pos = physicsCollideEx(p->scene->map, box, p->obj.pos, moved, true, true, &p->col);
 		p->obj.pos = physicsCollideEx(p->scene->map, box, pos, pos, true, true, &p->col);
 		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
+		p->floorHeight = physicsBodyFloorHeight(p->scene->map, box, p->obj.pos);
 		if (p->col.hasPassiveSpeed)
 			p->passiveSpeed = p->col.passiveSpeed;
 		sceneInvalidate(p->scene, &p->obj);
@@ -766,4 +845,20 @@ void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const An
 	} else {
 		sceneAdd(s, &p->obj);
 	}
+}
+
+bool pickupIsCrystalShard(const Pickup* p) { return isCrystal(p); }
+
+void pickupForcePickup(Pickup* p, Scene* s)
+{
+	(void)s;
+	p->targetPlayer = NULL;
+	p->isAnonymous = true;
+	changeState(p, PICKUP_COLLECTED);
+}
+
+void pickupDespawn(Pickup* p, Scene* s)
+{
+	(void)s;
+	despawn(p);
 }

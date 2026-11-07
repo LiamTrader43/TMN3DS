@@ -8,6 +8,7 @@
 // there, in order, and the test also checks that each ported call site draws as often as the game's.
 // What the port can't run yet comes from the trace: the player and camera during cutscenes, and the
 // wave-blocking state of cutscene players and spawners.
+#include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,6 +40,7 @@
 #include "../../source/minigame.h"
 #include "../../source/exotic.h"
 #include "../../source/howtoplay.h"
+#include "../../source/survival.h"
 
 static void* readAll(const char* path, size_t* size)
 {
@@ -138,8 +140,14 @@ static const struct {
 	{ "Rahzar.StateBurp < FSM.ChangeState", "Enemy.StopAttack" },
 	// (Wingnut's dive ending: its BaseStateAttack's StopAttack, inlined into the state it leaves)
 	{ "Wingnut.StateDiveAttack < FSM.ChangeState < Wingnut.StateDiveAttack", "Enemy.StopAttack" },
+	// (FootSpear's charge left: its StopAttack, inlined into the state's destructor)
+	{ "FootSpear.StateCharge < FSM.ChangeState", "Enemy.StopAttack" },
 	// GroupHorizontalWanderManager.GetToken, inlined into Buzzer.StateIdle late in the run.
 	{ "Buzzer.StateIdle", "GroupHorizontalWanderManager.GetToken" },
+	{ "RoadkillRodney.StateIdle", "GroupHorizontalWanderManager.GetToken" }, // (survival's, late in the run)
+	// (Boss.Reset's own draw, inlined into BossHenchman.Reset late in a survival run (Tokka, Rahzar, the Paradox
+	// Shredder); its Enemy.Reset's into Boss.Reset. BossHenchman.Reset draws nothing itself.)
+	{ "BossHenchman.Reset", "Boss.Reset" },
 };
 
 // The particle systems' draws all happen within a ParticleFX's tick, in one fixed order; the game's JIT
@@ -159,7 +167,8 @@ static const char* siteKey(char* stack)
 	// Any enemy's attack state left (its destructor's only draws are StopAttack's), inlined into the FSM.
 	char* lt = strstr(stack, " < ");
 	const char* dot = strchr(stack, '.');
-	if (lt && dot && dot < lt && !strncmp(dot, ".StateAttack", 12) && !strncmp(lt, " < FSM.ChangeState", 18))
+	if (lt && dot && dot < lt && (!strncmp(dot, ".StateAttack", 12) || !strncmp(dot, ".StatePokeAttack", 16)) &&
+	    !strncmp(lt, " < FSM.ChangeState", 18))
 		return "Enemy.StopAttack";
 	if (lt)
 		*lt = 0;
@@ -278,12 +287,19 @@ static uint32_t replayUnrecorded(void* ctx, const char* site)
 	return gHidden[gHiddenNext++];
 }
 
+// (a gdb breakpoint: with SCNSITEFRAME, SCNSITEBT=<site prefix> calls it at each such draw that frame)
+__attribute__((noinline)) void scnSiteBreak(const char* site) { __asm__ volatile("" ::"r"(site)); }
+
 static uint32_t replayRandom(void* ctx, const char* site)
 {
 	(void)ctx;
 	// SCNSITEFRAME=<frame>: every draw the port makes that frame, in order.
-	if (getenv("SCNSITEFRAME") && gFrame == atoi(getenv("SCNSITEFRAME")))
+	if (getenv("SCNSITEFRAME") && gFrame == atoi(getenv("SCNSITEFRAME"))) {
 		fprintf(stderr, "    draw %s\n", site);
+		const char* bt = getenv("SCNSITEBT");
+		if (bt && !strncmp(site, bt, strlen(bt)))
+			scnSiteBreak(site);
+	}
 	site = particleKey(site);
 	SiteQueue* q = queueFor(site, false);
 	q = q ? q : queueFor(site, true);
@@ -298,9 +314,17 @@ static uint32_t replayRandom(void* ctx, const char* site)
 	// Methods the game's JIT inlined into their callers late in the run: when the game has no draw at the
 	// port's site this frame but has one at the caller's, it's that.
 	static const struct { const char* site, *caller; } kInlinedCallers[] = {
+		{ "Enemy.CheckSpawnEnemyPickup", "Enemy.AnimationMessageReceived" }, // (survival's crystal shard drop)
+		{ "Triceraton.Reset", "TriceratonEnforcer.Reset" },
 		{ "Enemy.Reset", "Boss.Reset" },
 		{ "Enemy.Reset", "EnemySpawn.Reset" },
 		{ "Enemy.StopAttack", "EnemySpawn.StopAttack" },
+		{ "Enemy.StopAttack", "ParadoxShredder.BaseStateComboAttack" }, // (his combo's hits left)
+		{ "ParadoxShredder.SelectLethalRiftProjectileVariantIndex", "ParadoxShredder.SpawnBurstAttack" },
+		{ "FX.Reset", "SurvivalManager.ActivateWaveMembers" }, // (a wave's own effects reset as it starts)
+		{ "Triceraton.Reset", "SurvivalManager.ActivateWaveMembers" },
+		{ "Triceraton.Reset", "CameraBlockTrigger.InternalStartWave" },
+		{ "PlayerMutation.SetupCurrentAttack", "Player.StateMutationAttack" },
 		{ "Enemy.StopAttack", "Buzzer.StateAttackDefault" },
 		{ "Tenderizer.ShootProjectileAttack", "Tenderizer.PassengerAnimationMessageReceived" }, // (dynamite, no target)
 		{ "Enemy.StopAttack", "Tenderizer.StateDynamite" },
@@ -344,6 +368,7 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		{ "Enemy.StopAttack", "Slash.StateShellDefense" },
 		{ "Enemy.StopAttack", "Slash.StateThrowRock" },
 		{ "Enemy.StopAttack", "Slash.StateStandardAttack" },
+		{ "Enemy.StopAttack", "Bebop.StateLaserFrenzy" }, // (survival's Bebop: a frenzy into another)
 		{ "Enemy.StopAttack", "Krang.StateRocketPunch" },
 		{ "Enemy.StopAttack", "KrangTorso.StateTornado" },
 		{ "Enemy.StopAttack", "Krang.StateStandardAttack" },
@@ -453,6 +478,8 @@ typedef struct {
 	const float* wave;     // 3 per wave object
 	int          nchars;
 	const float* chars;    // C_COUNT per character
+	int          nextra;   // (a survival run's: the manager's state, the run's counts, the fade, the wave draws)
+	const float* extra;
 } Row;
 
 typedef struct {
@@ -490,6 +517,9 @@ static void loadTrace(const char* path, Trace* t)
 		k += row->nwave * 3;
 		row->nchars = (int)r[k++];
 		row->chars = r + k;
+		k += row->nchars * C_COUNT;
+		row->nextra = k < n ? (int)r[k] : 0;
+		row->extra = k < n ? r + k + 1 : NULL;
 	}
 	t->ntypes = *(int32_t*)(d + p);
 	p += 4;
@@ -594,33 +624,58 @@ static const AttackList* gGrowAttacks;
 static ParticleLibrary* gGrowParticles;
 
 // GameObjectPoolManager.AddPoolInternal for a pool that's run out: new copies of its first object, named on from
-// the pool's last (POOLED_<name>_<index>). (Projectiles only: the only pools seen running out.)
+// the pool's last (POOLED_<name>_<index>). (Projectiles, effects and particle effects: the pools seen running out.)
 static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 {
 	(void)ctx;
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
 	const LvlPool* pd = (const LvlPool*)(gLvl + lh->poolsOffset) + pool;
 	const LvlObject* t = (const LvlObject*)(gLvl + lh->objectsOffset) + pd->firstObject;
-	if (t->kind != LVL_OBJ_PROJECTILE)
+	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX)
 		return 0;
-	const LvlProjectile* data = (const LvlProjectile*)(gLvl + lh->projectilesOffset) + t->data;
 	size_t base = strlen(t->name);
 	const char* us = strrchr(t->name, '_');
 	if (us)
 		base = (size_t)(us - t->name);
 	int made = 0;
 	for (; made < count; made++) {
-		Projectile* p = calloc(1, sizeof(Projectile));
+		SceneObject* o = NULL;
 		char* name = malloc(base + 8);
-		if (!p || !name) {
-			free(p);
+		if (t->kind == LVL_OBJ_PROJECTILE) {
+			const LvlProjectile* data = (const LvlProjectile*)(gLvl + lh->projectilesOffset) + t->data;
+			Projectile* p = calloc(1, sizeof(Projectile));
+			if (p && name) {
+				projectileInit(p, data, t, loadSet(gRomfs, data->animSet), gGrowAttacks, gGrowParticles, s);
+				o = &p->c.obj;
+			} else {
+				free(p);
+			}
+		} else if (t->kind == LVL_OBJ_FX) {
+			const LvlFX* data = (const LvlFX*)(gLvl + lh->fxOffset) + t->data;
+			FX* fx = calloc(1, sizeof(FX));
+			if (fx && name) {
+				fxInit(fx, data, t, loadSet(gRomfs, data->animSet), s);
+				o = &fx->obj;
+			} else {
+				free(fx);
+			}
+		} else {
+			const LvlParticleFX* data = (const LvlParticleFX*)(gLvl + lh->particleFXOffset) + t->data;
+			ParticleFX* pfx = calloc(1, sizeof(ParticleFX));
+			if (pfx && name) {
+				particleFXInit(pfx, data, t, gGrowParticles, s);
+				o = &pfx->obj;
+			} else {
+				free(pfx);
+			}
+		}
+		if (!o) {
 			free(name);
 			break;
 		}
-		projectileInit(p, data, t, loadSet(gRomfs, data->animSet), gGrowAttacks, gGrowParticles, s);
 		snprintf(name, base + 8, "%.*s_%03d", (int)base, t->name, s->pools[pool].count + made);
-		p->c.obj.name = name;
-		out[made] = &p->c.obj;
+		o->name = name;
+		out[made] = o;
 	}
 	return made;
 }
@@ -641,6 +696,8 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	(void)ctx;
 	if (id != 0 || gPlayerAdded)
 		return false;
+	if (gCarrying && gCarry.keepsPushback) // (the same pooled object: its factor as it is now, SetActiveModifier's)
+		gCarry.pushbackSpeedFactor = gPlayer.c.pbSpeedFactor;
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
 	playerInit(&gPlayer, gChr, &gChars->settings, gPlayerSet, gAttacks, s, NULL, NULL);
 	const LvlPlayerClass* classes = (const LvlPlayerClass*)(gLvl + lh->playerClassesOffset);
@@ -651,10 +708,16 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	if (s->story)
 		playerSetStoryProgress(&gPlayer, getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0,
 		                       getenv("SCNSCORE") ? atoi(getenv("SCNSCORE")) : 0);
+	// (survival's start: the hero's crystals' bonuses, SCNCRYSTALS as the oracle's save had them: a fresh save's none)
+	if (gSurvival && !gCarrying)
+		playerSetSurvivalStats(&gPlayer, gSurvival->data, getenv("SCNCRYSTALS") ? atoi(getenv("SCNCRYSTALS")) : 0,
+		                       gSurvival->info->kidsMode);
 	if (gCarrying)
 		playerApplyCarry(&gPlayer, &gCarry);
 	playerLinkMessages(&gPlayer);
 	playerSpawn(&gPlayer, pos.x, pos.y, pos.z, forced);
+	if (gSurvival)
+		gPlayer.c.obj.pooled = true; // (survival: POOLED_<character>_000, despawned between arenas)
 	gPlayerAdded = true;
 	return true;
 }
@@ -767,6 +830,20 @@ static const char* stateName(const SceneObject* o, int state)
 	return o->kind == OBJ_PLAYER ? playerStateName(state) : enemyStateName(state);
 }
 
+// Survival: the run (SurvivalInfo), the dimension's manager, ContextManager around it
+static SurvivalInfo       gSurvInfo;
+static Survival           gSurv;
+static SurvivalContextRun gSurvRun;
+static void survHudTick(Scene* s, float dt, void* ctx) { (void)s; survivalHudTick(ctx, dt); }
+static void survSwitch(void* ctx, int where, float duration) { (void)ctx; survivalContextSwitch(&gSurvRun, where, duration); }
+// (Extra's columns, as TMNTExtract survival records them)
+enum { X_STATE, X_WAVES, X_ARENAS, X_CRYSTALS, X_REQUIRED, X_LEVEL, X_MODIFIER, X_DIMENSION, X_FADE, X_LOADING, X_TIMER,
+       X_WAVE_DRAWS, X_COUNT };
+static const char* kExtraColumns[X_COUNT] = { "state", "waves", "arenas", "crystals", "required", "level", "modifier",
+	"dimension", "fade", "loading", "timer", "waveDraws" };
+static long gWaveDraws;
+static int  gLastWaveMti = -1;
+
 int main(int argc, char** argv)
 {
 	gPlayerSetLoader = loadSetForCutscene; // (radical mode's flash)
@@ -780,13 +857,22 @@ int main(int argc, char** argv)
 	if (getenv("SCNSOUNDS"))
 		gPlaySoundHook = printSound;
 
+	// (a survival run's next dimension: its level and stage loaded in place of the last's, the run going on from the
+	// frame of the switch)
+	const char* lvlPath = argv[3];
+	const char* stgPath = argv[2];
+	static char nextLvlPath[512], nextStgPath[512];
+	int resumeFrame = -1;
+	bool traceLoaded = false;
+reload:;
+	gInSetup = true; // (a next dimension's setup: the recording's draws of the switch, labeled as a setup's)
 	size_t size;
-	uint8_t* lvl = readAll(argv[3], &size);
+	uint8_t* lvl = readAll(lvlPath, &size);
 	size_t lzHead, lzSize = lz11Size(lvl, size, &lzHead); // (tools/pack_level.py's are LZ11)
 	if (lzSize) {
 		uint8_t* d = malloc(lzSize);
 		if (!d || !lz11Decode(lvl + lzHead, size - lzHead, d, lzSize)) {
-			fprintf(stderr, "%s: broken LZ11\n", argv[3]);
+			fprintf(stderr, "%s: broken LZ11\n", lvlPath);
 			return 2;
 		}
 		free(lvl);
@@ -795,10 +881,15 @@ int main(int argc, char** argv)
 	}
 	const LvlHeader* lh = (const LvlHeader*)lvl;
 	if (lh->magic != LVL_MAGIC) {
-		fprintf(stderr, "%s: not a level file\n", argv[3]);
+		fprintf(stderr, "%s: not a level file\n", lvlPath);
 		return 2;
 	}
 	const LvlObject* objs = (const LvlObject*)(lvl + lh->objectsOffset);
+	// (a survival dimension's level: its survival section)
+	const LvlSurvival* sv = lh->survivalOffset ? (const LvlSurvival*)(lvl + lh->survivalOffset) : NULL;
+	bool survival = sv != NULL;
+	const LvlSurvivalPortal* survPortalData = (const LvlSurvivalPortal*)(lvl + lh->survivalPortalsOffset);
+	SurvivalPortal* survPortals = calloc(lh->survivalPortalCount ? lh->survivalPortalCount : 1, sizeof(SurvivalPortal));
 	// (SCNSTORY=1: a story mode game, as the game's GameMode: the level given its story mode export)
 	bool story = getenv("SCNSTORY") && atoi(getenv("SCNSTORY"));
 	const LvlEnemy* enemies = (const LvlEnemy*)(lvl + lh->enemiesOffset);
@@ -829,9 +920,12 @@ int main(int argc, char** argv)
 		return 2;
 	}
 
-	Trace trace;
-	loadTrace(argv[5], &trace);
-	loadRandomLog(argv[6]);
+	static Trace trace;
+	if (!traceLoaded) { // (once for the run: a next dimension's level carries on through them)
+		loadTrace(argv[5], &trace);
+		loadRandomLog(argv[6]);
+		traceLoaded = true;
+	}
 
 	// The rooms (one scene each, object for object in the game's order), their stages and cameras.
 	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the rooms' own
@@ -846,7 +940,7 @@ int main(int argc, char** argv)
 		if (lh->roomCount)
 			snprintf(stagePath, sizeof(stagePath), "%s/%s", romfs, rooms[rm].stagePath);
 		else
-			snprintf(stagePath, sizeof(stagePath), "%s", argv[2]);
+			snprintf(stagePath, sizeof(stagePath), "%s", stgPath);
 		const float* camPath;
 		int pathCount;
 		float camX, camY;
@@ -1054,6 +1148,8 @@ int main(int argc, char** argv)
 			                   sc);
 		} else if (o->kind == LVL_OBJ_HOWTOPLAY_SEQUENCE && htp) {
 			sceneAdd(sc, howToPlayAddSequence(&gHtp, o, &htpData[o->data]));
+		} else if (o->kind == LVL_OBJ_SURVIVAL_PORTAL) {
+			survivalPortalInit(&survPortals[o->data], &survPortalData[o->data], o, loadSet(romfs, survPortalData[o->data].animSet), sc);
 		} else {
 			waveProxyInit(&proxies[i], o, isWaveObjectType(o->type), sc);
 		}
@@ -1109,7 +1205,30 @@ int main(int argc, char** argv)
 		gScenes[rm].randomOverride = replayRandom;
 		gScenes[rm].randomUnrecorded = replayUnrecorded;
 	}
-	if (htp) {
+	if (survival) {
+		// GameInfo.StartSurvival (CharacterSelect's: the first dimension the wave randomizer picks, as the oracle's
+		// SCNWAVESEED), then the dimension's context: SurvivalManager.LoadDimension's scene (spawner off, Init, Reset,
+		// SwitchToScene: in play)
+		if (resumeFrame < 0) // (a next dimension: the run's SurvivalInfo goes on)
+			survivalInfoStart(&gSurvInfo, sv, getenv("SCNWAVESEED") ? atoi(getenv("SCNWAVESEED")) : 1, -1, 0);
+		if (gSurvInfo.currentDimension != sv->dimension) {
+			fprintf(stderr, "the run starts in dimension %d, the level is %d\n", gSurvInfo.currentDimension, sv->dimension);
+			return 2;
+		}
+		memset(&gSurv, 0, sizeof(gSurv));
+		gSurv.s = &gScenes[0];
+		gSurv.info = &gSurvInfo;
+		gSurv.data = sv;
+		gSurvival = &gSurv; // (GameMode Survival through the scene's setup)
+		gMutationSetLoader = loadSetForCutscene;
+		gScenes[0].spawnerOffOnStart = true;
+		// (Scene2d.Init's reset, LoadDimension's reset, then SwitchToScene: the new scene is already the active one,
+		// so it loses focus (pooled effects stopped and put away) and regains it)
+		sceneReset(&gScenes[0]);
+		sceneReset(&gScenes[0]);
+		sceneLoseFocus(&gScenes[0]);
+		sceneRegainFocus(&gScenes[0]);
+	} else if (htp) {
 		// (the How To Play's context: its scene loaded, Init, then Reset: the HUD's reset first, then the objects')
 		howToPlayReset(&gHtp);
 		sceneReset(&gScenes[0]);
@@ -1142,11 +1261,23 @@ int main(int argc, char** argv)
 	sc = &gScenes[0], cm = &gCams[0], co = &gCamObjs[0], mp = &gMaps[0];
 	stageRoomsReset(&gStage);
 	contextFadeReset();
+	if (survival) {
+		// SurvivalContext.Init (the manager: LoadDimension's rest), Reset; ContextManager.DoneLoading (from character
+		// select's fade: faded out)
+		SurvivalHost host = { .ctx = NULL, .switchContext = survSwitch };
+		survivalInit(&gSurv, &gSurvInfo, sc, sv, &groups, &host);
+		survivalReset(&gSurv);
+		sc->hudTick = survHudTick;
+		sc->hudTickCtx = &gSurv;
+		contextFadeOut(0, (const uint8_t[4]){ 0, 0, 0, 255 });
+		gContextFade.requestFadeOut = false;
+		survivalContextDoneLoading(&gSurvRun);
+	}
 
 #define pl gPlayer
 	bool playerAdded = false, playerLive = false, cameraTargeted = false, livesSet = false;
 
-	skipDrawsBefore(0);
+	skipDrawsBefore(resumeFrame >= 0 ? resumeFrame : 0);
 	gInSetup = false;
 	const float dt = 1.0f / 60.0f;
 	int frames = maxFrames > 0 && maxFrames < trace.frames ? maxFrames : trace.frames;
@@ -1154,8 +1285,14 @@ int main(int argc, char** argv)
 	// The game's player in the trace: "<class>|POOLED_<character>_<n>".
 	char playerTag[64];
 	snprintf(playerTag, sizeof(playerTag), "|POOLED_%s_", argv[4]);
-	for (int f = 0; f < frames; f++) {
+	for (int f = resumeFrame >= 0 ? resumeFrame : 0; f < frames; f++) {
 		gFrame = f;
+		{
+			extern int gSurvivalDebugFrame;
+			gSurvivalDebugFrame = f;
+			if (getenv("SCNFRAMEBT") && f == atoi(getenv("SCNFRAMEBT"))) // (gdb: break scnSiteBreak at that frame's start)
+				scnSiteBreak("frame");
+		}
 		const Row* r = &trace.rows[f];
 		const Row* prev = f > 0 ? &trace.rows[f - 1] : r;
 		// The game's player in the trace (from when its cutscene spawns it).
@@ -1165,7 +1302,7 @@ int main(int argc, char** argv)
 				playerIndex = (int)c[C_INDEX];
 		}
 		// Wave objects not ported: their state from the game (as of the previous frame).
-		for (int k = 0; k < prev->nwave; k++) {
+		for (int k = 0; !survival && k < prev->nwave; k++) {
 			const float* w = prev->wave + k * 3;
 			int idx = (int)w[0], gi = gRoomFirst[room] + idx; // (the room's own index; gi among all the objects)
 			if (idx >= 0 && idx < gRoomObjects[room] && objs[gi].kind == LVL_OBJ_OTHER) {
@@ -1191,6 +1328,59 @@ int main(int argc, char** argv)
 			livesSet = true;
 		}
 		beginFrameDraws();
+		if (survival) {
+			// ContextManager.Tick (survivalContextFrame), SurvivalContext.Tick (the scene, then the manager), then
+			// PlayerManager's and GameInfo's (SurvivalInfo.Tick)
+			int fr;
+			if (resumeFrame == f) {
+				// (the switch's frame, the next dimension's context loaded: ContextManager.Tick goes on with its fade
+				// and the new context's tick)
+				contextFadeTick(dt);
+				fr = gSurvRun.loadingState != SURV_CONTEXT_FADE_OUT ? SURVIVAL_FRAME_TICK : SURVIVAL_FRAME_FADE_OUT;
+			} else {
+				fr = survivalContextFrame(&gSurvRun, dt);
+			}
+			if (fr == SURVIVAL_FRAME_SWITCH) {
+				// The context's switch (TravelToDimension): the old one's gone (the player's PlayerInfo kept), the next
+				// dimension's level and stage loaded, its SurvivalContext's Init, Reset, Load, DoneLoading.
+				const LvlSurvivalDimension* nd = &gSurvInfo.dims[gSurvInfo.currentDimension];
+				char lower[16];
+				snprintf(lower, sizeof(lower), "%s", nd->name);
+				for (char* q = lower; *q; q++)
+					*q = (char)tolower((unsigned char)*q);
+				snprintf(nextLvlPath, sizeof(nextLvlPath), "%s/level/Survival_%s.lvl", romfs, nd->name);
+				snprintf(nextStgPath, sizeof(nextStgPath), "%s/stage/Survival/Dimension_%s_BasePacked.stg", romfs, lower);
+				if (gPlayerAdded) {
+					gCarry = playerSaveCarry(&pl);
+					gCarrying = true;
+					gPlayerAdded = false;
+				}
+				printf("  frame %d: dimension %s (level %d)\n", f, nd->name, gSurvInfo.level);
+				lvlPath = nextLvlPath;
+				stgPath = nextStgPath;
+				resumeFrame = f;
+				goto reload;
+			}
+			if (fr == SURVIVAL_FRAME_TICK) {
+				sceneTick(sc, dt);
+				// (the player, a pooled object: out of the scene's list once inactive (the arena's cleanup); its
+				// PlayerInfo keeps HP, lives, score for its next spawn, Reset in between)
+				if (gPlayerAdded && gPlayer.c.obj.disposed) {
+					gCarry = playerSaveCarry(&pl);
+					gCarry.keepsPushback = true; // (the same pooled object: no Init on its next spawn)
+					gCarrying = true;
+					gPlayerAdded = false;
+				}
+				playerAdded = playerLive = gPlayerAdded;
+				if (!sc->frozeThisFrame) {
+					sceneTickSpawner(sc, dt);
+					playerAdded = playerLive = gPlayerAdded;
+				}
+				survivalTick(&gSurv, dt);
+			}
+			survivalInfoTick(&gSurvInfo, &gSurv, dt);
+			goto survivalFrameDone;
+		}
 		contextFadeTick(dt); // (ContextManager.Tick's fade, before the game's frame)
 		stageRoomsTickBefore(&gStage, sc, dt);
 		sceneTick(sc, dt);
@@ -1276,8 +1466,24 @@ int main(int argc, char** argv)
 			}
 		}
 
-		// The frame's Render: what the game reads back from it (ChromeDome's fist on the camera)
+	survivalFrameDone:
+		// SCNLIST=<frame>: our scene's list that frame (index, name, kind, active)
+		if (getenv("SCNLIST") && atoi(getenv("SCNLIST")) == f)
+			for (int k = 0; k < sc->objectCount; k++)
+				printf("  list #%d %s kind %d active %d pooled %d\n", k, sc->objects[k]->name ? sc->objects[k]->name : "?",
+				       sc->objects[k]->kind, sc->objects[k]->active, sc->objects[k]->pooled);
+		// SCNOBJ=<name part> SCNOBJF=<first frame> [SCNOBJN=<frames>]: those objects' position, activity and on-screen flag
+		if (getenv("SCNOBJ") && f >= atoi(getenv("SCNOBJF") ? getenv("SCNOBJF") : "0") &&
+		    f < atoi(getenv("SCNOBJF") ? getenv("SCNOBJF") : "0") + (getenv("SCNOBJN") ? atoi(getenv("SCNOBJN")) : 10))
+			for (int k = 0; k < sc->objectCount; k++) {
+				const SceneObject* o = sc->objects[k];
+				if (o->name && strstr(o->name, getenv("SCNOBJ")))
+					printf("  f%d obj #%d %s active %d vis %d pos (%.3f %.3f %.3f) cam (%.1f %.1f)\n", f, k, o->name, o->active,
+					       o->visibleOnScreen, o->pos.x, o->pos.y, o->pos.z, sc->camera ? sc->camera->x : 0, sc->camera ? sc->camera->y : 0);
+			}
+		// The frame's Render: what the game reads back from it (ChromeDome's fist on the camera, a mutation's facing)
 		enemyChromeDomeRender(sc);
+		playerMutationRender(sc);
 
 		// SCNLAYERS=<every n frames>: the autoscroll backdrop's layers and their active sprites (as the oracle prints them)
 		if (getenv("SCNLAYERS") && atoi(getenv("SCNLAYERS")) > 0 && f % atoi(getenv("SCNLAYERS")) == 0)
@@ -1386,7 +1592,7 @@ int main(int argc, char** argv)
 		gInCutscene = false;
 		bool bad = !checkDrawCounts(f) || gRandomError;
 		// The ported wave objects (hazards, spawners and the like): active when the game's are
-		for (int k = 0; k < r->nwave; k++) {
+		for (int k = 0; !survival && k < r->nwave; k++) {
 			const float* w = r->wave + k * 3;
 			int idx = (int)w[0];
 			if (idx < 0 || idx >= gRoomObjects[room] || objs[gRoomFirst[room] + idx].kind == LVL_OBJ_OTHER)
@@ -1397,6 +1603,24 @@ int main(int argc, char** argv)
 				       o->active);
 				bad = true;
 			}
+		}
+		if (survival && r->nextra >= X_COUNT) { // (the manager's and the run's state)
+			int mti = gSurvInfo.waveRandom.mti; // (counted from the first row on, as the oracle does)
+			if (gLastWaveMti >= 0)
+				gWaveDraws += ((mti - gLastWaveMti) % 624 + 624) % 624;
+			gLastWaveMti = mti;
+			static const int kFadeState[4] = { 0, 3, 1, 2 }; // (ours FADER_* as the engine's FadeState: FadedIn, FadedOut, FadingIn, FadingOut)
+			float ours[X_COUNT] = { gSurv.state, gSurvInfo.waveCount, gSurvInfo.arenaCount, gSurvInfo.crystalShardCount,
+			                        gSurvInfo.crystalShardsRequired, gSurvInfo.level, gSurvInfo.activeModifier,
+			                        gSurvInfo.currentDimension, kFadeState[gContextFade.state & 3], gSurvRun.loadingState, gSurv.timer,
+			                        (float)gWaveDraws };
+			for (int k = 0; k < X_COUNT; k++)
+				if (ours[k] != r->extra[k]) {
+					printf("  frame %d: survival %s game %.9g ours %.9g (state game %d ours %d)\n", f, kExtraColumns[k], r->extra[k],
+					       ours[k], (int)r->extra[X_STATE], gSurv.state);
+					bad = true;
+					break;
+				}
 		}
 		if (fabsf(cm->x - r->head[H_CAMX]) > 0 || fabsf(cm->y - r->head[H_CAMY]) > 0) {
 			printf("  frame %d: camera game (%.4f, %.4f) ours (%.4f, %.4f)\n", f, r->head[H_CAMX], r->head[H_CAMY], cm->x, cm->y);
@@ -1417,7 +1641,21 @@ int main(int argc, char** argv)
 				lastGameAnim = (int)c[C_ANIM];
 			}
 			HtpChar* hc = htp ? htpCharFor(bar) : NULL;
-			if (idx >= 0 && idx < gRoomObjects[room] && (objs[gRoomFirst[room] + idx].kind == LVL_OBJ_ENEMY ||
+			if (survival) {
+				o = idx >= 0 && idx < sc->objectCount ? sc->objects[idx] : NULL;
+				if (!o && c[C_ACTIVE]) {
+					printf("  frame %d: %s #%d isn't in our scene's list (%d objects)\n", f, trace.types[(int)c[C_ID]], idx,
+					       sc->objectCount);
+					bad = true;
+					continue;
+				}
+				if (o && c[C_ACTIVE] && strcmp(bar ? bar + 1 : "", o->name ? o->name : "") != 0 &&
+				    !(o->kind == OBJ_PLAYER && strstr(trace.types[(int)c[C_ID]], playerTag))) {
+					printf("  frame %d: game #%d is %s, ours %s\n", f, idx, trace.types[(int)c[C_ID]], o->name ? o->name : "?");
+					bad = true;
+					continue;
+				}
+			} else if (idx >= 0 && idx < gRoomObjects[room] && (objs[gRoomFirst[room] + idx].kind == LVL_OBJ_ENEMY ||
 			                                            objs[gRoomFirst[room] + idx].kind == LVL_OBJ_BREAKABLE))
 				o = sceneLevelObject(sc, idx);
 			else if (hc) {
@@ -1472,6 +1710,9 @@ int main(int argc, char** argv)
 				       pc->pendingHit.valid && pc->pendingHit.damage.attack ? pc->pendingHit.damage.attack->name : "-", pc->pendingHit.result,
 				       pc->canBeHurt, pc->freezeTimer, pc->freezeIgnoreTimer, pc->anim.paused, c[C_DELAY], pc->anim.delay,
 				       (int)c[C_PAUSED], (int)c[C_FROZEN]);
+			if (getenv("SCNWATCH") && atoi(getenv("SCNWATCH")) == idx)
+				printf("      mask 0x%x boundary %d/%d noTiles %d box (%d %d %d %d)\n", pc->collisionMask, pc->collideWithBoundaryX,
+				       pc->collideWithBoundaryY, pc->collideWithNoTiles, pc->box.x, pc->box.y, pc->box.w, pc->box.h);
 			if (getenv("SCNWATCH") && atoi(getenv("SCNWATCH")) == idx)
 				printf("      attack %s invulnerable %d onGround %d grabbable %d body %d passive (%.1f %.1f) affected %d\n",
 				       pc->currentAttack ? pc->currentAttack->name : "-", pc->isInvulnerable, charIsOnGround(pc),

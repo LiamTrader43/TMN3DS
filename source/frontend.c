@@ -1,4 +1,5 @@
 #include "frontend.h"
+#include "testinput.h"
 #include "save.h"
 
 #include <3ds.h>
@@ -70,6 +71,20 @@ static struct { char id[48]; char* text; } gStrings[MAX_STRINGS];
 static int         gStringCount;
 static FeDialogDef gDialogDefs[MAX_DIALOGS];
 static int         gDialogDefCount;
+// Survival's power levels (SurvivalPowerLevelList: their unlock, its amount, the crystals they need, their text) and
+// its dimensions (SurvivalDimensionList: name, DimensionNumber)
+enum { SURV_UNLOCK_NONE, SURV_UNLOCK_EXTRA_NP, SURV_UNLOCK_EXTRA_HP, SURV_UNLOCK_EXTRA_LIFE, SURV_UNLOCK_DIMENSION_SKIP,
+       SURV_UNLOCK_PALETTE };
+#define MAX_SURV_POWER 16
+#define MAX_SURV_DIMS  8
+static struct { int type, amount, crystals; char unlocks[48]; } gSurvPower[MAX_SURV_POWER];
+static int gSurvPowerCount;
+static struct { char name[16]; int number; } gSurvDims[MAX_SURV_DIMS];
+static int gSurvDimCount;
+static bool gSurvivalThere; // (the data has survival: see survivalThere)
+// GameSettings.SurvivalDimensionSkipLevelMax, SurvivalUnlockBannerShowDuration, SurvivalResultsMenuCrystalCountSpeed
+static int   gSurvSkipLevelMax;
+static float gSurvBannerShowDuration, gSurvCrystalCountSpeed;
 
 static const char* str(const char* id)
 {
@@ -150,6 +165,31 @@ static bool characterThere(const char* animProject)
 	return stat(path, &st) == 0;
 }
 
+// Whether the data has survival: every dimension's level and stage (survival is the Dimension Shellshock DLC's; the
+// data builder leaves it out when the game's install hasn't the DLC's files, and the main menu then has no Survival:
+// the game's own shows the DLC's store popup, DLCManager.ShowMissingRequirement)
+static bool survivalThere(void)
+{
+	if (gSurvDimCount == 0)
+		return false;
+	for (int i = 0; i < gSurvDimCount; i++) {
+		char lower[16], rel[2][96], path[256];
+		int k = 0;
+		for (; gSurvDims[i].name[k] && k < (int)sizeof(lower) - 1; k++)
+			lower[k] = (char)tolower((unsigned char)gSurvDims[i].name[k]);
+		lower[k] = 0;
+		snprintf(rel[0], sizeof(rel[0]), "level/Survival_%.40s.lvl", gSurvDims[i].name);
+		snprintf(rel[1], sizeof(rel[1]), "stage/Survival/Dimension_%s_BasePacked.stg", lower);
+		for (int r = 0; r < 2; r++) {
+			struct stat st;
+			dataPath(rel[r], path, sizeof(path));
+			if (stat(path, &st) != 0)
+				return false;
+		}
+	}
+	return true;
+}
+
 static bool loadFrontendData(void)
 {
 	size_t size;
@@ -185,6 +225,18 @@ static bool loadFrontendData(void)
 				c->survivalPalettes[k] = atoi(f[11 + k]);
 			snprintf(c->unlockCondition, sizeof(c->unlockCondition), "%s", n >= 17 && strcmp(f[16], "-") ? f[16] : "");
 			c->dlc = n >= 18 && strcmp(f[17], "-");
+		} else if (!strcmp(f[0], "survivalpower") && n >= 5 && gSurvPowerCount < MAX_SURV_POWER) {
+			gSurvPower[gSurvPowerCount].type = atoi(f[1]);
+			gSurvPower[gSurvPowerCount].amount = atoi(f[2]);
+			gSurvPower[gSurvPowerCount].crystals = atoi(f[3]);
+			snprintf(gSurvPower[gSurvPowerCount++].unlocks, sizeof(gSurvPower[0].unlocks), "%s", f[4]);
+		} else if (!strcmp(f[0], "survivalsettings") && n >= 4) {
+			gSurvSkipLevelMax = atoi(f[1]);
+			gSurvBannerShowDuration = (float)atof(f[2]);
+			gSurvCrystalCountSpeed = (float)atof(f[3]);
+		} else if (!strcmp(f[0], "survivaldim") && n >= 3 && gSurvDimCount < MAX_SURV_DIMS) {
+			snprintf(gSurvDims[gSurvDimCount].name, sizeof(gSurvDims[0].name), "%s", f[1]);
+			gSurvDims[gSurvDimCount++].number = atoi(f[2]);
 		} else if (!strcmp(f[0], "dialog") && n >= 10 && gDialogDefCount < MAX_DIALOGS) {
 			FeDialogDef* d = &gDialogDefs[gDialogDefCount++];
 			snprintf(d->menu, sizeof(d->menu), "%s", f[1]);
@@ -200,6 +252,7 @@ static bool loadFrontendData(void)
 	}
 	free(t);
 	achievementsSetCastSize(gCharCount); // (CompleteCastAchievementInfo.Init: the characters there are)
+	gSurvivalThere = survivalThere();
 	return gCharCount > 0;
 }
 
@@ -231,7 +284,7 @@ static void freeFrontendData(void)
 {
 	for (int i = 0; i < gStringCount; i++)
 		free(gStrings[i].text);
-	gStringCount = gCharCount = gDialogDefCount = 0;
+	gStringCount = gCharCount = gDialogDefCount = gSurvPowerCount = gSurvDimCount = 0;
 	for (int i = 0; i < MAX_FONTS; i++) {
 		if (gFonts[i].font.ok)
 			fontFree(&gFonts[i].font);
@@ -990,6 +1043,7 @@ static int runTitle(C3D_RenderTarget* top)
 	audioStopMusic(0);
 	while (aptMainLoop()) {
 		hidScanInput();
+		testScreen("title");
 		u32 down = hidKeysDown();
 		if (idle) {
 			// (SwitchToContext(the logo screen, 1 s, black): the screen held, not ticked, as it fades)
@@ -1066,12 +1120,19 @@ static int runTitle(C3D_RenderTarget* top)
 
 static const char* const kDifficultyIds[3] = { "mnuEasy", "mnuNormal", "mnuHard" }; // (DifficultyItems)
 
-// MainMenuStates the port has: the main menu, the difficulty select (Arcade's Start Game's) and the options
+// MainMenuStates the port has: the main menu, the difficulty select (Arcade's Start Game's) and the options; survival's
+// list (SurvivalGame) and its crystal collection (CrystalCollection)
 enum { MAIN_MENU_MAIN, MAIN_MENU_DIFFICULTY, MAIN_MENU_OPTIONS, MAIN_MENU_START_GAME, MAIN_MENU_RESET_GAME,
-       MAIN_MENU_ACHIEVEMENTS };
+       MAIN_MENU_ACHIEVEMENTS, MAIN_MENU_SURVIVAL, MAIN_MENU_CRYSTALS };
 
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle);
 static void mainMenuReset(void);
+// (frontend_survival.inl's: the crystal collection over the main menu, the dimension skip)
+static bool crystalsOpen(void);
+static bool crystalsTick(float dt, u32 down);
+static void crystalsDraw(void);
+static void crystalsClose(void);
+static int  runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level);
 static bool gMainMenuStoryNew; // (story mode picked: a new story, else Continue)
 static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected);
 
@@ -1104,14 +1165,55 @@ static void applySelectHeroColor(FeCtl* c, int step)
 
 static const FeChar* charAt(int i) { return &gChars[(i % gCharCount + gCharCount) % gCharCount]; }
 
-// CharacterInfo.IsValidPalette (a fresh save: the survival palettes locked)
+// HeroInfo.GetSurvivalPowerLevel: the power levels its crystals reach
+static int survPowerLevel(int crystalTotal)
+{
+	int level = 0;
+	for (int i = 0; i < gSurvPowerCount && crystalTotal >= gSurvPower[i].crystals; i++)
+		level = i + 1;
+	return level;
+}
+
+// SurvivalPowerLevelList.GetCrystalRequirement
+static int survRequirement(int level)
+{
+	if (gSurvPowerCount <= 0)
+		return 0;
+	return gSurvPower[level < gSurvPowerCount - 1 ? (level < 0 ? 0 : level) : gSurvPowerCount - 1].crystals;
+}
+
+// SaveGame.GetSurvivalPowerLevelStrictRequirements: the crystals within the level and the level's own requirement;
+// false at the last level
+static bool survStrict(int level, int total, int* need, int* have)
+{
+	int base = level > 0 ? survRequirement(level - 1) : 0;
+	*need = survRequirement(level) - base;
+	*have = total - base;
+	return level < gSurvPowerCount;
+}
+
+// CharacterInfo.IsValidPalette: a survival palette's crystals (a dimension pair's both, or the power level unlocking it)
 static bool validPalette(const FeChar* ch, int id)
 {
 	if (id == 0)
 		return true;
-	for (int k = 0; k < 5; k++)
-		if (ch->survivalPalettes[k] == id)
+	const uint8_t* c = saveHeroCrystals(saveGet(), ch->internalName);
+	static const uint8_t none[SAVE_SURVIVAL_DIMENSIONS] = { 0 };
+	if (!c)
+		c = none;
+	for (int k = 0; k < 3; k++)
+		if (id == ch->survivalPalettes[k])
+			return c[k * 2] > 0 && c[k * 2 + 1] > 0;
+	for (int k = 3; k < 5; k++)
+		if (id == ch->survivalPalettes[k]) {
+			int total = 0;
+			for (int d = 0; d < SAVE_SURVIVAL_DIMENSIONS; d++)
+				total += c[d];
+			for (int i = 0; i < gSurvPowerCount; i++)
+				if (gSurvPower[i].type == SURV_UNLOCK_PALETTE && gSurvPower[i].amount == k + 1)
+					return total >= gSurvPower[i].crystals;
 			return false;
+		}
 	return true;
 }
 
@@ -1175,6 +1277,7 @@ static int availableCharacter(int start, int dir)
 
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
 static bool gSelectStory;
+static bool gSelectSurvival; // (GameMode Survival: the panels' crystal power level)
 
 // CharacterSelectionPanel.UpdateCharacterSelection (the menu's mode)
 static void panelUpdateSelection(FeMenu* m, Panel* p)
@@ -1188,15 +1291,18 @@ static void panelUpdateSelection(FeMenu* m, Panel* p)
 	if (p->powerValue >= 0)
 		c[p->powerValue].visible = false;
 	int shield = p->powerLevel >= 0 ? m->menu.controls[p->powerLevel].parent : -1; // (_powerLevel.Parent.Visible)
-	if (gSelectStory && p->powerLevel >= 0 && p->powerValue >= 0 && shield >= 0 && c[shield].visible) {
-		// UpdatePowerLevel (story): the shield in the character's color, the hero's power level its number's frame
+	if ((gSelectStory || gSelectSurvival) && p->powerLevel >= 0 && p->powerValue >= 0 && shield >= 0 && c[shield].visible) {
+		// UpdatePowerLevel (story): the shield in the character's color, the hero's power level its number's frame;
+		// (survival) the crystal, the hero's survival power level
 		c[p->powerLevel].visible = true;
-		ctlPlay(&c[p->powerLevel], "Shieldshadow");
+		ctlPlay(&c[p->powerLevel], gSelectSurvival ? "Crystalshadow" : "Shieldshadow");
 		c[p->powerLevel].color = ch->menuColor;
 		c[p->powerValue].visible = true;
 		const SaveHero* hero = saveHero(saveGet(), ch->internalName);
+		int level = gSelectSurvival ? survPowerLevel(saveHeroCrystalTotal(saveGet(), ch->internalName))
+		                            : hero ? hero->powerLevel : 0;
 		if (c[p->powerValue].set >= 0) {
-			animatorSetFrame(&c[p->powerValue].anim, hero ? hero->powerLevel : 0);
+			animatorSetFrame(&c[p->powerValue].anim, level);
 			c[p->powerValue].anim.paused = true;
 		}
 	}
@@ -1471,6 +1577,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	int leaveResult = 0;
 	while (aptMainLoop()) {
 		hidScanInput();
+		testScreen("charselect");
 		u32 down = leaving ? 0 : hidKeysDown();
 		// CharacterSelect.UpdateIntro (StateIntro)
 		switch (intro) {
@@ -1702,7 +1809,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	if (!resume) {
 		if (!toMenu)
 			out->difficulty = 1;
-		out->story = out->storyNew = false;
+		out->story = out->storyNew = out->survival = false;
 	}
 	mainMenuReset();
 	for (bool title = !resume && !toMenu;;) {
@@ -1723,7 +1830,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 				break;
 			out->difficulty = 1; // (Arcade, Start Game: Normal selected)
 		}
-		int r = resume ? (out->story ? 3 : 1)
+		int r = resume ? (out->survival ? 5 : out->story ? 3 : 1)
 		               : runMainMenu(top, &out->difficulty, title || toMenu ? MAIN_MENU_MAIN : out->story ? MAIN_MENU_START_GAME : MAIN_MENU_DIFFICULTY, title);
 		toMenu = false;
 		if (r < 0)
@@ -1740,6 +1847,43 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		title = r == 0;
 		if (title)
 			continue;
+		if (r == 5 || (resume && out->survival)) { // (survival's Start Game: its character select, then maybe the
+			                                       // dimension skip)
+			out->survival = true;
+			out->story = out->storyNew = false;
+			out->skipToLevel = 0;
+			resume = false;
+			gSelectStory = false;
+			gSelectSurvival = true;
+			r = runCharacterSelect(top, out);
+			gSelectSurvival = false;
+			if (r < 0)
+				break;
+			if (r == 1) {
+				// (CharacterSelect.Accept: the dimension skip with the hero's crystals at its power level's)
+				int total = 0;
+				for (int i = 0; i < gCharCount; i++)
+					if (!strcmp(gChars[i].animProject, out->animProject))
+						total = saveHeroCrystalTotal(saveGet(), gChars[i].internalName);
+				int need = -1;
+				for (int i = 0; i < gSurvPowerCount && need < 0; i++)
+					if (gSurvPower[i].type == SURV_UNLOCK_DIMENSION_SKIP)
+						need = gSurvPower[i].crystals;
+				if (need >= 0 && total >= need) {
+					int highest = saveGet()->highestSurvivalLevel;
+					int level = 1;
+					if (runDimensionSkip(top, highest > 1 ? highest : 1, &level) < 0)
+						break;
+					out->skipToLevel = level;
+				}
+				ok = true;
+				break;
+			}
+			toMenu = true; // (cancelled: the main menu)
+			out->survival = false;
+			continue;
+		}
+		out->survival = false;
 		out->story = r == 3; // (story mode's: a new story, or Continue)
 		out->storyNew = out->story && gMainMenuStoryNew;
 		// (MainMenu's difficulty accepted for a new game: the How To Play's context instead of the character select's if
@@ -2534,8 +2678,9 @@ static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 			bool selected = k == gPause.selection;
 			if (!selected && stripesSet >= 0)
 				animDrawFrame(&gSets[stripesSet].view, 0, stripes, floorf(bx), floorf(iy - 7), DEPTH, false);
-			drawMenuItem(items[k] == PAUSE_ITEM_DEBUG ? "Debug menu" : str(kPauseIds[items[k]]), cx, iy, 1,
-			             selected && focus);
+			// (survival's Return to Main Menu: Quit Run)
+			const char* id = items[k] == PAUSE_ITEM_RETURN && gPause.info.survival ? "mnuSurvivalQuitRun" : kPauseIds[items[k]];
+			drawMenuItem(items[k] == PAUSE_ITEM_DEBUG ? "Debug menu" : str(id), cx, iy, 1, selected && focus);
 		}
 	} else if (i == gPause.optionsList) {
 		drawOptionsRows(x, y, gPause.optionSelection, gPause.cursorLeftSet, gPause.cursorLeft, gPause.stripesLeftSet,
@@ -2602,7 +2747,8 @@ static void pauseChangeState(int state)
 	showControl(gPause.pauseTitle, paused || popup);
 	showControl(gPause.pauseList, paused || popup);
 	showControl(gPause.timer, paused || popup);
-	showControl(gPause.difficulty, paused);
+	showControl(gPause.difficulty, paused && !gPause.info.survival); // (survival's MainHUD: none)
+	showControl(gPause.difficultyValue, paused && !gPause.info.survival);
 	showControl(gPause.challengesOverview, gPause.info.story && (paused || popup));
 	showControl(gPause.powerLevelBar, gPause.info.story && (paused || popup));
 	showControl(gPause.optionsTitle, state == PAUSE_STATE_OPTIONS);
@@ -2614,7 +2760,8 @@ static void pauseChangeState(int state)
 	else if (state == PAUSE_STATE_MOVE_LIST)
 		gPause.moveSelection = 0; // (ResetSelection)
 	else if (popup && gPause.popup && gPause.popupDialog >= 0)
-		setDialogText(gPause.popup, gPause.popupDialog, str("mnuReturnToMainMenuWarning"));
+		setDialogText(gPause.popup, gPause.popupDialog,
+		              str(gPause.info.survival ? "mnuSurvivalQuitRunWarning" : "mnuReturnToMainMenuWarning"));
 }
 
 // (not the parts the arcade's pause never shows: the story's, the custom game's, the power level; story mode's: the
@@ -3093,21 +3240,25 @@ void pauseDraw(void)
 // Start Game opens it, StateOptions; the main menu's sky, corners and portraits under them. Its MenuTitle is hidden
 // from Init on, only its text changes) ----
 
-// MainMenuItems the port has: Story, Arcade, How To Play, Achievements, Options and Exit (not Survival)
+// MainMenuItems: Story, Arcade, Survival, How To Play, Achievements, Options and Exit
 enum {
-	MAIN_ITEM_STORY, MAIN_ITEM_ARCADE, MAIN_ITEM_HOW_TO_PLAY, MAIN_ITEM_ACHIEVEMENTS, MAIN_ITEM_OPTIONS, MAIN_ITEM_EXIT,
-	MAIN_ITEM_COUNT
+	MAIN_ITEM_STORY, MAIN_ITEM_ARCADE, MAIN_ITEM_SURVIVAL, MAIN_ITEM_HOW_TO_PLAY, MAIN_ITEM_ACHIEVEMENTS, MAIN_ITEM_OPTIONS,
+	MAIN_ITEM_EXIT, MAIN_ITEM_COUNT
 };
-static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuStoryMode", "mnuArcadeMode", "mnuHowToPlay",
-                                                           "mnuAchievements", "mnuOptions", "mnuExit" };
+static const char* const kMainItemIds[MAIN_ITEM_COUNT] = { "mnuStoryMode", "mnuArcadeMode", "mnuSurvivalMode",
+                                                           "mnuHowToPlay", "mnuAchievements", "mnuOptions", "mnuExit" };
+// SurvivalItems the port has: Start Game and Crystal Collection (no leaderboards)
+static const char* const kSurvivalItemIds[2] = { "mnuStartGame", "mnuCrystalCollection" };
 // StartGameItems and ResetGameItems (story mode's)
 static const char* const kStartGameIds[2] = { "mnuContinue", "mnuNewGame" };
 static const char* const kResetGameIds[2] = { "mnuResetStory", "mnuResetStoryAndCharacters" };
 
 static struct {
 	int         state;
-	int         mainSelection, difficultySelection, optionSelection, startSelection, resetSelection;
-	int         mainList, difficultyList, optionsList, startList, resetList;
+	int         mainSelection, difficultySelection, optionSelection, startSelection, resetSelection, survivalSelection;
+	int         mainList, difficultyList, optionsList, startList, resetList, survivalList;
+	int         items[MAIN_ITEM_COUNT], itemCount; // (the main list's items: Survival only when the data has it)
+	const char* itemIds[MAIN_ITEM_COUNT];
 	bool        story;          // GameInfo.GameMode: Story (the start game, reset and difficulty lists are its)
 	bool        continueEnabled; // (StartGameSelection's Continue: a save with stages in it)
 	int         cursorSet, stripesSet, cursorLeftSet, stripesLeftSet;
@@ -3144,7 +3295,7 @@ static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
 {
 	(void)m;
 	if (i == gMainMenu.mainList)
-		drawRightList(x, y, kMainItemIds, MAIN_ITEM_COUNT, gMainMenu.mainSelection);
+		drawRightList(x, y, gMainMenu.itemIds, gMainMenu.itemCount, gMainMenu.mainSelection);
 	else if (i == gMainMenu.startList) // (Continue disabled without a story saved: TextDisabled, here skipped over)
 		drawRightList(x, y, kStartGameIds + (gMainMenu.continueEnabled ? 0 : 1), gMainMenu.continueEnabled ? 2 : 1,
 		              gMainMenu.startSelection);
@@ -3152,6 +3303,8 @@ static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
 		drawRightList(x, y, kResetGameIds, 2, gMainMenu.resetSelection);
 	else if (i == gMainMenu.difficultyList)
 		drawRightList(x, y, kDifficultyIds, 3, gMainMenu.difficultySelection);
+	else if (i == gMainMenu.survivalList)
+		drawRightList(x, y, kSurvivalItemIds, 2, gMainMenu.survivalSelection);
 	else if (i == gMainMenu.optionsList)
 		drawOptionsRows(x, y, gMainMenu.optionSelection, gMainMenu.cursorLeftSet, gMainMenu.cursorLeft,
 		                gMainMenu.stripesLeftSet, gMainMenu.stripesLeft, &gMainMenu.arrowLeft, &gMainMenu.arrowRight);
@@ -3166,15 +3319,18 @@ static void mainMenuChangeState(FeMenu* m, int state)
 		gOptionsChanged = false;
 	}
 	gMainMenu.state = state;
-	const char* const groups[5] = { "MainMenuGroup", "DifficultyGroup", "OptionsGroup", "StartGameGroup", "ResetGameGroup" };
-	for (int k = 0; k < 5; k++) {
-		int g = find(m, groups[k], -1);
+	const char* const groups[7] = { "MainMenuGroup", "DifficultyGroup", "OptionsGroup", "StartGameGroup", "ResetGameGroup",
+	                                NULL, "SurvivalGroup" };
+	for (int k = 0; k < 7; k++) {
+		int g = groups[k] ? find(m, groups[k], -1) : -1;
 		if (g >= 0)
 			m->ctl[g].visible = k == state;
 	}
 	int portrait = find(m, "Portrait", -1);
-	if (portrait >= 0)
-		m->ctl[portrait].visible = state != MAIN_MENU_OPTIONS;
+	if (portrait >= 0) // (the crystal collection over it all)
+		m->ctl[portrait].visible = state != MAIN_MENU_OPTIONS && state != MAIN_MENU_CRYSTALS;
+	if (state == MAIN_MENU_SURVIVAL)
+		gMainMenu.survivalSelection = 0; // (StateSurvivalGame: ResetSelection)
 	if (state == MAIN_MENU_OPTIONS) {
 		gMainMenu.optionSelection = 0;
 		gOptionsChanged = false;
@@ -3223,7 +3379,7 @@ static int portraitSlides(FeMenu* m, PortraitSlide* slides, int max)
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle)
 {
 	FeMenu* m = menuOpen("MainMenu",
-	                     "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait");
+	                     "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait");
 	gMenus[0] = m;
 	if (!m)
 		return aptMainLoop() ? 0 : -1;
@@ -3235,6 +3391,15 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	gMainMenu.resetList = find(m, "ResetGameSelection", -1);
 	gMainMenu.difficultyList = find(m, "DifficultySelection", -1);
 	gMainMenu.optionsList = find(m, "OptionsSelection", -1);
+	gMainMenu.survivalList = find(m, "SurvivalMenuSelection", -1);
+	gMainMenu.itemCount = 0;
+	for (int k = 0; k < MAIN_ITEM_COUNT; k++)
+		if (k != MAIN_ITEM_SURVIVAL || gSurvivalThere) {
+			gMainMenu.items[gMainMenu.itemCount] = k;
+			gMainMenu.itemIds[gMainMenu.itemCount++] = kMainItemIds[k];
+		}
+	if (gMainMenu.mainSelection >= gMainMenu.itemCount)
+		gMainMenu.mainSelection = 0;
 	gMainMenu.difficultySelection = *difficulty;
 	gMainMenu.cursorSet = loadListAnim("anim/Menu/Common/Cursor/Cursor.anm", &gMainMenu.cursorFrame);
 	gMainMenu.stripesSet = loadListAnim("anim/Menu/Common/Stripes/Stripes.anm", &gMainMenu.stripesFrame);
@@ -3278,6 +3443,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	}
 	while (aptMainLoop()) {
 		hidScanInput();
+		testScreen("mainmenu");
 		u32 down = leaving ? 0 : hidKeysDown();
 		if (!music && fade.level <= 0) { // (StateMainMenu: the menu's music)
 			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
@@ -3294,6 +3460,12 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			mainMenuChangeState(m, section);
 			section = -1;
 			fadeTo(&fade, 0, 0.5f);
+		}
+		if (gMainMenu.state == MAIN_MENU_CRYSTALS && fade.level <= 0 && crystalsTick(FRAME_TIME, down)) {
+			crystalsClose(); // (Cancel: the music stopped, hidden; StateCrystalCollection's exit: the survival list)
+			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
+			mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
+			down = 0;
 		}
 		if (gMainMenu.state == MAIN_MENU_ACHIEVEMENTS && section < 0 && fade.level <= 0 && lairTick(FRAME_TIME, down)) {
 			section = MAIN_MENU_MAIN; // (StateAchievements: hidden, the main menu next)
@@ -3320,14 +3492,17 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			}
 			down = 0;
 		}
-		if (!leaving && fade.level <= 0 && section < 0 && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS) {
+		if (!leaving && fade.level <= 0 && section < 0 && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&
+		    gMainMenu.state != MAIN_MENU_CRYSTALS) {
 			// (SelectionMenuControl.MoveUp / MoveDown: wrapping, its MoveSound; Accept: its ConfirmSound; Cancel: the
 			// menu's CancelSound)
 			int* sel = gMainMenu.state == MAIN_MENU_MAIN ? &gMainMenu.mainSelection
+			         : gMainMenu.state == MAIN_MENU_SURVIVAL ? &gMainMenu.survivalSelection
 			         : gMainMenu.state == MAIN_MENU_DIFFICULTY ? &gMainMenu.difficultySelection
 			         : gMainMenu.state == MAIN_MENU_START_GAME ? &gMainMenu.startSelection
 			         : gMainMenu.state == MAIN_MENU_RESET_GAME ? &gMainMenu.resetSelection : &gMainMenu.optionSelection;
-			int count = gMainMenu.state == MAIN_MENU_MAIN ? MAIN_ITEM_COUNT : gMainMenu.state == MAIN_MENU_DIFFICULTY ? 3
+			int count = gMainMenu.state == MAIN_MENU_MAIN ? gMainMenu.itemCount : gMainMenu.state == MAIN_MENU_SURVIVAL ? 2
+			          : gMainMenu.state == MAIN_MENU_DIFFICULTY ? 3
 			          : gMainMenu.state == MAIN_MENU_START_GAME ? (gMainMenu.continueEnabled ? 2 : 1)
 			          : gMainMenu.state == MAIN_MENU_RESET_GAME ? 2 : OPTION_COUNT;
 			if (down & KEY_UP) {
@@ -3341,31 +3516,47 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			} else if (down & KEY_A) {
 				playSound("Menus\\MainMenu_Confirm");
 				if (gMainMenu.state == MAIN_MENU_MAIN) {
-					if (gMainMenu.mainSelection == MAIN_ITEM_STORY) { // (GameMode Story: StartGame)
+					int item = gMainMenu.items[gMainMenu.mainSelection];
+					if (item == MAIN_ITEM_STORY) { // (GameMode Story: StartGame)
 						gMainMenu.story = true;
 						mainMenuChangeState(m, MAIN_MENU_START_GAME);
-					} else if (gMainMenu.mainSelection == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
+					} else if (item == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
 						gMainMenu.story = false;
 						gMainMenu.difficultySelection = 1;
 						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
-					} else if (gMainMenu.mainSelection == MAIN_ITEM_HOW_TO_PLAY) {
+					} else if (item == MAIN_ITEM_SURVIVAL) { // (GameMode Survival: SurvivalGame)
+						gMainMenu.story = false;
+						mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
+					} else if (item == MAIN_ITEM_HOW_TO_PLAY) {
 						// (HowToPlay.ReturnToMainMenu, GameMode Story: SwitchToContext(HowToPlay, 1 s, black))
 						leaving = true;
 						leaveResult = 4;
 						fadeTo(&fade, 1, 1);
 						audioStopMusic(1);
-					} else if (gMainMenu.mainSelection == MAIN_ITEM_ACHIEVEMENTS) {
+					} else if (item == MAIN_ITEM_ACHIEVEMENTS) {
 						// (TurtleLair.Show: its music at once; StateFadeToSection, the music not faded)
 						audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
 						section = MAIN_MENU_ACHIEVEMENTS;
 						fadeTo(&fade, 1, 0.5f);
-					} else if (gMainMenu.mainSelection == MAIN_ITEM_OPTIONS) {
+					} else if (item == MAIN_ITEM_OPTIONS) {
 						mainMenuChangeState(m, MAIN_MENU_OPTIONS);
 					} else { // (ContextManager.Exit(1 s, black))
 						leaving = true;
 						leaveResult = 2;
 						fadeTo(&fade, 1, 1);
 						audioStopMusic(1);
+					}
+				} else if (gMainMenu.state == MAIN_MENU_SURVIVAL) {
+					if (gMainMenu.survivalSelection == 0) {
+						// (Start Game: ResetSurvival, not kids mode, DifficultySetting Normal, SwitchToContext(CharacterSelect,
+						// 1 s, black))
+						*difficulty = 1;
+						leaving = true;
+						leaveResult = 5;
+						fadeTo(&fade, 1, 1);
+						audioStopMusic(1);
+					} else if (crystalsOpen()) { // (Crystal Collection: Reset, Show)
+						mainMenuChangeState(m, MAIN_MENU_CRYSTALS);
 					}
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY) { // (DifficultySetting, SwitchToContext(CharacterSelect, 1 s))
 					*difficulty = gMainMenu.difficultySelection;
@@ -3441,6 +3632,8 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		menuDraw(m, ox, oy);
 		if (gMainMenu.state == MAIN_MENU_ACHIEVEMENTS) // (its section's Render: the lair, under the menu's prompts)
 			lairDraw();
+		if (gMainMenu.state == MAIN_MENU_CRYSTALS) // (the crystal collection over the main menu, its own prompts)
+			crystalsDraw();
 		if (popupFor >= 0 && popup) {
 			// Popup.Show: the overlay, then the window the text box's width (264) and its lines' height (12 each, 32
 			// more) centered on the screen, the text 8 px down in it
@@ -3456,7 +3649,8 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			drawNinePatch(&popupWindow, 6, ox + wx, oy + wy, w, h);
 			menuDraw(popup, ox, oy);
 		}
-		drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
+		if (gMainMenu.state != MAIN_MENU_CRYSTALS)
+			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
 		frameEnd(&fade);
 		if (leaving && fade.level >= 1) {
 			result = leaveResult;
@@ -3465,6 +3659,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	}
 	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
 	lairClose();
+	crystalsClose();
 	freeGlyph(&gMainMenu.arrowLeft);
 	freeGlyph(&gMainMenu.arrowRight);
 	freeGlyph(&popupWindow);
@@ -5546,3 +5741,5 @@ void htpHudDrawFlashes(const HowToPlay* h, float ox, float oy)
 			              floorf(top + (float)g->h + 1 - 24), DEPTH, false);
 	}
 }
+
+#include "frontend_survival.inl"

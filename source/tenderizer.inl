@@ -512,8 +512,8 @@ static void tenderizerStateMoveToPosition(Enemy* e, Scene* s, int step, float dt
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		moveInDirection(e, b->moveDir[0], b->moveDir[1], c->cls->runSpeed, c->cls->runAcceleration, true);
-		c->accel.z = c->cls->gravityAcceleration;
-		c->maxSpeed.z = c->cls->gravityMaxSpeed;
+		c->accel.z = charGravityAccel(c);
+		c->maxSpeed.z = charGravityMax(c);
 		break;
 	case STEP_TICK: {
 		updateMovementAnimation(e);
@@ -521,7 +521,7 @@ static void tenderizerStateMoveToPosition(Enemy* e, Scene* s, int step, float dt
 		Vec3 pc = c->col.correction, m = c->maxSpeed;
 		if (checkMoveDestinationReached(e)) {
 			float k = BD(e)->brakeDeceleration;
-			c->accel = (Vec3){ k, k, c->cls->gravityAcceleration };
+			c->accel = (Vec3){ k, k, charGravityAccel(c) };
 			doneMoveToPosition(e, s);
 		} else if ((m.x == 0 && m.y == 0) || (pc.x != 0 && m.x != 0 && signf(pc.x) == -signf(m.x)) ||
 		           (pc.y != 0 && m.y != 0 && signf(pc.y) == -signf(m.y))) {
@@ -904,8 +904,8 @@ static void tenderizerDeathStaggering(Enemy* e, Scene* s, int step, float dt)
 	const LvlBoss* d = BD(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->speed = (Vec3){ 0, 0, 120 };
 		updateMovementAnimation(e);
 		c->anim.playSpeed = 3;
@@ -952,8 +952,8 @@ static void tenderizerDeathFlyOff(Enemy* e, Scene* s, int step, float dt)
 		if (c->maxSpeed.x == 0) {
 			b->deathTimer += dt;
 			if (b->deathTimer >= 0.3f) {
-				c->maxSpeed = (Vec3){ 120, 0, c->cls->gravityMaxSpeed };
-				c->accel = (Vec3){ 60, 0, c->cls->gravityAcceleration };
+				c->maxSpeed = (Vec3){ 120, 0, charGravityMax(c) };
+				c->accel = (Vec3){ 60, 0, charGravityAccel(c) };
 				b->deathTimer = 0;
 			}
 		} else if (!c->obj.visibleOnScreen) {

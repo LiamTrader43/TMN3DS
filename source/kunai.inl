@@ -63,8 +63,8 @@ static void kunaiStateJumpAttack(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		c->currentAttack = e->specialAttack;
 		c->speed = (Vec3){ f->jumpHorizontalImpulse.speed * (float)(-charHValue(c)), 0, f->jumpVerticalSpeed };
-		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
+		c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
 		play(e, "JumpUp");
 		c->localTimer = f->kunaiThrowAttackDelayAfterJump;
 		c->isWaitingForCollisionUpdate = true;
@@ -86,7 +86,8 @@ static void kunaiStateJumpAttack(Enemy* e, Scene* s, int step, float dt)
 		}
 		break;
 	case STEP_DESTRUCTOR:
-		c->collisionMask &= ~COL_CAMERA; // (not in survival)
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
 		break;
 	}
 	baseStateAttack(e, s, step, dt);
@@ -101,8 +102,8 @@ static void kunaiStateRunInJumpThrow(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR: {
 		c->currentAttack = e->specialAttack;
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		if (e->strategy == STRAT_KITE_IN) { // (let go of its kite: it falls from there, throwing)
 			c->localTimer = 0;
 			c->isWaitingForCollisionUpdate = true;
@@ -125,12 +126,12 @@ static void kunaiStateRunInJumpThrow(Enemy* e, Scene* s, int step, float dt)
 			                  fabs((double)vz * sin(a)) / (double)f->jumpThrowDistanceToTimeRatio[1]);
 			if (t > 0) {
 				float sp = len / t;
-				float vzs = (0.0f - (vz - c->cls->gravityAcceleration * 0.5f * t * t)) / t;
+				float vzs = (0.0f - (vz - charGravityAccel(c) * 0.5f * t * t)) / t;
 				float lo = f->jumpThrowDistanceToTimeRatio[1] / 1.5f, hi = f->jumpThrowDistanceToTimeRatio[1] * 2.0f;
 				vzs = vzs < lo ? lo : vzs > hi ? hi : vzs;
 				c->speed = (Vec3){ nx * sp, ny * sp, vzs };
-				c->maxSpeed = (Vec3){ nx * sp, ny * sp, c->cls->gravityMaxSpeed };
-				c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+				c->maxSpeed = (Vec3){ nx * sp, ny * sp, charGravityMax(c) };
+				c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 				FX* fx = spawnFXAt(e, s, gSettings.environmentalVFXPath, -0.1f, "DustJump");
 				if (fx)
 					fx->obj.flipped = c->obj.flipped;
@@ -158,7 +159,10 @@ static void kunaiStateRunInJumpThrow(Enemy* e, Scene* s, int step, float dt)
 		break;
 	case STEP_DESTRUCTOR:
 		enemyStopAttack(c, s, isNextStateAnAttackState(e));
-		c->collisionMask &= ~COL_CAMERA; // (not in survival)
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
+		else
+			c->collisionMask |= COL_CAMERA;
 		break;
 	}
 }

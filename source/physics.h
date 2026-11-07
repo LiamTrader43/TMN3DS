@@ -55,6 +55,7 @@ typedef struct {
 	Vec3 camera;       // RigidBody.CameraCollision: how far camera collision moved it
 	bool landed;       // the Z pass put the body on the ground
 	bool insidePit;
+	uint16_t type;      // RigidBody.PlayfieldCollisionType: the masks of the tiles that pushed it (PHYSICALS: the map's edges)
 	bool hasPassiveSpeed; // RigidBody.PlayfieldPassiveSpeed set: landed on a speed modifying tile (a conveyor)
 	Vec3 passiveSpeed;
 } CollisionResult;

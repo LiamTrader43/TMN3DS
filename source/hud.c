@@ -2,6 +2,7 @@
 
 #include <3ds.h>
 #include <citro2d.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,12 +14,13 @@
 #include "minigame.h"
 #include "player.h"
 #include "settings.h"
+#include "survival.h"
 
 #define HUD_W     480 // (the game's screen)
 #define HUD_H     270
 #define SCREEN_W  400
 #define SCREEN_H  240
-#define MAX_CTL   64
+#define MAX_CTL   128 // (the HUD menu: survival's groups too)
 #define MAX_GAUGE 16
 #define DEPTH     0.9f
 #define PLAYER_PALETTE 1 // (GamePlayerInfo.SelectedPalette: the first, classic one)
@@ -140,6 +142,7 @@ typedef struct {
 	float          current, previous, target, timer, duration;
 	bool           cubic;
 	u32            tint;           // ForcedTintColor (white: none)
+	int            barPalette;     // AnimatorBar.CurrentAnimationTextureID (the bar's parts' palette row)
 } Gauge;
 
 typedef struct {
@@ -206,6 +209,7 @@ struct Hud {
 		bool         shakeDirection;
 		const Enemy* boss;
 		float        sentRatio;
+		int          rank2, rank3, rank, rankWidth; // (survival's: the rank stars, Enemy.Rank, their width)
 	} boss[2];
 	// The balloon minigame's title and count down (BalloonMiniGameTitle: only loaded on a stage with the minigame)
 	int   balloonTitle, balloonCountDown;
@@ -226,8 +230,28 @@ struct Hud {
 	const AnimSet* spawnIDSet;
 	const AnimSet* oneUpSet;
 	Animator       oneUp;
+	// Survival (HudEnv.survival: MainHUD's survival part); its groups (left out of the HUD elsewhere)
+	int   svGroup, svPerkStripe, svCollapse;
+	int   svShards, svShardsLeft, svShardsIcon, svShardsGauge, svShardsCount, svPerkGroup, svPerkGauge, svPerkIcon;
+	int   svGo, svAwesome, svDimension, svCrystal, svLevel, svVoteTimer;
+	int   svModGroup, svModName, svModBG, svModBGLeft, svModBGRight, svModWarnLeft, svModWarnRight;
+	int   svReturnHome, svReturnHomeText, svTravelDeeper, svTravelDeeperText;
+	int   svPerkTitle, svPerkDesc, svPerkDetails, svCollapseHole, svCollapseOverlay;
+	float svShardsLeftX0;          // (SurvivalShardsLeftSide's InitialPosition.X)
+	struct { float timer, duration; int dir; bool fadeWas, shownWas; } svTitle[3]; // the dimension's, crystal's, level's
+	float svDimensionTimer, svDimensionY0, svPerkTitleY0, svPerkDescY0, svPerkDetailsY0, svPerkStripeY0;
+	int   svModShown, svPerkIconPerk;
+	bool  svPerkWasVisible, svCrystalWasAcquired, svCollapseWas, svPerkPopupWas;
+	float svPerkRatio;
+	char  svPerkDetailsText[192];
+	const AnimSet* svCrystalSet;    // the reward shards' (HUD/SurvivalRewards/Crystal)
+	Animator       svShard[SURVIVAL_REWARD_SHARDS];
+	struct { C3D_Tex tex; int w, h; bool ok; } svWindow; // Menu/Window/WindowNinePatch (the portals' labels)
+	char* svStrings;               // menu/SurvivalStrings.txt (id, text lines)
 	bool           ok;
 };
+
+static int gSvStrCount; // (survival's strings: hudSurvivalStart's)
 
 static int find(const Hud* h, const char* name, int parent)
 {
@@ -306,6 +330,14 @@ static void initControls(Hud* h, CtlSet* s, HudCtl* c)
 		if (s == &h->hud && !h->balloonLevel && h->balloonTitle >= 0 &&
 		    (i == h->balloonTitle || menuIsInside(&s->menu, i, h->balloonTitle)))
 			continue; // (no minigame: its sheets not loaded)
+		if (s == &h->hud && !h->env.survival) { // (not survival: its HUD's sheets not loaded)
+			const int groups[3] = { h->svGroup, h->svPerkStripe, h->svCollapse };
+			bool in = false;
+			for (int k = 0; k < 3 && !in; k++)
+				in = groups[k] >= 0 && (i == groups[k] || menuIsInside(&s->menu, i, groups[k]));
+			if (in)
+				continue;
+		}
 		if (!strcmp(d->type, "AnimatedGaugeBar"))
 			gaugeInit(h, s, i);
 		else if (e && e->animPath[0])
@@ -426,7 +458,7 @@ static int frameW(const Gauge* g, int k) { return g->set->frames[animatorFrame(&
 
 static void gaugeDrawPart(const Hud* h, const Gauge* g, int k, float x, float y, float clip)
 {
-	const AnimSet* sheet = h->env.sheetSet(g->set, 0);
+	const AnimSet* sheet = h->env.sheetSet(g->set, k >= GAUGE_BAR_LEFT ? g->barPalette : 0);
 	if (sheet)
 		animDrawFrameColored(sheet, 0, animatorFrame(&g->part[k]), floorf(x), floorf(y), DEPTH, false, clip, g->tint);
 }
@@ -442,7 +474,7 @@ static void gaugeRowFlush(const Hud* h, const Gauge* g, int k, GaugeRow* r, floa
 {
 	if (!r->n)
 		return;
-	const AnimSet* sheet = h->env.sheetSet(g->set, 0);
+	const AnimSet* sheet = h->env.sheetSet(g->set, k >= GAUGE_BAR_LEFT ? g->barPalette : 0);
 	if (sheet)
 		animDrawFrameRow(sheet, 0, animatorFrame(&g->part[k]), r->xs, r->n, floorf(y), DEPTH, g->tint);
 	r->n = 0;
@@ -681,6 +713,12 @@ void hudDestroy(Hud* h)
 	for (int i = 0; i < 8; i++)
 		if (h->glyphs[i].ok)
 			C3D_TexDelete(&h->glyphs[i].tex);
+	if (h->svWindow.ok)
+		C3D_TexDelete(&h->svWindow.tex);
+	if (h->svStrings) {
+		free(h->svStrings);
+		gSvStrCount = 0;
+	}
 	free(h);
 }
 
@@ -794,6 +832,9 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->plQueued = 0;
 	for (int i = 0; s && i < s->objectCount; i++)
 		h->balloonLevel |= balloonCoordinatorIs(s->objects[i]);
+	h->svGroup = menuFind(&h->hud.menu, "SurvivalGroup", -1);
+	h->svPerkStripe = menuFind(&h->hud.menu, "SurvivalPerkStripe", -1);
+	h->svCollapse = menuFind(&h->hud.menu, "SurvivalPortalCollapseGroup", -1);
 	initControls(h, &h->hud, h->ctls);
 	initControls(h, &h->reminder, h->ctls + MAX_CTL);
 	initControls(h, &h->grab, h->ctls + MAX_CTL + 8);
@@ -892,14 +933,23 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->panelState = 0;
 	h->skipStatAnimations = false;
 	// The boss bars (MainHUD.Init/Reset: hidden)
+	// (MainHUD.CurrentBossGauges: survival's own, with their rank stars)
+	const char* pre = h->env.survival ? "Survival" : "";
 	for (int b = 0; b < 2; b++) {
-		char name[16];
-		snprintf(name, sizeof(name), "BossName%d", b + 1);
+		char name[48];
+		snprintf(name, sizeof(name), "%sBossName%d", pre, b + 1);
 		h->boss[b].name = find(h, name, -1);
-		h->boss[b].background = find(h, "BossNameBackground", h->boss[b].name);
-		h->boss[b].tip = find(h, "BossNameBackgroundTip", h->boss[b].name);
-		h->boss[b].back = find(h, "BossBackGaugeBar", h->boss[b].name);
-		h->boss[b].gauge = find(h, "BossGaugeBar", h->boss[b].name);
+		snprintf(name, sizeof(name), "%sBossNameBackground", pre);
+		h->boss[b].background = find(h, name, h->boss[b].name);
+		snprintf(name, sizeof(name), "%sBossNameBackgroundTip", pre);
+		h->boss[b].tip = find(h, name, h->boss[b].name);
+		snprintf(name, sizeof(name), "%sBossBackGaugeBar", pre);
+		h->boss[b].back = find(h, name, h->boss[b].name);
+		snprintf(name, sizeof(name), "%sBossGaugeBar", pre);
+		h->boss[b].gauge = find(h, name, h->boss[b].name);
+		h->boss[b].rank2 = h->env.survival ? find(h, "SurvivalBossNameRank2Star", h->boss[b].name) : -1;
+		h->boss[b].rank3 = h->env.survival ? find(h, "SurvivalBossNameRank3Star", h->boss[b].name) : -1;
+		h->boss[b].rank = h->boss[b].rankWidth = 0;
 	}
 	hideBossBars(h);
 	setVisible(h, h->balloonTitle, false); // (MainHUD.Init/Reset)
@@ -1268,6 +1318,17 @@ static void updateBossBarPosition(Hud* h)
 		float shake = bossShakeOffset(h, i);
 		const MenuControlData* nd = data(s, name);
 		bool otherShown = h->boss[1].name >= 0 && s->c[h->boss[1].name].visible;
+		// (survival: the rank's stars before the name, the name's text that much left of its place)
+		int rankWidth = 0;
+		if (h->env.survival) {
+			setVisible(h, h->boss[i].rank2, h->boss[i].rank >= 2);
+			if (h->boss[i].rank >= 2 && h->boss[i].rank2 >= 0)
+				rankWidth += tipWidth(h, h->boss[i].rank2) + 1;
+			setVisible(h, h->boss[i].rank3, h->boss[i].rank >= 3);
+			if (h->boss[i].rank >= 3 && h->boss[i].rank3 >= 0)
+				rankWidth += tipWidth(h, h->boss[i].rank3) + 1;
+		}
+		h->boss[i].rankWidth = rankWidth;
 		if (!otherShown) {
 			int total = width + (int)repeat + gaugeW;
 			float x = (float)width + repeat + (float)(int)((float)(HUD_W - total) / 2.0f) - 2;
@@ -1275,18 +1336,27 @@ static void updateBossBarPosition(Hud* h)
 		} else {
 			placeControl(s, name, nd->x + shake, nd->y);
 		}
+		s->c[name].renderOffsetX = -(float)rankWidth; // (NonRecursivePosition)
 		if (bg)
-			bg->repeatX = (float)(num + 6);
+			bg->repeatX = (float)(num + rankWidth + 6);
 		float nx = s->c[name].x;
-		if (i % 2 == 0) {
+		if (i % 2 == 0 || h->env.survival) {
 			if (gauge)
 				placeControl(s, h->boss[i].gauge, nx - 4, s->c[h->boss[i].gauge].y);
 			if (back)
 				placeControl(s, h->boss[i].back, nx - 4, s->c[h->boss[i].gauge].y);
 			if (bg) {
-				placeControl(s, h->boss[i].background, nx - (float)num - 1, bg->y);
+				placeControl(s, h->boss[i].background, nx - (float)(num + rankWidth) - 1, bg->y);
 				if (h->boss[i].tip >= 0)
 					placeControl(s, h->boss[i].tip, bg->x - (float)width, bg->y);
+			}
+			if (h->env.survival && h->boss[i].rank2 >= 0) { // (their InitialPosition's height, the name's shake)
+				float dy = s->c[name].y - nd->y;
+				placeControl(s, h->boss[i].rank2, nx - ((float)tipWidth(h, h->boss[i].rank2) * 0.5f + 1),
+				             data(s, h->boss[i].rank2)->y + dy);
+				if (h->boss[i].rank3 >= 0)
+					placeControl(s, h->boss[i].rank3, s->c[h->boss[i].rank2].x - (float)(tipWidth(h, h->boss[i].rank3) + 1),
+					             data(s, h->boss[i].rank3)->y + dy);
 			}
 		} else {
 			if (gauge)
@@ -1352,6 +1422,7 @@ static void bossMessages(Hud* h, Scene* s)
 			snprintf(h->boss[k].text, sizeof(h->boss[k].text), "%s", name);
 			snprintf(h->hud.c[h->boss[k].name].text, sizeof(h->hud.c[0].text), "%s", name);
 			h->boss[k].boss = e;
+			h->boss[k].rank = h->env.survival ? e->rank : 0; // (BossHUDMessageExtraInfo.Rank)
 			setVisible(h, h->boss[k].name, true);
 			updateBossBarPosition(h);
 			Gauge* back = gaugeOf(h, h->boss[k].back);
@@ -2140,5 +2211,580 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 		CtlSet* r = &h->reminder;
 		placeControl(r, 0, px + gSettings.specialAttackReminderHUDOffset[0], py + gSettings.specialAttackReminderHUDOffset[1]);
 		drawControl(h, r, 0, 0, 0);
+	}
+}
+
+// ---- Survival: MainHUD's survival part (HudEnv.survival), what survival.c's SurvivalHud has it show ----
+
+#define SV_MAX_STRINGS 96
+static struct { const char* id; const char* text; } gSvStr[SV_MAX_STRINGS];
+static int gSvStrCount;
+
+// menu/SurvivalStrings.txt (tools/pack_frontend.py: id, text; line breaks written "\n"), parsed in place
+static void svLoadStrings(Hud* h)
+{
+	size_t size;
+	char* raw = dataReadFile("menu/SurvivalStrings.txt", &size);
+	if (!raw)
+		return;
+	char* t = realloc(raw, size + 1);
+	if (!t) {
+		free(raw);
+		return;
+	}
+	t[size] = 0;
+	h->svStrings = t;
+	gSvStrCount = 0;
+	for (char* line = t; *line && gSvStrCount < SV_MAX_STRINGS;) {
+		char* end = strchr(line, '\n');
+		if (end)
+			*end = 0;
+		char* tab = strchr(line, '\t');
+		if (tab) {
+			*tab = 0;
+			char* w = tab + 1;
+			for (char* r = tab + 1; *r; r++) {
+				if (r[0] == '\\' && r[1] == 'n') {
+					*w++ = '\n';
+					r++;
+				} else if (*r != '\r') {
+					*w++ = *r;
+				}
+			}
+			*w = 0;
+			gSvStr[gSvStrCount].id = line;
+			gSvStr[gSvStrCount++].text = tab + 1;
+		}
+		if (!end)
+			break;
+		line = end + 1;
+	}
+}
+
+static const char* svStr(const char* id)
+{
+	for (int i = 0; i < gSvStrCount; i++)
+		if (!strcmp(gSvStr[i].id, id))
+			return gSvStr[i].text;
+	return "";
+}
+
+// The perks' status effects' names (Player.StatusEffectTypes from Vampire, 3)
+static const char* const kSvPerkNames[8] = { "Vampire", "Brute", "AllIn", "Trickster", "UltraRad", "Chef", "Rush", "Healthier" };
+// SurvivalInfo.ArenaModifier's names (from FasterEnemies, 1)
+static const char* const kSvModifierNames[6] = { "FasterEnemies", "ExplodingEnemies", "LowGravity", "BouncingEnemies",
+                                                 "MissileAttacks", "StrongWinds" };
+
+static void svTextSet(Hud* h, int ctl, const char* text)
+{
+	if (ctl >= 0)
+		snprintf(h->hud.c[ctl].text, sizeof(h->hud.c[0].text), "%s", text);
+}
+
+void hudSurvivalStart(Hud* h, Survival* sm)
+{
+	if (!h || !h->ok || !h->env.survival || h->svGroup < 0)
+		return;
+	(void)sm;
+	if (!h->svStrings)
+		svLoadStrings(h);
+	if (!h->svWindow.ok) { // (Menu\Window\WindowNinePatch: tools/pack_buttons.py's)
+		size_t size;
+		uint16_t* wh = dataReadFile("menu/WindowNinePatch.btn", &size);
+		if (wh && size >= 4 && dataLoadTexture("menu/WindowNinePatch.t3x", &h->svWindow.tex)) {
+			h->svWindow.w = wh[0];
+			h->svWindow.h = wh[1];
+			h->svWindow.ok = true;
+		}
+		free(wh);
+	}
+	CtlSet* s = &h->hud;
+	int g = h->svGroup;
+	h->svShards = find(h, "SurvivalShardsGroup", g);
+	h->svShardsLeft = find(h, "SurvivalShardsLeftSide", h->svShards);
+	h->svShardsIcon = find(h, "SurvivalShardsIcon", h->svShards);
+	h->svShardsGauge = find(h, "SurvivalShardsGaugeBar", h->svShards);
+	h->svShardsCount = find(h, "SurvivalShardsCount", h->svShards);
+	h->svPerkGroup = find(h, "SurvivalPerkGroup", g);
+	h->svPerkGauge = find(h, "SurvivalPerkGaugeBar", h->svPerkGroup);
+	h->svPerkIcon = find(h, "SurvivalPerkIcon", h->svPerkGroup);
+	h->svGo = find(h, "GoMessage", g);
+	h->svAwesome = find(h, "AwesomeMessage", g);
+	h->svDimension = find(h, "DimensionsMessage", g);
+	h->svCrystal = find(h, "CrystalAcquiredMessage", g);
+	h->svLevel = find(h, "ChallengeLevelIncreasedMessage", g);
+	h->svVoteTimer = find(h, "VoteTimer", g);
+	h->svModGroup = find(h, "ArenaModifierGroup", g);
+	h->svModName = find(h, "ArenaModifierName", h->svModGroup);
+	h->svModBG = find(h, "ArenaModifierBG", h->svModGroup);
+	h->svModBGLeft = find(h, "ArenaModifierBGLeft", h->svModGroup);
+	h->svModBGRight = find(h, "ArenaModifierBGRight", h->svModGroup);
+	h->svModWarnLeft = find(h, "ArenaModifierWarningLeft", h->svModGroup);
+	h->svModWarnRight = find(h, "ArenaModifierWarningRight", h->svModGroup);
+	h->svReturnHome = find(h, "SurvivalReturnHome", g);
+	h->svReturnHomeText = find(h, "SurvivalReturnHomeText", g);
+	h->svTravelDeeper = find(h, "SurvivalTravelDeeper", g);
+	h->svTravelDeeperText = find(h, "SurvivalTravelDeeperText", g);
+	h->svPerkTitle = find(h, "SurvivalPerkTitle", h->svPerkStripe);
+	h->svPerkDesc = find(h, "SurvivalPerkDesc", h->svPerkStripe);
+	h->svPerkDetails = find(h, "SurvivalPerkDetails", h->svPerkStripe);
+	h->svCollapseHole = find(h, "SurvivalPortalCollapseHole", h->svCollapse);
+	h->svCollapseOverlay = find(h, "SurvivalPortalCollapseOverlay", h->svCollapse);
+	// MainHUD.Init / Reset: the survival parts hidden
+	const int hidden[] = { h->svGo, h->svAwesome, h->svDimension, h->svCrystal, h->svLevel, h->svVoteTimer, h->svShards,
+	                       h->svPerkGroup, h->svModGroup, h->svPerkStripe, h->svReturnHome, h->svReturnHomeText,
+	                       h->svTravelDeeper, h->svTravelDeeperText };
+	for (unsigned k = 0; k < sizeof(hidden) / sizeof(hidden[0]); k++)
+		setVisible(h, hidden[k], false);
+	h->svShardsLeftX0 = h->svShardsLeft >= 0 ? s->c[h->svShardsLeft].x : 0;
+	h->svDimensionY0 = h->svDimension >= 0 ? s->c[h->svDimension].y : 0;
+	h->svPerkTitleY0 = h->svPerkTitle >= 0 ? s->c[h->svPerkTitle].y : 0;
+	h->svPerkDescY0 = h->svPerkDesc >= 0 ? s->c[h->svPerkDesc].y : 0;
+	h->svPerkDetailsY0 = h->svPerkDetails >= 0 ? s->c[h->svPerkDetails].y : 0;
+	h->svPerkStripeY0 = h->svPerkStripe >= 0 ? s->c[h->svPerkStripe].y : 0;
+	memset(h->svTitle, 0, sizeof(h->svTitle));
+	h->svDimensionTimer = 0;
+	h->svModShown = MODIFIER_NONE;
+	h->svPerkIconPerk = -1;
+	h->svPerkWasVisible = h->svCrystalWasAcquired = h->svCollapseWas = h->svPerkPopupWas = false;
+	h->svPerkRatio = 0;
+	h->svPerkDetailsText[0] = 0;
+	svTextSet(h, h->svPerkTitle, svStr("mnuPerkReward"));
+	// The reward shards (their own controls: HUD/SurvivalRewards/Crystal's Crystalshard, every palette: the flash's and
+	// the dimensions')
+	h->svCrystalSet = h->env.dataSet("anim/HUD/SurvivalRewards/Crystal/Crystal.anm");
+	if (h->svCrystalSet) {
+		int rows = h->svCrystalSet->hdr->paletteRows > 0 ? h->svCrystalSet->hdr->paletteRows : 1;
+		for (int r = 0; r < rows; r++)
+			h->env.preload(h->svCrystalSet, r);
+		int a = animFind(h->svCrystalSet, "Crystalshard");
+		for (int i = 0; i < SURVIVAL_REWARD_SHARDS; i++) {
+			animatorInit(&h->svShard[i], h->svCrystalSet);
+			if (a >= 0)
+				animatorSetAnim(&h->svShard[i], a);
+		}
+	}
+	// (the counter's icon and the perk icon in every palette they're drawn in)
+	if (h->svShardsIcon >= 0 && s->c[h->svShardsIcon].set) {
+		const AnimSet* is = s->c[h->svShardsIcon].set;
+		for (int r = 0; r < (is->hdr->paletteRows > 0 ? is->hdr->paletteRows : 1); r++)
+			h->env.preload(is, r);
+	}
+	Gauge* sg = gaugeOf(h, h->svShardsGauge);
+	if (sg && sg->set)
+		for (int r = 0; r < (sg->set->hdr->paletteRows > 0 ? sg->set->hdr->paletteRows : 1); r++)
+			h->env.preload(sg->set, r);
+}
+
+// A palette row: AnimationTextureIDMax for -1
+static int svRow(const AnimSet* set, int row)
+{
+	if (row >= 0 || !set)
+		return row < 0 ? 0 : row;
+	return set->hdr->paletteRows > 0 ? set->hdr->paletteRows - 1 : 0;
+}
+
+// MenuTitleHeader.FadeIn / FadeOut (an alpha from its timer) and its Tick
+static void svTitleFade(Hud* h, int k, bool fadeIn)
+{
+	h->svTitle[k].duration = 0.5f;
+	h->svTitle[k].timer = 0.5f;
+	h->svTitle[k].dir = fadeIn ? 1 : -1;
+}
+
+static float svTitleAlpha(const Hud* h, int k)
+{
+	if (!h->svTitle[k].dir || !(h->svTitle[k].duration > 0))
+		return 1;
+	float v = h->svTitle[k].dir > 0 ? 1 - h->svTitle[k].timer / h->svTitle[k].duration
+	                                 : h->svTitle[k].timer / h->svTitle[k].duration;
+	return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+// A message shown or hidden, faded in or out as its flags change (Toggle...Message, Fade...Message)
+static void svMessage(Hud* h, int k, int ctl, bool shown, bool fadeIn, float dt)
+{
+	if (shown && !h->svTitle[k].shownWas) {
+		setVisible(h, ctl, true);
+		h->svTitle[k].dir = 0;
+		h->svTitle[k].timer = 0;
+		if (k == 0)
+			h->svDimensionTimer = 0;
+	} else if (!shown && h->svTitle[k].shownWas) {
+		setVisible(h, ctl, false);
+	}
+	if (fadeIn != h->svTitle[k].fadeWas && shown)
+		svTitleFade(h, k, fadeIn);
+	h->svTitle[k].shownWas = shown;
+	h->svTitle[k].fadeWas = fadeIn;
+	if (h->svTitle[k].timer > 0) {
+		h->svTitle[k].timer -= dt;
+		if (h->svTitle[k].timer <= 0) {
+			if (h->svTitle[k].dir < 0)
+				setVisible(h, ctl, false);
+			h->svTitle[k].dir = 0;
+		}
+	}
+}
+
+void hudSurvivalTick(Hud* h, Survival* sm, float dt)
+{
+	if (!h || !h->ok || !h->env.survival || h->svGroup < 0)
+		return;
+	CtlSet* s = &h->hud;
+	SurvivalHud* sh = &sm->hud;
+	// ToggleSurvivalInfo: the counter (its icon and gauge in the dimension's crystal palette), the perk's
+	setVisible(h, h->svShards, sh->showShards && !sh->hidden);
+	int crystal = survivalCrystalPalette(sm->info);
+	Gauge* sg = gaugeOf(h, h->svShardsGauge);
+	if (sg) {
+		sg->barPalette = crystal;
+		float ratio = sh->countMax > 0 ? (float)sh->countShown / (float)sh->countMax : 0;
+		if (ratio != sg->target)
+			gaugeSetRatio(sg, ratio, 0);
+		sg->bgVisible = sg->barVisible = true;
+	}
+	if (h->svShardsCount >= 0)
+		snprintf(s->c[h->svShardsCount].text, sizeof(s->c[0].text), "%d/%d", sh->countShown, sh->countMax);
+	if (h->svShardsLeft >= 0) // (SetCrystalShardsCount: the counter's left side's group where survival.c put it)
+		moveControl(s, h->svShardsLeft, sh->leftSideX - s->c[h->svShardsLeft].x, 0);
+	if (h->svShardsIcon >= 0) {
+		HudCtl* ic = &s->c[h->svShardsIcon];
+		ic->visible = sh->shardsIconVisible;
+		ic->x = sh->shardsIcon.x;
+		ic->y = sh->shardsIcon.y;
+		ic->palette = svRow(ic->set, sh->shardsIconPalette);
+		if (sh->crystalAcquired != h->svCrystalWasAcquired) { // (SetCrystalAcquired)
+			const char* n = sm->info->currentDimension >= 0 ? sm->info->dims[sm->info->currentDimension].name : "";
+			const char* a = !sh->crystalAcquired ? "Crystalshard" : !strcmp(n, "Future") ? "Crystalfuture"
+			              : !strcmp(n, "Usagi") ? "Crystaledo" : !strcmp(n, "Gaming") ? "Crystalgaming"
+			              : !strcmp(n, "Comics") ? "Crystalcomic" : !strcmp(n, "Aftermath") ? "Crystalaftermath"
+			              : "Crystalprehistoric";
+			setAnim(ic, a);
+			h->svCrystalWasAcquired = sh->crystalAcquired;
+		}
+	}
+	// The perk's gauge and icon (SetPerk, HidePerk, UnsetPerk)
+	setVisible(h, h->svPerkGroup, sh->showPerk && sh->perkVisible && !sh->hidden);
+	Gauge* pg = gaugeOf(h, h->svPerkGauge);
+	if (sh->perkVisible && (!h->svPerkWasVisible || sh->perkRatio != h->svPerkRatio || sh->perk != h->svPerkIconPerk)) {
+		if (h->svPerkIcon >= 0 && sh->perk >= 3 && sh->perk < 11) {
+			char a[24];
+			snprintf(a, sizeof(a), "Perk%s", kSvPerkNames[sh->perk - 3]);
+			for (char* q = a + 4; *q; q++)
+				*q = (char)tolower((unsigned char)*q);
+			setAnim(&s->c[h->svPerkIcon], a);
+		}
+		if (pg) {
+			gaugeSetRatio(pg, sh->perkRatioFrom, 0);
+			gaugeSetRatio(pg, sh->perkRatio, 0.25f);
+		}
+		h->svPerkIconPerk = sh->perk;
+		h->svPerkRatio = sh->perkRatio;
+	} else if (!sh->perkVisible && h->svPerkWasVisible && pg && sh->perkRatio == 0) {
+		gaugeSetRatio(pg, 0, 0);
+	}
+	h->svPerkWasVisible = sh->perkVisible;
+	// The messages
+	setVisible(h, h->svGo, sh->goMessage);
+	setVisible(h, h->svAwesome, sh->awesomeMessage);
+	if (sh->dimensionMessage && !h->svTitle[0].shownWas && h->svDimension >= 0 && sm->info->currentDimension >= 0) {
+		char id[48];
+		snprintf(id, sizeof(id), "mnuDimension%s", sm->info->dims[sm->info->currentDimension].name);
+		svTextSet(h, h->svDimension, svStr(id));
+	}
+	svMessage(h, 0, h->svDimension, sh->dimensionMessage, sh->dimensionNameFadeIn, dt);
+	svMessage(h, 1, h->svCrystal, sh->crystalAcquiredMessage, sh->crystalAcquiredFadeIn, dt);
+	svMessage(h, 2, h->svLevel, sh->levelIncreasedMessage, sh->levelIncreasedFadeIn, dt);
+	if (h->svDimension >= 0 && s->c[h->svDimension].visible) { // (TickDimensionName: it settles 8 px up)
+		h->svDimensionTimer += dt;
+		float t = h->svDimensionTimer / 0.3f;
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+		s->c[h->svDimension].y = h->svDimensionY0 + sineEaseInOut(1 - t) * 8.0f;
+	}
+	// The arena's modifier (ShowSurvivalArenaModifier: its name's background as wide as the name, centered)
+	if (sh->modifierShown != h->svModShown) {
+		h->svModShown = sh->modifierShown;
+		bool shown = sh->modifierShown > MODIFIER_NONE && sh->modifierShown < MODIFIER_COUNT;
+		setVisible(h, h->svModGroup, shown);
+		if (shown && h->svModName >= 0) {
+			char id[48];
+			snprintf(id, sizeof(id), "mnu%s", kSvModifierNames[sh->modifierShown - 1]);
+			svTextSet(h, h->svModName, svStr(id));
+			const GameFont* f = fontOf(h, s, h->svModName);
+			char upper[64];
+			snprintf(upper, sizeof(upper), "%s", s->c[h->svModName].text);
+			for (char* q = upper; *q; q++)
+				*q = (char)toupper((unsigned char)*q);
+			float w = f ? fontMeasureWidth(f, upper) : 0;
+			if (h->svModBG >= 0) {
+				HudCtl* bg = &s->c[h->svModBG];
+				bg->repeatX = w + 2;
+				placeControl(s, h->svModBG, (float)(int)(((float)HUD_W - bg->repeatX) / 2), bg->y);
+				float lw = (float)tipWidth(h, h->svModBGLeft);
+				if (h->svModBGLeft >= 0)
+					placeControl(s, h->svModBGLeft, bg->x - lw, s->c[h->svModBGLeft].y);
+				if (h->svModBGRight >= 0)
+					placeControl(s, h->svModBGRight, bg->x + bg->repeatX, s->c[h->svModBGRight].y);
+				if (h->svModWarnLeft >= 0) {
+					placeControl(s, h->svModWarnLeft, s->c[h->svModBGLeft].x - 10, s->c[h->svModWarnLeft].y);
+					animatorReplay(&s->c[h->svModWarnLeft].anim);
+				}
+				if (h->svModWarnRight >= 0) {
+					placeControl(s, h->svModWarnRight, s->c[h->svModBGRight].x + 14, s->c[h->svModWarnRight].y);
+					animatorReplay(&s->c[h->svModWarnRight].anim);
+				}
+			}
+		}
+	}
+	// The dimension control panel's labels (ToggleDimensionalPortals: each frame as wide as its text)
+	bool portals = sh->dimensionalPortals;
+	setVisible(h, h->svReturnHome, portals);
+	setVisible(h, h->svReturnHomeText, portals);
+	setVisible(h, h->svTravelDeeper, portals);
+	setVisible(h, h->svTravelDeeperText, portals);
+	// The perk's popup (ShowSurvivalPerk, TickSurvivalPerk: in from 8 px down, faded in and out)
+	bool popup = sh->perkTimer > 0;
+	if (popup && !h->svPerkPopupWas && sh->perkPopup >= 3 && sh->perkPopup < 11) {
+		const char* name = kSvPerkNames[sh->perkPopup - 3];
+		char id[48];
+		snprintf(id, sizeof(id), "mnuPerk%s", name);
+		svTextSet(h, h->svPerkDesc, svStr(id));
+		snprintf(id, sizeof(id), "mnuPerk%sDesc", name);
+		const char* fmt = svStr(id);
+		char num[16];
+		snprintf(num, sizeof(num), "%d", (int)sm->data->perkDurations[sh->perkPopup - 3].v);
+		// (string.Format's {0}: the perk's duration)
+		char* o = h->svPerkDetailsText;
+		size_t left = sizeof(h->svPerkDetailsText) - 1;
+		for (const char* q = fmt; *q && left > 0; q++) {
+			if (!strncmp(q, "{0}", 3)) {
+				size_t n = strlen(num) < left ? strlen(num) : left;
+				memcpy(o, num, n);
+				o += n;
+				left -= n;
+				q += 2;
+			} else {
+				*o++ = *q;
+				left--;
+			}
+		}
+		*o = 0;
+	}
+	h->svPerkPopupWas = popup;
+	setVisible(h, h->svPerkStripe, popup);
+	if (popup) {
+		float t = sh->perkAnimateTimer / 0.3f;
+		t = t < 0 ? 0 : t > 1 ? 1 : t;
+		float dy = sineEaseInOut(1 - t) * 8.0f;
+		float a = clamp01(sh->perkAnimateTimer / 0.24f) * clamp01(sh->perkTimer / 0.16f);
+		if (h->svPerkStripe >= 0) {
+			s->c[h->svPerkStripe].y = h->svPerkStripeY0 + dy;
+			s->c[h->svPerkStripe].animColor = withAlpha(kWhite, a);
+		}
+		const int texts[3] = { h->svPerkTitle, h->svPerkDesc, h->svPerkDetails };
+		const float y0[3] = { h->svPerkTitleY0, h->svPerkDescY0, h->svPerkDetailsY0 };
+		for (int k = 0; k < 3; k++)
+			if (texts[k] >= 0) {
+				s->c[texts[k]].y = y0[k] + dy;
+				s->c[texts[k]].color = withAlpha(menuColor(data(s, texts[k])->textColor), a);
+				s->c[texts[k]].outline = withAlpha(menuColor(data(s, texts[k])->outlineColor), a);
+			}
+	}
+	// The reward shards: their animation (the white flash's row first, then the dimension's)
+	for (int i = 0; i < SURVIVAL_REWARD_SHARDS; i++)
+		if (sh->shards[i].visible && h->svCrystalSet)
+			animatorTick(&h->svShard[i], dt);
+	// The survival controls' animations and gauges (GameMenu.Tick: the shown ones; the panel's tick did the rest only
+	// while the panel's up)
+	const int groups[2] = { h->svGroup, h->svPerkStripe };
+	for (int gi = 0; gi < 2; gi++) {
+		int top = groups[gi];
+		if (top < 0 || !s->c[top].visible)
+			continue;
+		for (int i = top; i < s->count; i++) {
+			if (i != top && !menuIsInside(&s->menu, i, top))
+				continue;
+			bool shown = true;
+			for (int k = i; k >= 0 && k != top; k = s->menu.controls[k].parent)
+				if (!s->c[k].visible)
+					shown = false;
+			if (!shown || h->panelState == 4)
+				continue; // (the panel's tick ticks the HUD's shown controls once it's up)
+			if (s->c[i].set)
+				animatorTick(&s->c[i].anim, dt);
+			if (s->c[i].gauge >= 0)
+				gaugeTick(&h->gauges[s->c[i].gauge], dt);
+		}
+	}
+}
+
+// The portals' labels' window (Menu/Window/WindowNinePatch, StretchMiddle): `m` px corners over (x, y, w, hh)
+static void svWindowPart(const Hud* h, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh)
+{
+	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return;
+	const C3D_Tex* t = &h->svWindow.tex;
+	Tex3DS_SubTexture sub = {
+		.width = (u16)sw, .height = (u16)sh,
+		.left = sx / t->width, .right = (sx + sw) / t->width,
+		.top = 1.0f - sy / t->height, .bottom = 1.0f - (sy + sh) / t->height,
+	};
+	C2D_Image img = { (C3D_Tex*)t, &sub };
+	C2D_DrawImageAt(img, floorf(dx), floorf(dy), DEPTH, NULL, dw / sw, dh / sh);
+}
+
+static void svNinePatch(const Hud* h, float m, float x, float y, float w, float hh)
+{
+	float tw = (float)h->svWindow.w - 2 * m, th = (float)h->svWindow.h - 2 * m, cw = w - 2 * m, ch = hh - 2 * m;
+	float sx[3] = { 0, m, m + tw }, sw[3] = { m, tw, m }, dx[3] = { x, x + m, x + m + cw }, dw[3] = { m, cw, m };
+	float sy[3] = { 0, m, m + th }, sh[3] = { m, th, m }, dy[3] = { y, y + m, y + m + ch }, dh[3] = { m, ch, m };
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			svWindowPart(h, sx[c], sy[r], sw[c], sh[r], dx[c], dy[r], dw[c], dh[r]);
+}
+
+// A shard or the spinning icon on the 3DS screen: where the arena is ((wx, wy): the camera frame's top left there) as
+// it leaves its portal, where the counter is ((ex, ey): the bottom right corner's) as it comes in
+static void svBlend(float x, float y, float homeX, float homeY, float wx, float wy, float ex, float ey, float* ox,
+                    float* oy)
+{
+	float d = sqrtf((x - homeX) * (x - homeX) + (y - homeY) * (y - homeY));
+	float t = 1 - d / 200.0f;
+	t = t < 0 ? 0 : t > 1 ? 1 : t;
+	*ox = wx + (ex - wx) * t;
+	*oy = wy + (ey - wy) * t;
+}
+
+// The survival HUD on the 3DS screen: the counter and its icon at the bottom right corner, the perk's gauge at the
+// bottom left, the boss bars (hudDraw's), the messages and popups centered on the game screen, the portals' labels
+// and the flying shards where the arena is
+void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
+{
+	if (!h || !h->ok || !h->env.survival || h->svGroup < 0 || sm->hud.hidden)
+		return;
+	const CtlSet* s = &h->hud;
+	const SurvivalHud* sh = &sm->hud;
+	const float ex = (float)(SCREEN_W - HUD_W), ey = (float)(SCREEN_H - HUD_H); // (the bottom right corner's)
+	const float cx = ex / 2, cy = ey / 2;                                         // (the game screen centered)
+	// The portal collapse (the game over's: under the rest)
+	if (sh->collapseActive) {
+		const Animator* parts[2] = { &sh->collapseHole, &sh->collapseOverlay };
+		const int ctls[2] = { h->svCollapseHole, h->svCollapseOverlay };
+		for (int k = 0; k < 2; k++) {
+			if (!parts[k]->set || !parts[k]->visible || ctls[k] < 0)
+				continue;
+			const MenuControlExt* e = ext(s, ctls[k]);
+			const AnimSet* sheet = h->env.sheetSet(parts[k]->set, e ? e->palette : 0);
+			if (sheet) // (its RenderOffset: the camera's shake)
+				animDrawFrame(sheet, 0, animatorFrame(parts[k]), floorf(cx + s->c[ctls[k]].x - sm->s->shakeOffsetX),
+				              floorf(cy + s->c[ctls[k]].y - sm->s->shakeOffsetY), DEPTH, false);
+		}
+	}
+	// The counter (its icon drawn on its own: it flies about in the crystal spin)
+	if (h->svShards >= 0 && s->c[h->svShards].visible) {
+		HudCtl* ic = h->svShardsIcon >= 0 ? (HudCtl*)&s->c[h->svShardsIcon] : NULL;
+		bool iconShown = ic && ic->visible;
+		if (ic)
+			ic->visible = false;
+		drawControl(h, s, h->svShards, ex, ey);
+		if (ic)
+			ic->visible = iconShown;
+		if (iconShown && ic->set) {
+			float bx = ex, by = ey;
+			if (sh->spinActive)
+				svBlend(ic->x, ic->y, sm->data->hudShardsIcon[0], sm->data->hudShardsIcon[1], ox, oy, ex, ey, &bx, &by);
+			drawAnimated(h, ic, bx + ic->x, by + ic->y);
+		}
+	}
+	if (h->svPerkGroup >= 0 && s->c[h->svPerkGroup].visible)
+		drawControl(h, s, h->svPerkGroup, 0, ey);
+	if (h->svModGroup >= 0 && s->c[h->svModGroup].visible)
+		drawControl(h, s, h->svModGroup, cx, ey);
+	// The messages (MenuTitleHeaders: their fades' alpha) and the perk's popup, on the centered game screen
+	const int titles[5] = { h->svGo, h->svAwesome, h->svDimension, h->svCrystal, h->svLevel };
+	for (int k = 0; k < 5; k++) {
+		int i = titles[k];
+		if (i < 0 || !s->c[i].visible)
+			continue;
+		float a = k >= 2 ? svTitleAlpha(h, k - 2) : 1;
+		const MenuControlData* d = data(s, i);
+		const GameFont* f = fontOf(h, s, i);
+		if (!f || !s->c[i].text[0] || a <= 0)
+			continue;
+		char title[64];
+		snprintf(title, sizeof(title), "%s", s->c[i].text);
+		for (char* p = title; *p; p++)
+			*p = (char)toupper((unsigned char)*p);
+		menuDrawTitle(f, title, cx + s->c[i].x, cy + s->c[i].y, d->alignment, s->c[i].scale,
+		              withAlpha(menuColor(d->textColor), a), withAlpha(menuColor(d->textColor2), a),
+		              withAlpha(menuColor(d->innerOutlineColor), a), withAlpha(menuColor(d->outerOutlineColor), a));
+	}
+	if (h->svPerkStripe >= 0 && s->c[h->svPerkStripe].visible) {
+		HudCtl* det = h->svPerkDetails >= 0 ? (HudCtl*)&s->c[h->svPerkDetails] : NULL;
+		bool detShown = det && det->visible;
+		if (det)
+			det->visible = false; // (the details: a dialog's lines, drawn below)
+		drawControl(h, s, h->svPerkStripe, cx, cy);
+		if (det)
+			det->visible = detShown;
+		const GameFont* f = det ? fontOf(h, s, h->svPerkDetails) : NULL;
+		if (detShown && f && h->svPerkDetailsText[0]) {
+			// (DialogControl: its 460 px box, centered lines 16 px apart, upper case)
+			char upper[192];
+			snprintf(upper, sizeof(upper), "%s", h->svPerkDetailsText);
+			for (char* p = upper; *p; p++)
+				*p = (char)toupper((unsigned char)*p);
+			char lines[6][48];
+			int n = 0;
+			for (char* part = upper; part && n < 6;) {
+				char* nl = strchr(part, '\n');
+				if (nl)
+					*nl = 0;
+				n += wrapText(f, part, 460, lines + n, 6 - n);
+				part = nl ? nl + 1 : NULL;
+			}
+			for (int k = 0; k < n; k++)
+				menuDrawTextAligned(f, lines[k], cx + det->x + 230, cy + det->y + 16.0f * (float)k, 1, 1, det->color,
+				                    det->outline);
+		}
+	}
+	// The dimension control panel's labels over its portals (the arena's place on the 3DS screen), each in a window
+	// as wide as its text
+	const int labels[2][2] = { { h->svReturnHome, h->svReturnHomeText }, { h->svTravelDeeper, h->svTravelDeeperText } };
+	for (int k = 0; k < 2; k++) {
+		int frame = labels[k][0], text = labels[k][1];
+		if (frame < 0 || text < 0 || !s->c[frame].visible)
+			continue;
+		const GameFont* f = fontOf(h, s, text);
+		char upper[64];
+		snprintf(upper, sizeof(upper), "%s", s->c[text].text);
+		for (char* p = upper; *p; p++)
+			*p = (char)toupper((unsigned char)*p);
+		float w = (f ? (float)(int)fontMeasureWidth(f, upper) : 0) + 16;
+		float fx = s->c[text].x - w * 0.5f, fy = s->c[frame].y, fh = (float)data(s, frame)->box[3];
+		if (h->svWindow.ok)
+			svNinePatch(h, 8, ox + fx, oy + fy, w, fh > 0 ? fh : 22);
+		drawControl(h, s, text, ox, oy);
+	}
+	// The crystal shards flying in (their own controls: in the flash's row, then the dimension's)
+	for (int i = 0; i < SURVIVAL_REWARD_SHARDS && h->svCrystalSet; i++) {
+		if (!sh->shards[i].visible)
+			continue;
+		const AnimSet* sheet = h->env.sheetSet(h->svCrystalSet, svRow(h->svCrystalSet, sh->shards[i].palette));
+		float bx, by;
+		svBlend(sh->shards[i].x, sh->shards[i].y, sh->shardsIcon.x, sh->shardsIcon.y, ox, oy, ex, ey, &bx, &by);
+		if (sheet)
+			animDrawFrame(sheet, 0, animatorFrame(&h->svShard[i]), floorf(bx + sh->shards[i].x), floorf(by + sh->shards[i].y),
+			              DEPTH, false);
+	}
+	// ...and their arrivals' sparkles (FX\Revive's)
+	for (int i = 0; i < SURVIVAL_REWARD_SHARDS && sh->reviveSet; i++) {
+		if (!sh->shards[i].vfxVisible)
+			continue;
+		const AnimSet* sheet = h->env.sheetSet(sh->reviveSet, 0);
+		if (sheet)
+			animDrawFrame(sheet, 0, animatorFrame(&sh->shards[i].vfx), floorf(ex + sh->shards[i].vfxX),
+			              floorf(ey + sh->shards[i].vfxY), DEPTH, false);
 	}
 }

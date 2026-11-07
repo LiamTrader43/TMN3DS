@@ -40,6 +40,14 @@ typedef struct SuperShredderState {
 	bool               mutagenDamageActive;
 	float              grabCooldownTimer;
 	uint8_t            teleportAction;
+	// ParadoxShredder (survival's final boss: no shadow link, counter clones or stun)
+	bool               paradox;
+	const AttackStats* fireTrailAttack, *comboAttack1Grudge, *comboAttack2, *comboAttack3;
+	int                mutagenDefectCounter;      // (_mutagenDefectStandardAttackCounter: drawn, never read)
+	int                teleportCounter;           // close range attacks left before a teleport away
+	bool               comboAttackHitTarget;
+	int                previousLethalRiftVariant; // (-1: none yet)
+	float              survivalOutroFailsafeTimer;
 	bool               trailActive; // his trail (drawing only): afterimages in his trail color while he dashes
 	struct {
 		bool     visible;
@@ -62,8 +70,16 @@ static void superShredderFree(Enemy* e)
 	e->boss->ss = NULL;
 }
 
-// HasMutagenInvincibility: until he's stunned
-static bool ssInvincible(const Enemy* e) { return !e->boss->ss->stunActive; }
+// HasMutagenInvincibility: until he's stunned (Paradox Shredder's: only in his mutagen defect)
+static bool ssInvincible(const Enemy* e)
+{
+	const SuperShredderState* ss = e->boss->ss;
+	return ss->paradox ? e->c.state == SS_MUTAGEN_DEFECT : !ss->stunActive;
+}
+static bool ssStunActive(const Enemy* e) { return e->boss->ss->stunActive; }
+static bool isParadoxShredder(const Enemy* e) { return e->boss && e->boss->ss && e->boss->ss->paradox; }
+static void psSelectCloseRangeAttack(Enemy* e, Scene* s, bool forGrudge);
+static void psSpawnBurstAttack(Enemy* e, Scene* s);
 
 static void superShredderInit(Enemy* e, const AttackList* attacks)
 {
@@ -76,6 +92,12 @@ static void superShredderInit(Enemy* e, const AttackList* attacks)
 	ss->mutagenAttack = attackAt(attacks, d->ssMutagenAttack);
 	ss->grabAnticAttack = attackAt(attacks, d->ssGrabAnticAttack);
 	ss->throwAttack = attackAt(attacks, d->ssThrowAttack);
+	ss->fireTrailAttack = attackAt(attacks, d->ssFireTrailAttack);
+	ss->paradox = d->psParadox != 0; // (ParadoxShredder.Init: his combo's attacks)
+	ss->comboAttack1Grudge = attackAt(attacks, d->psComboAttack1Grudge);
+	ss->comboAttack2 = attackAt(attacks, d->psComboAttack2);
+	ss->comboAttack3 = attackAt(attacks, d->psComboAttack3);
+	ss->previousLethalRiftVariant = -1;
 	const AnimSet* set = e->c.anim.set;
 	if (set) {
 		animatorInit(&ss->fgFX, set);
@@ -164,6 +186,11 @@ static void superShredderReset(Enemy* e, Scene* s)
 		animatorStop(&ss->fgFX);
 		animatorReset(&ss->bgFX);
 		animatorStop(&ss->bgFX);
+	}
+	if (ss->paradox) { // (ParadoxShredder.Reset, after the rest)
+		const LvlBoss* d = BD(e);
+		ss->mutagenDefectCounter = sceneRandomInt(s, "ParadoxShredder.Reset", (int)d->psMutagenDefectStandardAttackCountRequirement.min,
+		                                          (int)d->psMutagenDefectStandardAttackCountRequirement.max); // (Range.GetRandomInt)
 	}
 }
 
@@ -327,7 +354,7 @@ static void superShredderOnAnimationEvent(Enemy* e, Scene* s, const char* event)
 // SuperShredder.ShouldIgnoreAttack: his grab's lunge ignores attacks
 static bool superShredderIgnoresDamage(const Enemy* e, const DamageInfo* d)
 {
-	return d->attack && e->c.state == SS_GRAB_ANTIC;
+	return d->attack && e->c.state == SS_GRAB_ANTIC && !e->boss->ss->paradox;
 }
 
 // SuperShredder.ApplyAttack: under his mutagen, attacks are blocked
@@ -340,8 +367,12 @@ static void superShredderBeforeHurt(Enemy* e, Scene* s)
 {
 	uint8_t st = e->c.state;
 	if (B(e)->currentPattern == PATTERN_ROAM && e->c.canBeHurt && !charIsCurrentlyArmored(&e->c) &&
-	    (st == ENEMY_IDLE || st == HENCH_ROAMING || st == HENCH_STANDARD_ATTACK))
-		superShredderStartAction(e, s, ACTION_STANDARD_ATTACK);
+	    (st == ENEMY_IDLE || st == HENCH_ROAMING || st == HENCH_STANDARD_ATTACK)) {
+		if (SS(e)->paradox) // (ParadoxShredder.StartCounterOnHurt: a close range attack)
+			psSelectCloseRangeAttack(e, s, true);
+		else
+			superShredderStartAction(e, s, ACTION_STANDARD_ATTACK);
+	}
 }
 
 // SuperShredder.SetupShadowCounterProjectile: one of the clone flights (at random), facing as he does, lasting its
@@ -361,6 +392,8 @@ static bool superShredderShoot(Enemy* e, Scene* s, const AttackStats* pa, Vec3 d
 	const AttackStats* std = B(e)->standardAttack;
 	if (!std || std->projectileAttack < 0 || pa != attackAt(s->attacks, std->projectileAttack))
 		return false;
+	if (SS(e)->paradox) // (CanShadowCounter: not the Paradox Shredder)
+		return true;
 	Projectile* p = projectileSpawn(s, &e->c.obj, pa, (Vec3){ pos(e).x, pos(e).y + 0.01f, pos(e).z }, dir);
 	if (p)
 		ssSetupShadowCounterProjectile(e, s, p);
@@ -382,6 +415,10 @@ static void ssSetupFireTrailProjectile(Projectile* p)
 static void ssSpawnBurstAttack(Enemy* e, Scene* s)
 {
 	SuperShredderState* ss = SS(e);
+	if (ss->paradox) {
+		psSpawnBurstAttack(e, s);
+		return;
+	}
 	Vec3 p = pos(e);
 	float step = 360.0f / 16.0f, a = step * 0.5f;
 	for (int i = 0; i < 16; i++) {
@@ -406,7 +443,7 @@ static void superShredderSelectSpecial(Enemy* e, Scene* s)
 {
 	SuperShredderState* ss = SS(e);
 	const LvlBoss* d = BD(e);
-	if (!ss->shadowLinkWasActivated && isEnraged(e)) {
+	if (!ss->paradox && !ss->shadowLinkWasActivated && isEnraged(e)) { // (CanShadowLink)
 		ss->shadowLinkWasActivated = true;
 		B(e)->specialCurrent = SS_ACTION_SHADOW_LINK;
 		return;
@@ -432,15 +469,15 @@ static Vec3 ssNextFireTrailDirection(Enemy* e, Scene* s)
 	return (Vec3){ vx, vy, 0 };
 }
 
-// FindRandomTarget: a player (at random) still up
-static Player* ssFindRandomTarget(Enemy* e, Scene* s)
+// FindRandomTarget: a player (at random) still up (for a grab: one that can be grabbed)
+static Player* ssFindRandomTarget(Enemy* e, Scene* s, bool forGrab)
 {
 	(void)e;
 	Player* list[SCENE_MAX_PLAYERS];
 	int n = 0;
 	for (int i = 0; i < s->playerCount; i++) {
 		Player* p = s->players[i];
-		if (p && p->c.obj.active && !charIsDead(&p->c))
+		if (p && p->c.obj.active && !charIsDead(&p->c) && (!forGrab || charCanCurrentlyBeGrabbed(&p->c)))
 			list[n++] = p;
 	}
 	return n > 0 ? list[sceneRandomInt(s, "SuperShredder.FindRandomTarget", 0, n - 1)] : NULL;
@@ -495,7 +532,7 @@ static void superShredderStartAction(Enemy* e, Scene* s, uint8_t action)
 		changeState(e, s, SS_FIRE_TRAIL);
 		break;
 	case SS_ACTION_FACE_GRAB: {
-		Player* p = ssFindRandomTarget(e, s);
+		Player* p = ssFindRandomTarget(e, s, ss->paradox);
 		e->currentAttackReach = charGetAttackReach(&e->c, ss->grabAnticAttack);
 		if (p) {
 			setTarget(e, s, p);
@@ -510,6 +547,10 @@ static void superShredderStartAction(Enemy* e, Scene* s, uint8_t action)
 		break;
 	}
 	case SS_ACTION_SHADOW_LINK: {
+		if (ss->paradox) { // (CanShadowLink)
+			changeState(e, s, ENEMY_IDLE);
+			break;
+		}
 		Vec3 v;
 		if (d->ssCloneSpawnCount == 0) {
 			v = (Vec3){ (float)(ss->battleZone.x + ss->battleZone.w / 2), (float)(ss->battleZone.y + ss->battleZone.h / 2), 0 };
@@ -622,9 +663,18 @@ static void ssStateRoaming(Enemy* e, Scene* s, int step, float dt)
 	if (step == STEP_TICK && !e->hasSeekDestination) {
 		Character* c = C(e);
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 	}
+}
+
+// OnMutagenDefectEnd: he's stunned (the Paradox Shredder teleports away)
+static void ssOnMutagenDefectEnd(Enemy* e, Scene* s)
+{
+	if (SS(e)->paradox)
+		ssStartTeleportToRandomPosition(e, s, SS_NO_ACTION);
+	else
+		ssStartStunned(e, s);
 }
 
 static void ssStateMutagenDefect(Enemy* e, Scene* s, int step, float dt)
@@ -634,7 +684,11 @@ static void ssStateMutagenDefect(Enemy* e, Scene* s, int step, float dt)
 	const LvlBoss* d = BD(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		if (ss->paradox) // (ParadoxShredder.StateMutagenDefect)
+			ss->mutagenDefectCounter = sceneRandomInt(s, "ParadoxShredder.StateMutagenDefect",
+			                                          (int)d->psMutagenDefectStandardAttackCountRequirement.min,
+			                                          (int)d->psMutagenDefectStandardAttackCountRequirement.max);
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, d->ssMutagenDefectStartAnim[0] ? d->ssMutagenDefectStartAnim : d->ssMutagenDefectLoopAnim);
 		c->localTimer = d->ssMutagenDefectLoopDuration > 0 ? d->ssMutagenDefectLoopDuration : animDurationByName(e, d->ssMutagenDefectLoopAnim);
 		c->hasArmorNoKO = true;
@@ -650,10 +704,10 @@ static void ssStateMutagenDefect(Enemy* e, Scene* s, int step, float dt)
 				if (d->ssMutagenDefectEndAnim[0])
 					play(e, d->ssMutagenDefectEndAnim);
 				else
-					ssStartStunned(e, s);
+					ssOnMutagenDefectEnd(e, s);
 			}
 		} else if (animIs(e, d->ssMutagenDefectEndAnim) && c->anim.finished) {
-			ssStartStunned(e, s);
+			ssOnMutagenDefectEnd(e, s);
 		}
 		break;
 	case STEP_DESTRUCTOR:
@@ -705,7 +759,7 @@ static void ssStateBurst(Enemy* e, Scene* s, int step, float dt)
 		ss->burstReceivedDamage = 0;
 		ss->burstInterruptDamageThreshold = sceneRandomInt(s, "SuperShredder.StateBurst", (int)d->ssBurstInterruptDamageThreshold.min,
 		                                                   (int)d->ssBurstInterruptDamageThreshold.max);
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		if (d->ssBurstDelayBeforeFirstAttack > 0) {
 			shSetAnim(e, c->cls->idleAnim);
 			c->localTimer = d->ssBurstDelayBeforeFirstAttack;
@@ -737,8 +791,12 @@ static void ssStateBurst(Enemy* e, Scene* s, int step, float dt)
 				if (ss->wavesLeftToSpawn <= 0)
 					shSetAnim(e, d->ssBurstEndAnim);
 			}
-			if (ss->burstInterruptDamageThreshold > 0 && ss->burstReceivedDamage >= ss->burstInterruptDamageThreshold)
-				ssStartTeleportToRandomPosition(e, s, SS_NO_ACTION); // (OnBurstInterrupt)
+			if (ss->burstInterruptDamageThreshold > 0 && ss->burstReceivedDamage >= ss->burstInterruptDamageThreshold) {
+				if (ss->paradox) // (OnBurstInterrupt: the Paradox Shredder's, a close range attack)
+					psSelectCloseRangeAttack(e, s, true);
+				else
+					ssStartTeleportToRandomPosition(e, s, SS_NO_ACTION);
+			}
 		} else if (c->anim.finished) {
 			c->wasStateInterrupted = false;
 			onAttackEnd(e, s);
@@ -756,11 +814,20 @@ static void ssStateBurst(Enemy* e, Scene* s, int step, float dt)
 
 static void ssStateOutro(Enemy* e, Scene* s, int step, float dt)
 {
+	SuperShredderState* ss = SS(e);
 	bossStateOutro(e, s, step, dt);
 	if (step == STEP_CONSTRUCTOR) {
 		play(e, BD(e)->ssKOLoopAnim);
-		if (!SS(e)->didDamage) // (not IsParadox: survival's)
+		if (!ss->paradox && !ss->didDamage)
 			achievementUnlock(ACH_WHO_NEEDS_A_DOCK);
+		if (ss->paradox) // (ParadoxShredder.StateOutro: out of the wave by then, whatever his cutscene does)
+			ss->survivalOutroFailsafeTimer = 15;
+	} else if (step == STEP_TICK && ss->paradox) {
+		ss->survivalOutroFailsafeTimer -= dt;
+		if (ss->survivalOutroFailsafeTimer <= 0 && e->isActiveInWave) {
+			e->isActiveInWave = false;
+			play(e, F(e)->downAnim);
+		}
 	}
 }
 
@@ -851,7 +918,7 @@ static void ssStateFireTrail(Enemy* e, Scene* s, int step, float dt)
 				c->localTimer -= dt;
 				if (c->localTimer <= 0) {
 					c->localTimer = d->ssFireTrailDelayBetweenFlames;
-					Projectile* p = projectileSpawn(s, &c->obj, ss->burstAttack, pos(e), (Vec3){ 0, 0, 0 });
+					Projectile* p = projectileSpawn(s, &c->obj, ss->fireTrailAttack, pos(e), (Vec3){ 0, 0, 0 });
 					if (p)
 						ssSetupFireTrailProjectile(p);
 					c->hasArmorNoKO = false;
@@ -883,12 +950,17 @@ static void ssStateTeleportOut(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR: {
+		if (ss->paradox) { // (ParadoxShredder.StateTeleportOut)
+			const LvlBoss* d = BD(e);
+			ss->teleportCounter = sceneRandomInt(s, "ParadoxShredder.StateTeleportOut", (int)d->psTeleportStandardAttackCountRequirement.min,
+			                                     (int)d->psTeleportStandardAttackCountRequirement.max);
+		}
 		charStopAnimation(c);
 		if (ss->fgFX.set) {
 			animatorStop(&ss->fgFX);
 			animatorStop(&ss->bgFX);
 		}
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		int i = ssAnimIndex(e, "TeleportOut");
 		int fg = i >= 0 && ss->fxAnims ? ss->fxAnims[i * 2] : -1;
 		if (fg >= 0) {
@@ -1033,7 +1105,7 @@ static void ssStateGrabStart(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->hasArmorNoKO = true;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		charFaceObject(c, e->target ? &e->target->c.obj : NULL);
 		play(e, d->ssFaceGrabChargeStartAnim);
 		SS(e)->grabCooldownTimer = sceneRandomFloat(s, "SuperShredder.StateGrabStart", d->ssGrabCooldownAfterUse.min, d->ssGrabCooldownAfterUse.max);
@@ -1074,8 +1146,8 @@ static void ssStateGrabAntic(Enemy* e, Scene* s, int step, float dt)
 			float inv = 1.0f / (float)sqrt((double)(vx * vx + vy * vy)); // (Vector2.Normalize)
 			c->speed = (Vec3){ imp.speed * (vx * inv), imp.speed * (vy * inv), 0 };
 		}
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ imp.deceleration, imp.deceleration, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ imp.deceleration, imp.deceleration, charGravityAccel(c) };
 		play(e, d->ssFaceGrabChargeLoopAnim);
 		c->hasAttackLoopTimer = false;
 		break;
@@ -1131,8 +1203,8 @@ static void ssStateGrab(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->hasArmorNoKO = true;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ d->ssGrabDashImpulse.deceleration * 2.0f, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ d->ssGrabDashImpulse.deceleration * 2.0f, 0, charGravityAccel(c) };
 		play(e, d->ssFaceGrabAnim);
 		c->wasStateInterrupted = true;
 		break;
@@ -1149,9 +1221,181 @@ static void ssStateGrab(Enemy* e, Scene* s, int step, float dt)
 	}
 }
 
+// ---- ParadoxShredder (survival's final boss) ----
+// A Super Shredder without his shadow link, counter clones or stun: his mutagen defect makes him invincible only while
+// it lasts, then he teleports away. His standard attack chains into a three-hit combo when it lands; every few close
+// range attacks he teleports instead (now and then into his lethal rift: a burst of astral bosses flying at a player).
+
+enum { PS_COMBO_ATTACK1_GRUDGE = 42, PS_COMBO_ATTACK2, PS_COMBO_ATTACK3 };
+static const char* const kLethalRiftVariants[7] = { "AstralBebop", "AstralGroundchuck", "AstralMetalhead", "AstralRatking",
+	                                                "AstralRocksteady", "AstralSlash", "AstralTokka" };
+
+// SelectCloseRangeAttack: every so many, a teleport away (often into his lethal rift); else his standard attack, or
+// in reach (or for a grudge) a teleport away into his fire trail
+static void psSelectCloseRangeAttack(Enemy* e, Scene* s, bool forGrudge)
+{
+	SuperShredderState* ss = SS(e);
+	const LvlBoss* d = BD(e);
+	if (ss->teleportCounter <= 0) {
+		bool burst = sceneRandomDouble(s, "ParadoxShredder.SelectCloseRangeAttack") < (double)d->psTeleportBurstAttackChance;
+		ssStartTeleportToRandomPosition(e, s, burst ? SS_ACTION_BURST : SS_NO_ACTION);
+		return;
+	}
+	ss->teleportCounter--;
+	if (e->target && !forGrudge) {
+		// GetAttackReach(_standardAttack).OffsetExt(Position2D).InflateExt(8, 8)
+		Rect r = bossAttackReach(e, B(e)->standardAttack);
+		r.x += (int)pos(e).x - 8;
+		r.y += (int)pos(e).y - 8;
+		r.w += 16;
+		r.h += 16;
+		// (the target's attack slots, at that reach (r.X) from it; or the target itself)
+		Player* t = (Player*)e->target;
+		CombatRing* ring_ = ring(t);
+		Vec3 g = playerGroundPosition(t, s);
+		bool in = false;
+		for (int k = 0; k < 2 && !in; k++) {
+			const CombatRingSlot* sl = &ring_->slots[k == 0 ? RING_ATTACK_LEFT : RING_ATTACK_RIGHT];
+			float x = g.x + (8.0f + (float)r.x) * sl->dirX; // (AttackSlot.GetPosition(observer, reach): VulnerabilityReachX 8)
+			in = rectContainsPoint(r, (float)(int)x, (float)(int)g.y); // (Rectangle.Contains(Vector3.ToPoint()))
+		}
+		if (in || rectContainsPoint(r, (float)(int)t->c.obj.pos.x, (float)(int)t->c.obj.pos.y))
+			forGrudge = true;
+	}
+	startAction(e, s, forGrudge ? SS_ACTION_TELEPORT_AWAY_THEN_TRAIL : ACTION_STANDARD_ATTACK);
+}
+
+// ParadoxShredder.StartGrudgeReaction / StartProximityReaction: a close range attack
+static void psStartGrudgeReaction(Enemy* e, Scene* s)
+{
+	onStartedGrudgeReaction(e);
+	bossUpdateTarget(e, s);
+	psSelectCloseRangeAttack(e, s, true);
+}
+
+static void psStartProximityReaction(Enemy* e, Scene* s)
+{
+	struct BossState* b = B(e);
+	b->reactionCooldownTimer = BD(e)->reactionCooldown; // (OnStartedProximityReaction)
+	int k = sceneRandomInt(s, "ParadoxShredder.StartProximityReaction", 0, b->proximityNearbyCount - 1);
+	setTarget(e, s, b->proximityNearby[k]);
+	psSelectCloseRangeAttack(e, s, false);
+}
+
+// ParadoxShredder.OnAttackOutcome: one of his combo's hits landed
+static void psOnAttackOutcome(Enemy* e, const AttackResult* r)
+{
+	SuperShredderState* ss = SS(e);
+	const AttackStats* a = e->c.currentAttack;
+	if (attackResultDidDamage(r) && a &&
+	    (a == B(e)->standardAttack || a == ss->comboAttack1Grudge || a == ss->comboAttack2 || a == ss->comboAttack3))
+		ss->comboAttackHitTarget = true;
+}
+
+// ParadoxShredder.OnAttackEnd (true: handled): a combo hit that landed goes on to the next
+static bool psOnAttackEnd(Enemy* e, Scene* s)
+{
+	if (!SS(e)->comboAttackHitTarget)
+		return false;
+	if (e->c.state == HENCH_STANDARD_ATTACK) {
+		changeState(e, s, PS_COMBO_ATTACK2);
+		return true;
+	}
+	if (e->c.state == PS_COMBO_ATTACK2) {
+		changeState(e, s, PS_COMBO_ATTACK3);
+		return true;
+	}
+	return false;
+}
+
+// IsNextStateAnAttackState: from a combo hit that landed
+bool enemyParadoxNextStateIsAttack(const Enemy* e)
+{
+	return (e->c.state == HENCH_STANDARD_ATTACK || e->c.state == PS_COMBO_ATTACK2) && e->boss->ss->comboAttackHitTarget;
+}
+
+// SelectLethalRiftProjectileVariantIndex: an astral boss, not the last one again
+static int psSelectLethalRiftVariant(Enemy* e, Scene* s)
+{
+	SuperShredderState* ss = SS(e);
+	int n = 30, k = 0;
+	do {
+		k = sceneRandomInt(s, "ParadoxShredder.SelectLethalRiftProjectileVariantIndex", 0, 6);
+	} while (--n > 0 && k == ss->previousLethalRiftVariant);
+	return k;
+}
+
+// ParadoxShredder.SpawnBurstAttack: one astral boss flying at a player (anywhere if none)
+static void psSpawnBurstAttack(Enemy* e, Scene* s)
+{
+	SuperShredderState* ss = SS(e);
+	Vec3 p = pos(e);
+	Player* t = ssFindRandomTarget(e, s, false);
+	Vec3 dir;
+	if (t) {
+		float dx = t->c.obj.pos.x - p.x, dy = t->c.obj.pos.y - p.y; // (Position2D, NormalizedOrZero)
+		shNormalized(&dx, &dy);
+		dir = (Vec3){ dx, dy, 0 };
+	} else {
+		float a = (float)sceneRandomDouble(s, "ParadoxShredder.SpawnBurstAttack") * 3.14159274f * 2.0f;
+		float dx = (float)cos((double)a), dy = (float)sin((double)a);
+		if (fabsf(dx) < 1e-07f)
+			dx = 0;
+		if (fabsf(dy) < 1e-07f)
+			dy = 0;
+		dir = (Vec3){ dx, dy, 0 };
+	}
+	int k = psSelectLethalRiftVariant(e, s);
+	Projectile* pr = projectileSpawn(s, &e->c.obj, ss->burstAttack, p, dir);
+	if (pr) { // (SetupBurstProjectile)
+		projectileSetAnim(pr, kLethalRiftVariants[k % 7]);
+		ss->previousLethalRiftVariant = k;
+	}
+}
+
+// BaseStateComboAttack: his standard attack and the combo after it (stopped unless the combo goes on)
+static void psStateComboAttack(Enemy* e, Scene* s, int step, float dt, const AttackStats* attack)
+{
+	struct BossState* b = B(e);
+	Character* c = C(e);
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		c->currentAttack = attack;
+		b->roamer.attackReady = false;
+		b->stateTimeElapsed = 0;
+		SS(e)->comboAttackHitTarget = false;
+		break;
+	case STEP_TICK:
+		b->stateTimeElapsed += dt;
+		break;
+	case STEP_DESTRUCTOR: {
+		uint8_t n = c->nextState;
+		if (n != HENCH_STANDARD_ATTACK && n != PS_COMBO_ATTACK1_GRUDGE && n != PS_COMBO_ATTACK2 && n != PS_COMBO_ATTACK3)
+			stopAction(e, s);
+		break;
+	}
+	}
+	baseStateAttack(e, s, step, dt);
+}
+
+// His states over the Super Shredder's (true: handled)
+static bool psRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
+{
+	SuperShredderState* ss = SS(e);
+	switch (st) {
+	case HENCH_STANDARD_ATTACK:   psStateComboAttack(e, s, step, dt, B(e)->standardAttack); return true;
+	case PS_COMBO_ATTACK1_GRUDGE: psStateComboAttack(e, s, step, dt, ss->comboAttack1Grudge); return true;
+	case PS_COMBO_ATTACK2:        psStateComboAttack(e, s, step, dt, ss->comboAttack2); return true;
+	case PS_COMBO_ATTACK3:        psStateComboAttack(e, s, step, dt, ss->comboAttack3); return true;
+	}
+	return false;
+}
+
 // Super Shredder's states and his overrides of BossHenchman's (true: handled)
 static bool superShredderRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 {
+	if (SS(e)->paradox && psRunState(e, s, st, step, dt))
+		return true;
 	switch (st) {
 	case ENEMY_IDLE:             ssStateIdle(e, s, step, dt); return true;
 	case HENCH_ROAMING:          ssStateRoaming(e, s, step, dt); return true;
@@ -1202,6 +1446,29 @@ bool superShredderGrabVictimInterrupt(Enemy* e, Scene* s, struct Player* victim)
 		superShredderOnSpecialGrabVictimInterrupt(e, s);
 	return true;
 }
+
+// SuperShredder.Hurt(int)/HurtDirect: in his burst, the Paradox Shredder counts the damage (to break out of it)
+static void ssOnHurtAmount(Enemy* e, int amount)
+{
+	SuperShredderState* ss = SS(e);
+	if (ss->paradox && e->c.state == SS_BURST)
+		ss->burstReceivedDamage += amount;
+}
+
+// HurtDirect (SuperShredder's: nothing under his mutagen)
+void enemyHurtDirect(Enemy* e, int damage)
+{
+	if (!isSuperShredder(e)) {
+		charHurtDirect(&e->c, damage);
+		return;
+	}
+	if (damage <= 0 || !ssInvincible(e)) {
+		charHurtDirect(&e->c, damage);
+		ssOnHurtAmount(e, damage);
+	}
+}
+
+bool enemyIsParadoxShredder(const SceneObject* o) { return o && o->kind == OBJ_ENEMY && isParadoxShredder((const Enemy*)o); }
 
 bool enemyIsSuperShredder(const SceneObject* o) { return o && o->kind == OBJ_ENEMY && isSuperShredder((const Enemy*)o); }
 

@@ -11,10 +11,12 @@
 // leaves the old save or the new one whole. Each ends with its CRC-32 (the first saves had none: still read).
 #define SAVE_PATH     TMN_DATA_ROOT "story.sav"
 #define SAVE_TMP_PATH TMN_DATA_ROOT "story.sav.tmp"
-#define SAVE_VERSION  3
-// (version 1's: the save without the side missions; version 2's: without the achievements)
+#define SAVE_VERSION  4
+// (version 1's: the save without the side missions; version 2's: without the achievements; version 3's: without
+// survival)
 #define SAVE_V1_SIZE  offsetof(SaveGame, revealedCameoCount)
 #define SAVE_V2_SIZE  offsetof(SaveGame, achievements)
+#define SAVE_V3_SIZE  offsetof(SaveGame, highestSurvivalLevel)
 
 static SaveGame gSave;
 static bool     gLoaded;
@@ -33,7 +35,9 @@ static uint32_t crc32(const void* data, size_t size)
 }
 
 // A save file read whole into *s and checked: its version's size (a version 1 save's, without the side missions:
-// theirs then fresh, none done; a version 2 save's, without the achievements: all locked, the stats 0), its CRC-32 after it (or with `crcNeeded` false none at all: the first saves'); false
+// theirs then fresh, none done; a version 2 save's, without the achievements: all locked, the stats 0; a version 3
+// save's, without survival: no crystals, no level reached), its CRC-32 after it (or with `crcNeeded` false none at all:
+// the first saves'); false
 // if it isn't there or isn't whole (*s then holds whatever was read). (Read in place: a SaveGame is too big for a
 // second copy on the 3DS's 32 KB stack.)
 static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
@@ -46,7 +50,8 @@ static bool readSave(const char* path, SaveGame* s, bool crcNeeded)
 	const size_t head = offsetof(SaveGame, storyDifficulty);
 	bool ok = fread(s, 1, head, f) == head && !memcmp(s->magic, "TSAV", 4) &&
 	          s->version >= 1 && s->version <= SAVE_VERSION;
-	size_t size = !ok ? sizeof(*s) : s->version == 1 ? SAVE_V1_SIZE : s->version == 2 ? SAVE_V2_SIZE : sizeof(*s);
+	size_t size = !ok ? sizeof(*s) : s->version == 1 ? SAVE_V1_SIZE : s->version == 2 ? SAVE_V2_SIZE
+	            : s->version == 3 ? SAVE_V3_SIZE : sizeof(*s);
 	ok = ok && fread((uint8_t*)s + head, 1, size - head, f) == size - head;
 	size_t crcSize = ok ? fread(&crc, 1, sizeof(crc), f) : 0;
 	ok = ok && fgetc(f) == EOF;
@@ -214,10 +219,26 @@ SaveHero* saveHero(SaveGame* s, const char* name)
 			return &s->heroes[i];
 	if (s->heroCount >= SAVE_MAX_HEROES)
 		return NULL;
+	memset(s->survivalCrystals[s->heroCount], 0, sizeof(s->survivalCrystals[0]));
 	SaveHero* h = &s->heroes[s->heroCount++];
 	memset(h, 0, sizeof(*h));
 	snprintf(h->name, sizeof(h->name), "%s", name);
 	return h;
+}
+
+uint8_t* saveHeroCrystals(SaveGame* s, const char* name)
+{
+	SaveHero* h = saveHero(s, name);
+	return h ? s->survivalCrystals[h - s->heroes] : NULL;
+}
+
+int saveHeroCrystalTotal(SaveGame* s, const char* name)
+{
+	const uint8_t* c = saveHeroCrystals(s, name);
+	int n = 0;
+	for (int i = 0; c && i < SAVE_SURVIVAL_DIMENSIONS; i++)
+		n += c[i];
+	return n;
 }
 
 SaveLevelInfo* saveLevelInfo(SaveGame* s, const char* stage)

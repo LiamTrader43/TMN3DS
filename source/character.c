@@ -1,4 +1,7 @@
 #include "character.h"
+#include "player.h"
+#include "enemy.h"
+#include "survival.h"
 
 #include <float.h>
 #include <math.h>
@@ -153,6 +156,8 @@ bool charIsCurrentlyArmored(const Character* c)
 		return true;
 	return c->cvt->isArmoredExtra && c->cvt->isArmoredExtra(c);
 }
+
+LowGravity gLowGravity;
 
 bool charCanCurrentlyBeGrabbed(const Character* c)
 {
@@ -366,8 +371,8 @@ void charTurnToFacePosition(Character* c, Vec3 pos)
 			c->turningAround = true;
 			charPlayAnimation(c, c->cls->turnAnim, false, 1);
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		}
 	} else {
 		charFace(c, pos);
@@ -404,7 +409,7 @@ static bool updateTurnAround(Character* c)
 void charStartJump(Character* c, float verticalSpeed, bool isNewJump)
 {
 	c->speed.z = verticalSpeed;
-	c->accel.z = c->cls->jumpGravityAcceleration;
+	c->accel.z = charJumpGravity(c);
 	if (isNewJump)
 		c->startingJumpHeight = c->obj.pos.z;
 	charPlayVehicleAnimation(c, VEHICLE_ANIM_JUMP, false, 1);
@@ -420,8 +425,8 @@ void charResetSpeed(Character* c)
 void charStartIdleMovement(Character* c)
 {
 	c->speed = (Vec3){ 0, 0, 0 };
-	c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+	c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 }
 
 // ---- Pushback ----
@@ -731,15 +736,53 @@ static bool damageTakerHurt(Character* c, int damage)
 	return true;
 }
 
-// DamageInfoEx.GetDamage
+// DamageInfoEx.GetDamage (Hard doubles damage to players; survival: the Brute and All In perks, enemy ranks)
+// DamageInfoEx.CanDealMutationFallbackDamage (a grab, or a freeze) with its DamageMutationFallback, on a mutated player
+static bool mutationFallback(const DamageInfo* d, const Character* victim)
+{
+	bool canDeal = d->canInitiateGrab || d->damageType == DAMAGE_FREEZE || d->damageType == DAMAGE_PARADOX_CRYSTAL_FREEZE;
+	return victim->obj.kind == OBJ_PLAYER && playerIsMutationApplied((const Player*)victim) && canDeal &&
+	       d->hasDamageMutationFallback;
+}
+
 static float getDamage(const DamageInfo* d, const Character* victim)
 {
 	bool victimIsPlayer = victim->obj.kind == OBJ_PLAYER;
-	float n = (victimIsPlayer && d->hasDamagePlayer) ? d->damagePlayer : d->damage;
-	// (Hard difficulty doubles damage to players; survival modifiers and enemy ranks aren't used here.)
+	const SceneObject* owner = d->owner;
+	float n = mutationFallback(d, victim) ? d->damageMutationFallback
+	        : (victimIsPlayer && d->hasDamagePlayer) ? d->damagePlayer : d->damage;
 	if (victimIsPlayer && victim->scene && victim->scene->difficulty == 2)
 		n *= 2.0f;
+	else if (gSurvival && victimIsPlayer && playerHasStatusEffect((const Player*)victim, PLAYER_STATUS_BRUTE))
+		n *= gSurvival->data->bruteEnemyDamageMulti;
+	else if (gSurvival && victimIsPlayer && playerHasStatusEffect((const Player*)victim, PLAYER_STATUS_ALL_IN))
+		n *= gSurvival->data->allInEnemyDamageMulti;
+	else if (gSurvival && victim->obj.kind == OBJ_ENEMY && owner && owner->kind == OBJ_PLAYER &&
+	         playerHasStatusEffect((const Player*)owner, PLAYER_STATUS_BRUTE))
+		n *= gSurvival->data->brutePlayerDamageMulti;
+	if (owner && owner->kind == OBJ_ENEMY) {
+		const Enemy* e = (const Enemy*)owner;
+		if (e->rank == 2)
+			n *= e->data->e.rank2DamageMulti;
+		else if (e->rank == 3)
+			n *= e->data->e.rank3DamageMulti;
+	}
 	return n;
+}
+
+// Character.CurrentKnockdownImpulseScale (survival's bouncing enemies modifier: more)
+float charKnockdownImpulseScale(const Character* c)
+{
+	if (!gSurvival || !gSurvival->info->modifierBouncingEnemies)
+		return c->cls->knockdownImpulseScale;
+	return c->cls->knockdownImpulseScale * gSurvival->data->bouncingEnemiesPushbackFactor;
+}
+
+// Character.SetupPushback (Init's; survival's bouncing enemies modifier: more)
+void charSetupPushback(Character* c)
+{
+	float k = gSurvival && gSurvival->info->modifierBouncingEnemies ? gSurvival->data->bouncingEnemiesPushbackFactor : 1.0f;
+	c->pbSpeedFactor = c->cls->pushbackSpeedFactor * k;
 }
 
 void charHurtDirect(Character* c, int damage) { setHP(c, c->hp - damage); }
@@ -752,7 +795,8 @@ bool charHurt(Character* c, Scene* s, const DamageInfo* d)
 	if (!d || !d->valid)
 		return false;
 	int damage = (int)getDamage(d, c);
-	if (d->damageProperties & DAMAGE_FLAG_NO_IMMEDIATE_DAMAGE)
+	// (CanForceImmediateDamage: a mutation's fallback damage is dealt at once, even by a freeze)
+	if ((d->damageProperties & DAMAGE_FLAG_NO_IMMEDIATE_DAMAGE) && !mutationFallback(d, c))
 		damage = 0;
 	if (c->hurtOwner) { // (KrangTorso.Hurt: its owner's HurtDirect; its owner beaten, both flash)
 		extern void enemyOnOwnerHurt(Character* c);
@@ -1083,8 +1127,8 @@ static void internalHurt(Character* c, Scene* s, const DamageInfo* dIn, AttackRe
 		return;
 	bool ko = charIsDead(c);
 	uint8_t t = dmg.damageType;
-	// CanGetFreezeDamage, CanGetBurnDamage, CanGetElectricDamage, CanGetSquishedDamage: players only (no mutations)
-	bool special = c->obj.kind == OBJ_PLAYER;
+	// CanGetFreezeDamage, CanGetBurnDamage, CanGetElectricDamage, CanGetSquishedDamage: players only, not mutated
+	bool special = c->obj.kind == OBJ_PLAYER && !playerIsMutationApplied((const Player*)c);
 	if (!ko && charIsCurrentlyArmored(c) && t != DAMAGE_HOLE && t != DAMAGE_SQUISHED)
 		r->result = RESULT_ARMORED;
 	else if (t == DAMAGE_DIZZY)
@@ -1396,19 +1440,19 @@ void charUpdateKnockdownHit(Character* c, Scene* s, float dt)
 		const DamageInfo* d = &c->currentHit.damage;
 		Impulse h = c->hasCustomKnockdownImpulses ? c->customKnockdownHorizontal : d->knockdownHorizontalImpulse;
 		Impulse v = c->hasCustomKnockdownImpulses ? c->customKnockdownVertical : d->knockdownVerticalImpulse;
-		float scale = c->cls->knockdownImpulseScale;
+		float scale = charKnockdownImpulseScale(c);
 		if (!c->knockdownHasDirection)
 			c->speed = (Vec3){ h.speed * (float)(-charHValue(c)) * scale, 0.0f * scale, v.speed * scale };
 		else
 			c->speed = (Vec3){ h.speed * c->knockdownDirection[0] * scale, h.speed * c->knockdownDirection[1] * scale, v.speed * scale };
 		float mx = h.deceleration == 0 ? c->speed.x : 0;
 		float my = h.deceleration == 0 ? c->speed.y : 0;
-		c->maxSpeed = (Vec3){ mx * scale, my * scale, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ mx * scale, my * scale, charGravityMax(c) };
 		if (!c->knockdownHasDirection)
-			c->accel = (Vec3){ h.deceleration, 0, c->cls->gravityAcceleration };
+			c->accel = (Vec3){ h.deceleration, 0, charGravityAccel(c) };
 		else
 			c->accel = (Vec3){ h.deceleration * fabsf(c->knockdownDirection[0]), h.deceleration * fabsf(c->knockdownDirection[1]),
-			                   c->cls->gravityAcceleration };
+			                   charGravityAccel(c) };
 		SceneObject* inst = attackResultInstigator(&c->currentHit);
 		c->checkKnockdownPushbackMirror = (inst && (inst->kind == OBJ_PLAYER || inst->kind == OBJ_ENEMY))
 		                                      ? ((Character*)inst)->canPushbackBeMirrored
@@ -1424,7 +1468,9 @@ void charUpdateKnockdownHit(Character* c, Scene* s, float dt)
 static void bounceOffCameraBounds(Character* c, Scene* s)
 {
 	if (c->col.camera.x != 0 && c->maxSpeed.x != 0 && signi(c->maxSpeed.x) == -signi(c->col.camera.x)) {
-		float k = 1.0f; // (survival camera blocks only)
+		// (a survival camera block's CameraBounceFactor; 1 for the others)
+		float k = s->currentCameraBlock && s->currentCameraBlock->kind == OBJ_CAMBLOCK
+		              ? ((const CamBlock*)s->currentCameraBlock)->data->cameraBounceFactor : 1.0f;
 		c->speed.x = -c->speed.x * k;
 		c->maxSpeed.x = -c->maxSpeed.x * k;
 		if (fabsf(c->speed.x) > 100) {
@@ -1519,10 +1565,10 @@ void charStartKnockdownBounce(Character* c, Scene* s, bool useFactor)
 		if (!impulseIsEmpty(d->knockdownGroundVerticalBounceOverride))
 			v = d->knockdownGroundVerticalBounceOverride;
 	}
-	float scale = c->cls->knockdownImpulseScale;
+	float scale = charKnockdownImpulseScale(c);
 	c->speed = (Vec3){ h.speed * signf(c->speed.x) * n * scale, 0.0f * scale, v.speed * n * scale };
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-	c->accel = (Vec3){ h.deceleration, 0, c->cls->gravityAcceleration };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+	c->accel = (Vec3){ h.deceleration, 0, charGravityAccel(c) };
 	c->hasBounced = true;
 	scenePlaySound(s, c->cls->bounceSound);
 }
@@ -1539,8 +1585,8 @@ bool charUpdateWallSplat(Character* c, float dt)
 	if (c->localTimer > 0) {
 		c->localTimer -= dt;
 		if (c->localTimer <= 0) {
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 			return true;
 		}
 	}
@@ -1554,17 +1600,17 @@ void charApplyThrownImpulse(Character* c)
 	charSetFlipped(c, !c->obj.flipped);
 	c->speed = (Vec3){ c->thrownHorizontalImpulse.speed * (float)(-charHValue(c)) * c->thrownImpulseFactors[0],
 	                   c->thrownDepthImpulse.speed, c->thrownVerticalImpulse.speed * c->thrownImpulseFactors[1] };
-	c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
-	c->accel = (Vec3){ c->thrownHorizontalImpulse.deceleration, c->thrownDepthImpulse.deceleration, c->cls->gravityAcceleration };
+	c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
+	c->accel = (Vec3){ c->thrownHorizontalImpulse.deceleration, c->thrownDepthImpulse.deceleration, charGravityAccel(c) };
 }
 
 void charStartThrownBounce(Character* c, Scene* s)
 {
-	float scale = c->cls->knockdownImpulseScale;
+	float scale = charKnockdownImpulseScale(c);
 	Impulse h = c->cls->thrownBounceHorizontalBounce, v = c->cls->thrownBounceVerticalBounce;
 	c->speed = (Vec3){ h.speed * signf(c->speed.x) * scale, 0.0f * scale, v.speed * scale };
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-	c->accel = (Vec3){ h.deceleration, 0, c->cls->gravityAcceleration };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+	c->accel = (Vec3){ h.deceleration, 0, charGravityAccel(c) };
 	sceneCameraShake(s, gSettings.thrownBounceShakeIntensity[0], gSettings.thrownBounceShakeIntensity[1],
 	                 gSettings.thrownBounceShakeDuration);
 	c->cvt->hurt(c, s, &c->reactionDamage);
@@ -1910,6 +1956,8 @@ void charRepositionOutsideWalls(Character* c, Scene* s)
 // ---- Attacking ----
 
 // Character.SetupHomingTarget
+static Animator* attackAnimator(Character* c, const AttackStats* a);
+
 bool charSetupHomingTarget(Character* c, Scene* s, const AttackStats* a, int homing)
 {
 	if (!a || !attackIsMelee(a) || !(a->homingRadius > 0) || !(a->homingLength > 0))
@@ -1919,7 +1967,7 @@ bool charSetupHomingTarget(Character* c, Scene* s, const AttackStats* a, int hom
 	           (int)a->homingLength, (int)a->homingRadius * 2 };
 	float best = FLT_MAX;
 	Character* target = NULL;
-	Character* list[SCENE_MAX_OBJECTS];
+	static Character* list[SCENE_MAX_OBJECTS]; // (static: off the stack)
 	int n = sceneHomingCandidates(s, c, list, SCENE_MAX_OBJECTS);
 	for (int i = 0; i < n; i++) {
 		Character* t = list[i];
@@ -1943,9 +1991,10 @@ bool charSetupHomingTarget(Character* c, Scene* s, const AttackStats* a, int hom
 	if (!charOnGround(c)) {
 		num3 = (float)sqrt((double)(2.0f * charCurrentJumpHeight(c) / c->accel.z));
 	} else {
-		num3 = animTimeUntilMessage(&c->anim, "StartOfRecovery");
+		Animator* an = attackAnimator(c, a); // (GetAttackAnimator: a mutation's own)
+		num3 = animTimeUntilMessage(an, "StartOfRecovery");
 		if (num3 <= 0)
-			num3 = animCurrentDuration(&c->anim);
+			num3 = animCurrentDuration(an);
 	}
 	if (num3 > 0) {
 		c->homingSpeedY[homing] = (target->obj.pos.y - p.y) / num3;
@@ -2134,7 +2183,14 @@ Rect charGetAttackReach(const Character* c, const AttackStats* a)
 
 // ---- Boxes ----
 
-static const TanmFrame* curFrame(const Character* c) { return &c->anim.set->frames[animatorFrame(&c->anim)]; }
+// (GetAttackBox / GetVulnerabilityBox: its own animator's, or the one the class puts in its place)
+static const Animator* ownBoxAnim(const Character* c)
+{
+	const Animator* a = c->cvt && c->cvt->ownBoxAnimator ? c->cvt->ownBoxAnimator(c) : NULL;
+	return a ? a : &c->anim;
+}
+static bool ownBoxOverridden(const Character* c) { return ownBoxAnim(c) != &c->anim; }
+static const TanmFrame* curFrame(const Character* c) { const Animator* a = ownBoxAnim(c); return &a->set->frames[animatorFrame(a)]; }
 
 // AnimatedObject2d.TransformBox at the animator's position (the object's, plus its animation offset).
 // ParisMath.PivotPoint: the rectangle grown to take in a scaled corner (rounded half to even)
@@ -2170,11 +2226,20 @@ static Rect scaleBox(const Character* c, Rect r)
 	return e;
 }
 
-static Rect transformBox(const Character* c, const TanmBox* b, bool global)
+// The facing a box of `set` takes: a separate own-box animator's own (a mutation's, set only at its Reset and Render)
+static bool boxSetFlipped(const Character* c, const AnimSet* set)
+{
+	const Animator* a = ownBoxAnim(c);
+	if (a != &c->anim && set == a->set && c->cvt->ownBoxFlipped)
+		return c->cvt->ownBoxFlipped(c);
+	return c->obj.flipped;
+}
+
+static Rect transformBoxEx(const Character* c, const TanmBox* b, bool global, bool flipped)
 {
 	Rect r = scaleBox(c, (Rect){ b->x, b->y, b->w, b->h });
 	if (r.w > 0) {
-		if (c->obj.flipped)
+		if (flipped)
 			r.x = -r.w - r.x;
 		if (c->obj.kind == OBJ_PROJECTILE && ((const Projectile*)c)->verticalFlipped) // (VerticalFlipped: a projectile's)
 			r.y = -r.h - r.y;
@@ -2185,6 +2250,11 @@ static Rect transformBox(const Character* c, const TanmBox* b, bool global)
 		}
 	}
 	return r;
+}
+
+static Rect transformBox(const Character* c, const TanmBox* b, bool global)
+{
+	return transformBoxEx(c, b, global, c->obj.flipped);
 }
 
 Rect charAnimVulnBox(const Character* c, const char* anim, int frame, int index)
@@ -2207,6 +2277,8 @@ static const TanmFrame* boxAnimFrame(const Character* c) { return &c->boxAnimato
 
 static int baseAttackBoxCount(const Character* c)
 {
+	if (ownBoxOverridden(c))
+		return curFrame(c)->attackCount;
 	return curFrame(c)->attackCount + (equipShown(c) ? equipFrame(c)->attackCount : 0) +
 	       (boxAnimShown(c) ? boxAnimFrame(c)->attackCount : 0);
 }
@@ -2271,11 +2343,13 @@ static bool attackBoxAtEx(const Character* c, int i, const AnimSet** set, const 
 	if (i < 0)
 		return false;
 	if (i < f->attackCount) {
-		*set = c->anim.set;
-		*box = &c->anim.set->boxes[f->boxFirst + i];
+		*set = ownBoxAnim(c)->set;
+		*box = &ownBoxAnim(c)->set->boxes[f->boxFirst + i];
 		return true;
 	}
 	i -= f->attackCount;
+	if (ownBoxOverridden(c))
+		return false;
 	if (equipShown(c)) {
 		const TanmFrame* e = equipFrame(c);
 		if (i < e->attackCount) {
@@ -2320,7 +2394,7 @@ static Rect attackBoxBase(const Character* c, int i)
 	if (!attackBoxAtEx(c, i, &set, &b, &extra))
 		return (Rect){ 0, 0, 0, 0 };
 	if (!extra)
-		return transformBox(c, b, true);
+		return transformBoxEx(c, b, true, boxSetFlipped(c, set));
 	Rect r = { b->x, b->y, b->w, b->h }; // (TransformBox at the extra animator's own position and facing)
 	if (c->boxAnimFirstPerson) { // (ChromeDome.GetAttackBox: his fist's own box, then on the fist, his depth with it)
 		if (r.w > 0 && c->boxAnimFlipped)
@@ -2367,6 +2441,8 @@ static const TanmFrame* vulnAnimFrame(const Character* c) { return &c->vulnAnima
 
 static int baseVulnBoxCount(const Character* c)
 {
+	if (ownBoxOverridden(c))
+		return curFrame(c)->vulnCount;
 	return curFrame(c)->vulnCount + (equipShown(c) && c->equipmentVulnerable ? equipFrame(c)->vulnCount : 0);
 }
 
@@ -2396,8 +2472,8 @@ static bool vulnBoxAt(const Character* c, int i, const AnimSet** set, const Tanm
 	if (i >= baseVulnBoxCount(c))
 		return extraVulnBoxAt(c, i, set, box);
 	if (i < f->vulnCount) {
-		*set = c->anim.set;
-		*box = &c->anim.set->boxes[f->boxFirst + f->attackCount + i];
+		*set = ownBoxAnim(c)->set;
+		*box = &ownBoxAnim(c)->set->boxes[f->boxFirst + f->attackCount + i];
 		return true;
 	}
 	i -= f->vulnCount;
@@ -2433,7 +2509,7 @@ Rect charVulnBox(const Character* c, int i, bool global)
 		}
 		return r;
 	}
-	return vulnBoxAt(c, i, &set, &b) ? transformBox(c, b, global) : (Rect){ 0, 0, 0, 0 };
+	return vulnBoxAt(c, i, &set, &b) ? transformBoxEx(c, b, global, boxSetFlipped(c, set)) : (Rect){ 0, 0, 0, 0 };
 }
 
 Rect charVulnBoxDirect(const Character* c, int i, bool global)
@@ -2577,6 +2653,8 @@ static void onAnimationEvent(void* ctx, const Animator* a, const char* event)
 		c->cvt->onAnimationEvent(c, c->scene, event);
 }
 
+void charOnAnimationEvent(Character* c, const Animator* a, const char* event) { onAnimationEvent(c, a, event); }
+
 void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const AnimSet* set, Scene* s)
 {
 	c->cvt = cvt;
@@ -2596,7 +2674,7 @@ void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const 
 	c->hp = 1; // (Character's constructor: MinHP 0, MaxHP 1, so HP 1 until its first reset; a pooled one's not dead then)
 	c->canBePushedBack = true;
 	c->canPushbackBeMirrored = true;
-	c->pbSpeedFactor = cls->pushbackSpeedFactor;
+	charSetupPushback(c); // (Character.Init's SetupPushback: survival's bouncing enemies modifier too)
 	c->cameraCollisionsEnabledBeforeHit = -1;
 	c->displacementEnabled = true;
 	c->collideWithBoundaryX = c->collideWithBoundaryY = true;
@@ -2744,8 +2822,8 @@ void charReset(Character* c, Scene* s)
 	c->wasStateInterrupted = false;
 	c->canCurrentlyBeFrozen = true;
 	c->speed = (Vec3){ 0, 0, 0 };
-	c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+	c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 }
 
 void charPreTick(Character* c, Scene* s)
@@ -2958,10 +3036,11 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 				continue;
 			if (vertical && fabsf(dx) < fabsf(dy) && fabsf(dy) > fabsf(offset.y))
 				continue;
-			// SolveCollision (a static PLAYFIELD body: no previous displacement to follow)
+			// SolveCollision (a static PLAYFIELD body: no previous displacement to follow; only for a body whose
+			// CollideWithTiles has its playfield type: not one colliding with no tiles)
 			float ex, ey;
 			bool solved = false;
-			if (depth2D(newPos, c->box, opos, obox, &ex, &ey)) {
+			if (!c->collideWithNoTiles && depth2D(newPos, c->box, opos, obox, &ex, &ey)) {
 				if (vertical && fabsf(ex) >= 0 && repulseY) {
 					newPos.y += ey;
 					if (fabsf(ey) > fabsf(c->col.correction.y) || ey < 0)
@@ -3052,7 +3131,18 @@ void charCollide(Character* c, Scene* s, float dt)
 		physicsSetBodySpeed(c->speed);
 		pos = charAdjustPosition(c, physicsCollideEx(s->map, c->box, start, pos, bx, by, res));
 		Vec3 intermediate = pos;
+#ifdef SURVIVAL_DEBUG
+		Vec3 rawBodies = bodyCollisions(c, s, c->previousPos, pos);
+		pos = charAdjustPosition(c, rawBodies);
+		Vec3 afterBodies = pos;
+		extern int gSurvivalDebugFrame;
+		if (getenv("SCNCOLDBG") && c->obj.name && strstr(c->obj.name, getenv("SCNCOLDBG")) && getenv("SCNCOLF") &&
+		    gSurvivalDebugFrame == atoi(getenv("SCNCOLF")))
+			printf("     raw bodies (%.4f %.4f) mask %x type %x prev (%.4f %.4f)\n", rawBodies.x, rawBodies.y, c->collisionMask,
+			       c->collisionType, c->previousPos.x, c->previousPos.y);
+#else
 		pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, pos));
+#endif
 		// (Not moved by the bodies, and no position setter of its own: the playfield again would be a move of
 		// nothing from where the first one left it, the same pit and the same boundaries. Most bodies stand still.)
 		if (pos.x != intermediate.x || pos.y != intermediate.y || pos.z != intermediate.z ||
@@ -3062,6 +3152,22 @@ void charCollide(Character* c, Scene* s, float dt)
 		}
 		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
 		physicsSetIgnoreWalls(false);
+#ifdef SURVIVAL_DEBUG
+		{
+			extern int gSurvivalDebugFrame;
+			const char* want = getenv("SCNCOLDBG");
+			if (want && c->obj.name && strstr(c->obj.name, want) && getenv("SCNCOLF") && gSurvivalDebugFrame == atoi(getenv("SCNCOLF")))
+				printf("  col %s start (%.4f %.4f) moved (%.4f %.4f) cam %d [%d %d %d %d m %d %d] inter (%.4f %.4f) final (%.4f %.4f) "
+				       "camcol (%.2f %.2f) corr (%.2f %.2f) bx %d by %d\n",
+				       c->obj.name, start.x, start.y, moved.x, moved.y, withCamera, bounds.x, bounds.y, bounds.w, bounds.h,
+				       bounds.marginX, bounds.marginY, intermediate.x, intermediate.y, pos.x, pos.y, res->camera.x, res->camera.y,
+				       res->correction.x, res->correction.y, bx, by),
+				printf("     bodies (%.4f %.4f) noTiles %d bX %d bY %d ignoreWalls %d adjust %d disp %d freeze %.4f spd (%.1f %.1f %.1f) state %d\n",
+				       afterBodies.x, afterBodies.y, c->collideWithNoTiles, c->collideWithBoundaryX, c->collideWithBoundaryY,
+				       c->ignoreWalls, c->cvt && c->cvt->adjustPosition, c->displacementEnabled, c->freezeTimer, c->speed.x,
+				       c->speed.y, c->speed.z, c->state);
+		}
+#endif
 		if (res->hasPassiveSpeed) // (RigidBody.PlayfieldPassiveSpeed: next frame's push)
 			c->passiveSpeed = res->passiveSpeed;
 		c->floorHeight = physicsBodyFloorHeight(s->map, c->box, pos);
@@ -3110,7 +3216,8 @@ static bool detectStep(const Character* c, const CollisionMap* m, float* stepHei
 {
 	*stepHeight = c->obj.pos.z;
 	Vec3 col = c->col.correction;
-	if (!(c->speed.z <= 0 && (col.x != 0 || col.y != 0)))
+	// (PlayfieldCollisionType: pushed by a tile or the map's edge; a static body's push alone doesn't count)
+	if (!(c->speed.z <= 0 && c->col.type != 0 && (col.x != 0 || col.y != 0)))
 		return false;
 	int left = (int)c->obj.pos.x + c->box.x, top = (int)c->obj.pos.y + c->box.y;
 	int right = left + c->box.w, bottom = top + c->box.h;

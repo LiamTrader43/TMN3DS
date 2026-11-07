@@ -21,6 +21,8 @@ typedef struct {
 	bool howToPlayToMenu; // ...the main menu's How To Play instead (story mode's): then the main menu
 	bool characterSelect; // in: start at the character select (back from the How To Play), the mode and difficulty kept
 	bool mainMenu;        // in: start at the main menu (back from its How To Play)
+	bool survival;        // survival mode (the main menu's Survival, its Start Game)
+	int  skipToLevel;     // ...the dimension skip's level (SurvivalInfo.SkipToLevel; 0 none)
 } FrontendChoice;
 
 // Runs the title screen, the main menu (Story; Arcade: the difficulty select; How To Play; Options; Exit; cancelling it
@@ -46,6 +48,22 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
 // The game over in story mode (GameOverMenu's GameOver state with its list): 0 Retry, 1 Go to Map, 2 Select Hero,
 // 3 Quit to Menu, -1 the app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendStoryGameOver(C3D_RenderTarget* top);
+// SurvivalResultsMenu (Menu/Project/SurvivalResults) after a survival run, the run gone: the hero's crystals counted up
+// from what it had before the run to what it has now (its survival power level going up with them: their unlock
+// banners), the run's score and time, then Try Again or Abandon. 0 Try Again, 1 Abandon, -1 the app is closing. Loads
+// the menus' sound bank and music (and frees the banks after).
+typedef struct {
+	char    character[24];   // CharacterInfo.InternalName
+	char    animProject[24]; // its animation folder
+	int     palette;
+	int     score;           // the player's score
+	float   time;            // GameInfo.SurvivalSessionTime
+	int     level;           // SurvivalInfo.Level reached
+	bool    success;         // SurvivalInfo.IsSuccess (Return Home: Congratulations, else Try Again)
+	uint8_t startingCrystals[6], crystals[6]; // (CrystalTracker.StartingCrystals; HeroInfo.SurvivalCrystals now)
+} SurvivalResults;
+int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r);
+
 // After story mode's credits: CharacterManager.CheckNewUnlocks, and with a hero just unlocked (Casey, Stage 16
 // completed) CharacterUnlockMenu (Menu/Project/CharacterUnlocked), its heroes unlocked and saved, A leaving it. 0 when
 // done (or nothing new), -1 if the app is closing. Loads the menus' sound bank (and frees the banks after).
@@ -73,6 +91,7 @@ typedef struct {
 	int         secretsFound, secretsTotal;
 	const char* character;
 	int         palette, powerLevel;
+	bool        survival;   // survival mode's (Quit Run, its warning; no difficulty shown)
 } PauseInfo;
 enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG, PAUSE_MAP };
 // (info: the mode's layout and the story's power level icon, loaded with it)

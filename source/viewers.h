@@ -30,3 +30,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 // mode's (every sequence) or the arcade's, until its sequences are over or it's skipped (START held a second), then a
 // second's black with the music fading out (Exit's switch to the character select). False if the app is closing.
 bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story);
+// Survival mode (GameMode.Survival: SurvivalContext): a run as the character with that animation folder in that palette
+// (CharacterSelect.StartSurvival: the survival story intro the first time this session), its dimensions one after the
+// other until the run's over: then its ending, if it has one, and its results (SurvivalResultsMenu). False if the app is
+// closing; run->ended says where to go next.
+enum {
+	SURVIVAL_END_MAIN_MENU, // the results' Abandon, or the pause menu's Quit Run
+	SURVIVAL_END_TRY_AGAIN, // the results' Try Again: the character select (survival's)
+	SURVIVAL_END_QUIT,      // the app is closing
+};
+typedef struct {
+	int skipToLevel; // SurvivalInfo.SkipToLevel (DimensionSkipMenu's level; 0 none)
+	int ended;       // out: SURVIVAL_END_*
+} GameSurvival;
+bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, GameSurvival* run);

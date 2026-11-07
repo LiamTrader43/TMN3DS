@@ -73,10 +73,7 @@ void stageRoomsSwitch(Scene* from, Scene* to, Vec3 entrancePos)
 	// Scene2d.SwitchToScene
 	sceneLoseFocus(from);
 	from->switchingScene = false;
-	// (GameInfo's randomized FX sequences belong to the game, not the room: they go on where they were)
-	memcpy(to->randomizedFX, from->randomizedFX, sizeof(to->randomizedFX));
-	to->randomizedFXCount = from->randomizedFXCount;
-	sceneRegainFocus(to);
+	sceneRegainFocus(to); // (GameInfo's randomized FX sequences go on where they were: they're the game's, fx.c)
 	// GameInfo.DetectCutsceneSpawnAtEntrance: a cutscene starting with the room, else the one opening the camera
 	// block around the entrance, brings the players in; otherwise they spawn at the spawn point.
 	SceneObject* cutscene = NULL;

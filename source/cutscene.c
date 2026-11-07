@@ -1,4 +1,5 @@
 #include "cutscene.h"
+#include "survival.h"
 #include "challenge.h"
 
 #include "exotic.h"
@@ -148,6 +149,8 @@ static Animator* castAnimator(CutsceneCast* c)
 			return &((FX*)c->obj)->anim;
 		if (c->obj && c->obj->kind == OBJ_LEATHERHEAD_TRAP) // (the boss's intro closes the one it comes out of)
 			return &((LeatherheadTrap*)c->obj)->anim;
+		if (c->obj && c->obj->kind == OBJ_SURVIVAL_PORTAL) // (the final boss's outro opens the dimension portals)
+			return &((SurvivalPortal*)c->obj)->anim;
 		return NULL;
 	default:
 		return NULL;
@@ -210,6 +213,8 @@ static void setCastVisible(CutsceneCast* c, bool visible)
 		Animator* a = castAnimator(c); // (AnimatedGameObject.Animator.Visible)
 		if (a)
 			a->visible = visible;
+		if (c->obj && c->obj->kind == OBJ_SURVIVAL_PORTAL) // (its Visible: its animator's, kept apart in this port)
+			((SurvivalPortal*)c->obj)->visible = visible;
 	}
 }
 
@@ -312,7 +317,8 @@ static CutsceneCast* castAt(CutscenePlayer* cp, int i) { return i >= 0 && i < cp
 // action is a PlayAnimation (that also sends the level complete message as it starts)
 static int actionKind(const LvlCutsceneAction* a)
 {
-	return a->kind == CS_COLOR_FADE ? CS_WAIT : a->kind == CS_LEVEL_COMPLETE ? CS_PLAY_ANIMATION : a->kind;
+	return a->kind == CS_COLOR_FADE ? CS_WAIT : a->kind == CS_LEVEL_COMPLETE ? CS_PLAY_ANIMATION
+	     : a->kind == CS_SURVIVAL_SPAWN_IN ? CS_HOP : a->kind; // (SurvivalSpawnInCutsceneAction: a Hop)
 }
 
 static bool actionIsDone(CutscenePlayer* cp, int i)
@@ -352,6 +358,10 @@ static bool actionIsDone(CutscenePlayer* cp, int i)
 		return false; // (kept as the recordings', whose sounds' and music's playing isn't the game's own)
 	case CS_CAMERA_FADE:
 		return cp->scene->faderState == FADER_FADED_IN || cp->scene->faderState == FADER_FADED_OUT; // !IsFading
+	case CS_WAIT_ANIMATION_FINISH: { // (its cast's animator finished; none: done)
+		Animator* an = cast ? castAnimator(cast) : NULL;
+		return !an || an->finished;
+	}
 	default:
 		return true;
 	}
@@ -493,7 +503,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 		}
 		break;
 	case CS_SPAWN_PLAYER: {
-		Vec3 pos = { a->pos[0], a->pos[1], a->pos[2] };
+		Vec3 pos = st->overridePos ? st->overrideTarget : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
 		if (a->targetCast >= 0)
 			pos = castPosition(cp, &cp->casts[a->targetCast]);
 		// SpawnPlayerCutsceneAction: a player not in the scene yet comes in there (this port's one player)
@@ -551,7 +561,9 @@ static void actionStart(CutscenePlayer* cp, int i)
 						castPlay(cast, a->jumpAnim);
 				}
 			}
-			st->end = a->targetCast >= 0 ? castPosition(cp, &cp->casts[a->targetCast]) : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
+			st->end = a->targetCast >= 0 ? castPosition(cp, &cp->casts[a->targetCast])
+			        : st->overridePos   ? st->overrideTarget
+			                            : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
 		}
 		st->hopControl = (Vec3){ st->end.x, st->end.y, st->end.z - a->intensity };
 		st->hopTimer = 0;
@@ -612,6 +624,10 @@ static void actionStart(CutscenePlayer* cp, int i)
 	default:
 		break;
 	}
+	if (a->kind == CS_SURVIVAL_SPAWN_IN && cast && cast->data->kind == CS_CAST_PLAYER && playerOf(cast->obj))
+		playerStartSpitOutFlash(playerOf(cast->obj)); // (TintedFlashAnimation.SPITOUTSURVIVALPORTAL)
+	if (a->kind == CS_SURVIVAL_GENERATE_PORTALS && gSurvival) // (message 128)
+		survivalMessage(gSurvival, 128, 0);
 	if (a->kind == CS_LEVEL_COMPLETE) { // (DoLevelCompleteActionCutsceneAction: its animation, then message 74)
 		// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the message.
 		sceneRandomInt(s, "GameInfo.PickAward", 0, 10);

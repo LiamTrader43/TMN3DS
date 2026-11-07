@@ -9,6 +9,7 @@
 #define SAVE_NAME_LEN   16
 #define SAVE_MAX_ACHIEVEMENTS 32 // (AchievementData.ACHIEVEMENTS: 30)
 #define SAVE_MAX_STATS        16 // (StatsManager's stats: 13)
+#define SAVE_SURVIVAL_DIMENSIONS 6 // (HeroInfo.SurvivalCrystals)
 
 typedef struct {
 	uint8_t b[16];
@@ -55,6 +56,10 @@ typedef struct SaveGame {
 	// (its StatIDs)
 	uint8_t       achievements[SAVE_MAX_ACHIEVEMENTS];
 	float         stats[SAVE_MAX_STATS];
+	// (version 4: survival) SaveGame.HighestSurvivalLevel, then each hero's HeroInfo.SurvivalCrystals (heroes[]'s order:
+	// a crystal count per dimension, DimensionNumber - 1)
+	int32_t       highestSurvivalLevel;
+	uint8_t       survivalCrystals[SAVE_MAX_HEROES][SAVE_SURVIVAL_DIMENSIONS];
 } SaveGame;
 
 // The save, read from the SD card at the first use (a fresh one if there's none)
@@ -71,6 +76,10 @@ void saveResetStory(SaveGame* s);
 void saveResetHeroes(SaveGame* s);
 // The hero of that internal name (added if it isn't there yet; NULL if there's no room)
 SaveHero* saveHero(SaveGame* s, const char* name);
+// That hero's survival crystals (HeroInfo.SurvivalCrystals, SAVE_SURVIVAL_DIMENSIONS of them; NULL if there's no room),
+// and HeroInfo.GetSurvivalCrystalTotal
+uint8_t* saveHeroCrystals(SaveGame* s, const char* name);
+int saveHeroCrystalTotal(SaveGame* s, const char* name);
 // SaveGame.GetLevelInfo / GetOrCreateLevelInfo
 SaveLevelInfo* saveLevelInfo(SaveGame* s, const char* stage);
 SaveLevelInfo* saveLevelInfoOrCreate(SaveGame* s, const char* stage);

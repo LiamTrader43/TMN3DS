@@ -198,9 +198,9 @@ static void lhHandleSeekMovement(Enemy* e)
 	normalize(&vx, &vy);
 	bool noTurnAnim = c->cls->turnAnim[0] == 0;
 	if (isEnraged(e))
-		runInDirection(e, c->scene, vx, vy, c->cls->runSpeed * 1.0f, c->cls->runAcceleration * 1.0f);
+		runInDirection(e, c->scene, vx, vy, c->cls->runSpeed * enemyMoveFactor(e), c->cls->runAcceleration * enemyMoveFactor(e));
 	else
-		walkInDirection(e, vx, vy, c->cls->walkSpeed * 1.0f, c->cls->walkAcceleration * 1.0f, noTurnAnim);
+		walkInDirection(e, vx, vy, c->cls->walkSpeed * enemyMoveFactor(e), c->cls->walkAcceleration * enemyMoveFactor(e), noTurnAnim);
 	if (!noTurnAnim && c->maxSpeed.x != 0) {
 		int n = signi(c->maxSpeed.x);
 		if (n != charHValue(c)) {
@@ -428,8 +428,8 @@ static void lhStateBigBiteGrab(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel.z = c->cls->gravityAcceleration;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel.z = charGravityAccel(c);
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->currentAttack = lhBigBiteGrab(e);
 		play(e, lhBigBiteGrab(e)->anim);
 		if (e->target)
@@ -611,9 +611,9 @@ static void lhStateWhackAMoleAttack(Enemy* e, Scene* s, int step, float dt)
 			sceneInvalidate(s, &c->obj);
 			leatherheadTrapOpen(l->targetCurrent, BD(e)->whackAMoleOpenTrapSpeedOnAttack);
 		}
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		c->speed = (Vec3){ 0, 0, BD(e)->whackAMoleJumpImpulseZ };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		bossUpdateTarget(e, s);
 		charFaceObject(c, e->target ? &e->target->c.obj : NULL);
 		// Toward the traps' center, or halfway to its target when that one's close

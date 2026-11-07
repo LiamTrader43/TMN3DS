@@ -296,10 +296,10 @@ static void metalheadStateStandardAttack(Enemy* e, Scene* s, int step, float dt)
 		Impulse imp = d->savateKickAnticHorizontalImpulse;
 		c->speed = (Vec3){ h * imp.speed, 0, d->savateKickAnticVerticalSpeed };
 		if (imp.deceleration == 0)
-			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 		else
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ imp.deceleration, imp.deceleration, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ imp.deceleration, imp.deceleration, charGravityAccel(c) };
 		FX* fx = fxSpawn(s, gSettings.environmentalVFXPath, (Vec3){ pos(e).x, pos(e).y - 0.1f, pos(e).z });
 		if (fx) {
 			fxPlay(fx, "DustJump");
@@ -311,15 +311,15 @@ static void metalheadStateStandardAttack(Enemy* e, Scene* s, int step, float dt)
 			Impulse imp = d->savateKickHorizontalImpulse;
 			c->speed = (Vec3){ h * imp.speed, 0, d->savateKickVerticalSpeed };
 			if (imp.deceleration == 0)
-				c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+				c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 			else
-				c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ imp.deceleration, imp.deceleration, c->cls->gravityAcceleration };
+				c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+			c->accel = (Vec3){ imp.deceleration, imp.deceleration, charGravityAccel(c) };
 		}
 		if (isOnGround(e) && c->attackState == ATTACK_STATE_DELIVERY && c->speed.z <= 0) {
 			c->hasAttackLoopTimer = true;
 			c->attackLoopTimer = 0;
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			FX* fx = fxSpawn(s, gSettings.environmentalVFXPath, (Vec3){ pos(e).x, pos(e).y - 0.1f, pos(e).z });
 			if (fx) {
 				fxPlay(fx, "DustImpactGround");

@@ -16,4 +16,8 @@
     <Reference Include="TMNT"><HintPath>$(GameDir)\TMNT.exe</HintPath><Private>false</Private></Reference>
     <Reference Include="FNA"><HintPath>$(GameDir)\FNA.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
+  <ItemGroup>
+    <!-- The survival oracle's sounds play out in game time (SoundEffectInstance patched at run time) -->
+    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
+  </ItemGroup>
 </Project>

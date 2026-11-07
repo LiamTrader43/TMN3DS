@@ -13,6 +13,7 @@
 // (Special and taunt, the game's top face button and right shoulder, come with their moves.)
 #include <3ds.h>
 #include <citro2d.h>
+#include <ctype.h>
 #include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
@@ -52,6 +53,7 @@
 #include "spawncoord.h"
 #include "hazard.h"
 #include "statichazard.h"
+#include "survival.h"
 #include "trigger.h"
 #include "pal.h"
 #include "stage.h"
@@ -69,6 +71,7 @@
 #ifdef INPUT_RECORDER
 #include "recorder.h"
 #endif
+#include "testinput.h"
 
 // GamePlayerInfo.SelectedPalette starts at 1 (row 0 is the editor's debug palette).
 #define DEFAULT_PALETTE 1
@@ -716,12 +719,23 @@ typedef struct {
 	ParticleLibrary      particles;
 	CameraObject         camObjs[LEVEL_MAX_ROOMS]; // each room's BeatEmUpCamera
 	int                  roomCount, roomFirst[LEVEL_MAX_ROOMS], roomObjects[LEVEL_MAX_ROOMS];
-	Projectile**         grown;        // the projectiles made when their pools ran out
+	SceneObject**        grown;        // the projectiles and effects made when their pools ran out
 	int                  grownCount;
+	SurvivalPortal*      survivalPortals; // (a survival dimension's: its reward and dimension portals)
+	bool                 linearObjects;   // (a survival dimension's enemies and projectiles: in the linear heap)
 } Level;
 static Level gLevel;
 // The How To Play (its HUD running its level's sequences: levelLoad adds them to the scene as the level has them)
 static HowToPlay gHtp;
+
+// calloc in the linear heap (freed with linearFree)
+static void* linearCalloc(size_t n, size_t size)
+{
+	void* p = linearAlloc(n * size);
+	if (p)
+		memset(p, 0, n * size);
+	return p;
+}
 
 // A level file, in linear memory (freed with linearFree): at 2+ MB it was the heap's biggest block, and a heap broken up
 // by the stages before could fail to hold it in one piece (the stage then played with no level). NULL if it can't be
@@ -767,8 +781,15 @@ static void levelFree(Level* L)
 	if (L->breakables)
 		for (uint32_t i = 0; i < L->lh->breakableCount; i++)
 			free(L->breakables[i].c.hits);
-	free(L->enemies);
-	free(L->projectiles);
+	if (L->linearObjects) {
+		if (L->enemies)
+			linearFree(L->enemies);
+		if (L->projectiles)
+			linearFree(L->projectiles);
+	} else {
+		free(L->enemies);
+		free(L->projectiles);
+	}
 	free(L->breakables);
 	free(L->spawners);
 	free(L->blocks);
@@ -779,6 +800,7 @@ static void levelFree(Level* L)
 		for (uint32_t i = 0; i < L->lh->particleFXCount; i++)
 			particleFXFree(&L->particleFXs[i]);
 	free(L->fxs);
+	free(L->survivalPortals);
 	free(L->particleFXs);
 	free(L->basicAnims);
 	free(L->textures);
@@ -809,10 +831,15 @@ static void levelFree(Level* L)
 	free(L->cutscenePlayers);
 	free(L->roomExits);
 	for (int i = 0; i < L->grownCount; i++) {
-		free(L->grown[i]->c.hits);
-		free((void*)L->grown[i]->c.obj.name);
-		projectileFree(L->grown[i]);
-		free(L->grown[i]);
+		SceneObject* o = L->grown[i];
+		free((void*)o->name);
+		if (o->kind == OBJ_PROJECTILE) {
+			free(((Projectile*)o)->c.hits);
+			projectileFree((Projectile*)o);
+		} else if (o->kind == OBJ_PARTICLEFX) {
+			particleFXFree((ParticleFX*)o);
+		}
+		free(o);
 	}
 	free(L->grown);
 	free((void*)L->patternSets);
@@ -822,19 +849,22 @@ static void levelFree(Level* L)
 }
 
 // GameObjectPoolManager.AddPoolInternal for a pool that's run out: new copies of its first object, named on from
-// the pool's last (POOLED_<name>_<index>). (Projectiles only: the only pools seen running out.)
+// the pool's last (POOLED_<name>_<index>). (Projectiles, effects and particle effects: the pools seen running out.)
 static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 {
 	Level* L = ctx;
 	const uint8_t* lvl = L->blob;
 	const LvlPool* pd = (const LvlPool*)(lvl + L->lh->poolsOffset) + pool;
 	const LvlObject* t = (const LvlObject*)(lvl + L->lh->objectsOffset) + pd->firstObject;
-	if (t->kind != LVL_OBJ_PROJECTILE)
+	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX)
 		return 0;
-	const LvlProjectile* data = (const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data;
-	const AnimSet* set = dataSet(data->animSet);
-	Projectile** grown = realloc(L->grown, (size_t)(L->grownCount + count) * sizeof(Projectile*));
-	if (!set || !grown)
+	const AnimSet* set = NULL;
+	if (t->kind == LVL_OBJ_PROJECTILE)
+		set = dataSet(((const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data)->animSet);
+	else if (t->kind == LVL_OBJ_FX)
+		set = dataSet(((const LvlFX*)(lvl + L->lh->fxOffset) + t->data)->animSet);
+	SceneObject** grown = realloc(L->grown, (size_t)(L->grownCount + count) * sizeof(SceneObject*));
+	if ((t->kind != LVL_OBJ_PARTICLEFX && !set) || !grown)
 		return 0;
 	L->grown = grown;
 	size_t base = strlen(t->name);
@@ -843,18 +873,42 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 		base = (size_t)(us - t->name);
 	int made = 0;
 	for (; made < count; made++) {
-		Projectile* p = calloc(1, sizeof(Projectile));
+		SceneObject* o = NULL;
 		char* name = malloc(base + 8);
-		if (!p || !name) {
-			free(p);
+		if (t->kind == LVL_OBJ_PROJECTILE) {
+			Projectile* p = calloc(1, sizeof(Projectile));
+			if (p && name) {
+				projectileInit(p, (const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data, t, set, s->attacks,
+				               &L->particles, s);
+				o = &p->c.obj;
+			} else {
+				free(p);
+			}
+		} else if (t->kind == LVL_OBJ_FX) {
+			FX* fx = calloc(1, sizeof(FX));
+			if (fx && name) {
+				fxInit(fx, (const LvlFX*)(lvl + L->lh->fxOffset) + t->data, t, set, s);
+				o = &fx->obj;
+			} else {
+				free(fx);
+			}
+		} else {
+			ParticleFX* pfx = calloc(1, sizeof(ParticleFX));
+			if (pfx && name) {
+				particleFXInit(pfx, (const LvlParticleFX*)(lvl + L->lh->particleFXOffset) + t->data, t, &L->particles, s);
+				o = &pfx->obj;
+			} else {
+				free(pfx);
+			}
+		}
+		if (!o) {
 			free(name);
 			break;
 		}
-		projectileInit(p, data, t, set, s->attacks, &L->particles, s);
 		snprintf(name, base + 8, "%.*s_%03d", (int)base, t->name, s->pools[pool].count + made);
-		p->c.obj.name = name;
-		L->grown[L->grownCount++] = p;
-		out[made] = &p->c.obj;
+		o->name = name;
+		L->grown[L->grownCount++] = o;
+		out[made] = o;
 	}
 	return made;
 }
@@ -1108,8 +1162,13 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		L->roomFirst[rm] = lh->roomCount ? rooms[rm].firstObject : 0;
 		L->roomObjects[rm] = lh->roomCount ? rooms[rm].objectCount : nobj;
 	}
-	L->enemies = calloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy));
-	L->projectiles = calloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
+	// (a survival dimension's thousand-odd enemies and projectiles, every wave's: ~6 MB, more than the Old 3DS's 12 MB
+	// heap has room for beside the rest; in the linear heap, which the arenas' sheet loading leaves room in)
+	L->linearObjects = lh->survivalOffset != 0;
+	L->enemies = L->linearObjects ? linearCalloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy))
+	                              : calloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy));
+	L->projectiles = L->linearObjects ? linearCalloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile))
+	                                  : calloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
 	L->breakables = calloc(lh->breakableCount ? lh->breakableCount : 1, sizeof(Breakable));
 	L->spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
 	L->blocks = calloc(lh->camBlockCount ? lh->camBlockCount : 1, sizeof(CamBlock));
@@ -1121,6 +1180,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	L->basicAnims = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
 	L->textures = calloc(lh->textureCount ? lh->textureCount : 1, sizeof(TextureObject));
 	L->pickups = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
+	L->survivalPortals = calloc(lh->survivalPortalCount ? lh->survivalPortalCount : 1, sizeof(SurvivalPortal));
 	int balloonCoordCount = 0;
 	for (uint32_t i = 0; i < lh->objectCount; i++)
 		balloonCoordCount += objs[i].kind == LVL_OBJ_BALLOON_COORDINATOR;
@@ -1283,6 +1343,12 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			particleFXInit(&L->particleFXs[o->data], &pfxData[o->data], o, &L->particles, s);
 			set = (const AnimSet*)1;
 			break;
+		case LVL_OBJ_SURVIVAL_PORTAL: {
+			const LvlSurvivalPortal* sd = (const LvlSurvivalPortal*)(lvl + lh->survivalPortalsOffset) + o->data;
+			if ((set = dataSet(path = sd->animSet)))
+				survivalPortalInit(&L->survivalPortals[o->data], sd, o, set, s);
+			break;
+		}
 		case LVL_OBJ_BASICANIM:
 			if (!basicData[o->data].animSet[0]) { // (no set: an empty animator)
 				basicAnimInit(&L->basicAnims[o->data], &basicData[o->data], o, NULL, s);
@@ -1443,6 +1509,14 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		cutscenePlayerResolve(&L->cutscenePlayers[i]);
 	if (lh->howToPlayCount > 0) {
 		// (the How To Play's scene is its context: Init, then Reset, its HUD's first; gameHowToPlay's)
+	} else if (lh->survivalOffset) {
+		// A survival dimension's: SurvivalManager.LoadDimension's scene (its spawner off, Init's reset and its own,
+		// then SwitchToScene: the new scene's already the active one, so it loses focus and regains it)
+		scenes[0].spawnerOffOnStart = true;
+		sceneReset(&scenes[0]);
+		sceneReset(&scenes[0]);
+		sceneLoseFocus(&scenes[0]);
+		sceneRegainFocus(&scenes[0]);
 	} else if (L->roomCount == 1) {
 		// The game resets the stage's scene twice while it loads (Stage.Reset, then again after losing focus).
 		sceneReset(&scenes[0]);
@@ -1527,17 +1601,27 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			if (boardFX[k][0])
 				preloadFX(L, s, boardFX[k]);
 	}
-	// The enemies' sheets, up front (their weapons' too); a set in several palette rows shares one copy.
+	// The enemies' sheets, up front (their weapons' too); a set in several palette rows shares one copy. (A survival
+	// dimension's: only its pools' enemies; its waves' are loaded with their arena, game_survival.inl's)
+	bool* pooledEnemy = lh->survivalOffset ? calloc(lh->enemyCount ? lh->enemyCount : 1, 1) : NULL;
+	for (uint32_t p = 0; pooledEnemy && p < lh->poolCount; p++)
+		for (int j = 0; j < poolData[p].count; j++) {
+			const LvlObject* po = &((const LvlObject*)(lvl + lh->objectsOffset))[poolData[p].firstObject + j];
+			if (po->kind == LVL_OBJ_ENEMY && (uint32_t)po->data < lh->enemyCount)
+				pooledEnemy[po->data] = true;
+		}
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Character* c = &L->enemies[i].c;
-		preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
+		if (!pooledEnemy || pooledEnemy[i])
+			preloadSheets(c->anim.set, enemies[i].e.shaderPaletteIndex, NULL, 0);
 		if (c->cls && c->cls->preDeathFXPath[0])
 			preloadFXStart(L, s, c->cls->preDeathFXPath);
 		if (c->cls && c->cls->deathFXPath[0])
 			preloadFXStart(L, s, c->cls->deathFXPath);
-		if (c->hasEquip)
+		if (c->hasEquip && (!pooledEnemy || pooledEnemy[i]))
 			preloadSheets(c->equip.set, OBJECT_PALETTE, NULL, 0);
 	}
+	free(pooledEnemy);
 	// So nothing loads mid-level: throwables', breakables' and spawners' sheets, and those of the projectiles the
 	// enemies and breakables here can shoot (the player's are loaded with it; the level's pools hold every
 	// character's).
@@ -2294,6 +2378,26 @@ static void drawThrowableMarkers(const Scene* s, float drawX, float drawY)
 	}
 }
 
+// SurvivalPortal.Render's "x<amount>" beside a crystal reward's icon (DrawTextAligned at the front: over the stage)
+static bool survivalPortalIconAt(const SurvivalPortal* p, float* x, float* y, float* z);
+static void drawSurvivalPortalTexts(const Scene* s, float drawX, float drawY)
+{
+	const GameFont* f = fontNamed("NutshellNewsOutline");
+	for (int i = 0; f && i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_SURVIVAL_PORTAL)
+			continue;
+		const SurvivalPortal* p = (const SurvivalPortal*)s->objects[i];
+		float x, y, z;
+		if (!p->obj.active || p->iconAmount < 0 || !p->iconVisible || !p->icon.set || !p->icon.visible ||
+		    !survivalPortalIconAt(p, &x, &y, &z))
+			continue;
+		char text[16];
+		snprintf(text, sizeof(text), "x%d", p->iconAmount);
+		float ox = p->iconAmount < 10 ? 2.0f : -2.0f, oy = 5.0f;
+		menuDrawTextAligned(f, text, x + ox - drawX, y - z + oy - drawY, 0, 1, 0xFFFFFFFF, 0xFF000000);
+	}
+}
+
 // ChromeDome.Render's first-person view (FakeHUD: over the stage, under the HUD): his fist, then his helmet's view and
 // its UI over it, on the camera, flashing with him (TintedFlashEffect: the fist and the helmet)
 static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
@@ -2904,13 +3008,39 @@ static float warningScreenX(const Scene* s, float x)
 
 // The kinds sceneActors draws (its cases below: objects of the others aren't read)
 #define KIND_BIT(k) (1u << (k))
-_Static_assert(OBJ_BAXTER_LASER < 32, "the drawn kinds are a 32-bit mask");
+_Static_assert(OBJ_SURVIVAL_PORTAL < 32, "the drawn kinds are a 32-bit mask");
 static const uint32_t kDrawnKinds =
 	KIND_BIT(OBJ_PLAYER) | KIND_BIT(OBJ_ENEMY) | KIND_BIT(OBJ_BREAKABLE) | KIND_BIT(OBJ_LEATHERHEAD_TRAP) |
 	KIND_BIT(OBJ_FIRE_LINK_PARTICLE) | KIND_BIT(OBJ_VACUUM_PORTAL) | KIND_BIT(OBJ_MOUSER_FACTORY) |
 	KIND_BIT(OBJ_BAXTER_LASER) | KIND_BIT(OBJ_FROG_COASTER) | KIND_BIT(OBJ_HAZARD) | KIND_BIT(OBJ_PROJECTILE) |
 	KIND_BIT(OBJ_FX) | KIND_BIT(OBJ_PARTICLEFX) | KIND_BIT(OBJ_BASICANIM) | KIND_BIT(OBJ_PICKUP) |
-	KIND_BIT(OBJ_STATIC_HAZARD) | KIND_BIT(OBJ_SPAWN_COORDINATOR) | KIND_BIT(OBJ_AUTOSCROLL) | KIND_BIT(OBJ_SPAWNER);
+	KIND_BIT(OBJ_STATIC_HAZARD) | KIND_BIT(OBJ_SPAWN_COORDINATOR) | KIND_BIT(OBJ_AUTOSCROLL) | KIND_BIT(OBJ_SPAWNER) |
+	KIND_BIT(OBJ_SURVIVAL_PORTAL);
+
+// (survival's, game_survival.inl's: a survival dimension drawn, its foreground's fade, its stage)
+static bool         gSurvActive;
+static float        gSurvForegroundAlpha;
+static const Stage* gSurvStage;
+static bool survForegroundLayer(const Stage* st, const char* layer);
+
+// SurvivalPortal.Render's icons: where the reward's icon (and its "x<amount>") floats, its anchor 0 (facing as the
+// portal), up and down by its floating step; ICON_WITH_AMOUNT_OFFSET's X with an amount (its text's at AMOUNT_OFFSET)
+static bool survivalPortalIconAt(const SurvivalPortal* p, float* x, float* y, float* z)
+{
+	const SceneObject* o = &p->obj;
+	if (!o->visibleOnScreen || !p->visible || !p->anim.set || !p->anim.visible)
+		return false;
+	const TanmFrame* fr = &p->anim.set->frames[animatorFrame(&p->anim)];
+	float ax = 0, ay = 0;
+	if (fr->anchorCount > 0) {
+		ax = (float)p->anim.set->anchors[fr->anchorFirst].x;
+		ay = (float)p->anim.set->anchors[fr->anchorFirst].y;
+	}
+	*x = o->pos.x + (o->flipped ? -ax : ax);
+	*y = o->pos.y + (float)p->floatingIconStep; // (Vector3.UnitY * step: down the screen)
+	*z = o->pos.z - ay;
+	return true;
+}
 
 static int sceneActors(const Scene* s, StageActor* out, int max)
 {
@@ -3328,6 +3458,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// flipped as it is, from its shadow animation if it has one (GetDrawArguments: the same frame, clamped)
 			const Projectile* pj = (const Projectile*)o;
 			ok = characterActor((const Character*)o, OBJECT_PALETTE, pj->data->hasShadow && !s->allowSpawningOverPits, a);
+			if (ok)
+				a->flipY = pj->verticalFlipped; // (its Animator.VerticalFlipped: aimed down, or up with CanFlipVertical)
 			if (ok && a->shadow) {
 				a->shadowFlipY = pj->verticalFlipped;
 				if (pj->shadowOverrideAnim >= 0) {
@@ -3400,11 +3532,55 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					floor = physicsFindFloor(s->map, (BodyBox){ z->x, z->y, z->w, z->h }, o->pos.x, o->pos.y, &flags, &empty);
 				}
 			}
+			// (SurvivalManager.SetForegroundAlpha: a foreground decoration at the manager's alpha too)
+			float alpha = b->alpha;
+			if (gSurvActive && gSurvStage && survForegroundLayer(gSurvStage, layer))
+				alpha *= gSurvForegroundAlpha;
+			if (set && alpha <= 0)
+				set = NULL;
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&b->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
-				                   .flipX = o->flipped, .alpha = b->alpha < 1 ? b->alpha : 0, .layer = layer,
+				                   .flipX = o->flipped, .alpha = alpha < 1 ? alpha : 0, .layer = layer,
 				                   .shadow = b->data->hasShadow, .floorHeight = floor, .scale = b->scale,
 				                   .colorFade = true };
+			break;
+		}
+		case OBJ_SURVIVAL_PORTAL: {
+			// SurvivalPortal.Render: the portal in its tier's palette (SetTier: CurrentAnimationTextureID), then over it
+			// its icon and mini icon (priority 2e-5 in front: their palette 0, a crystal's the dimension's), its overlay
+			// (3e-5 in front, the portal's palette)
+			const SurvivalPortal* p = (const SurvivalPortal*)o;
+			const AnimSet* set = p->visible && p->anim.visible ? sheetSet(p->anim.set, p->tier) : NULL;
+			if ((ok = set != NULL))
+				*a = (StageActor){ .set = set, .frame = animatorFrame(&p->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
+				                   .flipX = o->flipped };
+			float ix, iy, iz;
+			if (ok && survivalPortalIconAt(p, &ix, &iy, &iz)) {
+				const Animator* icons[2] = { &p->icon, &p->miniIcon };
+				bool shown[2] = { p->iconVisible, p->miniIconVisible };
+				for (int k = 0; k < 2 && n + 1 < max; k++) {
+					const Animator* ic = icons[k];
+					if (!shown[k] || !ic->set || !ic->visible)
+						continue;
+					int row = p->iconSet == SURV_ICONS_CRYSTAL && gSurvival ? survivalCrystalPalette(gSurvival->info) : 0;
+					const AnimSet* is = sheetSet(ic->set, row);
+					if (!is)
+						continue;
+					float dx = k == 0 && p->iconAmount >= 0 ? (p->iconAmount < 10 ? -7.0f : -11.0f) : 0;
+					n++;
+					// (its depth just in front of the portal's; its height made up for it, where the game draws it)
+					out[n] = (StageActor){ .set = is, .frame = animatorFrame(ic), .x = ix + dx, .y = o->pos.y + 0.002f,
+					                       .z = iz - (iy - o->pos.y) + 0.002f, .flipX = o->flipped };
+					a = &out[n];
+				}
+			}
+			const AnimSet* os = ok && p->overlay.set && p->overlay.visible ? sheetSet(p->overlay.set, p->tier) : NULL;
+			if (os && n + 1 < max) {
+				n++;
+				out[n] = (StageActor){ .set = os, .frame = animatorFrame(&p->overlay), .x = o->pos.x, .y = o->pos.y + 0.003f,
+				                       .z = o->pos.z + 0.003f, .flipX = o->flipped };
+				a = &out[n];
+			}
 			break;
 		}
 		case OBJ_PICKUP: {
@@ -3959,6 +4135,9 @@ static void playCutscene(C3D_RenderTarget* top, Ending* e)
 	holdToSkipReset(&skip);
 	while (aptMainLoop()) {
 		hidScanInput();
+#ifdef SURVIVAL_TEST
+		testScreen("cutscene");
+#endif
 		u32 held = hidKeysHeld();
 		endingTick(e, FRAME_TIME);
 		holdToSkipTick(&skip, held, FRAME_TIME);
@@ -4027,7 +4206,8 @@ static CollisionMap gMaps[LEVEL_MAX_ROOMS];
 static StageRooms   gStageRooms;
 static Player     gPlayer;
 static Level      gLevel;
-static StageActor gActors[SCENE_MAX_OBJECTS];
+#define STAGE_MAX_ACTORS 512 // (what's drawn at once: the scene's active objects, not its whole list)
+static StageActor gActors[STAGE_MAX_ACTORS];
 
 // The playtest log's memory report, the rest of graphics memory: the stages' sheets, the stages' own animated pieces'
 // sets, the sound banks
@@ -5161,6 +5341,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
+			playerMutationRender(scene);
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
 #ifdef PLAYTEST
@@ -5200,7 +5381,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			animSetSheetEvictor(evictEffectSheet);
 			animNextFrame();
 			gViewX = view.x;
-			sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+			sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 			recShowFast();
 			continue;
 		}
@@ -5210,7 +5391,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		animNextFrame();
 		u64 t0 = svcGetSystemTick();
 		gViewX = view.x;
-		int actorCount = sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+		int actorCount = sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 		// The port's stereoscopic 3D (the slider up): the picture an eye at a time, the stage's layers at their depths
 		float slider = osGet3DSliderState();
 		bool stereo = slider > 0 && gTopRight;
@@ -5560,7 +5741,7 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	animSetSheetEvictor(evictEffectSheet);
 	animNextFrame();
 	gViewX = view->x;
-	int actorCount = sceneActors(scene, gActors, SCENE_MAX_OBJECTS);
+	int actorCount = sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 	gfxSet3D(false);
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255)); // (the camera's view is clear where nothing's drawn: the menu shows)
@@ -5860,3 +6041,5 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	consoleClear();
 	return !closing;
 }
+
+#include "game_survival.inl"

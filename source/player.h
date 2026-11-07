@@ -94,6 +94,8 @@ enum {
 	PLAYER_STATE_RADICAL_MODE_START       = 74,
 	PLAYER_STATE_WAIT_FOR_GAME_LOAD       = 89,
 	PLAYER_STATE_WALL_JUMP                = 90, // Mondo: WallJumpTransition
+	PLAYER_STATE_TELEPORT_RANDOM          = 87, // survival's Trickster perk: its taunt ends in a teleport
+	PLAYER_STATE_SUCKED_IN_SURVIVAL_PORTAL = 88, // survival: pulled into the portal it went into
 	PLAYER_STATE_NONE                     = 255,
 };
 
@@ -131,6 +133,32 @@ enum {
 	PLAYER_STATUS_BRUTE, PLAYER_STATUS_ALL_IN, PLAYER_STATUS_TRICKSTER, PLAYER_STATUS_ULTRA_RAD, PLAYER_STATUS_CHEF,
 	PLAYER_STATUS_RUSH, PLAYER_STATUS_HEALTHIER, PLAYER_STATUS_COUNT
 };
+
+// Survival: a boss transformation (PlayerMutation, BebopMutation, RocksteadyMutation): its own animator drawn instead of
+// the player's (and its boxes used) in the states it knows; its attacks, speeds, HP; its sub-state machine (Shredder's
+// counter and dive kick); Bebop's laser frenzy direction and gun charge glow (drawing)
+typedef struct PlayerMutation {
+	const LvlMutation*  info;
+	int                 index;            // PlayerMutationList's
+	Animator            anim;
+	bool                animFlipped;      // (its animator's HorizontalFlipped: set in Reset and its Render only)
+	bool                applied, hitWallComplete, poseActive;
+	char                poseAnim[32];
+	float               hoverTimer;
+	const AttackStats*  currentAttack;
+	const AttackStats*  standard, *standardMoving, *standardAir, *standardFinisher, *standardMovingFinisher, *sprint,
+	                    *heavySwing, *heavySwingCharged, *special, *dive;
+	bool                counterShouldActivate, counterActivated;
+	float               counterChargeTimeoutTimer, localTimer, diveKickTimer;
+	float               specialRechargeTimer;
+	uint8_t             subState, subPrevious, subNext; // (_subStateFSM: Inactive, SpecialCounterCharging, SpecialCounterAttack,
+	bool                subChanged;                     // DiveKick)
+	float               outlineGlowTimer;
+	float               laserDir;         // BebopMutation._lazerFrenzyShotDirection
+	Animator            blastFX;          // BebopMutation._blastFXAnim (drawing)
+	bool                hasBlastFX;
+	TintedFlash         flash;            // its own TintedFlashFX (drawing)
+} PlayerMutation;
 
 typedef struct Player {
 	Character            c;               // must stay first: a Player is a Character
@@ -277,8 +305,34 @@ typedef struct Player {
 		float   timeRemaining;
 	} statusEffects[PLAYER_STATUS_COUNT];
 	int                  statusEffectCount;
+	// Survival: its celebration's end (FinishCelebration), the vampire perk's HP loss, the portal pulling it in (a
+	// SplinePositionTween), the game over's lightmote (its overlay animator), whether that's on
+	bool                 finishCelebration;
+	float                vampireHPLossTimer;
+	Vec3                 portalSuckStart, portalSuckEnd, portalSuckControl, portalSuckPos;
+	float                portalSuckTimer, portalSuckDuration, portalSuckProgress;
+	struct SurvivalPortal* portalSucker;
+	Animator             lightmote;
+	Vec3                 lightmotePos, lightmoteSpeed;
+	float                lightmoteFailsafeTimer;
+	struct ParticleFX*   lightmoteFX;          // _survivalGameOverLightmoteFX (its trail)
+	bool                 survivalGameOverActive;
 	struct FX*           whirlwindFX;
+	bool                 heldAttackNoManualRelease, heldAttackShouldUnleash; // (HeldAttack*: a held attack let go by itself)
 	bool                 lastMovementFlip;
+	// Survival: its mutation (loaded: _mutation set), the next attack it starts, its morph's FX, the delays after a morph,
+	// whether its last state showed the mutation; GamePlayerInfo's LoadedMutationIndex, ActiveMutationIndex, MutationHP,
+	// MutationMaxHP (255: none), PlayerHealthStat.MutationActive (HP and MaxHP are the mutation's: its own kept here)
+	PlayerMutation       mutation;
+	bool                 mutationLoaded;
+	const AttackStats*   mutationNextAttack;
+	struct FX*           mutationMorphFX;
+	float                mutationPostMorphDelay, mutationQuickMorphCooldown;
+	bool                 mutationWasRecognizedState;
+	int                  loadedMutationIndex, activeMutationIndex;
+	int                  mutationHP, mutationMaxHP;
+	bool                 mutationHPActive;
+	int                  normalHP, normalMaxHP;
 	// A recurring-damage grab (Roadkill Rodney's lasso): the hit it repeats, how often, and how long it lasts
 	// (shortened by struggling)
 	DamageInfo           recurringDamage;
@@ -286,6 +340,9 @@ typedef struct Player {
 	float                recurringDamageDelay, recurringDamageTimer;
 	int                  recurringDamageCount;
 	bool                 grabReactionFrozen, frozenBrokeFree; // (GrabType.Frozen: no instigator to lose)
+	bool                 recurringDamageHitsLimited; // (_recurringDamageHitsBeforeCleared: has a value)
+	int                  recurringDamageHitsBeforeCleared;
+	bool                 frozenCanBeHurtFromOutside, frozenParadoxCrystal; // (the Paradox Shredder's crystal)
 	float                grabReactionDurationMaxTimeRemoved, grabReactionDurationTimeRemoved, grabReactionAlternateAnimTimer;
 	float                burntHurtDuration; // StateBurntReaction's and StateSquished's _hurtDuration
 	bool                 drawFlat;          // AnimatorOrientation.Flat (squished: drawing only)
@@ -455,6 +512,12 @@ void playerStartRoomExit(Player* p, const LvlRoomExit* exit, float delay01);
 typedef struct {
 	int   hp, maxHP, np, ninjaPowerStacks, lifeCount, score, comboPoints, totalHitCount, longestStreak, enemiesDefeated;
 	float comboPointsExpirationTimer, timeInAir, timeSprinting;
+	int   loadedMutationIndex, activeMutationIndex, mutationHP, mutationMaxHP; // (survival: its mutation, 255 none)
+	// (survival's pooled player, spawned again in the same scene: not initialized again, it keeps its pushback's speed
+	// factor, which SetActiveModifier may have set; a new scene's is set up anew)
+	bool  keepsPushback;
+	float pushbackSpeedFactor;
+	bool  isDoingQuickStand; // (the same object's: Player.Reset leaves _isDoingQuickStand as it was)
 } PlayerCarry;
 PlayerCarry playerSaveCarry(const Player* p);
 void playerApplyCarry(Player* p, const PlayerCarry* k);
@@ -499,6 +562,8 @@ void playerIncrementScore(Player* p, int value);
 // A story mode game's player (GamePlayerInfo.ApplyStoryStats and Player.LoadPlayerInfo): the hero's power level and
 // score from the save; its health, ninja power stacks and lives from the power levels it has, and its unlocks.
 void playerSetStoryProgress(Player* p, int powerLevel, int score);
+// (survival's start: the hero's crystal total's HP, NP stacks and lives; kids mode: all of them)
+void playerSetSurvivalStats(Player* p, const LvlSurvival* d, int crystalTotal, bool kidsMode);
 // Player.IncrementScore with its popup (Player.SpawnScorePopup: "+{0} Pts." over the player).
 void playerIncrementScoreWithPopup(Player* p, int value, const char* format);
 // Player.AddStatusEffect (a duration, or none: lasting) and HasStatusEffect
@@ -547,5 +612,49 @@ void playerStartThrown(Player* p, Character* instigator, Vec3 startPosition, flo
 // SettingsSaveGame.StaticGrabEscapeType: struggling out by mashing (true, the game's default setting) or by holding
 extern bool gGrabEscapeMash;
 bool playerHasStatusEffect(const Player* p, int type);
+// ---- Survival (survival.c's manager and portals) ----
+struct SurvivalPortal;
+// Character.SetupPushback: its pushback factor (times the bouncing enemies modifier's)
+void playerSetupPushback(Player* p);
+// Scene2d.RemovePlayer (CleanupBeforeArena): out of the scene's players, inactive (IPlayer.Removed)
+void playerRemoveFromScene(Player* p, Scene* s);
+// Player.IsMutationApplied / IsMutationMorphDelayActive, LoadMutation + ActivateMutation (boss transformations)
+bool playerIsMutationApplied(const Player* p);
+void playerMutationRender(Scene* s);            // (the frame's Render: the mutation animator's facing)
+int playerNP(const Player* p);                 // (Player.NP: a mutation's special recharge while mutated)
+int playerNinjaPowerStackCount(const Player* p); // (Player.NinjaPowerStackCount)
+// Survival: the mutations' animation sets by path (the host loads them; NULL: none)
+extern const AnimSet* (*gMutationSetLoader)(const char* path);
+// Player.ActivateMutation (after LoadMutation)
+void playerActivateMutation(Player* p, bool keepOldMutationHP, bool animateMorph);
+bool playerIsMutationMorphDelayActive(const Player* p);
+void playerApplyMutation(Player* p, int mutation);
+// PlayerHealthStat.FullHealNoMutation; Character.Heal; HP set (a revive's)
+void playerSurvivalFullHeal(Player* p);
+void playerHeal(Player* p, int amount);
+void playerSetHP(Player* p, int hp);
+// The heal effect over the player (GameSettings.HealFXPath, linked to it)
+void playerSpawnHealFX(Player* p);
+// Player.StartPerk / StopPerk (the perks' status effects, 3..10)
+void playerStartPerk(Player* p, int perk);
+void playerStopPerk(Player* p, int perk);
+bool playerIsInStateKO(const Player* p);
+bool playerIsInStateKO_BNO(const Player* p);
+// Message 71 (a revive reaction): co-op only, nothing alone
+void playerReviveReaction(Player* p, bool instant);
+// IsActivePlayerObject (a portal's voters: in the scene, active, not leaving)
+bool playerIsActivePlayerObject(const Player* p);
+// Player.RequestSuckedInSurvivalPortal (message 144: state 88)
+void playerRequestSuckedInSurvivalPortal(Player* p, struct SurvivalPortal* portal);
+// The game over's lightmote: StartSurvivalGameOver, UpdateSurvivalGameOver (false once it's in), StopSurvivalGameOver
+void playerStartSurvivalGameOver(Player* p);
+bool playerUpdateSurvivalGameOver(Player* p, float dt, struct SurvivalPortal* portal, Vec3 portalPos);
+void playerStopSurvivalGameOver(Player* p);
+bool playerIsSurvivalGameOverActive(const Player* p);
+// TintedFlashAnimation.SPITOUTSURVIVALPORTAL (SurvivalSpawnInCutsceneAction)
+void playerStartSpitOutFlash(Player* p);
+// GamePlayerInfo.AddSurvivalCrystals(1, dimension): the host's (the save's hero); NULL: nothing
+extern void (*gSurvivalCrystalHook)(Player* p, int dimension);
+void playerAddSurvivalCrystal(Player* p, int dimension);
 // Player.StartReviveFlashFX: the flash over a player healed by a pizza (or revived).
 void playerStartReviveFlashFX(Player* p);

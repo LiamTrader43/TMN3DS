@@ -662,8 +662,8 @@ static void cdStateRecovery(Enemy* e, Scene* s, int step, float dt)
 		c->canBeHurt = false;
 		c->equipmentVulnerable = !cd->wasTimeOut;
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "Fall");
 		c->shadowVisible = true;
 		break;
@@ -691,8 +691,8 @@ static void cdStateVulnerable(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		if (!charAnimIs(c, "Fall"))
 			play(e, "Fall");
 		c->equipmentVulnerable = true;
@@ -718,8 +718,8 @@ static void cdStateGetUp(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, F(e)->getUpAnim);
 		break;
 	case STEP_TICK:
@@ -738,8 +738,8 @@ static void cdStateHurt(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->equipmentVulnerable = true;
 		play(e, cdIsVulnerable(e) ? "Hitstunfall" : F(e)->hitstunAnim);
 		charStartNormalHit(c, s, false);

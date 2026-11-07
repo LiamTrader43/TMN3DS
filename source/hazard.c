@@ -672,7 +672,7 @@ static void hzVisibility(SceneObject* o, Scene* s)
 {
 	Hazard* h = H(o);
 	charUpdateVisibility(&h->c, s);
-	if (!isBoulder(h))
+	if (!isBoulder(h) || s->justSpawning)
 		return;
 	// Boulder.OnMovedOutsideScene: entirely off the stage, it's gone
 	const TanmFrame* f = &h->c.anim.set->frames[animatorFrame(&h->c.anim)];
@@ -783,3 +783,6 @@ void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const An
 		sceneAdd(s, &c->obj);
 	}
 }
+
+// Hazard.SurvivalEnabledOutsideArena (CleanupAfterArena leaves it on)
+bool hazardSurvivalEnabledOutsideArena(const Hazard* h) { return h->data->survivalEnabledOutsideArena; }

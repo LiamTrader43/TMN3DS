@@ -25,8 +25,8 @@ static bool bowRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 	case ENEMY_IDLE: // FootBow.StateIdle: stands; shoots whenever it may
 		if (step == STEP_CONSTRUCTOR) {
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			play(e, getIdleAnim(c));
 		} else if (step == STEP_TICK) {
 			if (isReadyToAttack(e)) // (TryStartAttack)
@@ -40,8 +40,8 @@ static bool bowRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			float num = pos(e).x - s->camera->x;
 			float num2 = s->camera->x + (float)CAMERA_FRAME_W - pos(e).x;
 			charSetFlipped(c, num < num2);
-			walkInDirection(e, 1.0f * (float)charHValue(c), 0.0f * (float)charHValue(c), c->cls->walkSpeed * 1.0f,
-			                c->cls->walkAcceleration * 1.0f, true);
+			walkInDirection(e, 1.0f * (float)charHValue(c), 0.0f * (float)charHValue(c), c->cls->walkSpeed * enemyMoveFactor(e),
+			                c->cls->walkAcceleration * enemyMoveFactor(e), true);
 		} else if (step == STEP_TICK) {
 			if (!c->obj.visibleOnScreen)
 				despawn(e, s);

@@ -157,8 +157,8 @@ static void mm3StartPounce(Enemy* e, float vx, float vy)
 {
 	Character* c = C(e);
 	c->speed = (Vec3){ 0, 0, 0 };
-	c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-	c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+	c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+	c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 	MM3(e)->pounceDir[0] = vx;
 	MM3(e)->pounceDir[1] = vy;
 	play(e, "Pouncestart");
@@ -194,7 +194,7 @@ static void mm3HandleSeekMovement(Enemy* e, Scene* s, float dt, float* outX, flo
 		charTurnToFacePosition(c, (Vec3){ e->seekDestination[0], e->seekDestination[1], 0 });
 	}
 	if (isOnGround(e) && !c->turningAround && !animIs(e, idle) && !animIs(e, "Pouncestart") && !animIs(e, "Pounceland")) {
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, "Pounceland");
 		spawnDustFX(e, s, "Dustjumplanding", "DustjumplandingBigcharacters", -0.1f);
 	}
@@ -256,6 +256,7 @@ static void mm3SpawnMouser(Enemy* e, Scene* s, Vec3 p, bool flipped)
 	float h = mo->c.obj.flipped ? -1.0f : 1.0f; // (its HorizontalValue before it's turned)
 	mo->c.speed = (Vec3){ f->deathMouserSpawnSpeed[0] * h, f->deathMouserSpawnSpeed[1], f->deathMouserSpawnSpeed[2] };
 	charRepositionOutsideWalls(&mo->c, s);
+	enemySetRank(mo, s, e->rank); // (survival: its maker's rank)
 	mo->trigger = TRIG_CAMERA_VIEW;
 	mo->strategy = STRAT_JUMP;
 	charSetFlipped(&mo->c, flipped);
@@ -385,8 +386,8 @@ static void mm3StateGrabAntic(Enemy* e, Scene* s, int step, float dt)
 		c->affectedByPassiveSpeed = false;
 		c->currentAttack = e->specialAttack;
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		m->armsState = MM3_ARMS_INACTIVE;
 		m->armsLength = 0;
 		mm3UpdateArmBoxes(e);
@@ -598,8 +599,8 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			m->currentVerticalJumpSpeed = F(e)->jumpVerticalSpeed;
 			if (step == STEP_CONSTRUCTOR && m->hasBeenFullyVisible)
 				c->collisionMask |= COL_CAMERA;
-			else if (step == STEP_DESTRUCTOR)
-				c->collisionMask &= (uint16_t)~COL_CAMERA; // (not in survival)
+			else if (step == STEP_DESTRUCTOR && !gSurvival)
+				c->collisionMask &= (uint16_t)~COL_CAMERA;
 		}
 		return false;
 	case ENEMY_ATTACK_DEFAULT: // (after EnemySpawn's): the jump attack
@@ -618,14 +619,14 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 				c->localTimer -= dt;
 				if (c->localTimer <= 0) {
 					c->speed = (Vec3){ 0, 0, -F(e)->jumpAttackFallSpeed };
-					c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-					c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+					c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+					c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 					flashStop(&c->flash);
 				}
 			}
 			if (isOnGround(e)) {
 				if (!animIs(e, "Pounceland")) {
-					c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+					c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 					play(e, "Pounceland");
 					flashStop(&c->flash);
 					FX* fx = fxSpawn(s, gSettings.environmentalVFXPath, (Vec3){ pos(e).x, pos(e).y - 0.1f, pos(e).z });

@@ -25,6 +25,7 @@ enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_POSTTICK, STEP_DESTRUCTOR };
 // A character class's settings (the game's class-scope properties), for players and enemies alike.
 typedef struct {
 	float    gravityAcceleration, gravityMaxSpeed, jumpGravityAcceleration;
+	bool     ownGravity;          // (its own GravityAcceleration/GravityMaxSpeed: survival's low gravity passes it by)
 	float    walkSpeed, walkAcceleration, runSpeed, runAcceleration;
 	char     idleAnim[32], runAnim[32], turnAnim[32];
 	BodyBox  collisionBox;
@@ -146,6 +147,9 @@ typedef struct {
 	bool (*replaceAttackOutcome)(Character* c, Scene* s, const AttackResult* r);
 	// Optional: GetAttackAnimator and PlayAttackAnimation (the animator an attack plays on: Tenderizer's passenger)
 	Animator* (*attackAnimator)(Character* c, const AttackStats* attack);
+	// Optional: the animator its own boxes come from instead of its own (a mutated player's mutation, in its states)
+	const Animator* (*ownBoxAnimator)(const Character* c);
+	bool (*ownBoxFlipped)(const Character* c); // (that animator's own HorizontalFlipped; NULL: the character's)
 	// Optional: the class's Position setter adjusting what's set (FootJetpack: its flying height)
 	Vec3 (*adjustPosition)(Character* c, Vec3 pos);
 	// Optional: after HP changes (FootJetpack: gravity only once dead)
@@ -522,6 +526,11 @@ void charStartGrabReaction(Character* c, Scene* s, Character* attacker);
 void charStopGrabReaction(Character* c, Scene* s, int reason);
 // Character.HurtDirect (DamageTaker's: the health straight down) and DamageInfoEx.GetDamage
 void charHurtDirect(Character* c, int damage);
+// AnimatedGameObject/Character.AnimationMessageReceived for another animator of its (a player's mutation)
+void charOnAnimationEvent(Character* c, const Animator* a, const char* event);
+// Character.CurrentKnockdownImpulseScale and SetupPushback (survival's bouncing enemies modifier)
+float charKnockdownImpulseScale(const Character* c);
+void  charSetupPushback(Character* c);
 float charGetDamage(const DamageInfo* d, const Character* victim);
 void charStartThrown(Character* c, Scene* s, Character* instigator, Vec3 startPosition, float dir, Impulse horizontal,
                      Impulse vertical, const float impulseFactors[2], Impulse depth, const DamageInfo* throwDamage);
@@ -538,3 +547,24 @@ void charStopSuplexed(Character* c);
 bool charDetectStep(const Character* c, const Scene* s, float* stepHeight);
 void charOnAttackBlock(Character* c, Scene* s, const AttackResult* r);
 void charBlockIncomingAttack(Character* c, Scene* s, AttackResult* r);
+
+// GameInfo.IsLowGravity (survival's low gravity modifier): Character.GravityAcceleration, GravityMaxSpeed and
+// JumpGravityAcceleration are the low gravity settings then (a class with its own gravity aside: Baxter, FootJetpack,
+// KrangTorso, Wingnut)
+typedef struct LowGravity {
+	bool  active;
+	float accel, maxSpeed, jumpAccel;
+} LowGravity;
+extern LowGravity gLowGravity;
+static inline float charGravityAccel(const Character* c)
+{
+	return gLowGravity.active && !c->cls->ownGravity ? gLowGravity.accel : c->cls->gravityAcceleration;
+}
+static inline float charGravityMax(const Character* c)
+{
+	return gLowGravity.active && !c->cls->ownGravity ? gLowGravity.maxSpeed : c->cls->gravityMaxSpeed;
+}
+static inline float charJumpGravity(const Character* c)
+{
+	return gLowGravity.active && !c->cls->ownGravity ? gLowGravity.jumpAccel : c->cls->jumpGravityAcceleration;
+}

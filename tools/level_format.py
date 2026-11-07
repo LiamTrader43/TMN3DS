@@ -35,6 +35,9 @@ ENUMS = {
     "AutoScrollTypes": ["None", "AirHazard", "GroundHazard"],
     "RoomExitAction": ["Walk", "Run", "Jump"],
     "AutoScrollTransitionAxis": ["Horizontal", "Vertical"],
+    "SurvivalWaveType": ["ModerateBattle", "HardBattle", "BossBattle", "FinalBossBattle"],
+    "EasingDirection": ["InOut", "In", "Out"],
+    "EasingType": ["Linear", "Sine", "Quadratic", "Cubic", "Quartic", "Quintic", "Elastic", "Bounce", "Back", "Step"],
     "EnemyKind": ["FootSoldier", "FootShortMelee", "FootKatana", "FootThrower", "FootBlocking", "Bebop", "FootAxe",
                   "FootBoomerang", "RoadkillRodney", "FootMotorcycle", "FootMotorcycleRider", "Rocksteady", "BuzzerLaser",
                   "BuzzerDynamite", "Tenderizer", "FootJetpack", "FootBow", "FootWhip", "RoadkillRodneyTurbo",
@@ -43,13 +46,14 @@ ENUMS = {
                   "FootGuandao", "FootArbalest", "FootElite", "Leatherhead",
                   "MouserModel3", "Metalhead", "Triceraton", "TriceratonEnforcer", "Zorax",
                   "Servibot", "Baxter", "FootDynamite", "StoneWarrior", "StoneWarriorGrenadier", "GeneralTraag",
-                  "ChromeDome", "PizzaMonster", "Slash", "Krang", "KrangTorso", "Shredder", "StatueOfTyranny", "SuperShredder"],
+                  "ChromeDome", "PizzaMonster", "Slash", "Krang", "KrangTorso", "Shredder", "StatueOfTyranny", "SuperShredder",
+                  "FootBaton", "FootTorch", "FootHammer", "RoadkillRodneySurvival", "ParadoxShredder"],
     # (XNA's CurveContinuity and CurveLoopType: a ParisCurve's)
     "CurveContinuity": ["Smooth", "Step"],
     "CurveLoopType": ["Constant", "Cycle", "CycleOffset", "Oscillate", "Linear"],
     "UTurnMovementTypes": ["None", "Upward", "Downward"],
     "PickupKind": ["Pizza", "PartyPizza", "ScorePickup", "CameoPickup", "SideMissionCollectible", "StatusEffectPizza",
-                   "BoxPickup", "Pickup", "FlyingPizza"],
+                   "BoxPickup", "Pickup", "FlyingPizza", "CrystalShardPickup"],
     "AttackTargetType": ["PlayersAndEnemies", "Enemies", "Players", "NotSet"],
     "BreakableDeathState": ["None", "PreDeath", "Death", "PostDeath"],
     "HowToPlayEventType": ["PlayerInput", "PlayerMovement", "Wait", "MagnetizeEnemies", "PlayerAttackAlwaysHitEnable"],
@@ -418,6 +422,27 @@ ENEMY_FIELDS = [
     ("shootRange", "ShootRange", "rng"), ("vulnerableDelay", "VulnerableDelay", "f"),
     # Its AnimatedSpawnCoordinator (the level object index: the scene's object made for it, -1 for none)
     ("spawnCoordinator", "@spawnCoordinator", "i"),
+    # Survival: its ranks 2 and 3 (Enemy.SetRank: max HP (0: the class's), aggressiveness, damage, speed and cooldown
+    # factors, palette, an overlay set and its palette), the faster enemies modifier's speed factor, whether it can be an
+    # exploding enemy and drops crystal shards
+    ("rank2MaxHP", "Rank2MaxHP", "i"), ("rank3MaxHP", "Rank3MaxHP", "i"),
+    ("rank2IsAggressive", "Rank2IsAggressive", "b"), ("rank3IsAggressive", "Rank3IsAggressive", "b"),
+    ("rank2DamageMulti", "Rank2DamageMulti", "f"), ("rank3DamageMulti", "Rank3DamageMulti", "f"),
+    ("rank2SpeedFactor", "Rank2SpeedFactor", "f"), ("rank3SpeedFactor", "Rank3SpeedFactor", "f"),
+    ("rank2CooldownFactor", "Rank2CooldownFactor", "f"), ("rank3CooldownFactor", "Rank3CooldownFactor", "f"),
+    ("rank2ShaderPaletteIndex", "Rank2ShaderPaletteIndex", "i"), ("rank3ShaderPaletteIndex", "Rank3ShaderPaletteIndex", "i"),
+    ("rank2OverlayShaderPaletteIndex", "Rank2OverlayShaderPaletteIndex", "i"),
+    ("rank3OverlayShaderPaletteIndex", "Rank3OverlayShaderPaletteIndex", "i"),
+    ("rank2OverlayAnimSet", "@rank2OverlayAnimSet", "s96"), ("rank3OverlayAnimSet", "@rank3OverlayAnimSet", "s96"),
+    ("customModeFasterEnemiesSpeedFactor", "CustomModeFasterEnemiesSpeedFactor", "f"),
+    ("canBeExplodingEnemy", "CanBeExplodingEnemy", "b"), ("checkSurvivalPickupDrop", "@checkSurvivalPickupDrop", "b"),
+    # MotherMouser.SurvivalLifetimeSpawnMaxInstances (survival: how many mousers it ever makes)
+    ("survivalLifetimeSpawnMaxInstances", "@survivalLifetimeSpawnMaxInstances", "i"),
+    # RoadkillRodneySurvival: its grenades by rank (2, 3) (its drops: specialAttack2 rank 2's, specialAttack3 rank 3's)
+    ("grenadeDropDelayRank2", "GrenadeDropDelayRank2", "rng"), ("grenadeDropDelayRank3", "GrenadeDropDelayRank3", "rng"),
+    ("grenadeCountRank2", "GrenadeCountRank2", "i"), ("grenadeCountRank3", "GrenadeCountRank3", "i"),
+    # FootBaton: how often it blocks instead of attacking (its block's counter hit: specialAttack)
+    ("weightBlock", "WeightBlock", "i"), ("weightAttackForBlock", "WeightAttackForBlock", "i"),
 ]
 
 # Boss, BossHenchman and Bebop: a boss's own settings (one-player values of the multiplayer ones).
@@ -780,6 +805,13 @@ BOSS_FIELDS = [
     # trail and shadow link (its clones' and their particles' pools, its clone spots), his after images' pool
     ("ssBurstAttack", "@ssBurstAttack", "attack"), ("ssMutagenAttack", "@ssMutagenAttack", "attack"),
     ("ssGrabAnticAttack", "@ssGrabAnticAttack", "attack"), ("ssThrowAttack", "@ssThrowAttack", "attack"),
+    ("ssFireTrailAttack", "@ssFireTrailAttack", "attack"),
+    # ParadoxShredder: his combo attacks, the counts before his mutagen defect and his teleports, the rift's chance
+    ("psParadox", "@psParadox", "b"), ("psComboAttack1Grudge", "@psComboAttack1Grudge", "attack"),
+    ("psComboAttack2", "@psComboAttack2", "attack"), ("psComboAttack3", "@psComboAttack3", "attack"),
+    ("psMutagenDefectStandardAttackCountRequirement", "MutagenDefectStandardAttackCountRequirement", "rng"),
+    ("psTeleportStandardAttackCountRequirement", "TeleportStandardAttackCountRequirement", "rng"),
+    ("psTeleportBurstAttackChance", "TeleportBurstAttackChance", "f"),
     ("ssAfterImagePool", "@ssAfterImagePool", "i"), ("ssClonePool", "@ssClonePool", "i"),
     ("ssParticlePool", "@ssParticlePool", "i"), ("ssShadowCounterReach", "ShadowCounterReach", "rect"),
     ("ssTeleportBackInDelay", "TeleportBackInDelay", "f"), ("ssGrabCooldownAfterUse", "GrabCooldownAfterUse", "rng"),
@@ -955,6 +987,9 @@ CAMBLOCK_FIELDS = [
     ("neverUnlockCamera", "NeverUnlockCamera", "b"), ("isManagedManually", "IsManagedManually", "b"),
     ("firstWave", "@firstWave", "i"), ("waveCount", "@waveCount", "i"),
     ("introWave", "@introWave", "i"), ("firstEndBlock", "@firstEndBlock", "i"), ("endBlockCount", "@endBlockCount", "i"),
+    # (survival: a boss wave's block (StartWave resets its first wave's members and sends them a wave start); its
+    # SurvivalCameraBlockTrigger's camera bounce)
+    ("hasSurvivalBoss", "HasSurvivalBoss", "b"), ("cameraBounceFactor", "@cameraBounceFactor", "f"),
 ]
 
 WAVE_FIELDS = [
@@ -1141,6 +1176,9 @@ PICKUP_FIELDS = [
     ("celebrationMessage", "@celebrationMessage", "s64"),
     # FlyingPizza.HasShadow (the only pickup with a shadow)
     ("hasShadow", "@hasShadow", "b"),
+    # CrystalShardPickup (survival's): its bounces, its spawn sound and the effect it spawns (spawned and picked up)
+    ("initialUpwardSpeed", "InitialUpwardSpeed", "f"), ("bounceCountMax", "BounceCountMax", "f"),
+    ("spawnSound", "SpawnSound", "s48"), ("pickupFXPath", "PickupFXPath", "s48"),
 ]
 
 # AnimatedSpawnCoordinator: the scenery an enemy spawns through (a window it breaks, a bush), playing its
@@ -1198,6 +1236,8 @@ HAZARD_FIELDS = [
     ("isExpandable", "@isExpandable", "b"), ("expandSize", "Size", "i"), ("expandSpacing", "Spacing", "i"),
     # on an autoscroll stage: its warning at the screen's edge before it gets to the middle (WarningIcon)
     ("playWarningInAutoscroll", "@playWarningInAutoscroll", "b"),
+    # Survival: it stays on outside the arena (Hazard.SurvivalEnabledOutsideArena)
+    ("survivalEnabledOutsideArena", "SurvivalEnabledOutsideArena", "b"),
 ]
 
 # StaticHazard (and Thrower: the monkeys): an animated object attacking every so often while on screen
@@ -1321,6 +1361,8 @@ HOWTOPLAY_SEQUENCE_FIELDS = [
 # Record types other records hold arrays of ("arr:<name>:<count>")
 # A level object's index (-1: none)
 INDEX_FIELDS = [("index", "@index", "i")]
+INT_FIELDS = [("v", "v", "i")]
+FLOAT_FIELDS = [("v", "v", "f")]
 # PowerLevelStats (PowerLevels\PowerLevels, story mode's power levels: 1 on)
 POWER_LEVEL_FIELDS = [("scoreCost", "scoreCost", "i"), ("type", "type", "enum:PowerLevelUnlockType"),
                       ("bonusType", "bonusType", "enum:BonusPowerLevelUnlockType"), ("amount", "amount", "i")]
@@ -1334,7 +1376,7 @@ CHALLENGE_PAIR_FIELDS = [("kind", "kind", "i"), ("a", "a", "s32"), ("b", "b", "s
 SUBSTRUCTS = {"LvlChallenge": CHALLENGE_FIELDS, "LvlChallengePair": CHALLENGE_PAIR_FIELDS, "LvlPowerLevel": POWER_LEVEL_FIELDS, "LvlIndex": INDEX_FIELDS, "LvlScrollLayer": SCROLL_LAYER_FIELDS, "LvlLayerChange": LAYER_CHANGE_FIELDS,
               "LvlRoomExitStep": ROOM_EXIT_STEP_FIELDS, "LvlCurveKey": CURVE_KEY_FIELDS, "LvlBlimpSpawn": BLIMP_SPAWN_FIELDS,
               "LvlFrogDrop": FROG_DROP_FIELDS, "LvlHowToPlayEvent": HOWTOPLAY_EVENT_FIELDS,
-              "LvlHowToPlayInput": HOWTOPLAY_INPUT_FIELDS}
+              "LvlHowToPlayInput": HOWTOPLAY_INPUT_FIELDS, "LvlInt": INT_FIELDS, "LvlFloat": FLOAT_FIELDS}
 
 # AutoScrollArrangement: a wave object changing the scroll's speed (and its layers: drawing)
 ARRANGEMENT_FIELDS = [
@@ -1368,6 +1410,10 @@ BASICANIM_FIELDS = [
     ("decorPos", "@decorPos", "f3"),
     # The camera blocks' triggered fade: its color, and the one it fades to while a camera block is active
     ("animationColor", "AnimationColor", "rgba"), ("triggeredColor", "TriggeredColor", "rgba"),
+    # BasicSurvivalBackgroundObject: the animations it plays while the survival manager celebrates or the game is over,
+    # and the character whose being played hides it
+    ("isSurvivalBackground", "@isSurvivalBackground", "b"), ("victoryAnimation", "VictoryAnimation", "s48"),
+    ("defeatAnimation", "DefeatAnimation", "s48"), ("hideWhenCharacterInScene", "HideWhenCharacterInScene", "s32"),
 ]
 
 # TextureGameObject (only those with a triggered fade: the others never change): its colors, and where its stage file
@@ -1434,7 +1480,11 @@ CUTSCENE_ACTION_KINDS = ["WaitCutsceneAction", "PlayAnimationCutsceneAction", "E
                          "StopMusicCutsceneAction", "PlayMusicCutsceneAction", "CameraFadeCutsceneAction",
                          "ZoomAnimationCutsceneAction", "RefreshAllPlayerCastsCutsceneAction", "DespawnCutsceneAction",
                          "SetActiveCutsceneAction", "SpawnGameObjectCutsceneAction", "ColorFadeCutsceneAction",
-                         "DoLevelCompleteActionCutsceneAction"]
+                         "DoLevelCompleteActionCutsceneAction",
+                         # (survival: a hop that flashes the player as the portal spits it out; the dimension portals'
+                         # generation, message 128)
+                         "SurvivalSpawnInCutsceneAction", "SurvivalDimensionControlPortalGenerateCutsceneAction",
+                         "WaitAnimationFinishCutsceneAction"]
 # (Subclasses that add nothing: played as their base.)
 CUTSCENE_ACTION_ALIASES = {"PlayAnimationWithShadowCutsceneAction": "PlayAnimationCutsceneAction",
                            # (its VO of one character: a list of that one, VO\<character>\<VO>)
@@ -1517,6 +1567,207 @@ PARTICLE_PATTERN_FIELDS = [
 ]
 
 # Global settings (GameSettings; "E:" keys come from EngineSettings). source/settings.h aliases the struct.
+# Survival (a dimension's level): SurvivalPortal and SurvivalSpawnPortal
+SURVIVAL_PORTAL_FIELDS = [
+    ("animSet", "@animSet", "s96"), ("portalReach", "PortalReach", "f2"), ("spawnHeightOffset", "SpawnHeightOffset", "f"),
+    ("openedSound", "OpenedSound", "s32"), ("isSpawnPortal", "@isSpawnPortal", "b"), ("faceRightOnStart", "FaceRightOnStart", "b"),
+]
+# SurvivalManager.CameraBlockInfo (OnDimensionLoaded's, from the engine: TMNTExtract level survival:<name>): a camera block's
+# zone, spawn points, spawn portal, portals (level object indices) and background groups (group indices)
+SURVIVAL_CAMBLOCK_FIELDS = [
+    ("camBlock", "camBlock", "i"), ("zone", "zone", "rect"),
+    ("spawnPointCount", "@spawnPointCount", "i"), ("spawnPoints", "@spawnPoints", "arr:LvlIndex:8"),
+    ("spawnPortal", "spawnPortal", "i"),
+    ("portalCount", "@portalCount", "i"), ("portals", "@portals", "arr:LvlIndex:4"),
+    ("backgroundGroupCount", "@backgroundGroupCount", "i"), ("backgroundGroups", "@backgroundGroups", "arr:LvlIndex:8"),
+]
+# SurvivalWaveInfo (the dimension's, as GetWavesByDimensionID lists them): its scene's name (the objects' name prefix),
+# type and camera block (FindCameraBlockForWave: the level object index of the camera block it names, or of a camera
+# block sequencer's first; -1 none)
+SURVIVAL_WAVE_FIELDS = [
+    ("namePrefix", "namePrefix", "s48"), ("waveType", "waveType", "enum:SurvivalWaveType"), ("camBlock", "@camBlock", "i"),
+]
+# SurvivalDimensionInfo (every dimension's, in the list's order)
+# PlayerMutationInfo (PlayerMutationList: survival's boss transformations, Rocksteady, Bebop, Shredder)
+MUTATION_FIELDS = [
+    ("internalName", "InternalName", "s16"), ("maxHP", "MaxHP", "i"),
+    ("walkSpeed", "WalkSpeed", "f"), ("walkAcceleration", "WalkAcceleration", "f"),
+    ("runStartSpeedUsed", "RunStartSpeedUsed", "b"), ("runStartSpeed", "RunStartSpeed", "f"), ("runSpeed", "RunSpeed", "f"),
+    ("runAcceleration", "RunAcceleration", "f"), ("sprintCanHover", "SprintCanHover", "b"),
+    ("sprintHoverOffset", "SprintHoverOffset", "f3"), ("sprintHoverIntensity", "SprintHoverIntensity", "f"),
+    ("sprintHoverSpeed", "SprintHoverSpeed", "f"), ("sprintMinimumDuration", "SprintMinimumDuration", "f"),
+    ("sprintMaximumDuration", "SprintMaximumDuration", "f"), ("animSet", "@animSet", "s96"),
+    ("idleAnim", "IdleAnimation", "s32"),
+    ("walkAnim", "WalkAnimation", "s32"),
+    ("sprintAnim", "SprintAnimation", "s32"),
+    ("hitWallAnim", "HitWallAnimation", "s32"),
+    ("hitWallRecoveryAnim", "HitWallRecoveryAnimation", "s32"),
+    ("jumpAnim", "JumpAnimation", "s32"),
+    ("fallAnim", "FallAnimation", "s32"),
+    ("landAnim", "LandAnimation", "s32"),
+    ("hurtAnim", "HurtAnimation", "s32"),
+    ("knockdownAscendingAnim", "KnockdownAscendingAnimation", "s32"),
+    ("knockdownDescendingAnim", "KnockdownDescendingAnimation", "s32"),
+    ("downAnim", "DownAnimation", "s32"),
+    ("getUpAnim", "GetUpAnimation", "s32"),
+    ("heavySwingChargingAnim", "HeavySwingChargingAnimation", "s32"),
+    ("heavySwingAttackTimeoutAnim", "HeavySwingAttackTimeoutAnimation", "s32"),
+    ("specialCounterChargingAnim", "SpecialCounterChargingAnimation", "s32"),
+    ("specialCounterChargeTimeoutAnim", "SpecialCounterChargeTimeoutAnimation", "s32"),
+    ("celebrationAnim", "CelebrationAnimation", "s32"),
+    ("diveBounceAnim", "DiveBounceAnimation", "s32"),
+    ("heavySwingChargeFXOffset", "HeavySwingChargeFXOffset", "f3"),
+    ("heavySwingChargeSparkFXOffset", "HeavySwingChargeSparkFXOffset", "f3"),
+    ("celebrationReturnToIdle", "CelebrationReturnToIdle", "b"), ("playerSpawnIDOffset", "PlayerSpawnIDOffset", "f2"),
+    ("standardAttack", "@standardAttack", "attack"),
+    ("standardMovingAttack", "@standardMovingAttack", "attack"),
+    ("standardAirAttack", "@standardAirAttack", "attack"),
+    ("standardAttackFinisher", "@standardAttackFinisher", "attack"),
+    ("standardMovingAttackFinisher", "@standardMovingAttackFinisher", "attack"),
+    ("sprintAttack", "@sprintAttack", "attack"),
+    ("heavySwingAttack", "@heavySwingAttack", "attack"),
+    ("heavySwingAttackCharged", "@heavySwingAttackCharged", "attack"),
+    ("specialAttack", "@specialAttack", "attack"),
+    ("diveAttack", "@diveAttack", "attack"),
+    ("standardAttackFinisherVOChance", "StandardAttackFinisherVOChance", "f"),
+    ("heavySwingChargingDuration", "HeavySwingChargingDuration", "f"),
+    ("heavySwingTimeoutTimeLimit", "HeavySwingTimeoutTimeLimit", "f"),
+    ("heavySwingLungeSpeed", "HeavySwingLungeSpeed", "f"), ("heavySwingLungeDeceleration", "HeavySwingLungeDeceleration", "f"),
+    ("heavySwingLungeEnabled", "HeavySwingLungeEnabled", "b"), ("specialIsCounter", "SpecialIsCounter", "b"),
+    ("specialAttackDurationOverride", "SpecialAttackDurationOverride", "f"),
+    ("specialCounterTimeoutTimeLimit", "SpecialCounterTimeoutTimeLimit", "f"),
+    ("specialAttackRechargeSpeed", "SpecialAttackRechargeSpeed", "f"), ("height", "Height", "f"),
+    ("diveKickBounceImpulse", "DiveKickBounceImpulse", "f"), ("diveKickBounceAccel", "DiveKickBounceAccel", "f"),
+    ("diveKickMinDuration", "DiveKickMinDuration", "f"), ("diveKickNoDive", "DiveKickNoDive", "b"),
+    ("diveKickNoBounce", "DiveKickNoBounce", "b"),
+    ("activateTrap", "ActivateTrap", "s48"),
+    ("levelIntroSound", "LevelIntroSound", "s48"),
+    ("comboFinisherSound", "ComboFinisherSound", "s48"),
+    ("spawnSound", "SpawnSound", "s48"),
+    ("tauntSound", "TauntSound", "s48"),
+    ("fallInManholeSound", "FallInManholeSound", "s48"),
+    ("revivingSound", "RevivingSound", "s48"),
+    ("ninjaPowerDepletedSound", "NinjaPowerDepletedSound", "s48"),
+    ("kOSound", "KOSound", "s48"),
+    ("victorySound", "VictorySound", "s48"),
+    ("knockDown", "KnockDown", "s48"),
+    ("pizzaPickupSound", "PizzaPickupSound", "s48"),
+    ("ninjaPowerPizzaPickupSound", "NinjaPowerPizzaPickupSound", "s48"),
+    ("superPizzaPickupSound", "SuperPizzaPickupSound", "s48"),
+    ("sushiPickupSound", "SushiPickupSound", "s48"),
+]
+SURVIVAL_DIMENSION_FIELDS = [
+    ("name", "Name", "s16"), ("dimensionNumber", "DimensionNumber", "i"), ("levelsAvailable", "LevelsAvailable", "f2"),
+    ("canImportCommonWaves", "CanImportCommonWaves", "b"), ("hasFinalBoss", "HasFinalBoss", "b"),
+    ("foregroundVisibleBeforeIntro", "ForegroundVisibleBeforeIntro", "b"), ("nextDimension", "NextDimension", "s16"),
+    ("music", "Music", "s48"), ("musicIntro", "MusicIntro", "s48"), ("musicAlt", "MusicAlt", "s48"),
+    ("musicAltIntro", "MusicAltIntro", "s48"),
+]
+SURVIVAL_FIELDS = [
+    ("dimension", "@dimension", "i"),  # (this level's, in dimensions)
+    ("dimensionCount", "@dimensionCount", "i"), ("dimensions", "@dimensions", "arr:LvlSurvivalDimension:8"),
+    ("introCutscenePlayer", "introCutscenePlayer", "i"),  # (the level object: SurvivalIntroCutscenePlayer)
+    ("introGroup", "@introGroup", "i"),  # (#Cutscene_SurvivalIntro)
+    ("camBlockCount", "@camBlockCount", "i"), ("camBlocks", "@camBlocks", "arr:LvlSurvivalCamBlock:72"),
+    ("waveCount", "@waveCount", "i"), ("waves", "@waves", "arr:LvlSurvivalWave:64"),
+    # GameSettings
+    ("dimensionSkipLevelMax", "SurvivalDimensionSkipLevelMax", "i"), ("startingLifeCount", "SurvivalStartingLifeCount", "i"),
+    ("bossBattleStartingChance", "SurvivalBossBattleStartingChance", "f"),
+    ("bossBattleCumulativeChance", "SurvivalBossBattleCumulativeChance", "f"),
+    ("infiniteNinjaPowerDuration", "SurvivalInfiniteNinjaPowerDuration", "f"), ("whirlwindDuration", "SurvivalWhirlwindDuration", "f"),
+    ("portalMaxDuration", "SurvivalPortalMaxDuration", "f"), ("waveCountLock", "SurvivalWaveCountLock", "i"),
+    # (the solo rank weights per level: SurvivalSolo<Rank>WeightsPerLevel; one player)
+    ("rank1Weights", "@rank1Weights", "arr:LvlFloat:12"), ("rank2Weights", "@rank2Weights", "arr:LvlFloat:12"),
+    ("rank3Weights", "@rank3Weights", "arr:LvlFloat:12"),
+    ("rank1WeightCount", "@rank1WeightCount", "i"), ("rank2WeightCount", "@rank2WeightCount", "i"),
+    ("rank3WeightCount", "@rank3WeightCount", "i"),
+    ("partyPizzaArenaCooldown", "SurvivalPartyPizzaArenaCooldown", "i"),
+    ("partyPizzaArenaForceDropThreshold", "SurvivalPartyPizzaArenaForceDropThreshold", "i"),
+    ("perksArenaCooldown", "SurvivalPerksArenaCooldown", "i"),
+    ("vampireHPLossPerSec", "SurvivalVampireHPLossPerSec", "f"), ("vampireHPGainPerKill", "SurvivalVampireHPGainPerKill", "i"),
+    ("perkDurations", "@perkDurations", "arr:LvlInt:8"),
+    ("bruteEnemyDamageMulti", "SurvivalBruteEnemyDamageMulti", "f"), ("brutePlayerDamageMulti", "SurvivalBrutePlayerDamageMulti", "f"),
+    ("allInEnemyDamageMulti", "SurvivalAllInEnemyDamageMulti", "f"),
+    ("startingCrystalsRequired", "SurvivalStartingCrystalsRequired", "i"),
+    ("incrementCrystalsRequired", "SurvivalIncrementCrystalsRequired", "i"),
+    ("crystalShardsSmall", "SurvivalCrystalShardsSmall", "i"), ("crystalShardsMedium", "SurvivalCrystalShardsMedium", "i"),
+    ("crystalShardsLarge", "SurvivalCrystalShardsLarge", "i"), ("crystalShardsKidsMode", "SurvivalCrystalShardsKidsMode", "i"),
+    ("travelDeeperScore", "SurvivalTravelDeeperScore", "i"),
+    ("chefPickupSpawnDistance", "SurvivalChefPickupSpawnDistance", "f"), ("chefComboPointsStep", "SurvivalChefComboPointsStep", "i"),
+    ("rushSpeedMultiplierMax", "SurvivalRushSpeedMultiplierMax", "f"), ("rushComboPointsFactor", "SurvivalRushComboPointsFactor", "f"),
+    ("healthierHPGain", "SurvivalHealthierHPGain", "i"),
+    ("rewardWeights", "@rewardWeights", "arr:LvlFloat:17"),
+    ("modifierChance", "@modifierChance", "arr:LvlFloat:8"), ("modifierChanceCount", "@modifierChanceCount", "i"),
+    ("modifierChanceAddBeyond", "SurvivalModifierChanceAddBeyond", "f"), ("modifierChanceMax", "SurvivalModifierChanceMax", "f"),
+    ("crystalShardDropChance", "@crystalShardDropChance", "arr:LvlFloat:3"),
+    ("lowGravityAcceleration", "SurvivalLowGravityAcceleration", "f"), ("lowGravityMaxSpeed", "SurvivalLowGravityMaxSpeed", "f"),
+    ("lowGravityJumpAcceleration", "SurvivalLowGravityJumpAcceleration", "f"),
+    ("lowGravityDiveKick", "SurvivalLowGravityDiveKick", "f"), ("lowGravitySuperDiveKick", "SurvivalLowGravitySuperDiveKick", "f"),
+    ("lowGravityFlyingGuillotine", "SurvivalLowGravityFlyingGuillotine", "f"),
+    ("lowGravityRisingKick", "SurvivalLowGravityRisingKick", "f"),
+    ("bouncingEnemiesPushbackFactor", "SurvivalBouncingEnemiesPushbackFactor", "f"),
+    ("missileAttackInitialCooldown", "SurvivalMissileAttackInitialCooldown", "f"),
+    ("missileAttackCooldown", "SurvivalMissileAttackCooldown", "f"), ("missileAttackCount", "SurvivalMissileAttackCount", "rng"),
+    ("missileAttackSpawnDelay", "SurvivalMissileAttackSpawnDelay", "f"),
+    ("strongWindSpeed", "SurvivalStrongWindSpeed", "f"), ("strongWindAcceleration", "SurvivalStrongWindAcceleration", "f"),
+    ("strongWindInitialCooldown", "SurvivalStrongWindInitialCooldown", "f"),
+    ("strongWindIntroDuration", "SurvivalStrongWindIntroDuration", "f"), ("strongWindCooldown", "SurvivalStrongWindCooldown", "f"),
+    ("strongWindDuration", "SurvivalStrongWindDuration", "f"),
+    ("arenaPendingDuration", "SurvivalArenaPendingDuration", "f"), ("newDimensionWaitDuration", "SurvivalNewDimensionWaitDuration", "f"),
+    ("newDimensionDisplayDuration", "SurvivalNewDimensionDisplayDuration", "f"),
+    ("spawnPortalOpenDuration", "SurvivalSpawnPortalOpenDuration", "f"),
+    ("rewardPortalSuckInIntensity", "SurvivalRewardPortalSuckInIntensity", "f"),
+    ("rewardPortalSuckInDuration", "SurvivalRewardPortalSuckInDuration", "f"),
+    ("rewardPortalMoveEaseDirection", "SurvivalRewardPortalMoveEaseDirection", "enum:EasingDirection"),
+    ("rewardPortalMoveEaseType", "SurvivalRewardPortalMoveEaseType", "enum:EasingType"),
+    ("rewardPortalMoveDuration", "SurvivalRewardPortalMoveDuration", "f"),
+    ("hudSpawnCrystalShardInitialSpeed", "SurvivalHUDSpawnCrystalShardInitialSpeed", "f"),
+    ("hudSpawnCrystalShardDelay", "SurvivalHUDSpawnCrystalShardDelay", "f"),
+    ("hudSpawnCrystalShardSpeedIncrease", "SurvivalHUDSpawnCrystalShardSpeedIncrease", "f"),
+    ("hudSpawnCrystalShardOrientationFactor", "SurvivalHUDSpawnCrystalShardOrientationFactor", "f"),
+    ("hudCrystalSpinSpeed", "SurvivalHUDCrystalSpinSpeed", "f"), ("hudCrystalSpinSpeedIncrease", "SurvivalHUDCrystalSpinSpeedIncrease", "f"),
+    ("hudCrystalSpinCircleShrinkSpeed", "SurvivalHUDCrystalSpinCircleShrinkSpeed", "f"),
+    ("hudCrystalSpinCenterShiftFactor", "SurvivalHUDCrystalSpinCenterShiftFactor", "f"),
+    ("perkSound", "SurvivalPerkSound", "s32"), ("pendingCelebrationDuration", "SurvivalPendingCelebrationDuration", "f"),
+    ("gameOverCollapseShake", "SurvivalGameOverCollapseShake", "f2"), ("preArenaDuration", "SurvivalPreArenaDuration", "f"),
+    ("backgroundFadeInDuration", "SurvivalBackgroundFadeInDuration", "f"),
+    ("bossDeathShakeDuration", "SurvivalBossDeathShakeDuration", "f"),
+    ("bossPostDeathWaitDuration", "SurvivalBossPostDeathWaitDuration", "f"),
+    ("rewardBossTransformationPortalTier", "SurvivalRewardBossTransformationPortalTier", "i"),
+    ("foregroundFadeDelayAfterNormalIntro", "SurvivalForegroundFadeDelayAfterNormalIntro", "f"),
+    ("foregroundFadeDelayAfterMutationIntro", "SurvivalForegroundFadeDelayAfterMutationIntro", "f"),
+    ("koSurvivalGameOver", "KOSurvivalGameOver", "f"),
+    ("chefPickupPool", "@chefPickupPool", "i"), ("crystalShardPickupPool", "@crystalShardPickupPool", "i"),
+    ("strongWindsFXPool", "@strongWindsFXPool", "i"), ("strongWindsIntroFXPool", "@strongWindsIntroFXPool", "i"),
+    ("lightmoteTrailPool", "@lightmoteTrailPool", "i"), ("crystalSpinTrailPool", "@crystalSpinTrailPool", "i"), ("missileAttack", "@missileAttack", "attack"),
+    # MainHUD's crystal meter icon (SurvivalShardsIcon: its position on the game's 480x270 screen; the reward shards fly to it)
+    ("hudShardsIcon", "@hudShardsIcon", "f2"),
+    # MainHUD.SetCrystalShardsCount's layout: the counter's default width, its group's initial X, whether the icon moves
+    # with that group, and the counter's width ("9/<max>" or "<count/10>9/<max>") for every requirement 50, 75 .. 250,
+    # 255 (10 rows) and count/10 0 .. 26
+    ("hudCountDefaultSize", "@hudCountDefaultSize", "f"), ("hudLeftSideInitialX", "@hudLeftSideInitialX", "f"),
+    ("hudIconInLeftSide", "@hudIconInLeftSide", "b"), ("hudCharWidths", "@hudCharWidths", "f11"),
+    # the player mutations (PlayerMutationList, in its order), their morph's FX pool, Rocksteady's and Bebop's own settings
+    ("mutations", "@mutations", "arr:LvlMutation:3"), ("mutationCount", "@mutationCount", "i"),
+    ("mutationMorphFXPool", "@mutationMorphFXPool", "i"),
+    ("rocksteadyMutationBlastSpreadCount", "RocksteadyMutationBlastSpreadCount", "i"),
+    ("rocksteadyMutationBlastSpreadAngle", "RocksteadyMutationBlastSpreadAngle", "i"),
+    ("rocksteadyMutationSpecialGrenadeCount", "RocksteadyMutationSpecialGrenadeCount", "i"),
+    ("reviveMutatedInstigatorHUDOffset", "ReviveMutatedInstigatorHUDOffset", "f2"),
+    ("bebopMutationBlastFXSet", "@bebopMutationBlastFXSet", "s96"),
+    # SurvivalPowerLevelList: each hero's crystal total's unlocks (extra HP, NP stack, life; dimension skip; palettes)
+    ("powerLevelCount", "@powerLevelCount", "i"), ("powerLevels", "@powerLevels", "arr:LvlSurvivalPowerLevel:12"),
+    # MainHUD's portal collapse animations (the HUD menu's SurvivalPortalCollapseHole and ...Overlay)
+    ("collapseAnimSet", "@collapseAnimSet", "s96"), ("collapseHoleAnim", "@collapseHoleAnim", "s32"),
+    ("collapseOverlayAnim", "@collapseOverlayAnim", "s32"),
+]
+SURVIVAL_POWER_LEVEL_FIELDS = [
+    ("type", "@type", "i"), ("amount", "@amount", "i"), ("crystalRequirement", "@crystalRequirement", "i"),
+]
+SUBSTRUCTS.update({"LvlMutation": MUTATION_FIELDS, "LvlSurvivalPowerLevel": SURVIVAL_POWER_LEVEL_FIELDS})
+SUBSTRUCTS.update({"LvlSurvivalCamBlock": SURVIVAL_CAMBLOCK_FIELDS, "LvlSurvivalWave": SURVIVAL_WAVE_FIELDS,
+                   "LvlSurvivalDimension": SURVIVAL_DIMENSION_FIELDS})
+
 SETTINGS_FIELDS = [
     ("gravityAcceleration", "GravityAcceleration", "f"), ("gravityMaxSpeed", "GravityMaxSpeed", "f"),
     ("footWhipGroupAttackDelay", "FootWhipGroupAttackDelay", "f"),
@@ -1525,6 +1776,7 @@ SETTINGS_FIELDS = [
     ("grabReactionShakeFrequency", "GrabReactionShakeFrequency", "f"),
     ("grabReactionShakeAmplitude", "GrabReactionShakeAmplitude", "f"),
     ("frozenDamageDelay", "FrozenDamageDelay", "f"), ("frozenDamageRepetitions", "FrozenDamageRepetitions", "i"),
+    ("frozenDamageParadoxShredderRepetitions", "FrozenDamageParadoxShredderRepetitions", "i"),
     ("jumpGravityAcceleration", "JumpGravityAcceleration", "f"),
     ("maxHopStepSize", "MaxHopStepSize", "f"), ("enemyReachableHeight", "EnemyReachableHeight", "f"),
     ("jumpPeakRequiredSpeed", "JumpPeakRequiredSpeed", "f"), ("jumpImpulse", "JumpImpulse", "f"),
@@ -1765,8 +2017,8 @@ SETTINGS_FIELDS = [
     ("cheerUpFXPath", "CheerUpFXPath", "s32"), ("reviveFXPath", "ReviveFXPath", "s32"),
 ]
 
-SIZES = {"flash": 12 + 256 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s32": 32, "s48": 48,
-         "s64": 64, "s96": 96, "attack": 4, "guid": 16}
+SIZES = {"flash": 12 + 256 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s16": 16, "s32": 32, "s48": 48,
+         "s64": 64, "s96": 96, "attack": 4, "guid": 16, "f11": 44}
 
 
 def size_of(t):
@@ -1800,6 +2052,8 @@ def c_decl(name, t):
         return f"int32_t  {name};"
     if t == "f2":
         return f"float    {name}[2];"
+    if t == "f11":
+        return f"float    {name}[11];"
     if t in ("f3", "dif"):
         return f"float    {name}[3];"
     if t == "imp":
@@ -1859,6 +2113,9 @@ def pack(fields, values, attack_index):
         elif t in ("f2", "rng"):
             v = v or [0, 0]
             out += struct.pack("<2f", *v[:2])
+        elif t == "f11":
+            v = list(v or [])
+            out += struct.pack("<11f", *(v + [0] * 11)[:11])
         elif t in ("f3", "dif"):
             v = v or [0, 0, 0]
             out += struct.pack("<3f", *v[:3])
@@ -1906,7 +2163,7 @@ def pack(fields, values, attack_index):
 
 # The format's version: the header's LVL_VERSION, and what tools/pack_level.py writes in each level (the game won't read
 # a level of another)
-LVL_VERSION = 13
+LVL_VERSION = 14
 
 HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:/tmn3ds/levels/*.lvl). Don't edit.
 #pragma once
@@ -1964,6 +2221,8 @@ typedef struct {
 	uint32_t exoticCount, exoticsOffset;          // LvlExotic[]
 	uint32_t textureCount, texturesOffset;        // LvlTexture[]
 	uint32_t howToPlayCount, howToPlayOffset;     // LvlHowToPlaySequence[]
+	uint32_t survivalPortalCount, survivalPortalsOffset; // LvlSurvivalPortal[]
+	uint32_t survivalOffset;                      // LvlSurvival (a survival dimension's: its settings, camera blocks, waves), or 0
 } LvlHeader;
 
 // LvlObject.kind
@@ -1974,7 +2233,7 @@ enum {
 	LVL_OBJ_SEQUENCER, LVL_OBJ_ARRANGEMENT, LVL_OBJ_VEHICLE_SPAWNER, LVL_OBJ_STATIC_HAZARD, LVL_OBJ_ROOM_EXIT,
 	LVL_OBJ_ROOM_ENTRANCE, LVL_OBJ_BALLOON_COORDINATOR, LVL_OBJ_LEATHERHEAD_TRAP, LVL_OBJ_FROG_COASTER,
 	LVL_OBJ_VACUUM_PORTAL, LVL_OBJ_MOUSER_FACTORY, LVL_OBJ_FIRE_LINK_PARTICLE, LVL_OBJ_TEXTURE,
-	LVL_OBJ_HOWTOPLAY_SEQUENCE,
+	LVL_OBJ_HOWTOPLAY_SEQUENCE, LVL_OBJ_SURVIVAL_PORTAL,
 };
 
 // LvlHowToPlayEvent.movementTarget besides a level object's index: the sequence's players
@@ -1987,6 +2246,7 @@ enum {
 	CS_SET_COLLISIONS, CS_SPAWN_PLAYER, CS_SHAKE_CAMERA, CS_ALPHA_FADE, CS_HOP, CS_FADE_AMBIENT_COLORS, CS_PAUSE_ANIMATION,
 	CS_PLAY_SFX, CS_PLAY_VOICE_OVER, CS_STOP_MUSIC, CS_PLAY_MUSIC, CS_CAMERA_FADE, CS_ZOOM_ANIMATION,
 	CS_REFRESH_PLAYER_CASTS, CS_DESPAWN, CS_SET_ACTIVE, CS_SPAWN_GAMEOBJECT, CS_COLOR_FADE, CS_LEVEL_COMPLETE,
+	CS_SURVIVAL_SPAWN_IN, CS_SURVIVAL_GENERATE_PORTALS, CS_WAIT_ANIMATION_FINISH,
 };
 enum { EASE_LINEAR, EASE_SINE, EASE_QUADRATIC, EASE_CUBIC, EASE_QUARTIC, EASE_QUINTIC, EASE_ELASTIC, EASE_BOUNCE, EASE_BACK,
        EASE_STEP };
@@ -2095,6 +2355,17 @@ def gen_header():
     parts.append(gen_struct("LvlHowToPlaySequence", HOWTOPLAY_SEQUENCE_FIELDS))
     parts.append(gen_struct("LvlFrogDrop", FROG_DROP_FIELDS))
     parts.append(gen_struct("LvlIndex", INDEX_FIELDS))
+    parts.append(gen_struct("LvlInt", INT_FIELDS))
+    parts.append(gen_struct("LvlFloat", FLOAT_FIELDS))
+    parts.append(gen_struct("LvlSurvivalPortal", SURVIVAL_PORTAL_FIELDS))
+    parts.append(gen_struct("LvlSurvivalCamBlock", SURVIVAL_CAMBLOCK_FIELDS))
+    parts.append(gen_struct("LvlSurvivalWave", SURVIVAL_WAVE_FIELDS))
+    parts.append(gen_struct("LvlSurvivalDimension", SURVIVAL_DIMENSION_FIELDS))
+    parts.append("enum { SURVIVAL_UNLOCK_NONE, SURVIVAL_UNLOCK_EXTRA_NP, SURVIVAL_UNLOCK_EXTRA_HP, SURVIVAL_UNLOCK_EXTRA_LIFE,\n"
+                 "       SURVIVAL_UNLOCK_DIMENSION_SKIP, SURVIVAL_UNLOCK_PALETTE };")
+    parts.append(gen_struct("LvlSurvivalPowerLevel", SURVIVAL_POWER_LEVEL_FIELDS))
+    parts.append(gen_struct("LvlMutation", MUTATION_FIELDS))
+    parts.append(gen_struct("LvlSurvival", SURVIVAL_FIELDS))
     parts.append(gen_struct("LvlExotic", EXOTIC_FIELDS))
     parts.append(gen_struct("LvlParticleFX", PARTICLEFX_FIELDS))
     parts.append(gen_struct("LvlParticleProject", PARTICLE_PROJECT_FIELDS))
@@ -2109,7 +2380,7 @@ def gen_header():
     parts.append(gen_struct("LvlBreakableFields", BREAKABLE_FIELDS))
     parts.append("typedef struct {\n\tLvlCharClass       cls;\n\tLvlBreakableFields b;\n} LvlBreakable;")
     for e, members in ENUMS.items():
-        if e in ("DamageType", "HitDirectionReaction", "AttackerEffectType"):
+        if e in ("DamageType", "HitDirectionReaction", "AttackerEffectType", "EasingDirection", "EasingType"):
             continue
         prefix = {"SpawnStrategy": "STRAT_", "SpawnTrigger": "TRIG_", "SpecificBehaviorType": "BEHAVIOR_",
                   "TriggeredAt": "TRIGGERED_AT_", "AttackClass": "LVL_ATTACK_CLASS_", "EnemyKind": "ENEMY_", "UTurnMovementTypes": "UTURN_", "PickupKind": "PICKUP_",
@@ -2117,7 +2388,7 @@ def gen_header():
               "VehicleType": "VEHICLE_", "AutoScrollTypes": "AUTOSCROLL_TYPE_",
               "AutoScrollTransitionAxis": "TRANSITION_AXIS_", "RoomExitAction": "ROOM_EXIT_",
               "CurveContinuity": "CURVE_", "CurveLoopType": "CURVE_LOOP_", "PowerLevelUnlockType": "POWER_LEVEL_", "ChallengeType": "CHALLENGE_",
-              "BonusPowerLevelUnlockType": "POWER_BONUS_", "HowToPlayEventType": "HOWTOPLAY_EVENT_"}[e]
+              "BonusPowerLevelUnlockType": "POWER_BONUS_", "HowToPlayEventType": "HOWTOPLAY_EVENT_", "SurvivalWaveType": "SURVIVAL_WAVE_"}[e]
         import re
         names = [prefix + re.sub(r"(?<!^)(?=[A-Z])", "_", m).upper() for m in members]
         parts.append("enum { " + ", ".join(names) + " };")

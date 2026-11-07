@@ -73,3 +73,6 @@ void hazardOnAttackOutcome(Character* c, Scene* s, const AttackResult* r);
 uint16_t hazardAttackBoxType(const Character* c);
 // Manhole.IsPositionClose: within its reach's radius (the player's climb-out spots avoid these)
 bool hazardIsNearManhole(const Hazard* h, float x, float y);
+
+// Hazard.SurvivalEnabledOutsideArena
+bool hazardSurvivalEnabledOutsideArena(const struct Hazard* h);

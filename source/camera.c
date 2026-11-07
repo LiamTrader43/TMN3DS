@@ -442,3 +442,13 @@ void plainCameraUpdate(PlainCamera* c, const float (*targets)[2], int count, flo
 	}
 	plainSetPosition(c, v[0], v[1]);
 }
+
+// Survival: SurvivalManager.StartWave's camera (ForceReset, at the block's zone's origin, UpdatePosition(0)); the
+// manager takes the camera over for good (ShouldTakeOverCamera): it stays there
+void cameraSurvivalPlace(StageCamera* c, float x, float y)
+{
+	c->forceReset = true;
+	c->takenOver = true;
+	setPosition(c, x, y);
+	c->forceReset = false;
+}

@@ -94,12 +94,12 @@ static void pmJumpToTarget(Enemy* e, Scene* s)
 		                  fabs((double)z * sin(a)) / (double)f->attackDistanceToTimeRatio[1]);
 		if (t > 0) {
 			float sp = num / t;
-			float vz = (z - c->cls->gravityAcceleration * 0.5f * t * t) / t;
+			float vz = (z - charGravityAccel(c) * 0.5f * t * t) / t;
 			float lo = f->attackDistanceToTimeRatio[1] / 1.5f, hi = f->attackDistanceToTimeRatio[1] * 2.0f;
 			vz = vz < lo ? lo : vz > hi ? hi : vz;
 			c->speed = (Vec3){ nx * sp, ny * sp, vz };
-			c->maxSpeed = (Vec3){ nx * sp, ny * sp, c->cls->gravityMaxSpeed };
-			c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+			c->maxSpeed = (Vec3){ nx * sp, ny * sp, charGravityMax(c) };
+			c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 			return;
 		}
 	}
@@ -170,8 +170,8 @@ static void pmPrepareToJump(Enemy* e, Scene* s)
 	} else if (!c->anim.visible && !e->pmGround.visible) {
 		charFaceObject(c, e->target ? &e->target->c.obj : NULL);
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		pmPlayGround(e, "Leapgroundstart");
 	}
 }
@@ -337,8 +337,8 @@ static void pmStateBiteGrabRecovery(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		moveInDirection(e, (float)charHValue(c), 0, c->cls->walkSpeed, 0, false);
 		c->speed.z = F(e)->jumpVerticalSpeed;
 		play(e, F(e)->grabRecoveryAnim);
@@ -357,8 +357,8 @@ static void pmStateStunned(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		play(e, "Dazed");
 		c->shadowVisible = !e->hasShadowOff;
 		c->localTimer = F(e)->stunnedDuration;
@@ -388,8 +388,8 @@ static void pmStateDisappearInGround(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		pmHide(e);
 		pmPlayGround(e, "Leapgroundend");
 		break;

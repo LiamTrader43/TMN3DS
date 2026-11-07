@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include "achievements.h"
+#include "audio.h"
 #include "data.h"
 #include "frontend.h"
 #include "pal.h"
@@ -83,6 +84,16 @@ static bool play(C3D_RenderTarget* top)
 				choice.characterSelect = true;
 			continue;
 		}
+		if (choice.survival) { // (the run, its results; then the character select again, or the main menu)
+			GameSurvival run = { .skipToLevel = choice.skipToLevel };
+			if (!gameSurvival(top, choice.animProject, choice.palette, &run))
+				break;
+			if (run.ended == SURVIVAL_END_TRY_AGAIN)
+				choice.characterSelect = true;
+			else
+				choice.mainMenu = true;
+			continue;
+		}
 		if (choice.story ? !storyRun(top, &choice)
 		                 : !gameRun(top, choice.animProject, choice.palette, choice.difficulty, NULL))
 			break;
@@ -110,6 +121,9 @@ int main(void)
 	saveIconInit(top); // (ContextManager.Init's SavingHUD)
 
 	frontendLoadSettings(); // (the options' volumes and shaking, as last saved)
+#ifdef SURVIVAL_TEST
+	audioSetVolumes(0, 0, 0, 0); // (the self-running test: silent)
+#endif
 	achievementsBind(saveGet()); // (AchievementManager.Init: the achievements and stats in the save)
 	// (the logos and the opening video, then straight into the title screen: frontendRun's first time; leaving it shows
 	// this menu)

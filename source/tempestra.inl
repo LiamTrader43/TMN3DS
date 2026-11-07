@@ -18,7 +18,8 @@ static bool isTempestraBoss(const Enemy* e) { return isTokka(e) || isRahzar(e) |
 
 // IsBossDeathCounted: not the henchmen's (outside survival)
 static bool isShredderClone(const Enemy* e);
-static bool isBossDeathCounted(const Enemy* e) { return !isTokka(e) && !isRahzar(e) && !isShredderClone(e); } // (a Shredder clone's: not)
+// (Tokka's and Rahzar's: only in survival, where they're bosses of their own; a Shredder clone's: not)
+static bool isBossDeathCounted(const Enemy* e) { return (gSurvival || (!isTokka(e) && !isRahzar(e))) && !isShredderClone(e); }
 
 static Enemy* tempestraHenchman(Scene* s, int levelIndex)
 {
@@ -118,12 +119,18 @@ static void henchmanStateBirth(Enemy* e, Scene* s, int step)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		play(e, "Intro");
+		play(e, gSurvival ? c->cls->idleAnim : "Intro"); // (survival: idle, till the arena)
 		c->canBeHurt = false;
 		break;
 	case STEP_TICK:
-		if (c->anim.finished)
+		if (gSurvival) {
+			if (c->anim.finished && !animIs(e, c->cls->idleAnim))
+				play(e, c->cls->idleAnim);
+			if (survivalIsInArena(gSurvival))
+				changeState(e, s, ENEMY_IDLE);
+		} else if (c->anim.finished) {
 			changeState(e, s, ENEMY_IDLE);
+		}
 		break;
 	case STEP_DESTRUCTOR:
 		// ComputeBossMaxHP (once), then Revive
@@ -132,6 +139,10 @@ static void henchmanStateBirth(Enemy* e, Scene* s, int step)
 			b->hasComputedMaxHP = true;
 		}
 		charRevive(c);
+		if (gSurvival) { // (survival: the boss bar starts now, message 80)
+			b->hudStarted = true;
+			sceneBroadcast(s, &e->c.obj, MSG_BOSS_STARTED, &e->c.obj);
+		}
 		c->canBeHurt = true;
 		break;
 	}
@@ -250,7 +261,7 @@ static bool tokkaRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			play(e, "Smellystun");
 			b->smellyStunTimer = BD(e)->smellyStunDuration;
 			break;
@@ -268,7 +279,7 @@ static bool tokkaRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			animatorSetAnim(&c->anim, animFind(c->anim.set, "Spinningshellend")); // (CurrentAnimationName)
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			c->cvt->onAttackRecoveryStart(c, s);
 			break;
 		case STEP_TICK:
@@ -423,7 +434,7 @@ static bool tempestraRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			c->hasArmor = true;
 			play(e, "Zapantic");
 			break;
@@ -535,7 +546,7 @@ static bool tempestraRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			c->speed = (Vec3){ 0, 0, 0 };
-			c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 			c->hasArmor = true;
 			play(e, "Turnnormal");
 			break;

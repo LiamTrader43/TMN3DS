@@ -355,6 +355,11 @@ static bool superShredderStopAction(Enemy* e, Scene* s);
 static bool superShredderCanStartAttack(const Enemy* e);
 static bool superShredderShoot(Enemy* e, Scene* s, const AttackStats* pa, Vec3 dir);
 static bool ssInvincible(const Enemy* e);
+static bool ssStunActive(const Enemy* e);
+static bool isParadoxShredder(const Enemy* e);
+static void psStartGrudgeReaction(Enemy* e, Scene* s);
+static void psStartProximityReaction(Enemy* e, Scene* s);
+static bool psOnAttackEnd(Enemy* e, Scene* s);
 static void ssDeactivateShadowLinkClones(Scene* s, bool kill);
 static bool tryHandleGrudgeReaction(Enemy* e, Scene* s);
 // GetAttackReach (SuperShredder's: his standard attack's with his shadow counter's)
@@ -696,8 +701,8 @@ static void roamerUpdateRoaming(Enemy* e, Scene* s, float dt, float speed, float
 	if (!animIs(e, getIdleAnim(c))) {
 		play(e, getIdleAnim(c));
 		c->speed = (Vec3){ 0, 0, 0 };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 	}
 }
 
@@ -872,11 +877,27 @@ static bool canUpdateSummons(const Enemy* e)
 	return e->c.state != BOSS_INTRO && e->c.state != BOSS_OUTRO && !charIsDead(&e->c);
 }
 
+// Boss.AllowOutroInSurvival (ParadoxShredder's: true)
+static bool allowOutroInSurvival(const Enemy* e)
+{
+	return isParadoxShredder(e); // (ParadoxShredder's)
+}
+
+// Boss.PostDeathWaitDuration (survival: its own setting)
+static float postDeathWaitDuration(const Enemy* e)
+{
+	return gSurvival ? gSurvival->data->bossPostDeathWaitDuration : BD(e)->bossPostDeathWaitDuration;
+}
+
 static bool isBossDeathCompleted(const Enemy* e)
 {
 	if (isStatue(e)) // (StatueOfTyranny.IsBossDeathCompleted: as soon as it's post-waiting)
 		return e->boss->deathState == BOSS_DEATH_POST_WAIT;
-	return e->boss->deathState == BOSS_DEATH_POST_WAIT && e->boss->deathWaitTimer >= BD(e)->bossPostDeathWaitDuration;
+	if (e->boss->deathState != BOSS_DEATH_POST_WAIT)
+		return false;
+	if (e->boss->deathWaitTimer >= postDeathWaitDuration(e))
+		return true;
+	return gSurvival && allowOutroInSurvival(e); // (survival: only one with an outro is done before the wait)
 }
 
 static bool allBossesKO(const Scene* s)
@@ -941,6 +962,11 @@ static void stopIntro(Enemy* e, Scene* s)
 
 bool enemyBossHUDStarted(const Enemy* e) { return e->boss && e->boss->hudStarted; }
 bool enemyBossHUDGaugeHidden(const Enemy* e) { return e->boss && e->boss->hudGaugeHidden; }
+void enemyBossHideHUDGauge(Enemy* e)
+{
+	if (e->boss)
+		e->boss->hudGaugeHidden = true;
+}
 const char* enemyBossHUDName(const Enemy* e) { return e->boss ? e->boss->d->hudName : ""; }
 
 // ---- BossHenchman: patterns and reactions ----
@@ -1152,6 +1178,10 @@ static void startProximityReaction(Enemy* e, Scene* s)
 	struct BossState* b = B(e);
 	if (isTempestra(e)) // (Tempestra's: none)
 		return;
+	if (isParadoxShredder(e)) {
+		psStartProximityReaction(e, s);
+		return;
+	}
 	b->reactionCooldownTimer = BD(e)->reactionCooldown;
 	int k = sceneRandomInt(s, "BossHenchman.StartProximityReaction", 0, b->proximityNearbyCount - 1);
 	setTarget(e, s, b->proximityNearby[k]);
@@ -1169,6 +1199,10 @@ static void onStartedGrudgeReaction(Enemy* e)
 
 static void startGrudgeReaction(Enemy* e, Scene* s)
 {
+	if (isParadoxShredder(e)) {
+		psStartGrudgeReaction(e, s);
+		return;
+	}
 	if (isDuo(e)) {
 		duoStartGrudgeReaction(e, s);
 		return;
@@ -1891,9 +1925,16 @@ static void bossStateIntro(Enemy* e, Scene* s, int step, float dt)
 	(void)dt;
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		charStopAnimation(&e->c);
+		if (gSurvival) { // (survival: idle, unhurtable, till the arena)
+			play(e, e->c.cls->idleAnim);
+			e->c.canBeHurt = false;
+		} else {
+			charStopAnimation(&e->c);
+		}
 		break;
 	case STEP_TICK:
+		if (gSurvival && !survivalIsInArena(gSurvival))
+			break;
 		changeState(e, s, ENEMY_IDLE); // OnIntroDone (BossHenchman: then back to roaming)
 		changePattern(e, PATTERN_ROAM);
 		break;
@@ -1925,9 +1966,13 @@ static void bossStateOutro(Enemy* e, Scene* s, int step, float dt)
 		bool playing = o && o->kind == OBJ_CUTSCENE && o->active && ((CutscenePlayer*)o)->state != 2;
 		if (!playing) {
 			b->sentCompletionScreenRequest = true;
-			// ShowLevelCompletion: the HUD's completion screen, then the post-credit cutscene.
-			s->levelCompletionRequested = true;
-			s->postCreditCutscene = BD(e)->postCreditCutsceneObjectName;
+			if (gSurvival) { // (survival: it just leaves the wave)
+				e->isActiveInWave = false;
+			} else {
+				// ShowLevelCompletion: the HUD's completion screen, then the post-credit cutscene.
+				s->levelCompletionRequested = true;
+				s->postCreditCutscene = BD(e)->postCreditCutsceneObjectName;
+			}
 		}
 		break;
 	}
@@ -1999,7 +2044,7 @@ static void henchStateRoaming(Enemy* e, Scene* s, int step, float dt)
 			}
 		}
 		float f = enragedFactor(e);
-		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * f * 1.0f, c->cls->walkAcceleration * f * 1.0f);
+		roamerUpdateRoaming(e, s, dt, c->cls->walkSpeed * f * enemyMoveFactor(e), c->cls->walkAcceleration * f * enemyMoveFactor(e));
 		if (e->hasSeekDestination) {
 			if (isEnraged(e))
 				bossSetAnimationSpeed(e, c->anim.playSpeed * BD(e)->enragedMovementSpeedFactor);
@@ -2029,9 +2074,9 @@ static void henchStateTaunt(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
-		c->speed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
+		c->speed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		play(e, BD(e)->tauntAnim);
 		b->stateTimeElapsed = 0;
 		break;
@@ -2210,8 +2255,8 @@ static void henchStateChargeBounce(Enemy* e, Scene* s, int step, float dt)
 		attackPositionCenter(e, &cx, &cy);
 		charSetFlipped(c, pos(e).x < cx);
 		c->speed = (Vec3){ c->cls->groundHorizontalBounce.speed * (float)(-charHValue(c)), 0, c->cls->groundVerticalBounce.speed };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ c->cls->groundHorizontalBounce.deceleration, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ c->cls->groundHorizontalBounce.deceleration, 0, charGravityAccel(c) };
 		play(e, BD(e)->chargeImpactAnim);
 		scenePlaySound(s, BD(e)->chargeImpactSound);
 		sceneCameraShake(s, 3, 3, 0.15f);
@@ -2249,8 +2294,8 @@ static void henchStateChargeBackfire(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		c->speed = (Vec3){ 0, 0, c->speed.z };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
-		c->accel = (Vec3){ 0, 0, c->cls->gravityAcceleration };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		c->accel = (Vec3){ 0, 0, charGravityAccel(c) };
 		b->stateTimeElapsed = 0;
 		c->localTimer = 0;
 		play(e, BD(e)->chargeRecoveryAnim);
@@ -2418,9 +2463,9 @@ static void bossDeathStaggering(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ 0, 0, c->cls->jumpGravityAcceleration };
-		c->speed = (Vec3){ 0, 0, parisClamp(c->speed.z, 0, c->cls->gravityMaxSpeed) };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->accel = (Vec3){ 0, 0, charJumpGravity(c) };
+		c->speed = (Vec3){ 0, 0, parisClamp(c->speed.z, 0, charGravityMax(c)) };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->collisionMask |= COL_CAMERA;
 		b->deathLanded = false;
 		if (isBaxter(e)) // (Baxter.BossDeathStateStaggering, after: the game's gravity)
@@ -2433,10 +2478,11 @@ static void bossDeathStaggering(Enemy* e, Scene* s, int step, float dt)
 		break;
 	case STEP_TICK:
 		if (isOnGround(e) && !b->deathLanded) {
-			scenePlaySound(s, BD(e)->bossDeathStaggerStartSound);
+			if (!gSurvival)
+				scenePlaySound(s, BD(e)->bossDeathStaggerStartSound);
 			if (F(e)->hitstunAnim[0] && !animIs(e, F(e)->hitstunAnim))
 				play(e, F(e)->hitstunAnim);
-			float d = BD(e)->bossDeathShakeDuration;
+			float d = gSurvival ? gSurvival->data->bossDeathShakeDuration : BD(e)->bossDeathShakeDuration;
 			charStartShake(c, d, BD(e)->bossDeathShakeFrequency, BD(e)->bossDeathShakeAmplitude);
 			b->deathShakeTimer = d;
 			b->deathLanded = true;
@@ -2465,9 +2511,9 @@ static void bossDeathFalling(Enemy* e, Scene* s, int step, float dt)
 	const LvlBoss* d = BD(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		c->accel = (Vec3){ d->bossDeathBounceDecelX, 0, c->cls->gravityAcceleration };
+		c->accel = (Vec3){ d->bossDeathBounceDecelX, 0, charGravityAccel(c) };
 		c->speed = (Vec3){ (float)(-charHValue(c)) * d->bossDeathFallImpulseX, 0, d->bossDeathFallImpulseZ };
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed * 1.2f };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) * 1.2f };
 		if (d->koFallAnim[0] && has(e, d->koFallAnim))
 			play(e, d->koFallAnim);
 		b->deathBounceCounter = 0;
@@ -2507,6 +2553,11 @@ static void bossDeathRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt
 {
 	if (isStatue(e) && st == BOSS_DEATH_STAGGERING && statueDeathStaggering(e, s, step, dt))
 		return;
+	if (isParadoxShredder(e) && st == BOSS_DEATH_STAGGERING) { // (ParadoxShredder's: straight to the wait)
+		if (step == STEP_TICK)
+			bossDeathChangeState(e, s, BOSS_DEATH_POST_WAIT);
+		return;
+	}
 	if (B(e)->isTenderizer && tenderizerDeathRunState(e, s, st, step, dt))
 		return;
 	if (isTempestraBoss(e) && tempestraDeathRunState(e, s, st, step, dt))
@@ -2565,11 +2616,11 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 		if (!isBossDeathCompleted(e) || b->postDeathApplied)
 			break;
 		b->postDeathApplied = true;
-		if (BD(e)->midBoss)
+		if (BD(e)->midBoss || (gSurvival && !allowOutroInSurvival(e)))
 			e->isActiveInWave = false;
-		if (allBossesDeathCompleted(s) && !BD(e)->midBoss) {
+		if (allBossesDeathCompleted(s) && !BD(e)->midBoss && (!gSurvival || allowOutroInSurvival(e))) {
 			// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the level complete message.
-			if (!isSuperShredder(e)) { // (DelayLevelComplete: Super Shredder's outro cutscene sends it)
+			if (!gSurvival && !isSuperShredder(e)) { // (DelayLevelComplete: Super Shredder's outro cutscene sends it)
 				sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
 				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
 				sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
@@ -2683,7 +2734,7 @@ static void bossOnHurtEnd(Enemy* e, Scene* s)
 	}
 	if (isBaxter(e) && baxterOnHurtEnd(e, s))
 		return;
-	if (isSuperShredder(e) && !ssInvincible(e) && !charIsDead(&e->c)) { // (SuperShredder.OnHurtEnd: stunned still)
+	if (isSuperShredder(e) && ssStunActive(e) && !charIsDead(&e->c)) { // (SuperShredder.OnHurtEnd: stunned still)
 		changeState(e, s, 29);
 		return;
 	}
@@ -2692,6 +2743,10 @@ static void bossOnHurtEnd(Enemy* e, Scene* s)
 		return;
 	}
 	B(e)->specialCurrent = 0;
+	if (isParadoxShredder(e)) { // (CanGrudgeOnHurtEnd: not the Paradox Shredder; Enemy.OnHurtEnd)
+		changeState(e, s, ENEMY_IDLE);
+		return;
+	}
 	if (isKrang(e) && krangSplitUp(e)) { // (Krang.CanGrudgeOnHurtEnd: not while split up; Enemy's then)
 		changeState(e, s, ENEMY_IDLE);
 		return;
@@ -2721,6 +2776,8 @@ static void bossOnAttackEnd(Enemy* e, Scene* s)
 	if (isBaxter(e) && baxterOnAttackEnd(e, s))
 		return;
 	if (isShredder(e) && shredderOnAttackEnd(e, s))
+		return;
+	if (isParadoxShredder(e) && psOnAttackEnd(e, s)) // (ParadoxShredder.OnAttackEnd: his combo goes on)
 		return;
 	if (isSuperShredder(e) && tryHandleGrudgeReaction(e, s)) // (SuperShredder.OnAttackEnd: a grudge first)
 		return;
@@ -2855,10 +2912,12 @@ static void bebopPairOnAttackOutcome(Enemy* e, Scene* s, const AttackResult* r)
 	    currentActionTimeEstimate(b->partner) < BD(e)->teamUpWaitForPartnerDuration) {
 		startTeamUpRequest(e, 0xFF, b->partner, ACTION_TAUNT, BD(e)->teamUpWaitForPartnerDuration, 0xFF); // (no state of its own)
 	} else if (c->state == HENCH_CHARGE && r->victim && r->victim->kind == OBJ_ENEMY && ((Enemy*)r->victim)->boss &&
+	           !isLeatherhead((Enemy*)r->victim) && !isStatue((Enemy*)r->victim) && // (a BossHenchman's IsInChargeAttack)
 	           ((Enemy*)r->victim)->c.state == HENCH_CHARGE) {
 		c->cvt->hurt(c, s, &c->currentAttackDamage);
 		changeState(e, s, HENCH_CHARGE_BACKFIRE); // StartChargeBackfire
-		changeState((Enemy*)r->victim, s, HENCH_CHARGE_BACKFIRE);
+		if (!isTokka((Enemy*)r->victim)) // (Tokka.StartChargeBackfire: nothing; survival puts Tokka in their waves)
+			changeState((Enemy*)r->victim, s, HENCH_CHARGE_BACKFIRE);
 	}
 }
 
@@ -3262,7 +3321,7 @@ void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, con
 		krangInit(e, attacks);
 	if (F(e)->kind == ENEMY_SHREDDER)
 		shredderInit(e, attacks);
-	if (F(e)->kind == ENEMY_SUPER_SHREDDER)
+	if (F(e)->kind == ENEMY_SUPER_SHREDDER || F(e)->kind == ENEMY_PARADOX_SHREDDER)
 		superShredderInit(e, attacks);
 	if (F(e)->kind == ENEMY_STATUE_OF_TYRANNY) { // (its effect's set, not an overlay)
 		statueInit(e, attacks, blastFXSet);

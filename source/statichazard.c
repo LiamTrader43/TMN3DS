@@ -55,7 +55,7 @@ static bool tryAttack(StaticHazard* h)
 		return true;
 	Scene* s = h->scene;
 	h->target = NULL;
-	Character* list[SCENE_MAX_OBJECTS];
+	static Character* list[SCENE_MAX_OBJECTS]; // (static: off the stack)
 	int n = 0;
 	int types = h->data->attackTargets;
 	if (types == ATTACK_TARGET_PLAYERS_AND_ENEMIES || types == ATTACK_TARGET_PLAYERS)

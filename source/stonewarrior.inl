@@ -160,7 +160,7 @@ static void swStateCharge(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		c->canBeMovedByClientAttack = false;
 		c->currentAttack = e->specialAttack;
-		c->maxSpeed = (Vec3){ 0, 0, c->cls->gravityMaxSpeed };
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 		c->affectedByPassiveSpeed = false;
 		if (e->swIsRunInCharge)
 			c->collisionMask &= (uint16_t)~COL_CAMERA;
@@ -204,7 +204,7 @@ static void swStateCharge(Enemy* e, Scene* s, int step, float dt)
 			}
 			float sp = c->cls->runSpeed;
 			c->speed = (Vec3){ sp * vx, sp * vy, 0 };
-			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, c->cls->gravityMaxSpeed };
+			c->maxSpeed = (Vec3){ c->speed.x, c->speed.y, charGravityMax(c) };
 		}
 		charUpdateAttack(c, s, dt, HOMING_NORMAL);
 		if (!(c->collisionMask & COL_CAMERA)) {
@@ -226,7 +226,10 @@ static void swStateCharge(Enemy* e, Scene* s, int step, float dt)
 	case STEP_DESTRUCTOR:
 		c->canBeMovedByClientAttack = true;
 		c->affectedByPassiveSpeed = canBeAffectedByPassiveSpeed(e);
-		c->collisionMask &= (uint16_t)~COL_CAMERA;
+		if (!gSurvival)
+			c->collisionMask &= (uint16_t)~COL_CAMERA;
+		else
+			c->collisionMask |= COL_CAMERA;
 		c->cvt->stopAttack(c, s, false);
 		e->swIsRunInCharge = false;
 		break;

@@ -76,6 +76,10 @@ endif
 ifneq ($(RECORDER),)
 CFLAGS	+=	-DINPUT_RECORDER
 endif
+# SURVIVAL_TEST=1: the app runs the survival flow on its own (source/testinput.h: scripted menu presses, a bot)
+ifneq ($(SURVIVAL_TEST),)
+CFLAGS	+=	-DSURVIVAL_TEST
+endif
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 

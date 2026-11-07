@@ -38,11 +38,15 @@ typedef struct CamBlock {
 	bool               disabled[CAMBLOCK_MAX_WAVES];
 	bool               duplicate[CAMBLOCK_MAX_WAVES];
 	bool               debugDisabled;
+	bool               managedManually; // IsManagedManually (the level's; survival's manager turns it on and off)
 } CamBlock;
 
 void camBlockInit(CamBlock* b, const LvlCamBlock* data, const LvlWave* waves, const LvlWave* endBlocks,
                   const LevelGroups* groups, const LvlObject* obj, Scene* s);
 bool camBlockDone(const CamBlock* b);       // CameraBlockTrigger.Done
+// CameraBlockTrigger.TriggerBlock and ForceStartIntroWave (survival's manager starts its blocks by hand)
+void camBlockTrigger(CamBlock* b, Scene* s);
+void camBlockForceStartIntroWave(CamBlock* b, Scene* s);
 // GameInfo.DetectCutsceneSpawnAtEntrance's camera blocks: the cutscene player in the first wave of a block (one that
 // starts active, isn't done) around the position, or NULL
 SceneObject* camBlockEntranceCutscene(Scene* s, Vec3 pos);

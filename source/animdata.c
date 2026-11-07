@@ -294,3 +294,26 @@ int animMessageIndex(const Animator* a, int anim, const char* message, int start
 	}
 	return -1;
 }
+
+float animDurationOf(const Animator* a, int anim)
+{
+	if (!a->set || anim < 0 || anim >= (int)a->set->hdr->animCount)
+		return 0;
+	const TanmAnim* an = &a->set->anims[anim];
+	float t = 0;
+	for (int k = 0; k < an->frameCount; k++)
+		t += a->set->frames[an->firstFrame + k].duration;
+	return t;
+}
+
+float animDurationUntil(const Animator* a, int anim, int lastFrame)
+{
+	if (!a->set || anim < 0 || anim >= (int)a->set->hdr->animCount)
+		return 0;
+	const TanmAnim* an = &a->set->anims[anim];
+	int n = lastFrame < an->frameCount ? lastFrame : an->frameCount;
+	float t = 0;
+	for (int k = 0; k < n; k++)
+		t += a->set->frames[an->firstFrame + k].duration;
+	return t;
+}

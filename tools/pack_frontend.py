@@ -13,6 +13,13 @@ Frontend.txt (UTF-8, tab separated, a line each; line breaks in text as "\\n"):
              condition (a stage completed: "Stage16"; "-" for none), DLC needed ("DimensionShellshock"; "-" for none)
   dialog     menu, control name, box width, height, text offset x, y, line offset x, y, centered (0/1) (the
              menus' DialogControls: what laying their text out needs)
+  survivalpower    unlock type (SurvivalPowerLevelUnlockType: 1 ExtraNP, 2 ExtraHP, 3 ExtraLife, 4 DimensionSkip,
+                   5 PaletteUnlock), amount, crystals needed, its text's id (SurvivalPowerLevelList, in its order)
+  survivaldim      name, DimensionNumber (SurvivalDimensionList)
+  survivalsettings GameSettings.SurvivalDimensionSkipLevelMax, SurvivalUnlockBannerShowDuration,
+                   SurvivalResultsMenuCrystalCountSpeed
+(from extracted/survival/survival_data.json and a dimension's export's gameSettings, when they're there). Survival's
+strings (SurvivalStrings.json) also go to menu/SurvivalStrings.txt (id, text) for the survival HUD.
 """
 import json
 import os
@@ -35,7 +42,8 @@ def main():
     # (the pause menu's: its items, options, move list and popup, `TMNTExtract strings` into PauseStrings.json)
     # (and story mode's menus': StoryStrings.json; the How To Play's: HowToPlayStrings.json; the Turtle Lair's:
     # TurtleLairStrings.json)
-    for extra in ("PauseStrings.json", "StoryStrings.json", "HowToPlayStrings.json", "TurtleLairStrings.json"):
+    for extra in ("PauseStrings.json", "StoryStrings.json", "HowToPlayStrings.json", "TurtleLairStrings.json",
+                  "SurvivalStrings.json"):
         path = os.path.join(ext, "menu", extra)
         if os.path.exists(path):
             strings.update(json.load(open(path, encoding="utf-8")))
@@ -67,7 +75,29 @@ def main():
     for o in json.load(open(os.path.join(ext, "menu", "HUD.json"), encoding="utf-8")):
         if o.get("Name") == "PauseMenu":
             dialogs("Pause", o, seen)
+    # Survival's power levels, dimensions and settings
+    sdata_path = os.path.join(ext, "survival", "survival_data.json")
+    if os.path.exists(sdata_path):
+        sdata = json.load(open(sdata_path, encoding="utf-8"))
+        types = {"ExtraNP": 1, "ExtraHP": 2, "ExtraLife": 3, "DimensionSkip": 4, "PaletteUnlock": 5}
+        for pl in sdata["powerLevels"]:
+            lines.append(["survivalpower", str(types.get(pl["Type"], 0)), str(pl["Amount"]), str(pl["CrystalRequirement"]),
+                          pl.get("Unlocks") or ""])
+        for d in sdata["dimensions"]:
+            lines.append(["survivaldim", d["Name"], str(d.get("DimensionNumber", 0))])
+        for d in sdata["dimensions"]:
+            dim_json = os.path.join(ext, "survival", d["Name"] + ".json")
+            if os.path.exists(dim_json):
+                gs = json.load(open(dim_json, encoding="utf-8")).get("gameSettings") or {}
+                lines.append(["survivalsettings", str(gs.get("SurvivalDimensionSkipLevelMax", 0)),
+                              str(gs.get("SurvivalUnlockBannerShowDuration", 5)),
+                              str(gs.get("SurvivalResultsMenuCrystalCountSpeed", 2.5))])
+                break
     os.makedirs(os.path.join(romfs, "menu"), exist_ok=True)
+    surv_strings = os.path.join(ext, "menu", "SurvivalStrings.json")
+    if os.path.exists(surv_strings):
+        with open(os.path.join(romfs, "menu", "SurvivalStrings.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(k + "\t" + esc(v) + "\n" for k, v in json.load(open(surv_strings, encoding="utf-8")).items()))
     with open(os.path.join(romfs, "menu", "Frontend.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("".join("\t".join(l) + "\n" for l in lines))
     # (the game's own strings, loaded with a stage: the speech bubbles' lines, `TMNTExtract strings` into

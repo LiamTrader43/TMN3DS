@@ -689,3 +689,10 @@ void vehicleSpawnerInit(VehicleSpawner* v, const LvlVehicleSpawner* data, const 
 	sceneAdd(s, &v->obj);
 	sceneLink(s, MSG_PLAYER_SPAWNED, &v->obj);
 }
+
+// CameraBlockSequencer.GetLevelProgression
+float sequencerLevelProgression(const SceneObject* o)
+{
+	const Sequencer* q = (const Sequencer*)o;
+	return q->blockCount > 0 ? (float)q->currentBlock / (float)q->blockCount : 0.0f;
+}

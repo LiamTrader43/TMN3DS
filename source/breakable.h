@@ -51,5 +51,8 @@ bool breakableIsGroundDud(const SceneObject* o);
 bool breakableIsShredderClone(const SceneObject* o);
 // Breakable.Kill (SuperShredderClone's: its sparks fade too)
 void breakableKill(Breakable* b, Scene* s);
+// Survival (CleanupAfterArena): a turret, and whether it's down (IsKO)
+bool breakableIsTurret(const Breakable* b);
+bool breakableIsKO(const Breakable* b);
 // SuperShredderClone.Despawn: gone (its sparks fade)
 void breakableCloneDespawn(Breakable* b, Scene* s);
