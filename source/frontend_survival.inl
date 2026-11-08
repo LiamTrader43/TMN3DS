@@ -3,6 +3,7 @@
 // (SurvivalResultsMenu, with its UnlockBanners) ----
 
 static ButtonGlyph gSvWindow;  // Menu/Window/WindowNinePatch (the screens' NinePatchControls)
+static bool        gSvWindowKept; // (...loaded with the menus: kept by svScreenClose)
 static float*      gSvRatio;   // (the screen's AnimatedGaugeBars: each control's ratio)
 static float*      gSvBoxW;    // (a NinePatchControl's width when not its Size's: > 0)
 static int*        gSvBarRow;  // (...its bar's palette row; 0: its own)
@@ -51,8 +52,8 @@ static int svFirstFrame(int set, const char* anim)
 }
 
 // AnimatedGaugeBar.RenderInner at (x, y): its background (left, the middle repeated over its width, right), then the
-// bar up to its ratio (its middle repeated, the last one cut), then its tip
-static void svGauge(FeMenu* m, int i, float x, float y)
+// bar up to its ratio (its middle repeated, the last one cut), then its tip; `width` wide (<= 0: its own Width)
+static void svGauge(FeMenu* m, int i, float x, float y, int width)
 {
 	const MenuControlExt* e = m->menu.ext ? &m->menu.ext[i] : NULL;
 	if (!e || !e->animPath[0])
@@ -67,7 +68,7 @@ static void svGauge(FeMenu* m, int i, float x, float y)
 		f[k] = e->gaugeAnims[k][0] ? svFirstFrame(k >= GAUGE_BAR_LEFT ? bs : s, e->gaugeAnims[k]) : -1;
 	const AnimSet* v = &gSets[s].view;
 	const AnimSet* bv = &gSets[bs].view;
-	int w = e->width;
+	int w = width > 0 ? width : e->width;
 	bool bgLeft = (e->flags & MENU_BG_LEFT) && f[GAUGE_BG_LEFT] >= 0;
 	bool bgRight = (e->flags & MENU_BG_RIGHT) && f[GAUGE_BG_RIGHT] >= 0;
 	int lw = bgLeft ? v->frames[f[GAUGE_BG_LEFT]].rectW : 0, rw = bgRight ? v->frames[f[GAUGE_BG_RIGHT]].rectW : 0;
@@ -105,7 +106,7 @@ static bool svDrawControl(FeMenu* m, int i, float x, float y)
 {
 	const char* type = m->menu.controls[i].type;
 	if (!strcmp(type, "AnimatedGaugeBar")) {
-		svGauge(m, i, x, y);
+		svGauge(m, i, x, y, 0);
 		return true;
 	}
 	if (!strcmp(type, "TiledAnimatedObject") && m->ctl[i].set >= 0) {
@@ -145,7 +146,8 @@ static void svScreenClose(void)
 	gSvBarRow = NULL;
 	gSvBoxW = NULL;
 	gSvMenu = NULL;
-	freeGlyph(&gSvWindow);
+	if (!gSvWindowKept)
+		freeGlyph(&gSvWindow);
 }
 
 static void svText(FeMenu* m, int i, const char* text)
@@ -167,6 +169,13 @@ static void svPlace(FeMenu* m, int i, float x, float y)
 		}
 }
 
+// ...moved by (dx, dy)
+static void svMove(FeMenu* m, int i, float dx, float dy)
+{
+	if (i >= 0)
+		svPlace(m, i, m->menu.controls[i].x + m->ctl[i].dx + dx, m->menu.controls[i].y + m->ctl[i].dy + dy);
+}
+
 // A hero's crystal level's progress (UpdateWithSelection / CrystalCollectionCharacterSelectionItem.Setup): its count
 // text "have/need" (or Max) and its gauge's ratio
 static void svLevelProgress(int total, int* level, char* count, size_t size, float* ratio)
@@ -186,6 +195,19 @@ static void svLevelProgress(int total, int* level, char* count, size_t size, flo
 
 #define SV_HEROES 16
 #define SV_LIST_SHOWN 6 // (CharacterList's MaxShownItems)
+// The 3DS's layout (tools/mock_screens.py screen_crystals, fit): the list at the screen's left edge, each row with its
+// crystals as the game's (CRYSTAL_PITCH apart from CRYSTAL_X, the first's place; its gauge ROW_GAUGE_W wide, not 49);
+// the hero's panels narrower, from PANEL_X to PANEL_RIGHT (4 px in from the right edge), what's on them in its place on
+// them, the sprite at their top right, the crystal sets' pairs and labels each SET_DX[k] over (evenly spaced), their
+// header as far along them as it was; the list's cursor and stripes cut at the panels; the Back prompt at the bottom
+// left, off the panels
+#define CRYSTALS_PANEL_X       194.0f
+#define CRYSTALS_PANEL_RIGHT   396.0f
+#define CRYSTALS_ROW_GAUGE_W   40
+#define CRYSTALS_CRYSTAL_X     95.0f
+#define CRYSTALS_CRYSTAL_PITCH 17.0f
+static const float kCrystalsSetDx[3] = { -2, -6, -15 };
+#define SV_SPRITE_ROWS 16 // (a player set's palette rows: 12 or 13)
 static struct {
 	FeMenu* m;
 	int     heroes[SV_HEROES], heroCount; // (gChars indices: the unlocked heroes, in the characters' order)
@@ -194,36 +216,77 @@ static struct {
 	int     setCrystals[6], setTexts[3], setSquares[3];
 	int     arrowUp, arrowDown;
 	float   paletteTimer, idleTimer;
-	// (CharSprite: the hero's player set in each palette its crystals unlock, sharing one copy of its sheets)
-	char    spritePath[96];
-	AnimSet spriteData, spriteViews[8];
-	bool    spriteOk, spriteViewOk[8];
-	Animator spriteAnim;
-	int     spriteRow;
+	// (CharSprite: the hero's menu copy of its player set (Idle and Idlewait: tools/pack_menu_subsets.py, preloaded
+	// with the menus) in each palette its crystals unlock, every row a view sharing the copy's sheets; the whole set
+	// read in its place in data without the copies)
+	char           spritePath[96];
+	const AnimSet* spriteData;  // (the copy's, or spriteOwnData)
+	const AnimSet* spriteOwner; // (the view with the sheets: the copy's, or spriteOwnView)
+	AnimSet        spriteOwnData, spriteOwnView;
+	bool           spriteOwn;
+	AnimSet        spriteViews[SV_SPRITE_ROWS];
+	bool           spriteViewOk[SV_SPRITE_ROWS];
+	Animator       spriteAnim;
+	int            spriteRow;
 } gCrystals;
 
 static void crystalsFreeSprite(void)
 {
-	for (int r = 7; r >= 0; r--)
+	for (int r = 0; r < SV_SPRITE_ROWS; r++)
 		if (gCrystals.spriteViewOk[r]) {
-			animFreeSheets(&gCrystals.spriteViews[r]);
+			animFreeSheets(&gCrystals.spriteViews[r]); // (a view sharing the owner's sheets: nothing freed)
 			gCrystals.spriteViewOk[r] = false;
 		}
-	if (gCrystals.spriteOk)
-		animDataFree(&gCrystals.spriteData);
-	gCrystals.spriteOk = false;
+	if (gCrystals.spriteOwn) {
+		animFreeSheets(&gCrystals.spriteOwnView);
+		animDataFree(&gCrystals.spriteOwnData);
+		gCrystals.spriteOwn = false;
+	}
+	gCrystals.spriteData = gCrystals.spriteOwner = NULL;
 	gCrystals.spritePath[0] = 0;
+}
+
+// The hero's set (UpdateWithSelection: CharSprite's AnimationPath): its menu copy, preloaded (pinned here too, as it's
+// drawn by hand: freeUnusedSets would free it), else the whole set
+static void crystalsLoadSprite(const FeChar* ch)
+{
+	char path[96];
+	snprintf(path, sizeof(path), "anim/Players/%s/%s__Menu.anm", ch->animProject, ch->animProject);
+	if (!strcmp(path, gCrystals.spritePath))
+		return;
+	crystalsFreeSprite();
+	int s = loadSet(path, 1);
+	if (s >= 0) {
+		gSets[s].pinned = true;
+		gCrystals.spriteData = &gSets[s].data;
+		gCrystals.spriteOwner = &gSets[s].view;
+	} else {
+		char full[96];
+		snprintf(full, sizeof(full), "anim/Players/%s/%s.anm", ch->animProject, ch->animProject);
+		size_t size;
+		void* blob = dataReadFile(full, &size);
+		if (blob && animDataParse(&gCrystals.spriteOwnData, blob, size)) { // (a failed parse frees the blob)
+			if (animLoadSheets(&gCrystals.spriteOwnView, &gCrystals.spriteOwnData, 1)) {
+				gCrystals.spriteOwn = true;
+				gCrystals.spriteData = &gCrystals.spriteOwnData;
+				gCrystals.spriteOwner = &gCrystals.spriteOwnView;
+			} else {
+				animDataFree(&gCrystals.spriteOwnData);
+			}
+		}
+	}
+	if (gCrystals.spriteData) {
+		snprintf(gCrystals.spritePath, sizeof(gCrystals.spritePath), "%s", path);
+		animatorInit(&gCrystals.spriteAnim, gCrystals.spriteData);
+	}
 }
 
 static const AnimSet* crystalsSpriteView(int row)
 {
-	if (!gCrystals.spriteOk || row < 1 || row > 7)
+	if (!gCrystals.spriteData || row < 1 || row >= SV_SPRITE_ROWS)
 		return NULL;
 	if (!gCrystals.spriteViewOk[row]) {
-		bool ok = row == 1 ? animLoadSheets(&gCrystals.spriteViews[1], &gCrystals.spriteData, 1)
-		                   : gCrystals.spriteViewOk[1] && animLoadSheetsShared(&gCrystals.spriteViews[row], &gCrystals.spriteData,
-		                                                                        row, &gCrystals.spriteViews[1]);
-		if (!ok)
+		if (!animLoadSheetsShared(&gCrystals.spriteViews[row], gCrystals.spriteData, row, gCrystals.spriteOwner))
 			return NULL;
 		gCrystals.spriteViewOk[row] = true;
 	}
@@ -232,9 +295,9 @@ static const AnimSet* crystalsSpriteView(int row)
 
 static void crystalsSpritePlay(const char* anim)
 {
-	if (!gCrystals.spriteOk)
+	if (!gCrystals.spriteData)
 		return;
-	int a = animFind(&gCrystals.spriteData, anim);
+	int a = animFind(gCrystals.spriteData, anim);
 	if (a >= 0)
 		animatorSetAnim(&gCrystals.spriteAnim, a);
 }
@@ -248,18 +311,7 @@ static void crystalsUpdate(void)
 	const FeChar* ch = &gChars[gCrystals.heroes[gCrystals.selection]];
 	svText(m, gCrystals.name, ch->fullName);
 	// (_characterSprite: the hero's player set, Idle, in its first palette)
-	char path[96];
-	snprintf(path, sizeof(path), "anim/Players/%s/%s.anm", ch->animProject, ch->animProject);
-	if (strcmp(path, gCrystals.spritePath)) {
-		crystalsFreeSprite();
-		size_t size;
-		void* blob = dataReadFile(path, &size);
-		gCrystals.spriteOk = blob && animDataParse(&gCrystals.spriteData, blob, size);
-		if (gCrystals.spriteOk) {
-			snprintf(gCrystals.spritePath, sizeof(gCrystals.spritePath), "%s", path);
-			animatorInit(&gCrystals.spriteAnim, &gCrystals.spriteData);
-		}
-	}
+	crystalsLoadSprite(ch);
 	crystalsSpritePlay("Idle");
 	gCrystals.spriteRow = 1;
 	const uint8_t* c = saveHeroCrystals(saveGet(), ch->internalName);
@@ -361,7 +413,8 @@ static void crystalsDrawLevels(float ox, float oy)
 #define LIST_ROW_DX 0.0f
 
 // One hero's row of the list (CrystalCollectionCharacterSelectionItem: CharacterListItemGroup at its place, 25 px
-// apart): its face, level, gauge (the 3DS's: no crystals, the hero's panel shows them)
+// apart): its face, level, gauge, then its crystals (Setup's SetupCrystal: paused, white if had, else gray, its count
+// up to 99 if there's one), at the 3DS's places (CRYSTALS_*)
 static void crystalsDrawRow(int k, float ox, float oy)
 {
 	FeMenu* m = gCrystals.m;
@@ -388,7 +441,7 @@ static void crystalsDrawRow(int k, float ox, float oy)
 		svDrawControl(m, bg, x + m->menu.controls[bg].x, y + m->menu.controls[bg].y);
 	if (gauge >= 0 && gSvRatio) {
 		gSvRatio[gauge] = ratio;
-		svGauge(m, gauge, x + m->menu.controls[gauge].x, y + m->menu.controls[gauge].y);
+		svGauge(m, gauge, x + m->menu.controls[gauge].x, y + m->menu.controls[gauge].y, CRYSTALS_ROW_GAUGE_W);
 	}
 	if (icon >= 0 && m->ctl[icon].set >= 0)
 		animDrawFrameColored(&gSets[m->ctl[icon].set].view, 0, animatorFrame(&m->ctl[icon].anim),
@@ -412,10 +465,35 @@ static void crystalsDrawRow(int k, float ox, float oy)
 			animDrawFrame(&gSets[s].view, 0, (uint32_t)fr, floorf(x + m->menu.controls[face].x), floorf(y + m->menu.controls[face].y),
 			              DEPTH, false);
 	}
+	const uint8_t* have = saveHeroCrystals(saveGet(), ch->internalName);
+	for (int d = 0; d < SAVE_SURVIVAL_DIMENSIONS; d++) {
+		char n[40];
+		snprintf(n, sizeof(n), "CharacterListItemCrystal%d", d);
+		int c = find(m, n, g);
+		const MenuControlExt* e = c >= 0 && m->menu.ext ? &m->menu.ext[c] : NULL;
+		if (!e)
+			continue;
+		int got = have ? have[d] : 0;
+		float cx = ox + CRYSTALS_CRYSTAL_X + CRYSTALS_CRYSTAL_PITCH * (float)d, cy = y + m->menu.controls[c].y;
+		int fr = svFirstFrame(m->ctl[c].set, e->startAnim);
+		if (fr >= 0)
+			animDrawFrameColored(&gSets[m->ctl[c].set].view, 0, (uint32_t)fr, floorf(cx), floorf(cy), DEPTH, false, -1,
+			                     got > 0 ? C2D_Color32(255, 255, 255, 255) : C2D_Color32(100, 100, 100, 255));
+		snprintf(n, sizeof(n), "CrystalCount%d", d);
+		int t = find(m, n, c);
+		const MenuControlData* td = t >= 0 ? &m->menu.controls[t] : NULL;
+		const GameFont* f = td ? font(td->font) : NULL;
+		if (f && got > 0) {
+			char num[8];
+			snprintf(num, sizeof(num), "%d", got < 99 ? got : 99);
+			menuDrawTextAligned(f, num, cx + td->x - m->menu.controls[c].x, cy + td->y - m->menu.controls[c].y, td->alignment, 1,
+			                    menuColor(td->textColor), menuColor(td->outlineColor));
+		}
+	}
 }
 
 // CharacterList's cursor (Cursor's Leftshort at the selected item) and stripes (Stripes' Leftshort at the others), under
-// the rows: at the list's place, Offset (0, 25) apart
+// the rows: at the list's place, Offset (0, 25) apart, cut a pixel before the hero's panels
 static void crystalsDrawCursors(float ox, float oy)
 {
 	FeMenu* m = gCrystals.m;
@@ -428,22 +506,101 @@ static void crystalsDrawCursors(float ox, float oy)
 	const MenuControlData* d = &m->menu.controls[gCrystals.list];
 	for (int k = gCrystals.top; k < gCrystals.heroCount && k < gCrystals.top + SV_LIST_SHOWN; k++) {
 		float y = oy + d->y + 25.0f * (float)(k - gCrystals.top);
-		if (k == gCrystals.selection && cursorSet >= 0)
-			animDrawFrame(&gSets[cursorSet].view, 0, cursor, floorf(ox + d->x), floorf(y), DEPTH, false);
-		else if (k != gCrystals.selection && stripesSet >= 0)
-			animDrawFrame(&gSets[stripesSet].view, 0, stripes, floorf(ox + d->x), floorf(y), DEPTH, false);
+		int set = k == gCrystals.selection ? cursorSet : stripesSet;
+		uint32_t fr = k == gCrystals.selection ? cursor : stripes;
+		if (set < 0)
+			continue;
+		const AnimSet* v = &gSets[set].view;
+		float x = floorf(ox + d->x);
+		animDrawFrameColored(v, 0, fr, x, floorf(y), DEPTH, false, CRYSTALS_PANEL_X - 1 - (x + (float)v->frames[fr].rectX),
+		                     C2D_Color32(255, 255, 255, 255));
 	}
 }
 
+// Everything the crystal collection shows, loaded with the menus (preloadAll) so opening it and moving through its
+// heroes reads nothing from the SD card: its menu file and its sets (not CharSprite's, a whole player set: the port
+// draws the hero's menu copy), each hero's face, its palette squares (its survival palettes' rows) and the menu copy
+// of its player set, the screens' window (kept until the menus are done: crystalsFreePreload)
+static void crystalsPreload(void)
+{
+	if (!gSurvivalThere)
+		return;
+	menuKeep("CrystalCollection");
+	FeMenu* m = menuOpenEx("CrystalCollection", NULL, "CharSprite");
+	if (m) {
+		for (int i = 0; i < m->count; i++)
+			if (m->ctl[i].set >= 0) {
+				animLoadAllSheets(&gSets[m->ctl[i].set].view);
+				gSets[m->ctl[i].set].pinned = true;
+			}
+		menuClose(m);
+	}
+	for (int i = 0; i < gCharCount; i++) {
+		const FeChar* ch = &gChars[i];
+		char path[96];
+		snprintf(path, sizeof(path), "anim/Menu/LevelComplete/%.23s/%.23s.anm", ch->internalName, ch->internalName);
+		preloadSet(path, 1);
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%.23s/%.23s.anm", ch->internalName, ch->internalName);
+		for (int k = 0; k < 5; k++)
+			preloadSet(path, ch->survivalPalettes[k]);
+		snprintf(path, sizeof(path), "anim/Players/%s/%s__Menu.anm", ch->animProject, ch->animProject);
+		preloadSet(path, 1);
+	}
+	if (!gSvWindow.ok)
+		loadGlyph(&gSvWindow, "WindowNinePatch");
+	gSvWindowKept = true;
+}
+
+static void crystalsFreePreload(void)
+{
+	gSvWindowKept = false;
+	freeGlyph(&gSvWindow);
+}
+
+// CharSprite at its place in the menu's order (CharProgressionBackground's, before PowerLevelsGroup: under the power
+// levels' list, drawn after the menu): the hero facing left, in its palette
+static bool crystalsDrawControl(FeMenu* m, int i, float x, float y)
+{
+	if (i != gCrystals.sprite)
+		return svDrawControl(m, i, x, y);
+	const AnimSet* v = crystalsSpriteView(gCrystals.spriteRow);
+	if (v)
+		animDrawFrame(v, 0, animatorFrame(&gCrystals.spriteAnim), floorf(x), floorf(y), DEPTH, true);
+	return true;
+}
+
+#ifdef SURVIVAL_TEST
+extern bool gDataLogReads;
+static u64  gCrystalsLastTick;
+#endif
+
 static bool crystalsOpen(void)
 {
+#ifdef SURVIVAL_TEST
+	playlogNote("crystals: open");
+	gDataLogReads = true; // (each SD card read noted until it's closed)
+	gCrystalsLastTick = 0;
+	if (testCrystals()) { // (some heroes' crystals, in memory only: Leo at the top level, every palette his)
+		static const struct {
+			const char* hero;
+			uint8_t     c[SAVE_SURVIVAL_DIMENSIONS];
+		} kGive[] = { { "Leo", { 3, 1, 12, 2, 1, 99 } }, { "Michelangelo", { 1, 1, 0, 0, 2, 0 } },
+		              { "Donatello", { 0, 4, 0, 0, 0, 0 } }, { "April", { 1, 1, 1, 1, 0, 0 } } };
+		for (unsigned k = 0; k < sizeof(kGive) / sizeof(kGive[0]); k++) {
+			uint8_t* c = saveHeroCrystals(saveGet(), kGive[k].hero);
+			if (c)
+				memcpy(c, kGive[k].c, sizeof(kGive[k].c));
+		}
+	}
+#endif
 	memset(&gCrystals.heroes, 0, sizeof(gCrystals.heroes));
-	FeMenu* m = menuOpen("CrystalCollection", NULL);
+	FeMenu* m = menuOpenEx("CrystalCollection", NULL, "CharSprite"); // (CharSprite drawn by hand)
 	if (!m)
 		return false;
 	gCrystals.m = m;
 	gMenus[1] = m;
 	svScreenOpen(m);
+	m->drawControl = crystalsDrawControl;
 	gCrystals.list = find(m, "CharacterList", -1);
 	gCrystals.listGroup = find(m, "CharacterListItemGroup", -1);
 	gCrystals.name = find(m, "CharName", -1);
@@ -468,19 +625,44 @@ static bool crystalsOpen(void)
 		snprintf(n, sizeof(n), "SetCrystalPalette%dSquare", k);
 		gCrystals.setSquares[k] = find(m, n, -1);
 	}
-	// (drawn by hand: the list's rows, the power levels' list, the sprite)
+	// (drawn by hand: the list's rows, the power levels' list, the sprite (crystalsDrawControl: not skipped, its set not
+	// loaded))
 	if (gCrystals.listGroup >= 0)
 		m->ctl[gCrystals.listGroup].visible = false;
 	if (gCrystals.levelGroup >= 0)
 		m->ctl[gCrystals.levelGroup].visible = false;
 	if (gCrystals.sprite >= 0)
-		m->ctl[gCrystals.sprite].visible = false;
+		m->ctl[gCrystals.sprite].visible = true;
 	svText(m, find(m, "Title", -1), str("mnuCrystals"));
-	// (the 3DS's screen: the list at its left edge, the hero's panels at its right edge)
+	// (the 3DS's screen: the list at its left edge, the hero's panels at its right edge, narrower: CRYSTALS_*)
 	float ox = (float)(SCREEN_W - HUD_W) / 2;
+	int panel = find(m, "CharProgressionBackground", -1), sets = find(m, "CrystalSets", -1);
+	float panelDx = panel >= 0 ? CRYSTALS_PANEL_X - (2 * ox + m->menu.controls[panel].x) : 0;
+	float oldW = panel >= 0 ? (float)m->menu.controls[panel].box[2] : 0, newW = CRYSTALS_PANEL_RIGHT - CRYSTALS_PANEL_X;
 	const char* const right[] = { "CharacterData", "CrystalSets" };
 	for (unsigned k = 0; k < 2; k++)
-		svPlace(m, find(m, right[k], -1), m->menu.controls[find(m, right[k], -1)].x + ox, m->menu.controls[find(m, right[k], -1)].y);
+		svMove(m, find(m, right[k], -1), ox + panelDx, 0);
+	if (panel >= 0 && oldW > 0) {
+		svMove(m, gCrystals.sprite, newW - oldW, 0);
+		if (gSvBoxW) {
+			gSvBoxW[panel] = newW;
+			if (sets >= 0)
+				gSvBoxW[sets] = newW;
+		}
+	}
+	if (sets >= 0) {
+		for (int k = 0; k < 3; k++) {
+			char n[40];
+			snprintf(n, sizeof(n), "SetCrystal%d", k * 2);
+			svMove(m, find(m, n, sets), kCrystalsSetDx[k], 0);
+			snprintf(n, sizeof(n), "SetCrystal%d", k * 2 + 1);
+			svMove(m, find(m, n, sets), kCrystalsSetDx[k], 0);
+			svMove(m, gCrystals.setTexts[k], kCrystalsSetDx[k], 0);
+		}
+		int header = find(m, "MenuTextControl", sets);
+		if (header >= 0 && oldW > 0)
+			svMove(m, header, roundf((m->menu.controls[header].x - m->menu.controls[sets].x) * (newW - oldW) / oldW), 0);
+	}
 	const char* const left[] = { "Header", "Title", "ArrowDown" };
 	for (unsigned k = 0; k < 3; k++)
 		svPlace(m, find(m, left[k], -1), m->menu.controls[find(m, left[k], -1)].x - ox, m->menu.controls[find(m, left[k], -1)].y);
@@ -502,6 +684,15 @@ static bool crystalsTick(float dt, u32 down)
 	FeMenu* m = gCrystals.m;
 	if (!m)
 		return true;
+#ifdef SURVIVAL_TEST
+	{ // (the frames that took longer than two screen refreshes, from one tick to the next)
+		u64 now = svcGetSystemTick();
+		double ms = gCrystalsLastTick ? (double)(now - gCrystalsLastTick) / (SYSCLOCK_ARM11 / 1000.0) : 0;
+		if (ms > 34)
+			playlogNote("crystals: slow frame %.1f ms", ms);
+		gCrystalsLastTick = now;
+	}
+#endif
 	if (down & KEY_B) {
 		playSound("Menus\\MainMenu_Back");
 		audioStopMusic(0);
@@ -518,29 +709,36 @@ static bool crystalsTick(float dt, u32 down)
 			gCrystals.top = gCrystals.selection;
 		if (gCrystals.selection >= gCrystals.top + SV_LIST_SHOWN)
 			gCrystals.top = gCrystals.selection - SV_LIST_SHOWN + 1;
+#ifdef SURVIVAL_TEST
+		playlogNote("crystals: %s", gChars[gCrystals.heroes[gCrystals.selection]].internalName);
+#endif
 		crystalsUpdate();
 	}
 	if (gCrystals.arrowUp >= 0)
 		m->ctl[gCrystals.arrowUp].visible = gCrystals.top > 0;
 	if (gCrystals.arrowDown >= 0)
 		m->ctl[gCrystals.arrowDown].visible = gCrystals.heroCount > SV_LIST_SHOWN;
-	// (the sprite: the next palette the hero's crystals unlock every 1.5 s (ApplyNextValidPalette), Idlewait every 3 s)
+	// (the sprite: the next palette the hero's crystals unlock every 1.5 s (ApplyNextValidPalette: each row of the set's
+	// after the first, the first again past its last), Idlewait every 3 s)
 	if (gCrystals.heroCount > 0) {
 		const FeChar* ch = &gChars[gCrystals.heroes[gCrystals.selection]];
 		gCrystals.paletteTimer -= dt;
 		if (gCrystals.paletteTimer <= 0) {
 			gCrystals.paletteTimer = 1.5f;
-			int rows = gCrystals.spriteOk ? gCrystals.spriteData.hdr->paletteRows : 0;
+			int rows = gCrystals.spriteData ? gCrystals.spriteData->hdr->paletteRows : 0;
 			int r = gCrystals.spriteRow;
 			for (int guard = 0; rows > 1 && guard < rows; guard++) {
-				r = r + 1 < rows && r + 1 <= 7 ? r + 1 : 1;
+				r = r + 1 < rows && r + 1 < SV_SPRITE_ROWS ? r + 1 : 1;
 				if (validPalette(ch, r))
 					break;
 			}
 			gCrystals.spriteRow = r;
+#ifdef SURVIVAL_TEST
+			playlogNote("crystals: %s palette %d of %d", ch->internalName, r, rows);
+#endif
 		}
-		if (gCrystals.spriteOk) {
-			int idle = animFind(&gCrystals.spriteData, "Idle");
+		if (gCrystals.spriteData) {
+			int idle = animFind(gCrystals.spriteData, "Idle");
 			if (gCrystals.spriteAnim.anim == idle) {
 				gCrystals.idleTimer -= dt;
 				if (gCrystals.idleTimer <= 0) {
@@ -568,14 +766,8 @@ static void crystalsDraw(void)
 	for (int k = gCrystals.top; k < gCrystals.heroCount && k < gCrystals.top + SV_LIST_SHOWN; k++)
 		crystalsDrawRow(k, 0, oy);
 	crystalsDrawLevels(ox, oy);
-	if (gCrystals.sprite >= 0) { // (CharSprite: facing left, its palette)
-		const AnimSet* v = crystalsSpriteView(gCrystals.spriteRow);
-		const MenuControlData* d = &m->menu.controls[gCrystals.sprite];
-		if (v)
-			animDrawFrame(v, 0, animatorFrame(&gCrystals.spriteAnim), floorf(ox + d->x + m->ctl[gCrystals.sprite].dx),
-			              floorf(oy + d->y + m->ctl[gCrystals.sprite].dy), DEPTH, true);
-	}
-	drawPrompts(false, true); // (ActiveButtons: Cancel)
+	Prompt back = { &gButtonB, "BackWhite", NULL }; // (ActiveButtons: Cancel, at the bottom left)
+	drawPromptRowAt(&back, 1, NULL, 0, true);
 }
 
 static void crystalsClose(void)
@@ -588,6 +780,11 @@ static void crystalsClose(void)
 	gCrystals.m = NULL;
 	svScreenClose();
 	freeUnusedSets();
+#ifdef SURVIVAL_TEST
+	gDataLogReads = false;
+	playlogNote("crystals: closed");
+	playlogFlush();
+#endif
 }
 
 // ---- DimensionSkipMenu (after the character select: the level to start the run at, 1 to the highest reached) ----

@@ -26,8 +26,25 @@ bool dataIsNew3DS(void)
 
 void dataPath(const char* rel, char* out, size_t size) { snprintf(out, size, TMN_DATA_ROOT "%s", rel); }
 
+#ifdef SURVIVAL_TEST
+#include "playlog.h"
+bool gDataLogReads; // (the test build: each file read noted in the playtest log while it's set)
+
+static void logRead(const char* rel, long len, u64 start)
+{
+	if (gDataLogReads)
+		playlogNote("read %s: %ld bytes, %.2f ms", rel, len, (double)(svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000.0));
+}
+#define LOG_READ_START u64 readStart = svcGetSystemTick()
+#define LOG_READ(rel, len) logRead(rel, len, readStart)
+#else
+#define LOG_READ_START
+#define LOG_READ(rel, len)
+#endif
+
 void* dataReadFile(const char* rel, size_t* size)
 {
+	LOG_READ_START;
 	char path[256];
 	dataPath(rel, path, sizeof(path));
 	FILE* f = fopen(path, "rb");
@@ -44,11 +61,13 @@ void* dataReadFile(const char* rel, size_t* size)
 	fclose(f);
 	if (size)
 		*size = len;
+	LOG_READ(rel, len);
 	return data;
 }
 
 void* dataReadFileLinear(const char* rel, size_t* size)
 {
+	LOG_READ_START;
 	char path[256];
 	dataPath(rel, path, sizeof(path));
 	if (size)
@@ -67,6 +86,7 @@ void* dataReadFileLinear(const char* rel, size_t* size)
 	fclose(f);
 	if (size)
 		*size = len > 0 ? (size_t)len : 0;
+	LOG_READ(rel, len);
 	return data;
 }
 

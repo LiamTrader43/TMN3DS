@@ -42,8 +42,11 @@ class Game:
         self.textures = {}
         self.sets = {}
         self.fonts = {}
-        strings_path = os.path.join(EXTRACTED, "menu", "FrontendStrings.json")
-        self.strings = json.load(open(strings_path, encoding="utf-8")) if os.path.exists(strings_path) else {}
+        self.strings = {}
+        for name in ("SurvivalStrings", "FrontendStrings"):
+            strings_path = os.path.join(EXTRACTED, "menu", name + ".json")
+            if os.path.exists(strings_path):
+                self.strings.update(json.load(open(strings_path, encoding="utf-8")))
 
     def texture(self, rel):
         """A game texture (Content-relative, no extension) as an HxWx4 array."""
@@ -265,6 +268,9 @@ class Menu:
                 if f[0] == "dialog" and f[1] == name:
                     self.dialogs[f[2]] = [float(v) for v in f[3:9]] + [f[9] == "1"]
         self.selection_hook = None
+        # (survival's screens, frontend_survival.inl: their NinePatchControls drawn in this window texture, their
+        # gauges and tiled controls; None: neither, as the other screens have them)
+        self.window = None
 
     def find(self, name):
         for c in self.controls:
@@ -290,11 +296,23 @@ class Menu:
                 if self.selection_hook:
                     self.selection_hook(canvas, d, x, y)
                 continue
+            if self.window is not None and kind == "NinePatchControl":  # (svNinePatch: 8 px corners)
+                nine_patch(canvas, self.window, 8, math.floor(x), math.floor(y), c.get("width") or d["Size"][2],
+                           d["Size"][3])
+                continue
+            if self.window is not None and kind == "AnimatedGaugeBar":
+                gauge(canvas, self.game, d, math.floor(x), math.floor(y), c.get("ratio", 1.0))
+                continue
             if kind in ("AnimatedObjectControl", "TiledAnimatedObjectControl") and d.get("AnimationPath"):
-                aset = self.game.anim_set(d["AnimationPath"], d.get("Palette") or 1)
-                f = aset.frame_at(c["anim"], t)
+                path, row = c.get("set") or (d["AnimationPath"], d.get("Palette") or 1)
+                aset = self.game.anim_set(path, row)
+                f = aset.frame_at(c["anim"], 0 if c.get("still") else t)
+                tiles = d["Repeat"][0] if self.window is not None and kind == "TiledAnimatedObjectControl" else 1
+                step = d["TileOffset"][0] if tiles > 1 and d["TileOffset"][0] > 0 else 1
                 if f and c["color"][3] > 0:
-                    blit(canvas, aset.picture(f), math.floor(x) + f["pos"][0], math.floor(y) + f["pos"][1], c["color"])
+                    for k in range(tiles):
+                        blit(canvas, aset.picture(f), math.floor(x + k * step) + f["pos"][0], math.floor(y) + f["pos"][1],
+                             c["color"])
                 continue
             font_name = d.get("TextFont")
             if not font_name:
@@ -531,12 +549,319 @@ def screen_gameover(game, t):
     return gameover_menu(game, "gameover"), False
 
 
+# ---- The crystal collection (source/frontend_survival.inl: crystalsOpen, crystalsDraw) ----
+
+# (the heroes' crystals the mock shows: as the SURVIVAL_TEST build's test_crystals gives them, the others none)
+MOCK_CRYSTALS = {"Leo": (3, 1, 12, 2, 1, 99), "Michelangelo": (1, 1, 0, 0, 2, 0), "Donatello": (0, 4, 0, 0, 0, 0),
+                 "April": (1, 1, 1, 1, 0, 0)}
+CRYSTAL_GRAY = (100, 100, 100, 255)  # CrystalCollectionMenu.CRYSTAL_UNSELECTED_COLOR
+TEXT_GRAY = (128, 128, 128, 255)     # Color.Gray
+
+
+def frontend_data():
+    """romfs/menu/Frontend.txt's characters (unlocked: no unlock condition) and survival power levels"""
+    heroes, levels = [], []
+    for line in open(os.path.join(ROOT, "romfs", "menu", "Frontend.txt"), encoding="utf-8"):
+        f = line.rstrip("\n").split("\t")
+        if f[0] == "character" and len(f) >= 16:
+            c = f[4]
+            heroes.append({"name": f[1], "project": f[2], "full": f[3], "locked": len(f) > 16 and f[16] != "-",
+                           "color": (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), int(c[6:8], 16)),
+                           "palettes": [int(v) for v in f[11:16]]})
+        elif f[0] == "survivalpower":
+            levels.append({"type": int(f[1]), "amount": int(f[2]), "crystals": int(f[3]), "unlocks": f[4]})
+    return [h for h in heroes if not h["locked"]], levels
+
+
+def power_progress(levels, total):
+    """svLevelProgress: the level, its count text, its gauge's ratio"""
+    level = 0
+    for i, lv in enumerate(levels):
+        if total >= lv["crystals"]:
+            level = i + 1
+    if level >= len(levels):
+        return level, "MAX", 1.0
+    req = lambda n: levels[min(max(n, 0), len(levels) - 1)]["crystals"]
+    base = req(level - 1) if level > 0 else 0
+    need, have = req(level) - base, total - base
+    return level, "%d/%d" % (have, need), have / need if need else 0.0
+
+
+def frame_at_start(aset, anim):
+    a = aset.anims.get(anim.lower())
+    return a["frames"][0] if a and a["frames"] else None
+
+
+def blit_frame(canvas, aset, f, x, y, tint=(255, 255, 255, 255), flipped=False, clip_w=None):
+    """animDrawFrameColored: the frame at (x, y) (its own offset), mirrored about x when flipped, its width cut"""
+    if not f:
+        return
+    pic = aset.picture(f)
+    if pic is None:
+        return
+    if clip_w is not None:
+        pic = pic[:, :max(0, int(clip_w))]
+    if flipped:
+        blit(canvas, pic[:, ::-1], math.floor(x) - f["pos"][0] - pic.shape[1], math.floor(y) + f["pos"][1], tint)
+    else:
+        blit(canvas, pic, math.floor(x) + f["pos"][0], math.floor(y) + f["pos"][1], tint)
+
+
+def nine_patch(canvas, tex, margin, x, y, w, h):
+    """drawNinePatch: the corners as they are, the edges and middle stretched"""
+    th, tw = tex.shape[:2]
+    m = margin
+    sx, sw = [0, m, tw - m], [m, tw - 2 * m, m]
+    sy, sh = [0, m, th - m], [m, th - 2 * m, m]
+    dx, dw = [x, x + m, x + w - m], [m, w - 2 * m, m]
+    dy, dh = [y, y + m, y + h - m], [m, h - 2 * m, m]
+    for r in range(3):
+        for c in range(3):
+            if dw[c] <= 0 or dh[r] <= 0:
+                continue
+            part = tex[sy[r]:sy[r] + sh[r], sx[c]:sx[c] + sw[c]]
+            img = np.array(Image.fromarray(part.astype(np.uint8)).resize((int(dw[c]), int(dh[r])), Image.NEAREST))
+            blit(canvas, img, dx[c], dy[r])
+
+
+def gauge(canvas, game, d, x, y, ratio, width=None):
+    """AnimatedGaugeBar.RenderInner (svGauge): its background's middle repeated over its width, the bar to its ratio"""
+    aset = game.anim_set(d["AnimationPath"], d.get("Palette") or 1)
+    w = width if width is not None else d["Width"]
+    mid, bar = frame_at_start(aset, d["BackgroundMiddleAnim"]), frame_at_start(aset, d["BarAnim"])
+    if mid:
+        mw, px, n = mid["rect"][2], x, w
+        while mw > 0 and n > 0:
+            blit_frame(canvas, aset, mid, px, y, clip_w=n if n < mw else None)
+            px, n = px + mw, n - mw
+    if bar and ratio > 0:
+        full = (w - d.get("BarOffsetWidth", 0) * 2) * min(ratio, 1.0)
+        bw, drawn = bar["rect"][2], 0
+        while bw > 0 and drawn < full:
+            blit_frame(canvas, aset, bar, x + drawn, y, clip_w=int(full - drawn) if drawn + bw > full else None)
+            drawn += bw
+
+
+# The 3DS layout of the crystal collection (frontend_survival.inl's CRYSTALS_*; the list's rows with their crystals,
+# as the game's): the hero's panels narrower, from PANEL_X to 4 px in from the right edge, the hero sprite kept at
+# their top right; the rows' gauges GAUGE_W wide, the crystals CRYSTAL_PITCH apart from CRYSTAL_X (the first's middle); the list's cursor and
+# stripes cut at the panels; the Back prompt at the bottom left (9 px in, as it is from the right), off the panels
+FIT_PANEL_X, FIT_PANEL_RIGHT = 194, 396
+FIT_GAUGE_W = 40
+FIT_CRYSTAL_X, FIT_CRYSTAL_PITCH = 95, 17
+FIT_SET_DX = (-2, -6, -15)  # (the crystal sets' pairs and labels, each this far from their place on the panel)
+
+
+def screen_crystals(game, t, fit=False, selected=0, sprite_anim="Idle", sprite_t=None, original=False):
+    """The crystal collection: the port's first layout (the game's at the 3DS screen's edges); `fit`: the port's layout
+    now (FIT_*); `original`: the game's own 480x270 screen
+    (with OX, OY 0 and the screen 480x270: as the game draws it, the rows with their crystals)"""
+    heroes, levels = frontend_data()
+    menu = Menu(game, "CrystalCollection")
+    menu.window = game.texture("Menu/Window/WindowNinePatch")
+    hero = heroes[selected]
+    crystals = MOCK_CRYSTALS.get(hero["name"], (0,) * 6)
+    total = sum(crystals)
+
+    def subtree(name):
+        top = menu.find(name)
+        out = []
+        for c in menu.controls:
+            p = c
+            while p and p is not top:
+                p = p["parent"]
+            if p is top:
+                out.append(c)
+        return out
+
+    for name in ("CharacterListItemGroup", "CharacterLevelGroup", "CharSprite"):  # (drawn by hand)
+        menu.find(name)["visible"] = False
+    panel_dx = (FIT_PANEL_X - (OX * 2 + menu.find("CharProgressionBackground")["d"]["Position"][0])) if fit else 0
+    old_w = menu.find("CharProgressionBackground")["d"]["Size"][2]
+    new_w = FIT_PANEL_RIGHT - FIT_PANEL_X if fit else old_w
+    for name in ("CharacterData", "CrystalSets"):  # (svPlace: at the 3DS screen's right edge)
+        for c in subtree(name):
+            c["dx"] = OX + panel_dx
+    for name in ("Header", "Title", "ArrowDown"):  # (...and its left edge)
+        for c in subtree(name):
+            c["dx"] = -OX
+    menu.find("ArrowUp")["visible"] = False  # (the list at its top)
+    sprite = menu.find("CharSprite")
+    sprite["dx"] = OX + (new_w - old_w + panel_dx if fit else 0)  # (the hero at the panel's right edge)
+    for name in ("CharProgressionBackground", "CrystalSets"):
+        menu.find(name)["width"] = new_w
+    if fit:
+        for k in range(3):
+            for name in ("SetCrystal%d" % (k * 2), "SetCrystal%d" % (k * 2 + 1), "SetCrystalPalette%d" % k):
+                for c in subtree(name):
+                    c["dx"] += FIT_SET_DX[k]
+        header = menu.find("MenuTextControl")  # ("Crystal Sets": centered on the panel as it was)
+        header["dx"] += round((new_w - old_w) * 110 / old_w)
+    # UpdateWithSelection
+    menu.find("Title")["text"] = game.string("mnuCrystals", "Crystals")
+    menu.find("CharName")["text"] = hero["full"]
+    level, count, ratio = power_progress(levels, total)
+    menu.find("CharLevelValue")["text"] = str(level)
+    menu.find("CharCrystalCount")["text"] = count
+    menu.find("CharLevelGauge")["ratio"] = ratio
+    menu.find("CharLevelIcon")["color"] = hero["color"]
+    hud = "2d/Animations/HUD/PlayerHUD/%s/%s" % (hero["name"], hero["name"])
+    for k in range(6):
+        c = menu.find("SetCrystal%d" % k)
+        c["color"] = (255, 255, 255, 255) if crystals[k] else CRYSTAL_GRAY
+        c["still"] = not crystals[k]
+    for k in range(3):
+        got = crystals[k * 2] > 0 and crystals[k * 2 + 1] > 0
+        menu.find("SetCrystalPalette%d" % k)["textColor"] = (255, 255, 255, 255) if got else TEXT_GRAY
+        sq = menu.find("SetCrystalPalette%dSquare" % k)
+        sq["set"] = (hud, hero["palettes"][k])
+        sq["color"] = (255, 255, 255, 255) if got else CRYSTAL_GRAY
+
+    canvas = np.zeros((SCREEN_H, SCREEN_W, 4), np.float32)
+    canvas[..., 3] = 255
+    clip = FIT_PANEL_X - 1 if fit else None
+
+    def hook(canvas, d, x, y):  # (crystalsDrawCursors, then the rows: crystalsDrawRow)
+        cursor = game.anim_set("2d/Animations/Menu/Common/Cursor/Cursor")
+        stripes = game.anim_set("2d/Animations/Menu/Common/Stripes/Stripes")
+        lx, ly = d["Position"][0], OY + d["Position"][1]
+        for k in range(min(6, len(heroes))):
+            aset = cursor if k == selected else stripes
+            blit_frame(canvas, aset, frame_at_start(aset, "Leftshort"), lx, ly + 25 * k, clip_w=clip)
+        g = menu.find("CharacterListItemGroup")
+        gx = g["d"]["Position"][0]
+        for k in range(min(6, len(heroes))):
+            draw_row(canvas, game, menu, heroes[k], levels, -gx, OY + 25 * k, fit, original)
+
+    menu.selection_hook = hook
+    menu.draw(canvas, t)
+
+    def draw_sprite():  # (CharSprite: Idle, facing left, its first palette)
+        d = sprite["d"]
+        aset = game.anim_set("2d/Animations/Players/%s/%s" % (hero["project"], hero["project"]), 1)
+        blit_frame(canvas, aset, aset.frame_at(sprite_anim, t if sprite_t is None else sprite_t),
+                   OX + d["Position"][0] + sprite["dx"], OY + d["Position"][1], flipped=True)
+
+    # (the port draws the sprite over the power levels' list; the game's menu under it: CharSprite comes before
+    # PowerLevelsGroup in CharProgressionBackground's children)
+    if fit or original:
+        draw_sprite()
+    draw_levels(canvas, game, menu, hero, levels, total, hud)
+    if not fit and not original:
+        draw_sprite()
+    back_prompt(game, canvas, left=fit)
+    return Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)[..., :3])
+
+
+def find_in(menu, name, top):
+    for c in menu.controls:
+        if c["d"].get("Name") != name:
+            continue
+        p = c["parent"]
+        while p and p is not top:
+            p = p["parent"]
+        if p is top:
+            return c
+    return None
+
+
+def draw_row(canvas, game, menu, hero, levels, x, y, fit, original=False):
+    """crystalsDrawRow: the row's parts at their places (the list item group's, moved to the row), the hero's face,
+    level and gauge; with `fit`, its crystals and their counts too (CrystalCollectionCharacterSelectionItem.Setup's
+    SetupCrystal: paused, white if had, else gray, the count when there's one)"""
+    g = menu.find("CharacterListItemGroup")
+    crystals = MOCK_CRYSTALS.get(hero["name"], (0,) * 6)
+    level, _, ratio = power_progress(levels, sum(crystals))
+    pos = lambda c: (x + c["d"]["Position"][0], y + c["d"]["Position"][1])
+    for name in ("BackgroundTip",):
+        c = find_in(menu, name, g)
+        aset = game.anim_set(c["d"]["AnimationPath"], 1)
+        blit_frame(canvas, aset, frame_at_start(aset, c["anim"]), *pos(c))
+    c = find_in(menu, "Background", g)
+    aset = game.anim_set(c["d"]["AnimationPath"], 1)
+    f = frame_at_start(aset, c["anim"])
+    px, py = pos(c)
+    for k in range(c["d"]["Repeat"][0]):
+        blit_frame(canvas, aset, f, px + k * c["d"]["TileOffset"][0], py)
+    c = find_in(menu, "CharacterListItemGauge", g)
+    gauge(canvas, game, c["d"], *pos(c), ratio, FIT_GAUGE_W if fit else None)
+    c = find_in(menu, "CharacterListItemLevelIcon", g)
+    aset = game.anim_set(c["d"]["AnimationPath"], 1)
+    blit_frame(canvas, aset, frame_at_start(aset, c["anim"]), *pos(c), hero["color"])
+    c = find_in(menu, "CharacterListItemLevelValue", g)
+    draw_text_aligned(canvas, game.font(c["d"]["TextFont"]), str(level), *pos(c), 1, (255, 255, 255, 255), BLACK)
+    c = find_in(menu, "CharacterListItemHeroFace", g)
+    aset = game.anim_set("2d/Animations/Menu/LevelComplete/%s/%s" % (hero["name"], hero["name"]), 1)
+    blit_frame(canvas, aset, frame_at_start(aset, hero["name"] + "portrait"), *pos(c))
+    if not fit and not original:
+        return
+    for k in range(6):
+        c = find_in(menu, "CharacterListItemCrystal%d" % k, g)
+        aset = game.anim_set(c["d"]["AnimationPath"], c["d"].get("Palette") or 1)
+        cx = FIT_CRYSTAL_X + FIT_CRYSTAL_PITCH * k if fit else x + c["d"]["Position"][0]
+        cy = y + c["d"]["Position"][1]
+        blit_frame(canvas, aset, frame_at_start(aset, c["anim"]), cx, cy,
+                   (255, 255, 255, 255) if crystals[k] else CRYSTAL_GRAY)
+        t = find_in(menu, "CrystalCount%d" % k, c)
+        if crystals[k]:
+            td = t["d"]
+            draw_text_aligned(canvas, game.font(td["TextFont"]), str(min(crystals[k], 99)),
+                              cx + td["Position"][0] - c["d"]["Position"][0], cy + td["Position"][1] - c["d"]["Position"][1],
+                              0, rgba(td.get("TextColor")), rgba(td.get("OutlineColor")))
+
+
+def draw_levels(canvas, game, menu, hero, levels, total, hud):
+    """crystalsDrawLevels: the power levels' list (CharacterLevelGroup's clones, 12 px apart)"""
+    grp = menu.find("CharacterLevelGroup")
+    st, ds, pl = (find_in(menu, n, grp) for n in ("CharacterLevelStatus", "CharacterLevelDesc", "CharacterLevelPalette"))
+    sd, dd = st["d"], ds["d"]
+    sf, df = game.font(sd["TextFont"]), game.font(dd["TextFont"])
+    unlocked, locked = game.string("mnuRewardUnlocked").upper(), game.string("mnuRewardLocked").upper()
+    desc_x = sd["Position"][0] + max(sf.width(unlocked), sf.width(locked)) + 10
+    dx = OX + grp["dx"]
+    for k, lv in enumerate(levels):
+        got = total >= lv["crystals"]
+        color = (255, 255, 255, 255) if got else TEXT_GRAY
+        y = OY + 12 * k
+        draw_text_aligned(canvas, sf, unlocked if got else locked, dx + sd["Position"][0], y + sd["Position"][1], 0, color)
+        tx = desc_x
+        if lv["type"] == 5:  # (a palette: its square first)
+            aset = game.anim_set(hud, hero["palettes"][lv["amount"] - 1])
+            f = frame_at_start(aset, "Palettesquare")
+            if f:
+                blit_frame(canvas, aset, f, dx + desc_x - f["pos"][0], y + pl["d"]["Position"][1], color)
+                tx += f["rect"][2] + 3
+        draw_text_aligned(canvas, df, game.string(lv["unlocks"], lv["unlocks"]), dx + tx, y + dd["Position"][1], 0, color)
+
+
+def back_prompt(game, canvas, left=False):
+    """drawPrompts(false, true): B and its Back icon, 9 px in from the 3DS screen's bottom right (or, `left`, its
+    bottom left)"""
+    icons = game.anim_set("2d/Animations/Menu/Common/Icons/Icons")
+    glyph = game.texture("Global/Controller/Switch/ButtonB")
+    f = icons.frame_at("BackWhite", 0)
+    button_off, text_off, icon_off = (0, 2), (-1, -3), (2, 0)
+    y = SCREEN_H - 9.0
+    if left:
+        x = 9.0
+    else:
+        x = SCREEN_W - 9.0 - (f["rect"][2] + button_off[0] + text_off[0] + glyph.shape[1]) + button_off[0] + text_off[0]
+    gh, gw = glyph.shape[:2]
+    blit(canvas, glyph, math.floor(x), math.floor(y + int(gh / 4.0) + button_off[1]) - gh - 1)
+    x += gw + icon_off[0]
+    blit(canvas, icons.picture(f), math.floor(x) + f["pos"][0], math.floor(y + icon_off[1]) + f["pos"][1])
+
+
 SCREENS = {"title": screen_title, "difficulty": screen_difficulty, "continue": screen_continue,
-           "gameover": screen_gameover}
+           "gameover": screen_gameover, "crystals": lambda game, t: screen_crystals(game, t),
+           "crystals_fit": lambda game, t: screen_crystals(game, t, fit=True)}
 
 
 def render(game, name, t):
-    menu, prompts = SCREENS[name](game, t)
+    r = SCREENS[name](game, t)
+    if isinstance(r, Image.Image):  # (a screen drawn whole)
+        return r
+    menu, prompts = r
     canvas = np.zeros((SCREEN_H, SCREEN_W, 4), np.float32)
     canvas[..., 3] = 255
     menu.draw(canvas, t)

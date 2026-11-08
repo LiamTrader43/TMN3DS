@@ -44,6 +44,33 @@ static const Step kScript[] = {
 	{ "results", 1200, KEY_A },
 };
 
+// The crystal collection's test (testCrystals): to it as above; on Leo (given crystals) through his palettes, then
+// through all the heroes (a second each, back to Leo), up twice, closed
+static const Step kCrystalScript[] = {
+	{ "title", 120, KEY_A },
+	{ "mainmenu", 90, KEY_DOWN }, { "mainmenu", 105, KEY_DOWN }, { "mainmenu", 120, KEY_A },
+	{ "mainmenu", 140, KEY_A },
+	{ "mainmenu", 160, KEY_DOWN }, { "mainmenu", 175, KEY_A },
+	{ "mainmenu", 1300, KEY_DOWN }, { "mainmenu", 1360, KEY_DOWN }, { "mainmenu", 1420, KEY_DOWN },
+	{ "mainmenu", 1480, KEY_DOWN }, { "mainmenu", 1540, KEY_DOWN }, { "mainmenu", 1600, KEY_DOWN },
+	{ "mainmenu", 1660, KEY_DOWN }, { "mainmenu", 1720, KEY_DOWN }, { "mainmenu", 1780, KEY_DOWN },
+	{ "mainmenu", 1840, KEY_DOWN }, { "mainmenu", 1900, KEY_DOWN },
+	{ "mainmenu", 2000, KEY_UP }, { "mainmenu", 2060, KEY_UP },
+	{ "mainmenu", 2200, KEY_B },
+};
+
+bool testCrystals(void)
+{
+	static int known = -1;
+	if (known < 0) {
+		FILE* f = fopen("sdmc:/3ds/TMN3DS/test_crystals", "rb");
+		known = f != NULL;
+		if (f)
+			fclose(f);
+	}
+	return known != 0;
+}
+
 static const char* gScreen = "";
 static int         gFrame;
 static int         gShots;
@@ -95,6 +122,12 @@ void testScreen(const char* name)
 	// (captures: each screen a second and five in, then every 10 s; a survival run every 30 s; the main menu also just
 	// before its first press)
 	bool run = !strcmp(gScreen, "survival");
+	if (testCrystals()) { // (the crystal collection's test: on Leo every 90 frames, each hero after a move)
+		if (!strcmp(gScreen, "mainmenu") && gFrame > 175 && gFrame <= 2260 &&
+		    ((gFrame < 1300 && (gFrame - 175) % 90 == 5) || (gFrame >= 1300 && gFrame % 60 == 50)))
+			testShot();
+		return;
+	}
 	if (gFrame == 60 || gFrame == 300 || (gFrame > 0 && gFrame % (run ? 1800 : 600) == 0) ||
 	    ((gFrame == 89 || gFrame == 135 || gFrame == 170) && !strcmp(gScreen, "mainmenu")) || // (135: the survival
 	                                                                                             // tutorial; 170:
@@ -110,9 +143,11 @@ void testScreen(const char* name)
 u32 testKeysDown(void)
 {
 	u32 k = hidKeysDown();
-	for (unsigned i = 0; i < sizeof(kScript) / sizeof(kScript[0]); i++)
-		if (kScript[i].frame == gFrame && !strcmp(kScript[i].screen, gScreen))
-			k |= kScript[i].keys;
+	const Step* script = testCrystals() ? kCrystalScript : kScript;
+	unsigned n = testCrystals() ? sizeof(kCrystalScript) / sizeof(kCrystalScript[0]) : sizeof(kScript) / sizeof(kScript[0]);
+	for (unsigned i = 0; i < n; i++)
+		if (script[i].frame == gFrame && !strcmp(script[i].screen, gScreen))
+			k |= script[i].keys;
 	return k;
 }
 

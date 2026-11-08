@@ -49,6 +49,8 @@ typedef struct {
 } Menu;
 
 bool menuLoad(Menu* m, const char* name);
+// The same from a copy of a menu file already in memory (menu/<name>.mnu's bytes)
+bool menuLoadCopy(Menu* m, const void* file, size_t size);
 void menuFree(Menu* m);
 // GameMenu.GetMenuObjectByName / GetChildObject: the control's index (-1 if none). Within `parent` (-1: anywhere),
 // counting nested children too.

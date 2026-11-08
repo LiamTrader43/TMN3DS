@@ -7,13 +7,9 @@
 
 #include "data.h"
 
-bool menuLoad(Menu* m, const char* name)
+// The menu file in b (taken: freed by menuFree, or here if it isn't one)
+static bool menuParse(Menu* m, uint8_t* b, size_t size)
 {
-	memset(m, 0, sizeof(*m));
-	char path[96];
-	snprintf(path, sizeof(path), "menu/%s.mnu", name);
-	size_t size;
-	uint8_t* b = dataReadFile(path, &size);
 	if (!b || size < 8 || memcmp(b, "TMNU", 4) != 0) {
 		free(b);
 		return false;
@@ -31,6 +27,25 @@ bool menuLoad(Menu* m, const char* name)
 	if (size >= records + 4 + (size_t)count * sizeof(MenuControlExt) && !memcmp(b + records, "TMNX", 4))
 		m->ext = (const MenuControlExt*)(b + records + 4);
 	return true;
+}
+
+bool menuLoad(Menu* m, const char* name)
+{
+	memset(m, 0, sizeof(*m));
+	char path[96];
+	snprintf(path, sizeof(path), "menu/%s.mnu", name);
+	size_t size;
+	uint8_t* b = dataReadFile(path, &size);
+	return menuParse(m, b, size);
+}
+
+bool menuLoadCopy(Menu* m, const void* file, size_t size)
+{
+	memset(m, 0, sizeof(*m));
+	uint8_t* b = size ? malloc(size) : NULL;
+	if (b)
+		memcpy(b, file, size);
+	return menuParse(m, b, size);
 }
 
 void menuFree(Menu* m)

@@ -10,6 +10,9 @@
 #include <strings.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#ifdef SURVIVAL_TEST
+#include <malloc.h>
+#endif
 
 #include "achievements.h"
 #include "anim.h"
@@ -21,6 +24,7 @@
 #include "howtoplay.h"
 #include "logos.h"
 #include "menu.h"
+#include "playlog.h"
 #include "saveicon.h"
 #include "settings.h"
 #include "video.h"
@@ -31,7 +35,8 @@
 #define SCREEN_W   400
 #define SCREEN_H   240
 #define DEPTH      0.9f // (everything here at one depth: drawn in order, as the menus are)
-#define MAX_SETS   128 // (preloaded: the menus' sets and each character's portrait in each palette row)
+#define MAX_SETS   256 // (preloaded: the menus' sets, each character's portrait in each palette row, the crystal
+                       // collection's faces, palette squares and hero sprites)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
 #define MAX_STRINGS 384 // (the menus', the pause menu's and story mode's)
@@ -583,12 +588,51 @@ static void menuSetup(FeMenu* m, const char* keep, const char* skip)
 	}
 }
 
+// Menu files kept in memory (menuKeep, with the menus' preload: the crystal collection's), opened from there with no
+// SD card read; freed with the menus (menuKeptFree)
+static struct {
+	char   name[24];
+	void*  file;
+	size_t size;
+} gMenuKept[2];
+
+static void menuKeep(const char* name)
+{
+	for (unsigned k = 0; k < sizeof(gMenuKept) / sizeof(gMenuKept[0]); k++) {
+		if (gMenuKept[k].file && !strcmp(gMenuKept[k].name, name))
+			return;
+		if (gMenuKept[k].file)
+			continue;
+		char path[96];
+		snprintf(path, sizeof(path), "menu/%s.mnu", name);
+		gMenuKept[k].file = dataReadFile(path, &gMenuKept[k].size);
+		snprintf(gMenuKept[k].name, sizeof(gMenuKept[k].name), "%s", name);
+		return;
+	}
+}
+
+static void menuKeptFree(void)
+{
+	for (unsigned k = 0; k < sizeof(gMenuKept) / sizeof(gMenuKept[0]); k++) {
+		free(gMenuKept[k].file);
+		memset(&gMenuKept[k], 0, sizeof(gMenuKept[k]));
+	}
+}
+
+static bool menuLoadKept(Menu* menu, const char* name)
+{
+	for (unsigned k = 0; k < sizeof(gMenuKept) / sizeof(gMenuKept[0]); k++)
+		if (gMenuKept[k].file && !strcmp(gMenuKept[k].name, name))
+			return menuLoadCopy(menu, gMenuKept[k].file, gMenuKept[k].size);
+	return menuLoad(menu, name);
+}
+
 static FeMenu* menuOpenEx(const char* name, const char* keep, const char* skip)
 {
 	FeMenu* m = calloc(1, sizeof(FeMenu));
 	if (!m)
 		return NULL;
-	if (!menuLoad(&m->menu, name)) {
+	if (!menuLoadKept(&m->menu, name)) {
 		free(m);
 		return NULL;
 	}
@@ -835,9 +879,9 @@ typedef struct {
 #define MAX_PROMPTS 4
 
 // ButtonDisplay.RefreshLayout and Render, horizontal, its origin 9 pixels in from the screen's bottom right (the 3DS
-// screen's, as the HUD's prompts are): the buttons in their order, a text upper case in `textFont`, white over a black
-// copy a pixel lower, both outlined `outline`
-static void drawPromptRow(const Prompt* p, int n, const char* textFont, u32 outline)
+// screen's, as the HUD's prompts are; `left`: its bottom left, the first button 9 pixels in): the buttons in their order,
+// a text upper case in `textFont`, white over a black copy a pixel lower, both outlined `outline`
+static void drawPromptRowAt(const Prompt* p, int n, const char* textFont, u32 outline, bool left)
 {
 	int iconSet = loadSet("anim/Menu/Common/Icons/Icons.anm", 1);
 	if (iconSet < 0)
@@ -865,7 +909,7 @@ static void drawPromptRow(const Prompt* p, int n, const char* textFont, u32 outl
 		}
 		x -= (float)(w + (int)kButtonOffset[0] + (int)kTextOffset[0] + p[k].glyph->w);
 	}
-	x += kButtonOffset[0] + kTextOffset[0];
+	x = left ? 9 : x + kButtonOffset[0] + kTextOffset[0];
 	for (int k = 0; k < n; k++) {
 		const ButtonGlyph* g = p[k].glyph;
 		// (ButtonRender: its bottom a pixel above the baseline, centered a quarter of its height down)
@@ -891,6 +935,11 @@ static void drawPromptRow(const Prompt* p, int n, const char* textFont, u32 outl
 		}
 		x += kButtonOffset[0];
 	}
+}
+
+static void drawPromptRow(const Prompt* p, int n, const char* textFont, u32 outline)
+{
+	drawPromptRowAt(p, n, textFont, outline, false);
 }
 
 // With `accept` Accept (A, the OK icon), then with `cancel` Cancel (B, the Back icon)
@@ -1135,6 +1184,8 @@ static bool crystalsOpen(void);
 static bool crystalsTick(float dt, u32 down);
 static void crystalsDraw(void);
 static void crystalsClose(void);
+static void crystalsPreload(void);
+static void crystalsFreePreload(void);
 static int  runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level);
 static bool gMainMenuStoryNew; // (story mode picked: a new story, else Continue)
 static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected);
@@ -1702,7 +1753,7 @@ static void preloadSet(const char* path, int row)
 // Everything the menus show, loaded behind the black before the title (so nothing loads while they're on screen):
 // the title's, the main menu's and the character select's sets with all their sheets, each character's portrait in
 // each palette row it can be picked in, the lists' cursor and stripes, the prompts' icons, the fonts; then the story
-// intro's pictures, with room enough for them.
+// intro's pictures, with room enough for them; then the crystal collection's (crystalsPreload).
 static void preloadAll(C3D_RenderTarget* top)
 {
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -1746,10 +1797,33 @@ static void preloadAll(C3D_RenderTarget* top)
 	audioPreloadMusic("MISC_Character_Select_Loop");
 	audioPreloadMusic(INTRO_SONG);
 	audioLoadBank(INTRO_BANK);
+#ifdef SURVIVAL_TEST
+	u32 freeAtIntro = linearSpaceFree();
+#endif
 	if (!gIntro && linearSpaceFree() >= (u32)INTRO_MIN_FREE_MB * 1024 * 1024) {
 		gIntro = endingCreate(INTRO_NAME);
 		endingPreload(gIntro);
 	}
+#ifdef SURVIVAL_TEST
+	playlogNote("story intro %s: %.1f MB graphics memory free at its check (%d needed)",
+	            gIntro ? "preloaded" : "not preloaded", freeAtIntro / 1048576.0f, INTRO_MIN_FREE_MB);
+	u32 freeBefore = linearSpaceFree();
+	size_t heapBefore = mallinfo().uordblks;
+#endif
+	// The crystal collection's (with survival in the data), after the intro's check: what's left after it
+	crystalsPreload();
+#ifdef SURVIVAL_TEST
+	int used = 0;
+	for (int s = 0; s < MAX_SETS; s++)
+		used += gSets[s].path[0] != 0;
+	struct mallinfo mi = mallinfo();
+	playlogNote("menus preloaded: %d/%d sets, %.1f MB graphics memory free, heap %.2f MB in use (%s); the crystal "
+	            "collection's %.2f MB graphics memory, %.2f MB heap",
+	            used, MAX_SETS, linearSpaceFree() / 1048576.0f, mi.uordblks / 1048576.0f,
+	            dataIsNew3DS() ? "New 3DS" : "Old 3DS", (freeBefore - linearSpaceFree()) / 1048576.0f,
+	            ((double)mi.uordblks - (double)heapBefore) / 1048576.0);
+	playlogFlush();
+#endif
 }
 
 int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out)
@@ -1925,6 +1999,8 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	logosFree();
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
+	crystalsFreePreload();
+	menuKeptFree();
 	freeAllSets();
 	freeFrontendData();
 	return ok;

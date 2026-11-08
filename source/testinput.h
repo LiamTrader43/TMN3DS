@@ -14,6 +14,9 @@ struct Scene;
 struct Player;
 // The bot's buttons this frame (held, down) and circle pad, for the survival run's player
 void testBotInput(const struct Scene* s, const struct Player* p, u32* held, u32* down, float* sx, float* sy);
+// With sdmc:/3ds/TMN3DS/test_crystals there: the crystal collection's own test (some heroes given crystals while it's
+// open, all its heroes gone through, screenshots), the script ending when it's closed
+bool testCrystals(void);
 #define hidKeysDown() testKeysDown()
 #define hidKeysHeld() testKeysHeld()
 #else
