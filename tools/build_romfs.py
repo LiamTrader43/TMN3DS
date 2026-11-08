@@ -94,12 +94,15 @@ FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline"
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission", "HowToPlayBG",
          "HowToPlayFG", "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
+# Survival's dimensions (SurvivalDimensionList's names: their title cards, their names' strings)
+SURVIVAL_DIMENSION_NAMES = ["Usagi", "Comics", "Future", "Gaming", "Aftermath", "Paradox"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
 MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait,TitleScreen", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup",
               "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe,SurvivalGroup,SurvivalPerkStripe,SurvivalPortalCollapseGroup",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",
-              "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header", "GrabReaction",
+              "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header," +
+              ",".join("SurvivalDimension" + d for d in SURVIVAL_DIMENSION_NAMES), "GrabReaction",
               "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG",
               "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
@@ -192,10 +195,10 @@ STRINGS = {
                         "mnuPowerLevelUpNinjaPowerreward",
                         "mnuPowerLevelUpLifereward", "mnuSurvivalPowerLevelExtraHP", "mnuSurvivalPowerLevelExtraNP",
                         "mnuSurvivalPowerLevelExtraNPRadical", "mnuSurvivalPowerLevelExtraLife", "mnuPalette",
-                        "mnuPerkReward"] +
+                        "mnuPerkReward", "mnuSurvivalLoadingTravel", "mnuSurvivalDimension"] +
                        ["mnuPerk%s%s" % (k, d) for k in SURVIVAL_PERKS for d in ("", "Desc")] +
                        ["mnu" + m for m in SURVIVAL_MODIFIERS] +
-                       ["mnuDimension" + d for d in ("Usagi", "Comics", "Future", "Gaming", "Aftermath", "Paradox")],
+                       ["mnuDimension" + d for d in SURVIVAL_DIMENSION_NAMES],
     "TurtleLairStrings": ["mnuFoundIn", "mnuFoundInPlural"] +
                          ["mnuNPC%s%s" % (c, k) for c in SIDE_MISSION_COLLECTIBLES for k in ("NameSingular", "Desc")] +
                          ["mnuNPC%s%s" % (c, k) for c in CAMEOS for k in ("Name", "Desc")] +

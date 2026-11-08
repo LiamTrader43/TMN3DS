@@ -133,6 +133,23 @@ static bool readStage(TitleCard* tc, int stage)
 	return found;
 }
 
+// The card's pictures and texts' controls: its picture (a stage's or a dimension's control) with what's over it (the
+// boss, the dimension's crystal), the header with its footer and texts
+static void setUp(TitleCard* tc, int card, const char* over)
+{
+	loadAnim(tc, &tc->background, card, true);
+	loadAnim(tc, &tc->boss, menuFind(&tc->menu, over, card), true);
+	int header = menuFind(&tc->menu, "Header", -1);
+	loadAnim(tc, &tc->header, header, false);
+	loadAnim(tc, &tc->footer, menuFind(&tc->menu, "Footer", header), false);
+	tc->episodeNumber = menuFind(&tc->menu, "EpisodeNumber", header);
+	tc->episodeTitle = menuFind(&tc->menu, "EpisodeTitle", header);
+	tc->location = menuFind(&tc->menu, "Location", header);
+	tc->locationName = menuFind(&tc->menu, "LocationName", header);
+	upper(tc->numberText); // (their Case: uppercase)
+	upper(tc->locationText);
+}
+
 TitleCard* titleCardCreate(int stage, const GameFont* (*font)(const char* name))
 {
 	TitleCard* tc = calloc(1, sizeof(TitleCard));
@@ -145,20 +162,57 @@ TitleCard* titleCardCreate(int stage, const GameFont* (*font)(const char* name))
 		titleCardDestroy(tc);
 		return NULL;
 	}
-	int stageCtl = menuFind(&tc->menu, name, -1);
 	char bossName[16];
 	snprintf(bossName, sizeof(bossName), "Boss_%02d", stage);
-	loadAnim(tc, &tc->background, stageCtl, true);
-	loadAnim(tc, &tc->boss, menuFind(&tc->menu, bossName, stageCtl), true);
-	int header = menuFind(&tc->menu, "Header", -1);
-	loadAnim(tc, &tc->header, header, false);
-	loadAnim(tc, &tc->footer, menuFind(&tc->menu, "Footer", header), false);
-	tc->episodeNumber = menuFind(&tc->menu, "EpisodeNumber", header);
-	tc->episodeTitle = menuFind(&tc->menu, "EpisodeTitle", header);
-	tc->location = menuFind(&tc->menu, "Location", header);
-	tc->locationName = menuFind(&tc->menu, "LocationName", header);
-	upper(tc->numberText); // (their Case: uppercase)
-	upper(tc->locationText);
+	setUp(tc, menuFind(&tc->menu, name, -1), bossName);
+	return tc;
+}
+
+// menu/SurvivalStrings.txt's text for an id ("" if it hasn't it)
+static void survivalString(const char* text, const char* id, char* out, size_t size)
+{
+	out[0] = 0;
+	size_t n = strlen(id);
+	for (const char* line = text; line && *line;) {
+		const char* end = strchr(line, '\n');
+		if (!strncmp(line, id, n) && line[n] == '\t') {
+			size_t len = (end ? (size_t)(end - line) : strlen(line)) - n - 1;
+			if (len > 0 && line[n + 1 + len - 1] == '\r')
+				len--;
+			snprintf(out, size, "%.*s", (int)len, line + n + 1);
+			return;
+		}
+		line = end ? end + 1 : NULL;
+	}
+}
+
+TitleCard* titleCardCreateSurvival(const char* dimension, const GameFont* (*font)(const char* name))
+{
+	TitleCard* tc = calloc(1, sizeof(TitleCard));
+	if (!tc)
+		return NULL;
+	tc->font = font;
+	char name[48], crystal[48], dimensionId[48];
+	snprintf(name, sizeof(name), "SurvivalDimension%s", dimension);
+	snprintf(crystal, sizeof(crystal), "Crystal%s", dimension);
+	snprintf(dimensionId, sizeof(dimensionId), "mnuDimension%s", dimension);
+	size_t size;
+	char* raw = dataReadFile("menu/SurvivalStrings.txt", &size);
+	char* text = raw ? realloc(raw, size + 1) : NULL;
+	if (!text) {
+		free(raw);
+	} else {
+		text[size] = 0;
+		survivalString(text, "mnuSurvivalLoadingTravel", tc->titleText, sizeof(tc->titleText));
+		survivalString(text, "mnuSurvivalDimension", tc->locationTitle, sizeof(tc->locationTitle));
+		survivalString(text, dimensionId, tc->locationText, sizeof(tc->locationText));
+		free(text);
+	}
+	if (!menuLoad(&tc->menu, "TitleCard") || menuFind(&tc->menu, name, -1) < 0) {
+		titleCardDestroy(tc);
+		return NULL;
+	}
+	setUp(tc, menuFind(&tc->menu, name, -1), crystal); // (no episode number: hidden)
 	return tc;
 }
 

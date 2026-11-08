@@ -95,7 +95,8 @@ void testScreen(const char* name)
 	// before its first press)
 	bool run = !strcmp(gScreen, "survival");
 	if (gFrame == 60 || gFrame == 300 || (gFrame > 0 && gFrame % (run ? 1800 : 600) == 0) ||
-	    ((gFrame == 89 || gFrame == 170) && !strcmp(gScreen, "mainmenu"))) // (170: survival's list, its 2nd item)
+	    ((gFrame == 89 || gFrame == 170) && !strcmp(gScreen, "mainmenu")) || // (170: survival's list, its 2nd item)
+	    (gFrame == 30 && !strcmp(gScreen, "titlecard"))) // (a dimension's title card: in, as it loads)
 		testShot();
 }
 

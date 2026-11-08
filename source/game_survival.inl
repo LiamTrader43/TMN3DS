@@ -282,20 +282,15 @@ static void survPreloadEffects(Scene* s, const LvlSurvival* sv)
 	}
 }
 
-// SurvivalManager.LoadDimension (TravelToDimension's context: the last dimension's scene gone, the current one's level
-// and stage loaded), SurvivalContext.Init and Reset, ContextManager.DoneLoading. False (*failed: what) if it couldn't.
-static bool survLoad(Hud* hud, bool first, const char** failed)
+// The current dimension's level and stage loaded (the last one's already gone), SurvivalContext.Init and Reset,
+// ContextManager.DoneLoading. False (*failed: what) if it couldn't.
+static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 {
 	const LvlSurvivalDimension* d = &gSurvInfo.dims[gSurvInfo.currentDimension];
 	char levelPath[64], stagePath[96], lower[16];
 	survLower(d->name, lower, sizeof(lower));
 	snprintf(levelPath, sizeof(levelPath), "level/Survival_%s.lvl", d->name);
 	snprintf(stagePath, sizeof(stagePath), "stage/Survival/Dimension_%s_BasePacked.stg", lower);
-	gSurvActive = false;
-	gSurvival = NULL;
-	freeRooms();
-	if (gLevel.blob)
-		levelFree(&gLevel);
 	// (the next level's file first: the sets it names kept as the others go)
 	setLevelCopies(levelPath);
 	void* blob = readLevel(levelPath, NULL);
@@ -365,8 +360,6 @@ static bool survLoad(Hud* hud, bool first, const char** failed)
 	contextFadeOut(0, (const uint8_t[4]){ 0, 0, 0, 255 });
 	gContextFade.requestFadeOut = false;
 	survivalContextDoneLoading(&gSurvRun);
-	// (StartContextFadeIn: SurvivalContext.ContextFadeIn, the dimension's music)
-	audioPlayMusic(d->music, d->musicIntro, true, false, 1);
 	// The drawing: the stage's pieces with their objects, the foreground's fade, the portals' icons, the player's
 	// sheets (it isn't in until it's spawned), its HUD's
 	linkStageAnims(&gLevel, st, 0);
@@ -407,6 +400,81 @@ static bool survLoad(Hud* hud, bool first, const char** failed)
 	hudStart(hud, scene, &gPlayer); // (each dimension's scene its own MainHUD)
 	hudSurvivalStart(hud, &gSurv);
 	gSurvActive = true;
+	return true;
+}
+
+// GameContextManager.SwitchToContext to a SurvivalContext: the dimension's title card (its SurvivalDimension<name>
+// picture and crystal, "Travelling to...", "Dimension:" and its name), faded in from the black over 0.5 s, then the
+// title card jingle (no song timer, no voice line: it goes as soon as the loading's done). Its pictures are loaded
+// before the dimension's and go with it. NULL if the data hasn't it.
+static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension)
+{
+	if (!top)
+		return NULL;
+	dataUseVideoMemory(false); // (the card's pictures go when it does)
+	TitleCard* tc = titleCardCreateSurvival(dimension, fontNamed);
+	dataUseVideoMemory(true); // (the dimension's, from here on)
+	if (!tc)
+		return NULL;
+	for (float fade = TITLE_CARD_FADE; fade > 0 && aptMainLoop();) {
+		hidScanInput();
+#ifdef SURVIVAL_TEST
+		testScreen("titlecard");
+#endif
+		fade -= FRAME_TIME;
+		titleCardTick(tc, FRAME_TIME);
+		audioTick(FRAME_TIME);
+		drawTitleCardFrame(top, tc, fade > 0 ? fade / TITLE_CARD_FADE : 0);
+	}
+	audioPlayMusic("MISC_Title_Card", "", false, false, 1);
+	audioTick(FRAME_TIME);
+	return tc;
+}
+
+// The loading done: the card fades out to black (_titleCardFade.StartFade(0.5)) and goes. (The jingle, starved while
+// the dimension loaded (nothing feeds its stream then), stopped first rather than picked up again mid-way.)
+static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
+{
+	if (!tc)
+		return;
+	audioStopMusic(0);
+	for (float t = TITLE_CARD_FADE; t > 0 && aptMainLoop();) {
+		hidScanInput();
+#ifdef SURVIVAL_TEST
+		testScreen("titlecard");
+#endif
+		t -= FRAME_TIME;
+		titleCardTick(tc, FRAME_TIME);
+		audioTick(FRAME_TIME);
+		drawTitleCardFrame(top, tc, 1 - (t > 0 ? t : 0) / TITLE_CARD_FADE);
+	}
+	titleCardDestroy(tc);
+}
+
+// SurvivalManager.LoadDimension (TravelToDimension's context switch): the last dimension's scene gone, the next one's
+// title card in, the dimension loaded behind it (the card's last frame on screen meanwhile), the card out, then
+// StartContextFadeIn's music. False (*failed: what) if it couldn't load.
+static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, const char** failed)
+{
+	const LvlSurvivalDimension* d = &gSurvInfo.dims[gSurvInfo.currentDimension];
+	gSurvActive = false;
+	gSurvival = NULL;
+	freeRooms();
+	if (gLevel.blob)
+		levelFree(&gLevel);
+	TitleCard* card = survCardIn(top, d->name);
+	bool hadCard = card != NULL;
+	if (!survLoadDimension(hud, first, failed)) {
+		titleCardDestroy(card);
+		return false;
+	}
+	survCardOut(top, card);
+	// (the preload's sheets that didn't fit beside the card's, loaded now it's gone: behind the black)
+	for (int i = 0; hadCard && i < gSheetSetCount; i++)
+		if (gSheetSets[i].ok)
+			animRetryFailedSheets(&gSheetSets[i].view);
+	// (StartContextFadeIn: SurvivalContext.ContextFadeIn, the dimension's music)
+	audioPlayMusic(d->music, d->musicIntro, true, false, 1);
 	animResetLateLoads();
 	return true;
 }
@@ -582,7 +650,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		C2D_SceneBegin(top);
 		C3D_FrameEnd(0);
 		gSurvPlayerSet = dataSet(gSurvChr->animSet);
-		loaded = gSurvPlayerSet && survLoad(hud, true, &failed);
+		loaded = gSurvPlayerSet && survLoad(top, hud, true, &failed);
 		if (!gSurvPlayerSet)
 			failed = gSurvChr->animSet;
 	}
@@ -706,7 +774,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				animSetLateLogging(false);
 				playlogNote("dimension %s, level %d", gSurvInfo.dims[gSurvInfo.currentDimension].name, gSurvInfo.level);
 				playlogFlush();
-				if (!survLoad(hud, false, &failed)) {
+				if (!survLoad(top, hud, false, &failed)) {
 					consoleClear();
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the dimension");
 					printf("Graphics memory free: %.1f MB\nSTART to go on.\n", linearSpaceFree() / 1048576.0f);
