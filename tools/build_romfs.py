@@ -158,7 +158,7 @@ STRINGS = {
     "FrontendStrings": ["chr" + c for c in CHARACTERS] + [
         "mnuPressAnyButton", "mnuTitleLegal", "mnuSelectCharacter", "mnuPressToJoin", "mnuEasy", "mnuNormal", "mnuHard",
         "mnuContinueTitle", "mnuGameOver", "mnuContinueContinue", "mnuContinueAbandon", "mnuContinueRemainingContinues",
-        "mnuArcadeMode", "mnuExit"],
+        "mnuArcadeMode", "mnuExit", "mnuArcadeTutorialTitle", "mnuArcadeTutorial"],
     "PauseStrings": [
         "mnuPaused", "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu", "mnuReturnToMainMenuWarning",
         "pauseTime", "mnuFilterDifficulty", "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume", "mnuVoiceOverVolume",
@@ -195,7 +195,8 @@ STRINGS = {
                         "mnuPowerLevelUpNinjaPowerreward",
                         "mnuPowerLevelUpLifereward", "mnuSurvivalPowerLevelExtraHP", "mnuSurvivalPowerLevelExtraNP",
                         "mnuSurvivalPowerLevelExtraNPRadical", "mnuSurvivalPowerLevelExtraLife", "mnuPalette",
-                        "mnuPerkReward", "mnuSurvivalLoadingTravel", "mnuSurvivalDimension"] +
+                        "mnuPerkReward", "mnuSurvivalLoadingTravel", "mnuSurvivalDimension", "mnuSurvivalTitle",
+                        "mnuSurvivalTutorial"] +
                        ["mnuPerk%s%s" % (k, d) for k in SURVIVAL_PERKS for d in ("", "Desc")] +
                        ["mnu" + m for m in SURVIVAL_MODIFIERS] +
                        ["mnuDimension" + d for d in SURVIVAL_DIMENSION_NAMES],

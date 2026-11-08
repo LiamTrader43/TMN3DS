@@ -30,6 +30,7 @@ static const Step kScript[] = {
 	{ "title", 120, KEY_A },
 	// the main menu: Survival, its list; the crystal collection, a few heroes down and back; then Start Game
 	{ "mainmenu", 90, KEY_DOWN }, { "mainmenu", 105, KEY_DOWN }, { "mainmenu", 120, KEY_A },
+	{ "mainmenu", 140, KEY_A }, // (its tutorial popup, the first time this session: accepted)
 	{ "mainmenu", 160, KEY_DOWN }, { "mainmenu", 175, KEY_A },
 	{ "mainmenu", 360, KEY_DOWN }, { "mainmenu", 450, KEY_DOWN }, { "mainmenu", 540, KEY_UP },
 	{ "mainmenu", 660, KEY_B },
@@ -95,7 +96,9 @@ void testScreen(const char* name)
 	// before its first press)
 	bool run = !strcmp(gScreen, "survival");
 	if (gFrame == 60 || gFrame == 300 || (gFrame > 0 && gFrame % (run ? 1800 : 600) == 0) ||
-	    ((gFrame == 89 || gFrame == 170) && !strcmp(gScreen, "mainmenu")) || // (170: survival's list, its 2nd item)
+	    ((gFrame == 89 || gFrame == 135 || gFrame == 170) && !strcmp(gScreen, "mainmenu")) || // (135: the survival
+	                                                                                             // tutorial; 170:
+	                                                                                             // survival's list)
 	    (gFrame == 30 && !strcmp(gScreen, "titlecard"))) // (a dimension's title card: in, as it loads)
 		testShot();
 }

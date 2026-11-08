@@ -3386,6 +3386,71 @@ static int portraitSlides(FeMenu* m, PortraitSlide* slides, int max)
 	return count;
 }
 
+// MainMenu's popups (ContextManager.Popup, OkBack): the story reset's prompts (no title) and the modes' tutorials, once a
+// session each (_showedArcadePopupThisSession, _showedSurvivalPopupThisSession: a title over the text)
+enum { POPUP_FOR_RESET_STORY, POPUP_FOR_RESET_HEROES, POPUP_FOR_ARCADE, POPUP_FOR_SURVIVAL };
+typedef struct {
+	FeMenu*     m;
+	ButtonGlyph window;
+	int         dialog, box, titleSection, titleText;
+	int         forWhat; // (POPUP_FOR_*; -1: none shown)
+} MainPopup;
+static bool gShowedArcadePopup, gShowedSurvivalPopup;
+
+// Popup.Show / PreparePopup: the text (and the title, its TitleSection shown only with one)
+static void mainPopupShow(MainPopup* p, const char* title, const char* text, int forWhat)
+{
+	if (!p->m) {
+		p->m = gMenus[1] = menuOpenEx("Popup", NULL, NULL);
+		loadGlyph(&p->window, "WindowNinePatch");
+		p->dialog = p->m ? find(p->m, "DialogControl", -1) : -1;
+		p->box = p->m ? find(p->m, "ColoredBoxControl", -1) : -1;
+		p->titleSection = p->m ? find(p->m, "TitleSection", -1) : -1;
+		p->titleText = p->m ? find(p->m, "TitleText", p->titleSection) : -1;
+		if (p->box >= 0)
+			p->m->ctl[p->box].visible = false;
+	}
+	if (!p->m)
+		return;
+	if (p->titleSection >= 0)
+		p->m->ctl[p->titleSection].visible = title && title[0];
+	if (p->titleText >= 0)
+		snprintf(p->m->ctl[p->titleText].text, sizeof(p->m->ctl[0].text), "%s", title ? title : "");
+	if (p->dialog >= 0)
+		setDialogText(p->m, p->dialog, text);
+	p->forWhat = forWhat;
+}
+
+// Popup.Render: the overlay, then the window the text box's width (264) and its lines' height (12 each, 32 more), and
+// the title section's with a title (from the window's top to its bar's bottom: 22 down to the Cursor "Center" bar, 9
+// over its point, 19 high: 32), centered on the screen; the title section 22 down in it, the text 8 down from the
+// window's top or the title section's bottom
+static void mainPopupDraw(MainPopup* p, float ox, float oy)
+{
+	FeMenu* m = p->m;
+	if (!m || p->forWhat < 0)
+		return;
+	int lines = p->dialog >= 0 && m->ctl[p->dialog].dialog ? m->ctl[p->dialog].dialog->lineCount : 1;
+	bool titled = p->titleSection >= 0 && m->ctl[p->titleSection].visible;
+	float title = titled ? 32.0f : 0.0f;
+	float w = 264, h = (float)(lines * 12 + 32) + title;
+	float wx = roundf(((float)HUD_W - w) / 2), wy = roundf(((float)HUD_H - h) / 2);
+	if (p->dialog >= 0) {
+		m->ctl[p->dialog].dx = wx - m->menu.controls[p->dialog].x;
+		m->ctl[p->dialog].dy = wy + 8 + title - m->menu.controls[p->dialog].y;
+	}
+	if (titled) { // (TitleSection.Position.WithY(22 + the window's); its text where it is in it)
+		float dy = wy + 22 - m->menu.controls[p->titleSection].y;
+		m->ctl[p->titleSection].dy = dy;
+		if (p->titleText >= 0)
+			m->ctl[p->titleText].dy = dy;
+	}
+	if (p->box >= 0)
+		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(m->menu.controls[p->box].boxColor));
+	drawNinePatch(&p->window, 6, ox + wx, oy + wy, w, h);
+	menuDraw(m, ox, oy);
+}
+
 // 1: picked (*difficulty), 0: back to the title, 2: Exit (ContextManager.Exit), 4: How To Play (the main menu's: story
 // mode's, then back to the main menu), -1: the app is closing. Achievements: its Turtle Lair, the Dojo only, there and
 // back through StateFadeToSection (0.5 s out, the section switched, 0.5 s in). From the title
@@ -3445,10 +3510,8 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	lairReset(); // (MainMenu.Init / Reset: its TurtleLair's)
 	gMainMenu.state = -1;
 	mainMenuChangeState(m, state);
-	// (the reset's Popup, OkBack: opened as it's asked for)
-	FeMenu* popup = NULL;
-	ButtonGlyph popupWindow = { 0 };
-	int popupDialog = -1, popupBox = -1, popupFor = -1; // (popupFor: the reset item it confirms, -1: none shown)
+	// (the menu's Popup, OkBack: opened as it's asked for)
+	MainPopup popup = { .dialog = -1, .box = -1, .titleSection = -1, .titleText = -1, .forWhat = -1 };
 	Fade fade = { 1, 0, fromTitle ? 2.0f : 1.0f };
 	bool music = false, leaving = false;
 	int result = -1, leaveResult = 0, section = -1; // (section: StateFadeToSection's next one, -1 none)
@@ -3487,23 +3550,34 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			music = false;
 			fadeTo(&fade, 1, 0.5f);
 		}
-		if (!leaving && fade.level <= 0 && popupFor >= 0) {
-			// ConfirmedResetGamePopup / ConfirmedResetHeroProgressionPopup: accepted, the save reset (the heroes' power
-			// levels too for the second), then the difficulty (Normal selected); else back to the reset list's first item
+		if (!leaving && fade.level <= 0 && popup.forWhat >= 0) {
+			int what = popup.forWhat;
 			if (down & KEY_A) {
 				playSound("Menus\\MainMenu_Confirm");
-				SaveGame* s = saveGet();
-				saveResetStory(s);
-				if (popupFor == 1)
-					saveResetHeroes(s);
-				saveWrite();
-				gMainMenu.difficultySelection = 1;
-				mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
-				popupFor = -1;
-			} else if (down & KEY_B) {
+				if (what == POPUP_FOR_ARCADE) { // (ConfirmArcadeTutorial: GameMode Arcade, its menu: Normal selected)
+					gMainMenu.story = false;
+					gMainMenu.difficultySelection = 1;
+					mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+				} else if (what == POPUP_FOR_SURVIVAL) { // (ConfirmSurvivalTutorial: GameMode Survival, SurvivalGame)
+					gMainMenu.story = false;
+					mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
+				} else {
+					// ConfirmedResetGamePopup / ConfirmedResetHeroProgressionPopup: the save reset (the heroes' power
+					// levels too for the second), then the difficulty (Normal selected)
+					SaveGame* s = saveGet();
+					saveResetStory(s);
+					if (what == POPUP_FOR_RESET_HEROES)
+						saveResetHeroes(s);
+					saveWrite();
+					gMainMenu.difficultySelection = 1;
+					mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+				}
+				popup.forWhat = -1;
+			} else if (down & KEY_B) { // (Back: the popup gone; the reset's, back to its list's first item)
 				playSound("Menus\\MainMenu_Back");
-				gMainMenu.resetSelection = 0;
-				popupFor = -1;
+				if (what == POPUP_FOR_RESET_STORY || what == POPUP_FOR_RESET_HEROES)
+					gMainMenu.resetSelection = 0;
+				popup.forWhat = -1;
 			}
 			down = 0;
 		}
@@ -3535,10 +3609,16 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					if (item == MAIN_ITEM_STORY) { // (GameMode Story: StartGame)
 						gMainMenu.story = true;
 						mainMenuChangeState(m, MAIN_MENU_START_GAME);
+					} else if (item == MAIN_ITEM_ARCADE && !gShowedArcadePopup) { // (its tutorial, the first time)
+						mainPopupShow(&popup, str("mnuArcadeTutorialTitle"), str("mnuArcadeTutorial"), POPUP_FOR_ARCADE);
+						gShowedArcadePopup = true;
 					} else if (item == MAIN_ITEM_ARCADE) { // (Arcade, then its Start Game: Normal selected)
 						gMainMenu.story = false;
 						gMainMenu.difficultySelection = 1;
 						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
+					} else if (item == MAIN_ITEM_SURVIVAL && !gShowedSurvivalPopup) { // (its tutorial, the first time)
+						mainPopupShow(&popup, str("mnuSurvivalTitle"), str("mnuSurvivalTutorial"), POPUP_FOR_SURVIVAL);
+						gShowedSurvivalPopup = true;
 					} else if (item == MAIN_ITEM_SURVIVAL) { // (GameMode Survival: SurvivalGame)
 						gMainMenu.story = false;
 						mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
@@ -3600,18 +3680,9 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					}
 				} else if (gMainMenu.state == MAIN_MENU_RESET_GAME) {
 					// (the reset's popup: mnuResetStoryPrompt, or mnuResetPowerLevelsPrompt for the power levels too)
-					if (!popup) {
-						popup = gMenus[1] = menuOpenEx("Popup", NULL, POPUP_SKIP);
-						loadGlyph(&popupWindow, "WindowNinePatch");
-						popupDialog = popup ? find(popup, "DialogControl", -1) : -1;
-						popupBox = popup ? find(popup, "ColoredBoxControl", -1) : -1;
-						if (popupBox >= 0)
-							popup->ctl[popupBox].visible = false;
-					}
-					if (popup && popupDialog >= 0)
-						setDialogText(popup, popupDialog,
-						              str(gMainMenu.resetSelection == 0 ? "mnuResetStoryPrompt" : "mnuResetPowerLevelsPrompt"));
-					popupFor = gMainMenu.resetSelection;
+					mainPopupShow(&popup, NULL,
+					              str(gMainMenu.resetSelection == 0 ? "mnuResetStoryPrompt" : "mnuResetPowerLevelsPrompt"),
+					              gMainMenu.resetSelection == 0 ? POPUP_FOR_RESET_STORY : POPUP_FOR_RESET_HEROES);
 				}
 			} else if (down & KEY_B) {
 				playSound("Menus\\MainMenu_Back");
@@ -3649,21 +3720,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			lairDraw();
 		if (gMainMenu.state == MAIN_MENU_CRYSTALS) // (the crystal collection over the main menu, its own prompts)
 			crystalsDraw();
-		if (popupFor >= 0 && popup) {
-			// Popup.Show: the overlay, then the window the text box's width (264) and its lines' height (12 each, 32
-			// more) centered on the screen, the text 8 px down in it
-			int lines = popupDialog >= 0 && popup->ctl[popupDialog].dialog ? popup->ctl[popupDialog].dialog->lineCount : 1;
-			float w = 264, h = (float)(lines * 12 + 32);
-			float wx = roundf(((float)HUD_W - w) / 2), wy = roundf(((float)HUD_H - h) / 2);
-			if (popupDialog >= 0) {
-				popup->ctl[popupDialog].dx = wx - popup->menu.controls[popupDialog].x;
-				popup->ctl[popupDialog].dy = wy + 8 - popup->menu.controls[popupDialog].y;
-			}
-			if (popupBox >= 0)
-				C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(popup->menu.controls[popupBox].boxColor));
-			drawNinePatch(&popupWindow, 6, ox + wx, oy + wy, w, h);
-			menuDraw(popup, ox, oy);
-		}
+		mainPopupDraw(&popup, ox, oy);
 		if (gMainMenu.state != MAIN_MENU_CRYSTALS)
 			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
 		frameEnd(&fade);
@@ -3677,9 +3734,9 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	crystalsClose();
 	freeGlyph(&gMainMenu.arrowLeft);
 	freeGlyph(&gMainMenu.arrowRight);
-	freeGlyph(&popupWindow);
+	freeGlyph(&popup.window);
 	gMenus[0] = gMenus[1] = NULL;
-	menuClose(popup);
+	menuClose(popup.m);
 	menuClose(m);
 	freeUnusedSets();
 	return result;
