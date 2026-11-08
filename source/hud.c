@@ -2083,10 +2083,11 @@ static const u32 kScorePopupColors[4] = { 0xFF3FFBFF, 0xFFFE9E27, 0xFFFFFFFF, 0x
 static const u32 kInfiniteNinjaPopupColors[3] = { 0xFF51FFFC, 0xFF51CFFF, 0xFF091CFF };
 
 // Renderer.WrapString: lines broken at the last space before the text gets wider than `width`.
-static int wrapText(const GameFont* f, const char* text, int width, char lines[][48], int maxLines)
+#define WRAP_LINE_SIZE 96 // (a survival perk's description has lines of up to about 75 characters)
+static int wrapText(const GameFont* f, const char* text, int width, char lines[][WRAP_LINE_SIZE], int maxLines)
 {
 	int n = 0, start = 0, lastSpace = 0, len = (int)strlen(text);
-	char buf[48];
+	char buf[WRAP_LINE_SIZE];
 	for (int i = 0; i < len && n < maxLines - 1; i++) {
 		char c = text[i];
 		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
@@ -2095,11 +2096,11 @@ static int wrapText(const GameFont* f, const char* text, int width, char lines[]
 		}
 		snprintf(buf, sizeof(buf), "%.*s", i + 1 - start, text + start);
 		if (fontMeasureWidth(f, buf) > (float)width && lastSpace - start > 0) {
-			snprintf(lines[n++], 48, "%.*s", lastSpace - start, text + start);
+			snprintf(lines[n++], WRAP_LINE_SIZE, "%.*s", lastSpace - start, text + start);
 			start = lastSpace + 1;
 		}
 	}
-	snprintf(lines[n++], 48, "%s", text + (start < len ? start : len));
+	snprintf(lines[n++], WRAP_LINE_SIZE, "%s", text + (start < len ? start : len));
 	return n;
 }
 
@@ -2153,7 +2154,7 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 				continue;
 			color = kInfiniteNinjaPopupColors[0];
 		}
-		char lines[4][48];
+		char lines[4][WRAP_LINE_SIZE];
 		int lineCount = wrapText(nutshell, pl->scorePopups[i].text, 65, lines, 4);
 		float x = px + spawnIDOffset[0];
 		float y = py + spawnIDOffset[1] - k * 12 - (12 * (float)lineCount - 1);
@@ -2716,18 +2717,19 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 			det->visible = detShown;
 		const GameFont* f = det ? fontOf(h, s, h->svPerkDetails) : NULL;
 		if (detShown && f && h->svPerkDetailsText[0]) {
-			// (DialogControl: its 460 px box, centered lines 16 px apart, upper case)
+			// (DialogControl: its box, 460 px of the original's 480 and so 380 of the 3DS's 400; centered lines 16 px
+			// apart, upper case)
 			char upper[192];
 			snprintf(upper, sizeof(upper), "%s", h->svPerkDetailsText);
 			for (char* p = upper; *p; p++)
 				*p = (char)toupper((unsigned char)*p);
-			char lines[6][48];
+			char lines[6][WRAP_LINE_SIZE];
 			int n = 0;
 			for (char* part = upper; part && n < 6;) {
 				char* nl = strchr(part, '\n');
 				if (nl)
 					*nl = 0;
-				n += wrapText(f, part, 460, lines + n, 6 - n);
+				n += wrapText(f, part, 380, lines + n, 6 - n);
 				part = nl ? nl + 1 : NULL;
 			}
 			for (int k = 0; k < n; k++)
