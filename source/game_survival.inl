@@ -522,6 +522,7 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	hudSurvivalDraw(hud, &gSurv, cam->x - view->x, cam->y - view->y);
 	if (!gSurv.hud.hidden)
 		hudDraw(hud, scene, &gPlayer);
+	hudSurvivalDrawCollapse(hud, &gSurv); // (the HUD menu's last: over all of it)
 	if (paused)
 		pauseDraw();
 	if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
@@ -689,7 +690,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	u64 lastFrameEnd = svcGetSystemTick();
 	while (loaded && leave < 0 && !(closing = !aptMainLoop())) {
 		hidScanInput();
-		testScreen("survival");
+		testScreen(gSurv.hud.collapseActive ? "collapse" : "survival"); // (the game over's collapse: shots every 10 frames)
 #ifdef SURVIVAL_TEST
 		// (the self-running test: with sdmc:/3ds/TMN3DS/test_gameoverending there, the run left at once the way a game
 		// over after the final boss leaves it: that ending's cutscene, then the results)
@@ -819,8 +820,16 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			survivalInfoTick(&gSurvInfo, &gSurv, FRAME_TIME);
 #ifdef SURVIVAL_TEST
 			// (the self-running test: the lives topped up until the final boss is beaten, so the bot sees every
-			// dimension; then they run out, for the game over's ending)
-			if (gSurvPlayerAdded && !gSurvInfo.hasDefeatedFinalBoss && gPlayer.lifeCount < 3)
+			// dimension; then they run out, for the game over's ending. With sdmc:/3ds/TMN3DS/test_nolives there, never:
+			// a game over in the first arenas)
+			static int noLives = -1;
+			if (noLives < 0) {
+				FILE* t = fopen(TMN_DATA_ROOT "test_nolives", "rb");
+				noLives = t != NULL;
+				if (t)
+					fclose(t);
+			}
+			if (!noLives && gSurvPlayerAdded && !gSurvInfo.hasDefeatedFinalBoss && gPlayer.lifeCount < 3)
 				gPlayer.lifeCount = 9;
 #endif
 			audioTick(FRAME_TIME);

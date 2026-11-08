@@ -75,3 +75,5 @@ struct Survival;
 void hudSurvivalStart(Hud* h, struct Survival* sm);
 void hudSurvivalTick(Hud* h, struct Survival* sm, float dt);
 void hudSurvivalDraw(Hud* h, const struct Survival* sm, float ox, float oy);
+// The game over's portal collapse: over the rest of the HUD (the panel and boss bars too), so drawn after hudDraw
+void hudSurvivalDrawCollapse(Hud* h, const struct Survival* sm);

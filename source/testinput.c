@@ -99,7 +99,8 @@ void testScreen(const char* name)
 	    ((gFrame == 89 || gFrame == 135 || gFrame == 170) && !strcmp(gScreen, "mainmenu")) || // (135: the survival
 	                                                                                             // tutorial; 170:
 	                                                                                             // survival's list)
-	    (gFrame == 30 && !strcmp(gScreen, "titlecard"))) // (a dimension's title card: in, as it loads)
+	    (gFrame == 30 && !strcmp(gScreen, "titlecard")) || // (a dimension's title card: in, as it loads)
+	    (gFrame % 10 == 0 && !strcmp(gScreen, "collapse"))) // (the game over's collapse and fade: every 10 frames)
 		testShot();
 }
 

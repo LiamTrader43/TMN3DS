@@ -2667,20 +2667,6 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 	const SurvivalHud* sh = &sm->hud;
 	const float ex = (float)(SCREEN_W - HUD_W), ey = (float)(SCREEN_H - HUD_H); // (the bottom right corner's)
 	const float cx = ex / 2, cy = ey / 2;                                         // (the game screen centered)
-	// The portal collapse (the game over's: under the rest)
-	if (sh->collapseActive) {
-		const Animator* parts[2] = { &sh->collapseHole, &sh->collapseOverlay };
-		const int ctls[2] = { h->svCollapseHole, h->svCollapseOverlay };
-		for (int k = 0; k < 2; k++) {
-			if (!parts[k]->set || !parts[k]->visible || ctls[k] < 0)
-				continue;
-			const MenuControlExt* e = ext(s, ctls[k]);
-			const AnimSet* sheet = h->env.sheetSet(parts[k]->set, e ? e->palette : 0);
-			if (sheet) // (its RenderOffset: the camera's shake)
-				animDrawFrame(sheet, 0, animatorFrame(parts[k]), floorf(cx + s->c[ctls[k]].x - sm->s->shakeOffsetX),
-				              floorf(cy + s->c[ctls[k]].y - sm->s->shakeOffsetY), DEPTH, false);
-		}
-	}
 	// The counter (its icon drawn on its own: it flies about in the crystal spin)
 	if (h->svShards >= 0 && s->c[h->svShards].visible) {
 		HudCtl* ic = h->svShardsIcon >= 0 ? (HudCtl*)&s->c[h->svShardsIcon] : NULL;
@@ -2786,5 +2772,27 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 		if (sheet)
 			animDrawFrame(sheet, 0, animatorFrame(&sh->shards[i].vfx), floorf(ex + sh->shards[i].vfxX),
 			              floorf(ey + sh->shards[i].vfxY), DEPTH, false);
+	}
+}
+
+// The game over's portal collapse (SurvivalPortalCollapseGroup: the HUD menu's last control, so over all of it, the
+// panels and boss bars too; its black hole ends over the whole screen and stays there through the context's fade)
+void hudSurvivalDrawCollapse(Hud* h, const Survival* sm)
+{
+	if (!h || !h->ok || !h->env.survival || h->svGroup < 0 || sm->hud.hidden || !sm->hud.collapseActive)
+		return;
+	const CtlSet* s = &h->hud;
+	const SurvivalHud* sh = &sm->hud;
+	const float cx = (float)(SCREEN_W - HUD_W) / 2, cy = (float)(SCREEN_H - HUD_H) / 2; // (the game screen centered)
+	const Animator* parts[2] = { &sh->collapseHole, &sh->collapseOverlay };
+	const int ctls[2] = { h->svCollapseHole, h->svCollapseOverlay };
+	for (int k = 0; k < 2; k++) {
+		if (!parts[k]->set || !parts[k]->visible || ctls[k] < 0)
+			continue;
+		const MenuControlExt* e = ext(s, ctls[k]);
+		const AnimSet* sheet = h->env.sheetSet(parts[k]->set, e ? e->palette : 0);
+		if (sheet) // (its RenderOffset: the camera's shake)
+			animDrawFrame(sheet, 0, animatorFrame(parts[k]), floorf(cx + s->c[ctls[k]].x - sm->s->shakeOffsetX),
+			              floorf(cy + s->c[ctls[k]].y - sm->s->shakeOffsetY), DEPTH, false);
 	}
 }

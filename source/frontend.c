@@ -690,11 +690,14 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 			continue;
 		}
 		if (c->set >= 0) {
+			// (StartHorizontalFlipped: mirrored about its point, as the survival results' lair wall, at 480 and drawn
+			// leftwards over the whole screen)
 			const AnimSet* v = &gSets[c->set].view;
+			bool flipped = m->menu.ext && (m->menu.ext[i].flags & MENU_FLIPPED);
 			if (c->color == C2D_Color32(255, 255, 255, 255))
-				animDrawFrame(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, false);
+				animDrawFrame(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, flipped);
 			else if (c->color >> 24)
-				animDrawFrameColored(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, false, -1, c->color);
+				animDrawFrameColored(v, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, flipped, -1, c->color);
 			continue;
 		}
 		if (!strcmp(d->type, "ColoredBoxControl")) { // (DrawBox, its color not premultiplied)
