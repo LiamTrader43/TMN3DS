@@ -3278,6 +3278,21 @@ static int loadListAnim(const char* path, uint32_t* frame) { return loadListAnim
 // selected, else BigAppleOutline in TextDeselected)
 static void drawRightList(float x, float y, const char* const* ids, int count, int selection)
 {
+	// (the 3DS's screen is the game's less 40 px each side: a list whose longest item would run off its right edge is
+	// moved left as a whole (cursor, stripes and items), that item a margin in from the edge: survival's "Crystal
+	// Collection", story mode's reset list)
+	const GameFont* f = font("BigAppleOutline");
+	float widest = 0;
+	for (int k = 0; f && k < count; k++) {
+		char buf[96];
+		snprintf(buf, sizeof(buf), "%s", str(ids[k]));
+		upper(buf);
+		float w = fontMeasureWidth(f, buf);
+		if (w > widest)
+			widest = w;
+	}
+	if (x + widest > SCREEN_W - PAUSE_LIST_MARGIN)
+		x = floorf(SCREEN_W - PAUSE_LIST_MARGIN - widest);
 	if (gMainMenu.cursorSet >= 0) // (its CursorColor: GetMenuSelectionColor)
 		animDrawFrameColored(&gSets[gMainMenu.cursorSet].view, 0, gMainMenu.cursorFrame, floorf(x + 192),
 		                     floorf(y - 6 + 24.0f * (float)selection), DEPTH, false, -1, MENU_TEXT_SELECTED);
