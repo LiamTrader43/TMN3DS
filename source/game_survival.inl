@@ -775,6 +775,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				animSetLateLogging(false);
 				playlogNote("dimension %s, level %d", gSurvInfo.dims[gSurvInfo.currentDimension].name, gSurvInfo.level);
 				playlogFlush();
+				consoleClear(); // (the bottom screen: the loading line, as the first dimension's)
+				printf("Loading...\n");
 				if (!survLoad(top, hud, false, &failed)) {
 					consoleClear();
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the dimension");
@@ -784,6 +786,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					loaded = false;
 					break;
 				}
+				consoleClear(); // (empty again in play)
 				playlogMemoryReport();
 				playlogOtherMemory();
 				playlogFlush();
