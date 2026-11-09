@@ -25,6 +25,7 @@ typedef struct {
 	bool*               animSetTried; // load attempted (failed loads aren't retried)
 	Animator*           animators;    // one per TstgAnim
 	bool*               animLive;     // one per TstgAnim: a scene object (BasicAnim) draws it instead
+	bool*               spriteOff;    // one per TstgSprite: not drawn (survival: another background's)
 	const float**       spriteAlpha;  // one per TstgSprite: its object's color alpha (a triggered fade), or NULL
 	const float**       animAlpha;    // one per TstgAnim: the same, for an anim the stage itself draws
 	uint8_t             backgroundColor[4]; // the color overlays' colors: behind (on BackgroundFlash)

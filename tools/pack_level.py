@@ -228,7 +228,8 @@ def main():
     tex_decor = [defaultdict(list) for _ in level["rooms"]]  # (and its static images, the same way)
     tex_sprites = [[] for _ in level["rooms"]]  # (each room's static images in its stage file's order: its sprites')
     for r, rm in enumerate(level["rooms"]):
-        path = os.path.join(EXTRACTED, "stages", rm["scene"].replace("\\", "/") + ".json")
+        path = os.path.join(EXTRACTED, "survival_stage" if level.get("survival") else "stages",
+                            rm["scene"].replace("\\", "/") + ".json")
         if os.path.exists(path):
             doc = json.load(open(path, encoding="utf-8"))
             for a in doc["anims"]:
@@ -251,6 +252,14 @@ def main():
         pos = p.get("InitialPosition") or p["Position"]
         places = places_by_name[o["room"]].get(p.get("Name") or "", [])
         return places[0] if len(places) == 1 and pos not in places else pos
+
+    def stage_sprite(o, p):
+        """The stage file's static image a TextureGameObject is: the one of its name at its decoration's place, else
+        the first there (-1: none)"""
+        dp = decor_pos(o, p, tex_decor)
+        at = [i for i, (_, pos) in enumerate(tex_sprites[o["room"]]) if pos == dp]
+        named = [i for i in at if tex_sprites[o["room"]][i][0] == (p.get("Name") or "")]
+        return named[0] if named else at[0] if at else -1
 
     group_names = list(level["groups"])
     group_index = {name: i for i, name in enumerate(group_names)}
@@ -753,12 +762,13 @@ def main():
             kind, data = 30, len(textures)
             values = dict(p)
             values["TextureColor"], values["TriggeredColor"] = fade_colors(p, "TextureColor")
-            # (its sprite: the one of its name at its decoration's place, else the first there)
-            dp = decor_pos(o, p, tex_decor)
-            at = [i for i, (_, pos) in enumerate(tex_sprites[o["room"]]) if pos == dp]
-            named = [i for i in at if tex_sprites[o["room"]][i][0] == (p.get("Name") or "")]
-            values["@stageSprite"] = named[0] if named else at[0] if at else -1
+            values["@stageSprite"] = stage_sprite(o, p)
             textures.append(lf.pack(lf.TEXTURE_FIELDS, values, attack_index))
+        elif o["type"] == "TextureGameObject" and level.get("survival"):
+            # A dimension's background picture: still no object of the port's (the stage draws it), but its data says
+            # which stage sprite it is, for the arena's background group to show or hide (game_survival.inl)
+            data = stage_sprite(o, p)
+            assert data >= 0, "no stage sprite for the texture " + (p.get("Name") or "")
         elif o["type"] in lf.ENUMS["PickupKind"]:
             kind, data = 14, len(pickups)
             values = dict(p)

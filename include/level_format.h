@@ -110,7 +110,8 @@ typedef struct {
 	char     type[32];
 	char     name[64];
 	int32_t  kind;            // LVL_OBJ_*
-	int32_t  data;            // index into the kind's table, or -1 (a player spawn point: its player index)
+	int32_t  data;            // index into the kind's table, or -1 (a player spawn point: its player index; LVL_OBJ_OTHER,
+	                          // a survival background's TextureGameObject: its stage sprite)
 	float    pos[3];
 	int32_t  startActive;
 	Rect     box;             // bumpers: collision box

@@ -103,9 +103,11 @@ bool stageLoadData(Stage* st, const char* path)
 	st->animSetTried = calloc(h->animSetCount, sizeof(bool));
 	st->animLive = calloc(h->animCount ? h->animCount : 1, sizeof(bool));
 	st->animators = calloc(h->animCount, sizeof(Animator));
+	st->spriteOff = calloc(h->spriteCount ? h->spriteCount : 1, sizeof(bool));
 	st->spriteAlpha = calloc(h->spriteCount ? h->spriteCount : 1, sizeof(*st->spriteAlpha));
 	st->animAlpha = calloc(h->animCount ? h->animCount : 1, sizeof(*st->animAlpha));
-	if (!st->sheets || !st->animSets || !st->animSetTried || !st->animators || !st->spriteAlpha || !st->animAlpha)
+	if (!st->sheets || !st->animSets || !st->animSetTried || !st->animators || !st->spriteOff || !st->spriteAlpha ||
+	    !st->animAlpha)
 		goto fail;
 	st->dimLayer = findPriority(st, "BackgroundFlash");
 	st->foregroundLayer = findPriority(st, "AboveForegroundVFX");
@@ -171,6 +173,7 @@ void stageFree(Stage* st)
 	free(st->animSetTried);
 	free(st->animLive);
 	free(st->animators);
+	free(st->spriteOff);
 	free(st->spriteAlpha);
 	free(st->animAlpha);
 	free(st->blob);
@@ -526,7 +529,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	uint32_t n = 0;
 	for (uint32_t i = 0; i < h->spriteCount; i++) {
 		const TstgSprite* s = &st->sprites[i];
-		if (s->flags & TSTG_START_OFF)
+		if ((s->flags & TSTG_START_OFF) || st->spriteOff[i])
 			continue;
 		const TstgImage* img = &st->images[s->image];
 		float left = s->x - s->originX + (s->x + s->originX - cx) * s->parallaxX;

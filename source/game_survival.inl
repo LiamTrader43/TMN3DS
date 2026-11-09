@@ -146,6 +146,27 @@ static void survDropSheets(const AnimSet* data)
 	}
 }
 
+// The backgrounds' pictures (their TextureGameObjects: drawn by the stage, not scene objects here): only the arena's
+// background group's are in the scene (StartWave: the groups' members out, the wave's and the background's back in)
+static void survShowBackgroundSprites(const Stage* st)
+{
+	const Survival* sm = &gSurv;
+	const LvlObject* objs = (const LvlObject*)((const uint8_t*)gLevel.blob + gLevel.lh->objectsOffset);
+	for (int pass = 0; pass < 2; pass++) // (every group's off, then the active one's on)
+		for (int g = 0; g < sm->groups->groupCount; g++) {
+			if (pass == 1 && g != sm->activeBackgroundGroup)
+				continue;
+			const LvlGroup* gr = &sm->groups->groups[g];
+			for (int k = 0; k < gr->memberCount; k++) {
+				int idx = sm->groups->members[gr->firstMember + k];
+				if (idx < 0 || (uint32_t)idx >= gLevel.lh->objectCount || objs[idx].kind != LVL_OBJ_OTHER ||
+				    objs[idx].data < 0 || (uint32_t)objs[idx].data >= st->hdr->spriteCount)
+					continue;
+				st->spriteOff[objs[idx].data] = pass == 0;
+			}
+		}
+}
+
 // The arena's sheets (SurvivalManager.StartWave's end, behind the black): the wave's enemies (their equipment) and the
 // background group's pieces loaded; the other waves' enemies and backgrounds let go of (a set this arena uses kept).
 // The dimension's pools' enemies stay loaded (levelLoad's preload).
@@ -155,6 +176,8 @@ static void survArenaStarted(void* ctx)
 	(void)ctx;
 	const Survival* sm = &gSurv;
 	const LvlHeader* lh = gLevel.lh;
+	if (gSurvActive && gSurvStage) // (a dimension's first arena: survLoadDimension, once its stage is linked)
+		survShowBackgroundSprites(gSurvStage);
 	const LvlObject* objs = (const LvlObject*)((const uint8_t*)gLevel.blob + lh->objectsOffset);
 	struct { const AnimSet* set; int row, basic; } need[SURV_ARENA_SETS]; // (basic: a background piece's BasicAnim)
 	int n = 0;
@@ -367,6 +390,7 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 		if (gLevel.basicLayers[b] && gLevel.basicAnims[b].data && !gLevel.basicAnims[b].data->isSurvivalBackground)
 			preloadBasicAnim(&gLevel, b);
 	survLinkForeground(st);
+	survShowBackgroundSprites(st);
 	gSurvStage = st;
 	const AnimSet* icons[SURV_ICONS_COUNT] = {
 		dataSet("anim/HUD/SurvivalRewards/Crystal/Crystal.anm"), dataSet("anim/HUD/SurvivalRewards/Pizza/Pizza.anm"),
