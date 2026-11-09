@@ -14,8 +14,8 @@
 #include "font.h"
 #include "dialog.h"
 
-#define MAX_CASTS   24
-#define MAX_ACTIONS 72
+#define MAX_CASTS   32  // (SurvivalStoryIntro has 25)
+#define MAX_ACTIONS 128 // (SurvivalStoryIntro has 115)
 #define MAX_SETS    8
 #define MAX_FONTS   2
 #define HUD_W       480
