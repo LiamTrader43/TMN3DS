@@ -2765,6 +2765,7 @@ void charReset(Character* c, Scene* s)
 	// AnimatedGameObject: the animator restarts its current animation (a pooled object respawns with the one it had).
 	animatorReset(&c->anim);
 	c->animRotation = 0; // (AnimatedObject2d.Reset)
+	c->textureFade = 0; // (its AnimColor)
 	c->anim.onEvent = onAnimationEvent;
 	c->anim.eventCtx = c;
 	if (c->hasEquip) {

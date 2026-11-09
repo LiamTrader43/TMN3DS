@@ -3085,6 +3085,16 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			ok = characterActor((const Character*)o, ((const Enemy*)o)->data->e.shaderPaletteIndex, true, a);
 			if (ok)
 				a->overlayBehind = enemyEquipmentBehind((const Enemy*)o); // (EquipmentRenderInFront)
+			if (ok && ((const Character*)o)->textureFade > 0) { // (Character.SetTextureColor: survival's boss fade)
+				float fade = ((const Character*)o)->textureFade;
+				if (fade >= 1) {
+					a->hidden = true; // (its shadow stays: the color is only its animators')
+					a->overlaySet = NULL;
+				} else {
+					a->alpha = 1 - fade;
+					a->colorFade = true;
+				}
+			}
 			{ // PizzaMonster.Render: its ground animation, just under it (where it last played it)
 				bool gf;
 				Vec3 gp;

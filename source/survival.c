@@ -295,12 +295,21 @@ static Player* firstPlayer(Survival* sm) { return sm->s->playerCount > 0 ? (Play
 
 static SceneObject* levelObject(Survival* sm, int index) { return index >= 0 ? sceneLevelObject(sm->s, index) : NULL; }
 
-// SetForegroundAlpha: the stage's decorations at or above AboveForeground fade (drawing: game.c reads it); a boss fading
-// out is drawn on that layer meanwhile, its texture color faded (not ported: no boss arena fades in the tested runs)
+// SetForegroundAlpha: the stage's decorations at or above AboveForeground fade (drawing: game.c reads it); an active
+// boss fading out is drawn on that layer meanwhile, its texture color faded (Character.SetTextureColor)
 static void setForegroundAlpha(Survival* sm, float alpha, bool fadeOut)
 {
-	(void)fadeOut;
 	sm->foregroundAlpha = alpha;
+	Scene* s = sm->s;
+	for (int i = 0; i < s->objectCount; i++) {
+		SceneObject* o = s->objects[i];
+		if (o->kind != OBJ_ENEMY || !o->active || !enemyIsBoss((const Enemy*)o))
+			continue;
+		Character* c = (Character*)o;
+		c->renderLayer = fadeOut && alpha > 0 && alpha < 1 ? "AboveForeground" : NULL;
+		if (fadeOut)
+			c->textureFade = 1 - alpha;
+	}
 }
 
 static void hideForeground(Survival* sm) { setForegroundAlpha(sm, 0, false); }

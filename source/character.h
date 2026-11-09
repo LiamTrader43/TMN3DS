@@ -322,6 +322,7 @@ struct Character {
 	float              scale;             // Character.Scale: its animator's (its boxes too); tossed characters grow toward the screen
 	float              animRotation;      // Animator.Rotation, radians (drawing only; Karai's slam victim turns)
 	const char*        renderLayer;       // OverrideRenderPriority's layer name, or NULL for the default
+	float              textureFade;       // SetTextureColor's (White * (1 - this): survival's boss fade); drawing only
 	bool               shadowVisible;     // _shadow.Visible (ToggleShadow); drawing only
 	uint8_t            vehicleType;       // VehicleType (riding a board on the autoscroll stages)
 	CharVehicle        vehicle;           // the ride's animator and effects (vehicle.h)

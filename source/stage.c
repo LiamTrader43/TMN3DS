@@ -684,9 +684,12 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				animBeginFlash(ac->tint, ac->tintBlend);
 			if (ac->trailMode)
 				animBeginTrail(ac->trailColor);
-			if (ac->overlaySet && ac->overlayBehind)
+			if (ac->overlaySet && ac->overlayBehind) {
+				if (faded) // (a faded boss's weapon: the same color as the boss)
+					fadeBegin();
 				animDrawFrameScaled(ac->overlaySet, 0, ac->overlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
-				                    ac->flipX, scale, ac->tinted ? &tint : NULL);
+				                    ac->flipX, scale, faded ? &fade : ac->tinted ? &tint : NULL);
+			}
 			if (ac->clipped) // (a part of the frame: the Laser's beam over a character)
 				animDrawFrameRect(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->clipL - viewX,
 				                  ac->clipT - viewY, ac->clipR - viewX, ac->clipB - viewY);
@@ -702,12 +705,17 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 					                ac->flipY, ac->rotation, t);
 				else
 					animDrawFrameTinted(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, t);
-				if (ac->overlaySet || ac->vfxSet || ac->underlaySet)
+				if (ac->vfxSet || ac->underlaySet || (ac->overlaySet && !faded))
 					fadeEnd();
 			}
-			if (ac->overlaySet && !ac->overlayBehind)
+			if (ac->overlaySet && !ac->overlayBehind) {
+				if (faded)
+					fadeBegin();
 				animDrawFrameScaled(ac->overlaySet, 0, ac->overlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
-				                    ac->flipX, scale, ac->tinted ? &tint : NULL);
+				                    ac->flipX, scale, faded ? &fade : ac->tinted ? &tint : NULL);
+				if (faded)
+					fadeEnd();
+			}
 			if (ac->tinted && ac->flashMode)
 				animEndFlash();
 			if (ac->trailMode)

@@ -123,7 +123,7 @@ SURVIVAL_PERKS = ["Vampire", "Brute", "AllIn", "Trickster", "UltraRad", "Chef", 
 SURVIVAL_MODIFIERS = ["FasterEnemies", "ExplodingEnemies", "LowGravity", "BouncingEnemies", "MissileAttacks", "StrongWinds"]
 SURVIVAL_SOUNDS = ["StageModifier_LowGravity", "CrystalShardAdd", "Object_NinpoPizza", "Object_PowerPizza", "Object_Pizza",
                    "StrongWind", "Object_PartyPizza", "CrystalShard_PortalSpawn", "CrystalShard_Complete", "CrystalSpiral",
-                   "SurvivalGameOver", "Player_SurvivalPerkSound", "VO\\GoMessage"]
+                   "SurvivalGameOver", "SurvivalGameOver_EnergyBall", "Player_SurvivalPerkSound", "VO\\GoMessage"]
 SURVIVAL_CUTSCENES = ["SurvivalStoryIntro", "SurvivalStoryEnding", "SurvivalGameOverEnding"]
 # Survival is the Dimension Shellshock DLC's (MainMenu: DLCManager.IsUnlocked(0)). Its depot (2348930), downloaded only
 # when the DLC is owned, has the dimensions' scenes, tilesets and backgrounds and survival's music; the rest (its data,

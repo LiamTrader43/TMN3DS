@@ -9731,7 +9731,7 @@ void playerStartSurvivalGameOver(Player* p)
 	p->lightmotePos = p->c.obj.pos;
 	p->lightmoteSpeed = (Vec3){ 0, 0, 0 };
 	p->survivalGameOverActive = true;
-	scenePlaySound(S(p), "Player_SurvivalGameOverLightmoteStart");
+	scenePlaySound(S(p), "SurvivalGameOver_EnergyBall");
 	p->lightmoteFailsafeTimer = 2;
 }
 
