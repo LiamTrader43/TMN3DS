@@ -1,3 +1,5 @@
+![TMN3DS](docs/banner.png)
+
 # TMN3DS
 
 A port of **Teenage Mutant Ninja Turtles: Shredder's Revenge** to the Nintendo 3DS.
@@ -26,15 +28,15 @@ No release has been published yet. Until one is, make the zip yourself with `too
 3. Pick an output folder (or your SD card) and click **Build**. It takes a while.
 4. Copy the `3ds` folder from the output folder to the root of your SD card, merging it with the one that's there.
    That puts `TMN3DS.3dsx` in `/3ds/` and the game's data in `/3ds/TMN3DS/`.
-5. Start TMN3DS from the Homebrew Launcher.
+5. Start TMN3DS from the Homebrew Launcher. Or install `TMN3DS.cia` from the zip with FBI and start it from the HOME
+   Menu.
 
 Your progress is saved in `/3ds/TMN3DS/story.sav` and your options in `/3ds/TMN3DS/settings.cfg`.
 
 ### Original 3DS and 2DS
 
-These need the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mode the game needs on them. The release
-doesn't include it, so build it from source (see [The CIA](#the-cia)) and install it with FBI. The game's data goes in
-`/3ds/TMN3DS/` as above. The CIA also works on a New 3DS.
+These need the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mode the game needs on them. Copy
+`TMN3DS.cia` from the zip to your SD card and install it with FBI. The game's data goes in `/3ds/TMN3DS/` as above.
 
 ### Bringing over your PC save
 
@@ -71,16 +73,9 @@ The pause menu's Move List shows every move with the 3DS buttons.
 - Arcade mode: all 16 episodes, every enemy and boss.
 - Survival mode (with the Dimension Shellshock DLC): all six dimensions, perks, arena modifiers, mutations, crystals and
   the palettes they unlock, the Crystal Collection and Dimension Skip.
-- How To Play, the game's interactive tutorial.
 - All 30 achievements, tracked in the Turtle Lair's Dojo.
 - All 11 playable characters with their palettes (the four DLC characters when their files are in your install). Casey
   Jones unlocks when you finish Story mode.
-- Three difficulties (Chill, Okay and Gnarly), lives, continues and game over.
-- Every character's super attacks (ground, dive and flying), and Radical Mode, unlocked at power level 8 in Story mode.
-- The logos and opening video, the title screen, the main menu, character select, stage title cards, the story intro,
-  the stage and character endings, the statue ending, the pizza party and the credits.
-- The options (master, music, sound and voice volume, and screen shake), from the main menu and the pause menu.
-- The game's music, sound effects and voices.
 
 ### What isn't
 
@@ -148,9 +143,9 @@ It needs:
 `--list` shows the steps; `--from <step>` and `--only <step>` rerun part of it.
 
 `tools/extractor_gui.py` is the Data Builder's window. `py tools/release/make_release.py --version <v> --game <gameDir>`
-makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm
-and `TMN3DS.3dsx` (built with `RELEASE=1` and libctru's default icon). It needs PyInstaller and the .NET 8 SDK, and
-writes `dist/TMN3DS-<v>-windows.zip`.
+makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm,
+`TMN3DS.3dsx` and `TMN3DS.cia` (built with `RELEASE=1` and libctru's default icon). It needs PyInstaller and the .NET 8
+SDK, and writes `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 
