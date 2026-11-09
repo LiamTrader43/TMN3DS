@@ -1,6 +1,6 @@
 # TMN3DS
 
-A port of **Teenage Mutant Ninja Turtles: Shredder's Revenge** to the New Nintendo 3DS.
+A port of **Teenage Mutant Ninja Turtles: Shredder's Revenge** to the Nintendo 3DS.
 
 TMN3DS is a reimplementation of the game's engine in C. Every gameplay system is ported from the original and checked
 against recordings of the real game. **It includes none of the game's files.** You make them from your own copy of the
@@ -10,11 +10,15 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 
 ### What you need
 
-- A New Nintendo 3DS or New 2DS XL with the Homebrew Launcher. The original 3DS and 2DS haven't been tested.
-- Shredder's Revenge installed through Steam on a Windows PC.
-- About 1 GB of free space on the PC while building, and about 400 MB on the SD card.
+- A New Nintendo 3DS or New 2DS XL with the Homebrew Launcher, or an original 3DS or 2DS that can install CIAs (see
+  [Original 3DS and 2DS](#original-3ds-and-2ds)).
+- Shredder's Revenge installed through Steam on a Windows PC. Survival mode also needs its Dimension Shellshock DLC.
+- About 2 GB of free space on the PC while building, and about 550 MB on the SD card.
 
 ### Installing
+
+No release has been published yet. Until one is, make the zip yourself with `tools/release/make_release.py` (see
+[The game data](#the-game-data)).
 
 1. Download `TMN3DS-<version>-windows.zip` from [Releases](https://github.com/LiamTrader43/TMN3DS/releases) and unzip it.
 2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game through Steam; if it doesn't, click Browse and
@@ -24,44 +28,72 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
    That puts `TMN3DS.3dsx` in `/3ds/` and the game's data in `/3ds/TMN3DS/`.
 5. Start TMN3DS from the Homebrew Launcher.
 
+Your progress is saved in `/3ds/TMN3DS/story.sav` and your options in `/3ds/TMN3DS/settings.cfg`.
+
+### Original 3DS and 2DS
+
+These need the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mode the game needs on them. The release
+doesn't include it, so build it from source (see [The CIA](#the-cia)) and install it with FBI. The game's data goes in
+`/3ds/TMN3DS/` as above. The CIA also works on a New 3DS.
+
+### Bringing over your PC save
+
+`tools/convert_pc_save.py` makes a 3DS save from your PC save: story progress, power levels, achievements and survival
+progress. It runs from a copy of this repository and only needs Python 3. Your game has to be installed, because the
+tool reads the save's encryption settings from it.
+
+```sh
+py tools/convert_pc_save.py -o story.sav
+```
+
+It finds your newest save (Steam Cloud or Documents) and your game through Steam. If it doesn't, name the save file and
+add `--game <gameDir>`. Copy `story.sav` to `/3ds/TMN3DS/` on the SD card. This replaces the progress that's there, so
+keep a copy of the old file.
+
 ### Controls
 
 | Button | Action |
 | --- | --- |
 | Circle Pad / D-Pad | Move (double-tap to run) |
 | B | Jump (twice quickly: super jump) |
-| Y | Attack (hold: heavy swing) |
+| Y | Attack (hold, then release: heavy swing) |
 | A | Backflip (with a direction: roundoff) |
 | X | Super attack |
-| L | Taunt |
-| START | Pause |
+| L | Taunt (at maximum Ninja Power, once unlocked: Radical Mode) |
+| START | Pause (hold during a cutscene: skip it) |
 
 The pause menu's Move List shows every move with the 3DS buttons.
 
 ### What's in it
 
+- Story mode: the world map, all 16 episodes, challenges, collectables, cameos, side missions, power levels, the Turtle
+  Lair and saved progress.
 - Arcade mode: all 16 episodes, every enemy and boss.
-- All 11 playable characters with their palettes.
-- Easy, normal and hard difficulty, lives and continues, game over.
-- Every character's super attacks (ground, dive and flying).
-- The title screen, difficulty and character select, stage title cards, the story intro, the stage endings, the
-  character endings and the credits.
-- The pause menu: options (volume and screen shake, saved to the SD card) and the move list.
+- Survival mode (with the Dimension Shellshock DLC): all six dimensions, perks, arena modifiers, mutations, crystals and
+  the palettes they unlock, the Crystal Collection and Dimension Skip.
+- How To Play, the game's interactive tutorial.
+- All 30 achievements, tracked in the Turtle Lair's Dojo.
+- All 11 playable characters with their palettes (the four DLC characters when their files are in your install). Casey
+  Jones unlocks when you finish Story mode.
+- Three difficulties (Chill, Okay and Gnarly), lives, continues and game over.
+- Every character's super attacks (ground, dive and flying), and Radical Mode, unlocked at power level 8 in Story mode.
+- The logos and opening video, the title screen, the main menu, character select, stage title cards, the story intro,
+  the stage and character endings, the statue ending, the pizza party and the credits.
+- The options (master, music, sound and voice volume, and screen shake), from the main menu and the pause menu.
 - The game's music, sound effects and voices.
 
 ### What isn't
 
-- Radical Mode.
-- Story mode (its map, challenges, collectables, cameos and saves) and survival mode.
-- Co-op and online play.
-- The main menu: the title goes straight to the arcade's difficulty select.
-- Unlocks: every character is available from the start.
+- Co-op and online play, including Survival's leaderboards.
+- Custom Game and control remapping.
+- A language option.
+- Stereoscopic 3D: normal builds ignore the 3D slider (see [The 3DS app](#the-3ds-app)).
 
 ## Building from source
 
 ### The 3DS app
 
-Needs [devkitPro](https://devkitpro.org/) with devkitARM, libctru and citro2d.
+Needs [devkitPro](https://devkitpro.org/) with devkitARM, libctru, citro3d and citro2d (the `3ds-dev` group).
 
 ```sh
 make
@@ -70,6 +102,28 @@ make
 This builds `TMN3DS.3dsx`. The game data goes in the SD card's `/3ds/TMN3DS/` (see below). If there's an `icon.png` in
 the repo's root, the app uses it as its icon; `py tools/make_icon.py <gameDir> icon.png` makes one from your copy of the
 game. Don't commit it: it's the game's art.
+
+Make options:
+
+| Option | Effect |
+| --- | --- |
+| `RELEASE=1` | Leaves out the performance log (`/3ds/TMN3DS/playtest.log`) that other builds write |
+| `STEREO3D=1` | Builds in stereoscopic 3D for the stages |
+| `PLAYTEST=1` | Keeps your lives topped up, for playthroughs |
+| `RECORDER=1` | Adds Record and Play the recording to the debug menu |
+| `SURVIVAL_TEST=1` | Runs the survival flow by itself, with scripted menu presses and a bot |
+
+Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doesn't mix with the normal one.
+
+### The CIA
+
+Run `make` first. The CIA also needs `makerom` (from Project_CTR) in `$DEVKITPRO/tools/bin`. In devkitPro's shell:
+
+```sh
+sh tools/cia/build_cia.sh
+```
+
+This builds `TMN3DS.cia`.
 
 ### The game data
 
@@ -80,9 +134,12 @@ needs, then the `tools/pack_*.py` scripts pack it for the 3DS.
 py tools/build_romfs.py "<gameDir>" romfs --work extracted
 ```
 
+Copy the contents of `romfs` to `/3ds/TMN3DS/` on the SD card. A game install without the Dimension Shellshock DLC's
+files builds without Survival, and DLC characters whose files are missing are left out.
+
 It needs:
-- TMNTExtract: `dotnet build -c Release tools/TMNTExtract -p:GameDir=<gameDir>`. It compiles against the game's
-  assemblies and loads them from your install; they're never copied.
+- TMNTExtract: `dotnet build -c Release tools/TMNTExtract -p:GameDir=<gameDir>`, with the .NET 8 SDK. It compiles against
+  the game's assemblies and loads them from your install; they're never copied.
 - Python 3 with numpy and Pillow.
 - tex3ds (devkitPro).
 - ffmpeg (on PATH, or set `FFMPEG`).
@@ -90,21 +147,29 @@ It needs:
 
 `--list` shows the steps; `--from <step>` and `--only <step>` rerun part of it.
 
-`tools/extractor_gui.py` is the Data Builder's window. `tools/release/make_release.py --version <v>` makes the
-release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm and
-`TMN3DS.3dsx` (with libctru's default icon). It writes `dist/TMN3DS-<v>-windows.zip`.
+`tools/extractor_gui.py` is the Data Builder's window. `py tools/release/make_release.py --version <v> --game <gameDir>`
+makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm
+and `TMN3DS.3dsx` (built with `RELEASE=1` and libctru's default icon). It needs PyInstaller and the .NET 8 SDK, and
+writes `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 
-The port is checked frame by frame against the real game. TMNTExtract's `scene` command runs a whole stage headless
-in the game's own engine with a scripted player and records every object's state and every random number drawn.
-`tools/scene_test` replays that run through the port's C code and reports the first frame that differs.
+The port is checked frame by frame against the real game. TMNTExtract's `scene`, `survival` and `howtoplay` commands run
+the game headless in its own engine with a scripted player and record every object's state and every random number
+drawn. `tools/scene_test` replays that run through the port's C code and reports the first frame that differs.
+
+The recordings aren't in the repository: they go in `extracted/scene/`, made from your copy of the game. The test needs
+a native gcc such as MinGW on PATH, not devkitPro's.
 
 ```sh
 bash tools/scene_test/run.sh
+bash tools/scene_test/run_all.sh [filter]
 ```
 
-`run.sh` replays a Stage 1 recording; every stage has recordings, and all of them replay exactly.
+`run.sh` builds the test and replays a Stage 1 recording. `run_all.sh` replays the Arcade, Story and How To Play
+recordings, 8 at a time; it adds CLion's MinGW to PATH, so change that line if yours is elsewhere. Survival's recordings
+go through the same `scene_test` program, with each dimension's level and stage files. Every stage and all six
+dimensions have recordings, and all of them replay exactly.
 
 ## Legal
 
