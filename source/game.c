@@ -5968,8 +5968,8 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 		playlogNote("failed to load %s: graphics memory free %.1f MB", failed ? failed : "the How To Play",
 		            linearSpaceFree() / 1048576.0f);
 	} else {
-		dataPrintMemoryFree();
-		// (the playtest log: its start, its memory, written out behind the black; from here on its late sheets and slow
+		// (the bottom screen empty in play, as a stage's and survival's: its memory in the playtest log only.
+		// The playtest log: its start, its memory, written out behind the black; from here on its late sheets and slow
 		// frames)
 		playlogSetContext("HowToPlay");
 		playlogNewStage();
