@@ -76,6 +76,11 @@ endif
 ifneq ($(RECORDER),)
 CFLAGS	+=	-DINPUT_RECORDER
 endif
+# DEBUG_MENU=1: the pause menu's Debug menu item (stage, character and difficulty select, the collision view, the bottom
+# screen's numbers); on in a RECORDER=1 build too (its Record and Play are in that menu)
+ifneq ($(DEBUG_MENU)$(RECORDER),)
+CFLAGS	+=	-DDEBUG_MENU
+endif
 # SURVIVAL_TEST=1: the app runs the survival flow on its own (source/testinput.h: scripted menu presses, a bot)
 ifneq ($(SURVIVAL_TEST),)
 CFLAGS	+=	-DSURVIVAL_TEST

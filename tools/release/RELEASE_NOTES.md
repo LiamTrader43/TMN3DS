@@ -45,11 +45,6 @@ Power, once unlocked: Radical Mode) · START pause
 - A language option
 - Stereoscopic 3D (the 3D slider does nothing)
 
-## Known issues
-
-- The pause menu still has a Debug menu item with the developer options (stage and character select, collision view,
-  debug stats on the bottom screen).
-
 ## Included programs
 
 The Data Builder bundles Python, NumPy, Pillow, the .NET runtime, FFmpeg (GPL) and tex3ds (GPL-3.0), each under its

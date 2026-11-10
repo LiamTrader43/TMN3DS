@@ -105,7 +105,8 @@ Make options:
 | `RELEASE=1` | Leaves out the performance log (`/3ds/TMN3DS/playtest.log`) that other builds write |
 | `STEREO3D=1` | Builds in stereoscopic 3D for the stages |
 | `PLAYTEST=1` | Keeps your lives topped up, for playthroughs |
-| `RECORDER=1` | Adds Record and Play the recording to the debug menu |
+| `DEBUG_MENU=1` | Adds a Debug menu item to the pause menu (stage, character and difficulty select, collision view, stats on the bottom screen) |
+| `RECORDER=1` | Adds Record and Play the recording to the debug menu (turns on `DEBUG_MENU` too) |
 | `SURVIVAL_TEST=1` | Runs the survival flow by itself, with scripted menu presses and a bot |
 
 Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doesn't mix with the normal one.

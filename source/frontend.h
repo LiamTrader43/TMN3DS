@@ -77,7 +77,7 @@ bool frontendShakingEnabled(void);
 
 // The pause menu (MainHUD's Paused, Options, MovesList and Popup states, one player; story mode's with its challenges
 // and the power level), drawn over the paused game with the game's fonts (fontSource). Plus the port's Debug menu
-// item. Its menus and their graphics (the move list's too) are loaded with the stage (pausePreload) and kept until
+// item (make DEBUG_MENU=1 or RECORDER=1 builds only). Its menus and their graphics (the move list's too) are loaded with the stage (pausePreload) and kept until
 // pauseFree, so pausing loads nothing; without the preload, they're loaded as it opens and freed as it closes.
 struct Challenges;
 typedef struct {

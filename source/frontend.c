@@ -2399,6 +2399,7 @@ int frontendCharacterUnlock(C3D_RenderTarget* top)
 // MainHUD.States: Paused, Options, MovesList, and the return to main menu's Popup
 enum { PAUSE_STATE_PAUSED, PAUSE_STATE_OPTIONS, PAUSE_STATE_MOVE_LIST, PAUSE_STATE_POPUP };
 // PauseMenuSelection (Leave hidden: one player; ReturnToMap only in story mode), then the port's own: the debug menu
+// (only in a make DEBUG_MENU=1 or RECORDER=1 build)
 enum { PAUSE_ITEM_RESUME, PAUSE_ITEM_OPTIONS, PAUSE_ITEM_MOVE_LIST, PAUSE_ITEM_MAP, PAUSE_ITEM_RETURN, PAUSE_ITEM_DEBUG,
        PAUSE_ITEM_COUNT };
 static const char* const kPauseIds[5] = { "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMap",
@@ -2407,9 +2408,15 @@ static const char* const kPauseIds[5] = { "mnuResume", "mnuOptions", "mnuMoveLis
 static int pauseItems(bool story, int* items)
 {
 	int n = 0;
-	for (int k = 0; k < PAUSE_ITEM_COUNT; k++)
-		if (k != PAUSE_ITEM_MAP || story)
-			items[n++] = k;
+	for (int k = 0; k < PAUSE_ITEM_COUNT; k++) {
+		if (k == PAUSE_ITEM_MAP && !story)
+			continue;
+#ifndef DEBUG_MENU
+		if (k == PAUSE_ITEM_DEBUG)
+			continue;
+#endif
+		items[n++] = k;
+	}
 	return n;
 }
 // Options.SetupOptions (PauseMenu), the 3DS's: the volumes and the shaking
