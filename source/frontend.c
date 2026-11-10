@@ -5424,6 +5424,16 @@ void lairClose(void)
 #define HTP_CONTROLS_BOX_H 34
 #define HTP_CONTROLS_LINE  16
 #define HTP_TOP_DY         ((float)(HUD_H - SCREEN_H) / 2) // (the title and the progress: game y on the 3DS's screen)
+// (the bottom stripe with the controls text on it, and the note under it, a little lower on the 3DS's shorter screen
+// (the user's call))
+#define HTP_STRIPE_DY      8.0f
+#define HTP_CONTROLS_DY    HTP_STRIPE_DY
+#define HTP_NOTE_DY        HTP_STRIPE_DY
+// (the hold to skip prompt, not at the screen's bottom right as in the game, where it would cover the controls text:
+// above the stripe at the screen's right edge (the user's call). Its right end and baseline: it reaches 17 px above
+// the baseline (the button) and 12 below (its gauge), the stripe's top at the 3DS's 187 (179 + HTP_STRIPE_DY))
+#define HTP_SKIP_X         ((float)SCREEN_W - 4)
+#define HTP_SKIP_Y         172.0f
 
 // A How To Play text laid out (RefreshDisplayedActions: each [action=...] code's place from the line's start)
 typedef struct {
@@ -5595,6 +5605,9 @@ bool htpHudLoad(const GameFont* (*fontSource)(const char* name), bool story)
 		if (i == gHowTo.header || inProgress)
 			fg->ctl[i].dy = HTP_TOP_DY;
 	}
+	int stripe = find(fg, "AnimatedObjectControl", -1); // (the bottom stripe: its "Stripe" animation)
+	if (stripe >= 0)
+		fg->ctl[stripe].dy = HTP_STRIPE_DY;
 	// (all their pictures loaded now, the arrows' too, and the buttons and icons the texts show)
 	FeMenu* menus[2] = { gHowTo.bg, fg };
 	for (int m = 0; m < 2; m++)
@@ -5749,7 +5762,7 @@ static void htpControlsLine(float ox, float oy, float* left, float* baseline)
 {
 	const MenuControlData* d = &gHowTo.fg->menu.controls[gHowTo.controls];
 	*left = ox + d->x + ceilf(HTP_CONTROLS_BOX_W / 2.0f) - floorf(gHowTo.line.width / 2.0f);
-	*baseline = oy + d->y + HTP_CONTROLS_BOX_H / 2.0f - HTP_CONTROLS_LINE / 2.0f;
+	*baseline = oy + d->y + HTP_CONTROLS_BOX_H / 2.0f - HTP_CONTROLS_LINE / 2.0f + HTP_CONTROLS_DY;
 }
 
 void htpHudDraw(const HowToPlay* h, float ox, float oy)
@@ -5789,7 +5802,7 @@ void htpHudDraw(const HowToPlay* h, float ox, float oy)
 		const GameFont* small = font("AverageJoe"); // (the notes': a MenuTextControl without a font, the first)
 		if (extraNote && small) {
 			const MenuControlData* n = &m->menu.controls[gHowTo.extraNote];
-			menuDrawTextAligned(small, c[gHowTo.extraNote].text, ox + n->x, oy + n->y, n->alignment, 1,
+			menuDrawTextAligned(small, c[gHowTo.extraNote].text, ox + n->x, oy + n->y + HTP_NOTE_DY, n->alignment, 1,
 			                    c[gHowTo.extraNote].textColor, c[gHowTo.extraNote].outlineColor);
 		}
 		if (unlocked) {
@@ -5798,12 +5811,12 @@ void htpHudDraw(const HowToPlay* h, float ox, float oy)
 			if (uf) {
 				HtpLine l;
 				htpText(uf, gHowTo.unlockedText, 0, 0, 0, 0, false, &l);
-				htpText(uf, gHowTo.unlockedText, ox + n->x - ceilf(l.width / 2.0f), oy + n->y, c[gHowTo.unlocked].textColor,
-				        c[gHowTo.unlocked].outlineColor, true, NULL);
+				htpText(uf, gHowTo.unlockedText, ox + n->x - ceilf(l.width / 2.0f), oy + n->y + HTP_NOTE_DY,
+				        c[gHowTo.unlocked].textColor, c[gHowTo.unlocked].outlineColor, true, NULL);
 			}
 		}
 	}
-	holdToSkipDraw(&gHowTo.skip, str("mnuHoldToSkip"));
+	holdToSkipDrawAt(&gHowTo.skip, str("mnuHoldToSkip"), HTP_SKIP_X, HTP_SKIP_Y);
 }
 
 // HowToPlay.DrawTextCenterClamped: centered on x, kept 8 px in from the screen's sides (the 3DS screen's here)

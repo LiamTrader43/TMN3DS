@@ -29,3 +29,5 @@ void holdToSkipReset(HoldToSkip* h);
 void holdToSkipTick(HoldToSkip* h, u32 held, float dt);
 bool holdToSkipTriggered(const HoldToSkip* h);
 void holdToSkipDraw(const HoldToSkip* h, const char* prompt);
+// holdToSkipDraw with its right end and baseline at px, py (3DS screen) instead of the screen's bottom right
+void holdToSkipDrawAt(const HoldToSkip* h, const char* prompt, float px, float py);

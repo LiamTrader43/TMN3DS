@@ -5619,6 +5619,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 // the second's), on the game's screen; on the 3DS's, a panel's frame kept HTP_PANEL_MARGIN px in from its sides
 static const float kHtpPanel1P[2] = { 23, 97 }, kHtpPanel2P1[2] = { 101, 76 }, kHtpPanel2P2[2] = { 298, 76 };
 #define HTP_PANEL_MARGIN 4.0f
+// (the panels and their notes at the game's y from the 3DS screen's top, as the title and the progress are
+// (frontend.c's HTP_TOP_DY): under the progress as in the game, not beside it)
+#define HTP_PANEL_DY ((float)(CAMERA_FRAME_H - 240) / 2)
 
 // Its players: one per character its sequences use (HowToPlaySequence.SpawnPlayer: Scene2d.SpawnPlayer of the
 // character's pool, the same object each time), each with its panel (CharacterSelectionPanel: a player's own, set up
@@ -5786,12 +5789,12 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	for (int k = 0; k < 2; k++)
 		if (gHtpShown[k]) {
 			dx[k] = htpPanelFit(gHtpShown[k], ox, zone[k]);
-			hudPanelDraw(gHtpShown[k]->panel, ox + dx[k], oy);
+			hudPanelDraw(gHtpShown[k]->panel, ox + dx[k], oy + HTP_PANEL_DY);
 		}
 	for (int k = 0; k < 2; k++)
 		if (gHtpShown[k] && htpInScene(scene, &gHtpShown[k]->p))
 			htpHudDrawNotes(howToPlayPlayerIndex(&gHtp, &gHtpShown[k]->p), zone[k][0], zone[k][1], zone[k][2],
-			                zone[k][3], ox + dx[k], oy);
+			                zone[k][3], ox + dx[k], oy + HTP_PANEL_DY);
 	for (int i = 0; i < scene->playerCount; i++)
 		drawRadicalModeHUD(scene->players[i], drawX, drawY, HTP_HUD_DEPTH);
 	htpHudDrawFlashes(&gHtp, ox, oy);

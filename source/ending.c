@@ -663,6 +663,12 @@ static void upperAscii(char* s)
 // left of the button and 4 px wider
 void holdToSkipDraw(const HoldToSkip* h, const char* prompt)
 {
+	// (its place from the game screen's bottom right, here the 3DS screen's, as the HUD's prompts are)
+	holdToSkipDrawAt(h, prompt, 452 + (float)(SCREEN_W - HUD_W), 254 + (float)(SCREEN_H - HUD_H));
+}
+
+void holdToSkipDrawAt(const HoldToSkip* h, const char* prompt, float px, float py)
+{
 	if (!(h->renderTimer > 0) || !prompt || !prompt[0])
 		return;
 	if (!gSkipFontTried) {
@@ -684,9 +690,6 @@ void holdToSkipDraw(const HoldToSkip* h, const char* prompt)
 	}
 	upperAscii(before);
 	upperAscii(after);
-	// (its place from the game screen's bottom right, here the 3DS screen's, as the HUD's prompts are)
-	float ox = (float)(SCREEN_W - HUD_W), oy = (float)(SCREEN_H - HUD_H);
-	float px = 452 + ox, py = 254 + oy;
 	float bw = button ? (float)gSkipButton.w : 0;
 	float wBefore = fontMeasureWidth(&gSkipFont, before), wAfter = fontMeasureWidth(&gSkipFont, after);
 	float x = roundf(px - (wBefore + bw + wAfter)), y = roundf(py);
