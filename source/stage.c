@@ -674,9 +674,12 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			if (ac->vfxSet && ac->vfxBehind)
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
 			C2D_ImageTint tint;
-			if (ac->tinted)
-				C2D_PlainImageTint(&tint, ac->tint, ac->tintBlend);
-			else if (ac->alpha > 0 && ac->alpha < 1)
+			if (ac->tinted) {
+				u32 color = ac->tint;
+				if (ac->colorFade && ac->alpha > 0 && ac->alpha < 1) // (a faded boss in its hurt or death flash: faded too)
+					color = (color & 0x00FFFFFFu) | ((u32)(ac->alpha * 255.0f + 0.5f) << 24);
+				C2D_PlainImageTint(&tint, color, ac->tintBlend);
+			} else if (ac->alpha > 0 && ac->alpha < 1)
 				C2D_PlainImageTint(&tint, C2D_Color32f(1, 1, 1, ac->alpha), 0);
 			bool useTint = ac->tinted || (ac->alpha > 0 && ac->alpha < 1);
 			float scale = ac->scale > 0 ? ac->scale : 1;

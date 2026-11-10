@@ -1628,6 +1628,15 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	for (uint32_t i = 0; i < lh->projectileCount; i++)
 		if (projData[i].isThrowable && L->projectiles[i].c.anim.set)
 			preloadSheets(L->projectiles[i].c.anim.set, OBJECT_PALETTE, NULL, 0);
+	// (a projectile placed in the stage, in play from the start: the animation it starts on, drawn on the first frame;
+	// the Paradox dimension's BurstflameEnd, which no attack there shoots)
+	for (uint32_t i = 0; i < lh->projectileCount; i++) {
+		const Projectile* pj = &L->projectiles[i];
+		AnimSet* v = pj->c.anim.set && !projData[i].isThrowable && !pj->c.obj.pooled && pj->c.obj.active
+		           ? (AnimSet*)sheetSet(pj->c.anim.set, OBJECT_PALETTE) : NULL;
+		if (v && pj->c.anim.anim >= 0)
+			animLoadAnimSheets(v, pj->c.anim.anim);
+	}
 	for (uint32_t i = 0; i < lh->enemyCount; i++) {
 		const Enemy* e = &L->enemies[i];
 		const AttackStats* used[] = { e->defaultAttack, e->attack2, e->attackFinisher, e->jumpKickAttack,
