@@ -1,8 +1,8 @@
 """Make the Windows release: one zip with TMN3DS.3dsx and the TMN3DS Data Builder (tools/extractor_gui.py frozen with
 PyInstaller, Python and its packages inside), and in its bin/ what the builder runs: TMNTExtract (self-contained: no
 .NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go in: the builder reads the player's own
-copy (TMNTExtract loads the game's assemblies from it), and the 3dsx gets libctru's default icon, not icon.png (the
-game's art).
+copy (TMNTExtract loads the game's assemblies from it), and the 3dsx gets the port's own icon (tools/release/icon.png,
+from docs/banner.png), not icon.png (the game's art).
 
 Usage:
     py tools/release/make_release.py [--version v] [--game <gameDir>]
@@ -61,11 +61,10 @@ def build_extract(stage, game):
 
 
 def build_3dsx(stage):
-    """The app with libctru's default icon (its own build folder and name: the dev build stays as it is)"""
-    # (ICON is relative to the repo: libctru's icon copied into the release's build folder)
-    run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && "
-         "mkdir -p build_release && cp $DEVKITPRO/libctru/default_icon.png build_release/default_icon.png && make "
-         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1 ICON=build_release/default_icon.png" % REPO.replace("\\", "/")])
+    """The app with the port's own icon (RELEASE=1: tools/release/icon.png), in its own build folder and name: the dev
+    build stays as it is"""
+    run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && make "
+         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1" % REPO.replace("\\", "/")])
     shutil.copy2(os.path.join(REPO, "TMN3DS_release.3dsx"), os.path.join(stage, "TMN3DS.3dsx"))
 
 

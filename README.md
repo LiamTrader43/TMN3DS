@@ -102,7 +102,7 @@ Make options:
 
 | Option | Effect |
 | --- | --- |
-| `RELEASE=1` | Leaves out the performance log (`/3ds/TMN3DS/playtest.log`) that other builds write |
+| `RELEASE=1` | Leaves out the performance log (`/3ds/TMN3DS/playtest.log`) that other builds write, and uses the port's own icon (`tools/release/icon.png`) instead of `icon.png` |
 | `STEREO3D=1` | Builds in stereoscopic 3D for the stages |
 | `PLAYTEST=1` | Keeps your lives topped up, for playthroughs |
 | `DEBUG_MENU=1` | Adds a Debug menu item to the pause menu (stage, character and difficulty select, collision view, stats on the bottom screen) |

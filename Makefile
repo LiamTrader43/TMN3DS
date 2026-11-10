@@ -36,8 +36,11 @@ APP_TITLE	:=	TMN3DS
 APP_DESCRIPTION	:=	Shredder's Revenge engine reimplementation
 APP_AUTHOR	:=	LiamTrader
 # The game's own icon, made from your copy by tools/make_icon.py (not committed: it's the game's art); without
-# it, libctru's default icon.
+# it, libctru's default icon. A release build (RELEASE=1): the port's own, from docs/banner.png (never the game's).
 ICON		:=	$(wildcard icon.png)
+ifneq ($(RELEASE),)
+ICON		:=	tools/release/icon.png
+endif
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
