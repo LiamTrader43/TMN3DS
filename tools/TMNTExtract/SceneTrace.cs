@@ -180,17 +180,45 @@ static class SceneTrace
     // the sequences and their players on HowToPlayPlayerControllers), as the main menu leaves the game: its player (the
     // local host, no character picked yet, nothing pressed). Every frame recorded as the stage oracle does.
     // SCNSTORY=1: in story mode (its last sequence, radical mode, is story mode's only), with a fresh save.
+    // SCNPL / SCNSCORE: every hero's power level and story score in a save, as a played save has them
+    static void SetHeroesProgress(Paris.Game.SaveGame save)
+    {
+        foreach (var hero in save.Heroes)
+        {
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNPL"), out int pl)) hero.PowerLevel = pl;
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNSCORE"), out int score)) hero.Score = score;
+        }
+    }
+
     public static void RunHowToPlay(string contentDir, string outPath, int frames, int seed)
     {
         var scene = SetupHowToPlay(seed, out var controller, out var inputActions);
+        // (story: the sequences' players get PlayerManager.AddPlayer's save, the save system's for player index 0, made
+        // by PlayerManager.Init; in the game it's the local host's own. SCNPL / SCNSCORE go in it too.)
+        if (Paris.Game.GameInfo.Singleton.GameMode == Paris.Game.GameMode.Story)
+        {
+            var shared = Paris.Engine.Save.SaveSystemBase.Singleton.GetSaveOfType<Paris.Engine.Save.PlayerSave>(0) as Paris.Game.SaveGame;
+            Console.WriteLine($"the players' save: {(shared == null ? "not made yet" : "found")}");
+            if (shared != null)
+                SetHeroesProgress(shared);
+        }
         var cm = Paris.Engine.Context.ContextManager.Singleton;
         var pm = Paris.Engine.System.PlayerManager.Singleton;
         var gameInfo = Paris.Game.GameInfo.Singleton;
         const float dt = 1f / 60f;
         var recorder = new Recorder();
-        int lastIndex = -1;
+        int lastIndex = -1, statsAt = -1;
         for (int f = 0; f < frames; f++)
         {
+            // SCNHTPSTATS=1: 60 frames into each sequence, its players' panel numbers (the port's scene test prints
+            // the same)
+            if (f == statsAt)
+                foreach (var p in scene.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>()
+                    .Where(p => p.Active && p.GamePInfo != null).OrderBy(p => p.Name))
+                {
+                    var g = p.GamePInfo;
+                    Console.WriteLine($"    f{f} {p.Name} score {g.Score} lives {g.Lives} hp {g.HP}/{g.MaxHP} stacks {g.NPStacks}/{g.MaxNPStacks} pl {g.PowerLevel} save {(g.Save == null ? "none" : g.Save.PlayerIndex.ToString())}");
+                }
             Paris.System.Input.InputManager.Singleton.Tick(dt);
             inputActions.Tick(dt);
             Paris.CheatManager.Singleton.Tick(dt);
@@ -216,6 +244,8 @@ static class SceneTrace
                     .Where(p => p.Active).Select(p => p.Name);
                 Console.WriteLine($"  f{f} sequence {index} players {string.Join(",", players)}");
                 lastIndex = index;
+                if (Environment.GetEnvironmentVariable("SCNHTPSTATS") == "1")
+                    statsAt = f + 60;
             }
         }
         recorder.Write(outPath, Vector3.Zero);
@@ -263,6 +293,7 @@ static class SceneTrace
             for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
             typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
             info.Save = save;
+            SetHeroesProgress(save);
         }
         var pm = Paris.Engine.System.PlayerManager.Singleton;
         ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);

@@ -5673,6 +5673,13 @@ static Player* htpSpawnPlayer(void* ctx, const char* character, Vec3 pos, HtpCon
 	const LvlPlayerClass* cls = levelPlayerClass(&gLevel, hc->chr->name);
 	if (cls)
 		playerSetClass(p, cls);
+	// (GamePlayerInfo's Score and PowerLevel in story mode: the save's hero's, the save AddPlayer gave it the local
+	// one; its StartGame's stats come from them. Arcade: MainMenu's ResetArcade just cleared the arcade scores: 0.)
+	if (s->story) {
+		const SaveHero* h = saveHero(saveGet(), hc->chr->name);
+		p->powerLevel = h ? h->powerLevel : 0;
+		p->score = h ? h->score : 0;
+	}
 	playerLinkMessages(p);
 	playerSetInput(p, &controller->input);
 	p->inputRefresh = htpRefresh;

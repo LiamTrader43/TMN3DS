@@ -770,6 +770,11 @@ static Player* htpSpawnPlayer(void* ctx, const char* character, Vec3 pos, HtpCon
 	playerSetInput(p, &controller->input);
 	p->inputRefresh = htpRefresh;
 	p->inputRefreshCtx = controller;
+	// (story mode: its hero's power level and score in the save, SCNPL and SCNSCORE as the oracle's save has them)
+	if (s->story) {
+		p->powerLevel = getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0;
+		p->score = getenv("SCNSCORE") ? atoi(getenv("SCNSCORE")) : 0;
+	}
 	p->c.obj.initialPos = pos;
 	playerSpawn(p, pos.x, pos.y, pos.z, false);
 	p->spawnDroppingIn = true; // (SpawnIn not at the start, not forced)
@@ -1432,6 +1437,22 @@ reload:;
 				       sc->freezeFrameDuration);
 				lastSeq = gHtp.current, lastEvent = q->eventIndex, lastInput = q->displayInputIndex;
 			}
+		}
+		// SCNHTPSTATS=1: 60 frames into each sequence, its players' panel numbers (as the oracle prints them)
+		if (htp && getenv("SCNHTPSTATS")) {
+			static int statsSeq = -1, statsAt = -1;
+			if (gHtp.current != statsSeq) {
+				statsSeq = gHtp.current;
+				statsAt = f + 60;
+			}
+			if (f + 1 == statsAt)
+				for (int i = 0; i < gHtpCharCount; i++) {
+					const Player* p = &gHtpChars[i].p;
+					if (gHtpChars[i].inScene && p->c.obj.active)
+						printf("    f%d %s score %d lives %d hp %d/%d stacks %d/%d pl %d\n", f + 1, gHtpChars[i].chr->name,
+						       p->score, p->lifeCount, p->c.hp, p->c.maxHP, p->ninjaPowerStacks, p->maxNPStacks,
+						       p->powerLevel);
+				}
 		}
 		// Stage.Tick, after the scene's: faded out, on to the next room
 		{

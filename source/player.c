@@ -3527,13 +3527,19 @@ void playerForceIdle(Player* p)
 
 bool playerIsInStateGrab(const Player* p) { return p && p->c.state == PLAYER_STATE_GRAB; }
 
+static void applyStoryStats(Player* p);
+
+// (its score and power level: the save hero's in story mode, as GamePlayerInfo reads them; the caller sets them)
 void playerStartGame(Player* p)
 {
 	Scene* s = p->c.scene;
 	p->c.maxHP = gSettings.startingMaxHP > 0 ? gSettings.startingMaxHP : 1;
 	p->maxNPStacks = 1;
 	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
-	p->lifeCount = s->story ? gSettings.startingLifeCount : gSettings.arcadeStartingLifeCount[difficulty];
+	if (s->story)
+		applyStoryStats(p);
+	else
+		p->lifeCount = gSettings.arcadeStartingLifeCount[difficulty];
 	// (StartLevel)
 	p->c.hp = p->c.maxHP;
 	p->np = 0;
@@ -9320,14 +9326,11 @@ static void updatePowerLevel(Player* p)
 	}
 }
 
-void playerSetStoryProgress(Player* p, int powerLevel, int score)
+// GamePlayerInfo.GetPowerLevelBonuses and ApplyStoryStats: what its power level (the save hero's) gives
+static void applyStoryStats(Player* p)
 {
-	p->powerLevel = powerLevel;
-	p->score = score;
-	// GamePlayerInfo.GetPowerLevelBonuses and ApplyStoryStats
 	int extraHP = 0, extraNPStacks = 0, extraLives = 0;
-	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = false;
-	for (int i = 1; i <= powerLevel && i <= gSettings.powerLevelCount; i++) {
+	for (int i = 1; i <= p->powerLevel && i <= gSettings.powerLevelCount; i++) {
 		const LvlPowerLevel* pl = &gSettings.powerLevels[i - 1];
 		if (pl->type == POWER_LEVEL_EXTRA_LIFE)
 			extraLives += pl->amount;
@@ -9335,17 +9338,26 @@ void playerSetStoryProgress(Player* p, int powerLevel, int score)
 			extraNPStacks++;
 		else if (pl->type == POWER_LEVEL_EXTRA_H_P)
 			extraHP += pl->amount;
-		// (Player.LoadPlayerInfo: the unlocks of the power levels it has)
-		switch (pl->bonusType) {
-		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
-		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
-		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
-		}
 	}
 	p->c.maxHP = gSettings.startingMaxHP + extraHP;
 	int stacks = extraNPStacks + 1, maxStacks = gSettings.maxNinjaPowerStacks;
 	p->maxNPStacks = stacks < 1 ? 1 : stacks > maxStacks ? maxStacks : stacks;
 	p->lifeCount = gSettings.startingLifeCount + extraLives;
+}
+
+void playerSetStoryProgress(Player* p, int powerLevel, int score)
+{
+	p->powerLevel = powerLevel;
+	p->score = score;
+	// (Player.LoadPlayerInfo: the unlocks of the power levels it has)
+	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = false;
+	for (int i = 1; i <= powerLevel && i <= gSettings.powerLevelCount; i++)
+		switch (gSettings.powerLevels[i - 1].bonusType) {
+		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
+		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
+		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
+		}
+	applyStoryStats(p);
 	p->c.hp = p->c.maxHP; // (StartLevel)
 }
 

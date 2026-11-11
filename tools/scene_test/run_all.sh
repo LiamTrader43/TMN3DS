@@ -45,12 +45,14 @@ for scn in extracted/scene/Stage_*.scn; do
 	esac
 	echo "$base|$env tools/scene_test/scene_test.exe romfs $stg romfs/level/$lvl.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
 done
-# The How To Play demo (TMNTExtract howtoplay, seed 1): HowToPlay_a1 in arcade mode, HowToPlay_s1 in story mode
-for base in HowToPlay_a1 HowToPlay_s1; do
+# The How To Play demo (TMNTExtract howtoplay, seed 1): HowToPlay_a1 in arcade mode, HowToPlay_s1 in story mode,
+# HowToPlay_s1pl6 in story mode with a played save (every hero at power level 6, score 1166: SCNPL, SCNSCORE)
+for base in HowToPlay_a1 HowToPlay_s1 HowToPlay_s1pl6; do
 	case "$base" in *"$filter"*) ;; *) continue ;; esac
 	[ -f "extracted/scene/$base.rng" ] || continue
 	env=""
 	[ "$base" = HowToPlay_s1 ] && env="SCNSTORY=1"
+	[ "$base" = HowToPlay_s1pl6 ] && env="SCNSTORY=1 SCNPL=6 SCNSCORE=1166"
 	echo "$base|$env tools/scene_test/scene_test.exe romfs romfs/stage/HowToPlay.stg romfs/level/HowToPlay.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
 done
 xargs -P 8 -I{} sh -c 'line="{}"; name=${line%%|*}; cmd=${line#*|}; echo "$name: $(eval env $cmd 2>&1 | tail -1)"' < "$jobs"

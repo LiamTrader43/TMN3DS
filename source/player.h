@@ -475,9 +475,10 @@ void playerSpawn(Player* p, float x, float y, float z, bool forced);
 void playerSetInput(Player* p, const PlayerInput* in);
 
 // The How To Play's players:
-// GamePlayerInfo.StartGame (and StartLevel): the game's starting health, one ninja power stack at most, the lives (an
-// arcade game's for the difficulty, else the story's starting lives: these players have no save), health full, no
-// ninja power, no combo
+// GamePlayerInfo.StartGame (and StartLevel): the game's starting health, one ninja power stack at most and an arcade
+// game's lives for the difficulty; in story mode, ApplyStoryStats': the health, stacks and lives its power level gives
+// (p->powerLevel: the save hero's, as its score, set by the caller first: AddPlayer gives them the local save). Then
+// health full, no ninja power, no combo.
 void playerStartGame(Player* p);
 // A HUD holding the RadicalModeHUD (MainHUD, HowToPlay): its tick of it while open and the scene isn't held, and its
 // menu's tick (GameMenu.Tick) of the RadicalMode group while that's shown: the drawn player's and the flash's
