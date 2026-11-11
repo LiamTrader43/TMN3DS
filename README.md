@@ -37,9 +37,13 @@ These need the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mo
 
 ### Bringing over your PC save
 
-`tools/convert_pc_save.py` makes a 3DS save from your PC save: story progress, power levels, achievements and survival
-progress. It runs from a copy of this repository and only needs Python 3. Your game has to be installed, because the
-tool reads the save's encryption settings from it.
+The Data Builder can bring your PC progress over as it builds: story progress, power levels, achievements and survival
+progress. Tick **Bring over my PC save** (it finds your save through Steam; Browse picks another) and it writes the save
+as `3ds/TMN3DS/story.sav` in the output folder. If there's already a `story.sav` there, it asks first and keeps the old
+one as `story.sav.bak`. Copying it to the SD card replaces the progress there, so keep a copy of the card's `story.sav`.
+
+`tools/convert_pc_save.py` does the same on its own. It runs from a copy of this repository and only needs Python 3.
+Your game has to be installed, because the tool reads the save's encryption settings from it.
 
 ```sh
 py tools/convert_pc_save.py -o story.sav

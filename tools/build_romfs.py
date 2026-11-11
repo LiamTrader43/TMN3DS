@@ -256,9 +256,12 @@ class Build:
 
     def extract_job(self, label, *args, env=None):
         """TMNTExtract <gameDir> args... (its paths absolute Windows ones: it can't write to relative ones; the characters
-        left out, TMN_SKIP_CHARACTERS, left out of the game's character list too)"""
+        left out, TMN_SKIP_CHARACTERS, left out of the game's character list too; muted: some stages' level exports
+        play sounds as their objects start, so SDL's dummy audio driver takes the game's sound instead of the PC's
+        speakers)"""
         skipped = [c for c in CHARACTERS if c not in self.characters()]
-        env = dict({"TMN_SKIP_CHARACTERS": ",".join(skipped)} if skipped else {}, **(env or {}))
+        env = dict({"SDL_AUDIODRIVER": "dummy"}, **({"TMN_SKIP_CHARACTERS": ",".join(skipped)} if skipped else {}),
+                   **(env or {}))
         return {"label": label, "cmd": [find_tool("TMNTExtract")[0], self.game] + [str(x) for x in args], "env": env}
 
     def pack_job(self, label, script, *args, env=None, cost=1):

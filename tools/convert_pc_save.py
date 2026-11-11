@@ -398,24 +398,52 @@ def steam_libraries():
         return []
 
 
-def find_game():
-    for library in steam_libraries():
+def find_game(libraries=None):
+    for library in steam_libraries() if libraries is None else libraries:
         path = os.path.join(library, "steamapps", "common", "TMNT")
         if os.path.isfile(os.path.join(path, "ParisEngine.dll")):
             return path
     return ""
 
 
-def find_pc_save():
-    """The most recently written GameSave.sav: the game keeps it in Steam Cloud's folder while Steam runs"""
+def find_pc_save(libraries=None):
+    """The most recently written GameSave.sav: the game keeps it in Steam Cloud's folder while Steam runs (libraries:
+    Steam's library folders, when the caller has them)"""
     candidates = []
-    for library in steam_libraries():
+    for library in steam_libraries() if libraries is None else libraries:
         candidates += glob.glob(os.path.join(glob.escape(library), "userdata", "*", STEAM_APP_ID, "remote",
                                              "GameSave.sav"))
     home = os.path.expanduser("~")
     for documents in (os.path.join(home, "Documents"), os.path.join(home, "OneDrive", "Documents")):
         candidates += glob.glob(os.path.join(glob.escape(documents), "Tribute Games", "*", "GameSave.sav"))
     return max(candidates, key=os.path.getmtime) if candidates else ""
+
+
+def convert(source, game):
+    """(story.sav's bytes, the PC save as read, warnings) from the PC save at `source`; ConvertError if it can't"""
+    with open(source, "rb") as f:
+        encrypted = f.read()
+    key, iv = save_key(game)
+    plain = decrypt(encrypted, key, iv)
+    try:
+        save = read_pc_save(plain)
+    except (struct.error, IndexError, ValueError) as e:
+        raise ConvertError("Couldn't read that save (%s)." % e)
+    warnings = []
+    return build_save(save, warnings), save, warnings
+
+
+def summary(save, warnings):
+    """What the converted save has, as lines"""
+    difficulty = save["difficulty"]
+    lines = ["Story     %d stages completed, %s" % (sum(l["completions"] > 0 for l in save["levels"]),
+                                                    DIFFICULTIES[difficulty] if difficulty < 3 else difficulty),
+             "Side      %d completed, %d cameos on the map" % (len(save["completed_side"]), len(save["revealed"])),
+             "Survival  highest level %d" % save["survival"],
+             "Heroes    " + ", ".join("%s PL%d" % (h["name"], h["power"]) for h in save["heroes"])]
+    unlocked = sum(save["achievements"].get(a, 0) != 0 for a in ACHIEVEMENTS)
+    lines.append("Achieved  %d of %d" % (unlocked, len(ACHIEVEMENTS)))
+    return lines + ["Warning   " + w for w in warnings]
 
 
 def main():
@@ -435,18 +463,7 @@ def main():
             raise ConvertError("Couldn't find the game through Steam. Give its folder with --game <gameDir>.")
         if os.path.exists(args.output) and not args.force:
             raise ConvertError("%s is already there. Use --force to overwrite it." % args.output)
-
-        with open(source, "rb") as f:
-            encrypted = f.read()
-        key, iv = save_key(game)
-        plain = decrypt(encrypted, key, iv)
-        try:
-            save = read_pc_save(plain)
-        except (struct.error, IndexError, ValueError) as e:
-            raise ConvertError("Couldn't read that save (%s)." % e)
-
-        warnings = []
-        result = build_save(save, warnings)
+        result, save, warnings = convert(source, game)
         with open(args.output, "wb") as f:
             f.write(result)
     except ConvertError as e:
@@ -454,16 +471,8 @@ def main():
 
     print("Read      %s" % source)
     print("Wrote     %s (%d bytes)" % (os.path.abspath(args.output), len(result)))
-    difficulty = save["difficulty"]
-    print("Story     %d stages completed, %s" % (sum(l["completions"] > 0 for l in save["levels"]),
-                                                 DIFFICULTIES[difficulty] if difficulty < 3 else difficulty))
-    print("Side      %d completed, %d cameos on the map" % (len(save["completed_side"]), len(save["revealed"])))
-    print("Survival  highest level %d" % save["survival"])
-    print("Heroes    " + ", ".join("%s PL%d" % (h["name"], h["power"]) for h in save["heroes"]))
-    unlocked = sum(save["achievements"].get(a, 0) != 0 for a in ACHIEVEMENTS)
-    print("Achieved  %d of %d" % (unlocked, len(ACHIEVEMENTS)))
-    for w in warnings:
-        print("Warning   " + w)
+    for line in summary(save, warnings):
+        print(line)
     print("Copy it to the SD card as 3ds/TMN3DS/story.sav. It replaces the 3DS's progress, so keep a copy of the old one.")
 
 

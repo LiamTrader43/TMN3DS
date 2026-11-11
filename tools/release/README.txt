@@ -25,6 +25,11 @@ needs on them. Copy TMN3DS.cia to your SD card and install it with FBI. The game
 
 Your progress is saved in /3ds/TMN3DS/story.sav and your options in /3ds/TMN3DS/settings.cfg.
 
+Your PC progress: tick "Bring over my PC save" before you click Build, and the Data Builder converts your PC save
+(found through Steam; Browse picks another) into 3ds/TMN3DS/story.sav in the output folder: story progress, power
+levels, achievements and survival. Copying it to the SD card replaces the progress there, so keep a copy of the card's
+story.sav first.
+
 If the build stops, the log in the window says why. "Check tools" makes sure everything it needs is there.
 
 DLC: Survival mode comes from the Dimension Shellshock DLC, and Steam only downloads its files when you own it. A build

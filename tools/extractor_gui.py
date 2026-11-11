@@ -1,7 +1,8 @@
 """TMN3DS Data Builder: a window for tools/build_romfs.py. Pick your Shredder's Revenge install (found through Steam
 when it can be) and where the files go, then Build: the output folder gets the SD card's files, 3ds/TMN3DS/ (the
 data) and 3ds/TMN3DS.3dsx (the app, when it's beside the builder: a release's), to copy to the SD card's root (or
-pick the SD card itself).
+pick the SD card itself). With "Bring over my PC save" ticked, the PC save (tools/convert_pc_save.py) goes in too, as
+3ds/TMN3DS/story.sav.
 
 Usage:
     py tools/extractor_gui.py
@@ -17,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_romfs  # noqa: E402
+import convert_pc_save  # noqa: E402
 
 TITLE = "TMN3DS Data Builder"
 GAME_FOLDER = os.path.join("steamapps", "common", "TMNT")
@@ -83,6 +85,8 @@ class App:
         self.out = tk.StringVar(value=os.path.join(home, "Desktop", "TMN3DS SD card"))
         self.work = tk.StringVar(value=os.path.join(home, "Desktop", "TMN3DS_work"))
         self.keep = tk.BooleanVar(value=False)
+        self.save_on = tk.BooleanVar(value=False)
+        self.save = tk.StringVar(value=convert_pc_save.find_pc_save(steam_libraries()))
         self.status = tk.StringVar(value="Pick your game folder and where the data goes, then Build.")
 
         pad = {"padx": 8, "pady": 4}
@@ -99,6 +103,17 @@ class App:
             ttk.Label(form, text=tip, foreground="gray").grid(row=2 * r + 1, column=1, sticky="w", padx=4)
         ttk.Checkbutton(form, text="Keep the work folder afterwards (a rebuild is quicker)", variable=self.keep).grid(
             row=6, column=1, sticky="w", padx=4)
+        # (the PC save: converted into the output's 3ds/TMN3DS/story.sav)
+        ttk.Checkbutton(form, text="Bring over my PC save (story progress, power levels, achievements, survival)",
+                        variable=self.save_on, command=self.save_toggled).grid(row=7, column=1, sticky="w", padx=4)
+        ttk.Label(form, text="PC save").grid(row=8, column=0, sticky="w")
+        self.save_entry = ttk.Entry(form, textvariable=self.save)
+        self.save_entry.grid(row=8, column=1, sticky="ew", padx=4)
+        self.save_browse = ttk.Button(form, text="Browse...", command=self.browse_save)
+        self.save_browse.grid(row=8, column=2)
+        ttk.Label(form, text="Your PC progress (GameSave.sav). It goes in as 3ds/TMN3DS/story.sav, replacing the 3DS's "
+                             "progress", foreground="gray").grid(row=9, column=1, sticky="w", padx=4)
+        self.save_toggled()
 
         buttons = ttk.Frame(root)
         buttons.pack(fill="x", **pad)
@@ -130,6 +145,17 @@ class App:
         path = filedialog.askdirectory(initialdir=var.get() or os.path.expanduser("~"))
         if path:
             var.set(os.path.normpath(path))
+
+    def browse_save(self):
+        path = filedialog.askopenfilename(initialdir=os.path.dirname(self.save.get()) or os.path.expanduser("~"),
+                                          filetypes=[("Shredder's Revenge save", "*.sav"), ("All files", "*.*")])
+        if path:
+            self.save.set(os.path.normpath(path))
+
+    def save_toggled(self):
+        state = "normal" if self.save_on.get() else "disabled"
+        self.save_entry.configure(state=state)
+        self.save_browse.configure(state=state)
 
     def open_out(self):
         path = self.out.get()
@@ -190,18 +216,51 @@ class App:
         if not build_romfs.check_tools(lines.append):
             messagebox.showerror(TITLE, "Some tools are missing:\n\n" + "\n".join(l for l in lines if "MISSING" in l))
             return
+        save = self.convert_save(game, out) if self.save_on.get() else None
+        if save is False:
+            return
         self.cancel.clear()
         self.build_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.progress.configure(value=0)
         self.append("---- Building into %s" % out)
         b = build_romfs.Build(game, os.path.join(out, "3ds", "TMN3DS"), work, log=self.log, cancel=self.cancel)
-        self.worker = threading.Thread(target=self.work_thread, args=(b,), daemon=True)
+        self.worker = threading.Thread(target=self.work_thread, args=(b, save), daemon=True)
         self.worker.start()
 
-    def work_thread(self, b):
+    def convert_save(self, game, out):
+        """The PC save as the 3DS's (story.sav's bytes, the log's lines about it), before the build so a save that
+        can't be read stops it at once; False if it can't (the user's been told why) or the user keeps their story.sav"""
+        source = self.save.get().strip()
+        if not os.path.isfile(source):
+            messagebox.showerror(TITLE, "Pick your PC save (GameSave.sav), or untick \"Bring over my PC save\".")
+            return False
+        try:
+            data, save, warnings = convert_pc_save.convert(source, game)
+        except (convert_pc_save.ConvertError, OSError) as e:
+            messagebox.showerror(TITLE, "Couldn't bring over the PC save:\n\n%s" % e)
+            return False
+        target = os.path.join(out, "3ds", "TMN3DS", "story.sav")
+        if os.path.exists(target) and not messagebox.askyesno(
+                TITLE, "%s is already there.\n\nReplace it with your PC progress? The old one is kept as "
+                       "story.sav.bak." % target):
+            return False
+        return data, ["PC save   " + source] + convert_pc_save.summary(save, warnings)
+
+    def work_thread(self, b, save):
         try:
             build_romfs.run(b, progress=lambda i, n, t: self.queue.put(("progress", (i, n, t))))
+            if save:  # (the PC save as story.sav, the one there kept as story.sav.bak)
+                data, lines = save
+                target = os.path.join(b.out, "story.sav")
+                if os.path.exists(target):
+                    os.replace(target, target + ".bak")
+                    self.log("Kept the old story.sav as story.sav.bak")
+                with open(target, "wb") as f:
+                    f.write(data)
+                for line in lines:
+                    self.log(line)
+                self.log("Wrote story.sav from the PC save")
             app = find_app()
             if app:  # (the app beside its data)
                 shutil.copy2(app, os.path.join(os.path.dirname(b.out), "TMN3DS.3dsx"))
@@ -209,18 +268,20 @@ class App:
             if not self.keep.get():
                 self.log("Removing the work folder")
                 shutil.rmtree(b.work, ignore_errors=True)
-            self.queue.put(("done", (True, os.path.dirname(os.path.dirname(b.out)))))
+            self.queue.put(("done", (True, os.path.dirname(os.path.dirname(b.out)), bool(save))))
         except Exception as e:  # (a failed step, or the cancel)
-            self.queue.put(("done", (False, "%s: %s" % (type(e).__name__, e))))
+            self.queue.put(("done", (False, "%s: %s" % (type(e).__name__, e), False)))
 
-    def finished(self, ok, detail):
+    def finished(self, ok, detail, saved):
         self.build_button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
         self.worker = None
         if ok:
             self.status.set("Done.")
             messagebox.showinfo(TITLE, "Done!\n\nCopy the 3ds folder in\n%s\nto your SD card's root (merging it with "
-                                       "the one there), then run TMN3DS from the Homebrew Launcher." % detail)
+                                       "the one there), then run TMN3DS from the Homebrew Launcher." % detail + (
+                "\n\nYour PC save is in it as 3ds/TMN3DS/story.sav. It replaces the progress on the SD card, so keep a "
+                "copy of the card's story.sav first." if saved else ""))
         else:
             self.status.set("Stopped: " + detail)
             self.append("Stopped: " + detail)
