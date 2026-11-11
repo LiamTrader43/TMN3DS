@@ -19,9 +19,6 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 
 ### Installing
 
-No release has been published yet. Until one is, make the zip yourself with `tools/release/make_release.py` (see
-[The game data](#the-game-data)).
-
 1. Download `TMN3DS-<version>-windows.zip` from [Releases](https://github.com/LiamTrader43/TMN3DS/releases) and unzip it.
 2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game through Steam; if it doesn't, click Browse and
    pick the game's folder (`...\steamapps\common\TMNT`).
@@ -119,7 +116,7 @@ Run `make` first. The CIA also needs `makerom` (from Project_CTR) in `$DEVKITPRO
 sh tools/cia/build_cia.sh
 ```
 
-This builds `TMN3DS.cia`.
+This builds `TMN3DS.cia`, version 1.0.0 (`VERSION=x.y.z sh tools/cia/build_cia.sh` for another).
 
 ### The game data
 

@@ -1,4 +1,4 @@
-# TMN3DS 0.1
+# TMN3DS 1.0.0
 
 The first release of TMN3DS: Teenage Mutant Ninja Turtles: Shredder's Revenge on the Nintendo 3DS.
 
@@ -7,7 +7,7 @@ TMN3DS Data Builder in it makes them from your copy.
 
 ## Installing
 
-1. Unzip `TMN3DS-0.1-windows.zip`.
+1. Unzip `TMN3DS-1.0.0-windows.zip`.
 2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds the game through Steam; if it doesn't, pick the game's
    folder (`...\steamapps\common\TMNT`).
 3. Pick an output folder (or your SD card) and click **Build**. It takes a while, and needs about 2 GB free while it

@@ -6,10 +6,15 @@
 #
 # Another build's output by its name (make BUILD=build_playtest TARGET=TMN3DS_Playtest PLAYTEST=1, then
 # sh tools/cia/build_cia.sh TMN3DS_Playtest): its own title, installed beside the other.
+#
+# Its version (FBI shows it): VERSION, 1.0.0 unless set (VERSION=1.0.1 sh tools/cia/build_cia.sh).
 set -e
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 cd "$(dirname "$0")/../.."
 TARGET=${1:-TMN3DS}
+VERSION=${VERSION:-1.0.0}
+# (makerom's -ver: the title version, major << 10 | minor << 4 | micro)
+ver=$(echo "$VERSION" | awk -F. '{ printf "%d", ($1 * 1024) + ($2 * 16) + $3 }')
 TOOLS=$DEVKITPRO/tools/bin
 case $TARGET in
 	TMN3DS) id=0xF7303; code=TMN3 ;;
@@ -17,5 +22,5 @@ case $TARGET in
 esac
 [ -f "$TARGET.elf" ] && [ -f "$TARGET.smdh" ] || { echo "no $TARGET.elf / $TARGET.smdh: run make first"; exit 1; }
 $TOOLS/makerom -f cia -o "$TARGET.cia" -elf "$TARGET.elf" -rsf tools/cia/tmn3ds.rsf -icon "$TARGET.smdh" -target t \
-	-exefslogo -DAPP_TITLE="$TARGET" -DAPP_PRODUCT_CODE="CTR-H-$code" -DAPP_UNIQUE_ID=$id
-echo "built $TARGET.cia"
+	-exefslogo -ver $ver -DAPP_TITLE="$TARGET" -DAPP_PRODUCT_CODE="CTR-H-$code" -DAPP_UNIQUE_ID=$id
+echo "built $TARGET.cia (version $VERSION)"
