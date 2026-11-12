@@ -128,7 +128,7 @@ void charSetVehicleType(Character* c, uint8_t type)
 		animatorSetData(&v->anim, gSets[type]);
 	}
 	v->anim.visible = true; // (Init)
-	v->anim.audible = &c->obj.visibleOnScreen;
+	v->anim.audible = NULL; // (never told its audibility: always audible)
 	v->handlers++;
 	v->hasAnim = true;
 	v->previousFacing = c->obj.flipped;

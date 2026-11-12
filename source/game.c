@@ -1517,13 +1517,11 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		sceneReset(&scenes[0]);
 		sceneLoseFocus(&scenes[0]);
 		sceneRegainFocus(&scenes[0]);
-	} else if (L->roomCount == 1) {
-		// The game resets the stage's scene twice while it loads (Stage.Reset, then again after losing focus).
-		sceneReset(&scenes[0]);
-		sceneReset(&scenes[0]);
 	} else {
 		// Stage.Init: each room loaded (its load's reset) and out of play; then Stage.Reset: each room reset and out of
-		// play again, then the first one's turn (the last one leaving again)
+		// play again, then the first one's turn (the last one leaving again). A single room's the same: its enemies start
+		// over as it loses focus (the active ones) and as it regains it (all of them), drawing their random values each
+		// time (the game's global order of draws; checked against the real game's load with TMN3DS-SyncDemo)
 		for (int pass = 0; pass < 2; pass++)
 			for (int rm = 0; rm < L->roomCount; rm++) {
 				sceneReset(&scenes[rm]);
@@ -2741,6 +2739,40 @@ static const AudioHooks kAudioHooks = { audioFind, audioIsLooped, playHook, audi
 static bool  gPlayedLevelIntroVO;
 static float gDelayLevelIntroVO = 0.5f;
 
+// ContextManager as a stage starts (DoneLoading once the title card's out): the updates still to come that return
+// before the stage's tick (DoneLoading's own, then _justDoneLoading's). Its LoadingState.FadeIn is gContextLoading.
+static int gContextSkips;
+
+// DoneLoading: StartContextFadeIn (Stage.ContextFadeIn: the stage's music) and RequestFadeIn(0.3): the stage fades in
+// from the title card's black, ContextManager loading until the fade's in.
+static void stageContextDoneLoading(Scene* scene)
+{
+	scenePlayMusic(scene);
+	contextFadeIn(0.3f);
+	gContextLoading = true;
+	gContextSkips = 2;
+}
+
+// ContextManager.Tick's part before the stage's: true when it returns first (the stage and its HUD not ticked, a START
+// press then lost): the load's last two updates, and the one after the fade-in's in (LoadingState.None from then on).
+// Otherwise its fade ticks on, paused or not.
+static bool stageContextTick(void)
+{
+	if (gContextSkips > 0) {
+		gContextSkips--;
+		return true;
+	}
+	if (gContextFade.changed && gContextFade.state == FADER_FADED_IN) {
+		gContextFade.requestFadeOut = false;
+		if (gContextLoading) {
+			gContextLoading = false;
+			return true;
+		}
+	}
+	contextFadeTick(FRAME_TIME);
+	return false;
+}
+
 // A level's sounds: its bank (sound/<level>.bnk) and the player character's (sound/<its animation folder>.bnk),
 // every sound's state fresh, and its stage music (Stage.Init: Scene2d.PlayMusic).
 // A level's sound bank: its file's name (level/Stage_01.lvl: Stage_01)
@@ -2850,12 +2882,14 @@ static void viewUpdate(ScreenView* v, const StageCamera* cam, const Stage* st, c
 	}
 	wantX = fminf(fmaxf(wantX, cam->x), cam->x + CAMERA_FRAME_W - 400);
 	wantY = fminf(fmaxf(wantY, cam->y), cam->y + CAMERA_FRAME_H - 240);
+	// (the slide is the window's place in the frame: the camera's own moves, its cuts too, carry it at once, so it never
+	// shows what the game's camera doesn't)
 	float k = snap ? 1.0f : 1.0f - expf(-VIEW_FOLLOW * FRAME_TIME);
-	v->slideX += (wantX - v->slideX) * k;
-	v->slideY += (wantY - v->slideY) * k;
+	v->slideX += (wantX - cam->x - v->slideX) * k;
+	v->slideY += (wantY - cam->y - v->slideY) * k;
 	// Whole pixels only, so the 1:1 art never shimmers.
-	v->x = roundf(fminf(fmaxf(v->slideX, 0), fmaxf(st->hdr->playfieldW - 400.0f, 0)));
-	v->y = roundf(fminf(fmaxf(v->slideY, 0), fmaxf(st->hdr->playfieldH - 240.0f, 0)));
+	v->x = roundf(fminf(fmaxf(cam->x + v->slideX, 0), fmaxf(st->hdr->playfieldW - 400.0f, 0)));
+	v->y = roundf(fminf(fmaxf(cam->y + v->slideY, 0), fmaxf(st->hdr->playfieldH - 240.0f, 0)));
 }
 
 // GameObject2d.IsInsidePit as drawing sees it (Actor2d: its body's; Player: in a cutscene without a body, under the
@@ -2892,6 +2926,12 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 	};
 	if (c->hasEquip && c->equip.visible && (out->overlaySet = sheetSet(c->equip.set, OBJECT_PALETTE)))
 		out->overlayFrame = animatorFrame(&c->equip);
+	// (Character._overlayAnimator, when it's shown: its own frame from the character's sheets)
+	if (c->overlay.visible && c->overlay.set && (out->charOverlaySet = sheetSet(c->overlay.set, row))) {
+		out->charOverlayFrame = animatorFrame(&c->overlay);
+		out->charOverlayDX = c->overlayOffset.x;
+		out->charOverlayDY = c->overlayOffset.y - c->overlayOffset.z;
+	}
 	// The tinted flash (hurt flash, death flash and dim). Only its AlphaBlend mode, lerp(sprite, color, alpha),
 	// maps onto the 3DS's tint as is; Flash mode goes through anim.c's luminance stage.
 	uint8_t color[4], mode;
@@ -3099,6 +3139,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				if (fade >= 1) {
 					a->hidden = true; // (its shadow stays: the color is only its animators')
 					a->overlaySet = NULL;
+					a->charOverlaySet = NULL;
 				} else {
 					a->alpha = 1 - fade;
 					a->colorFade = true;
@@ -3131,6 +3172,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					copy.alpha = al[k];
 					copy.shadow = false;
 					copy.overlaySet = NULL;
+					copy.charOverlaySet = NULL;
 					copy.tinted = true;
 					copy.tint = C2D_Color32(rgba & 0xff, (rgba >> 8) & 0xff, (rgba >> 16) & 0xff, 255);
 					copy.tintBlend = (float)((rgba >> 24) & 0xff) / 255.0f;
@@ -3321,6 +3363,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					out[n].layer = "Foreground";
 					out[n].shadow = false;
 					out[n].overlaySet = NULL;
+					out[n].charOverlaySet = NULL;
 					a = &out[n];
 				}
 			}
@@ -4751,6 +4794,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				}
 				stageRoomsReset(&gStageRooms);
 				contextFadeReset();
+				gContextLoading = false;
+				gContextSkips = 0;
 				if (!stageLoaded) {
 					// (failed: the level, or the room's stage, that didn't load)
 				} else if (!playerSet) {
@@ -4764,6 +4809,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
 						if (cls)
 							playerSetClass(pl, cls);
+						// (PlayerManager's player, for every room: its character, in the scene yet or not)
+						for (int r = 0; r < gRoomsLoaded; r++) {
+							gScenes[r].sessionCharacters[0] = pl->pf ? pl->pf->internalName : NULL;
+							gScenes[r].sessionCharacterCount = 1;
+						}
 						if (gStory) { // (the hero's power level and score: the save's)
 							SaveHero* h = saveHero(saveGet(), chr->name);
 							playerSetStoryProgress(pl, h ? h->powerLevel : 0, h ? h->score : 0);
@@ -4897,7 +4947,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						// SD card write of up to half a second on an Old 3DS)
 						playlogFlush();
 					}
-					scenePlayMusic(scene);
+					stageContextDoneLoading(scene); // (its music, and its fade-in)
 					consoleClear();
 				}
 				if (!loaded && sweep >= 0) { // (the sweep: noted, on to the next)
@@ -4921,6 +4971,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 #ifdef INPUT_RECORDER
 		down = recLoopDown(down); // (a replay's: the player's START only, which stops it)
 #endif
+		// (ContextManager.Tick: the stage start's updates that don't tick the stage, and its fade; not with the debug
+		// menu open, the port's own, which halts everything)
+		bool contextSkip = loaded && !menu.open && stageContextTick();
 		if (menu.open) {
 			// The game is paused while the menu is open.
 			bool changed = true;
@@ -5053,6 +5106,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				saveAchievements();
 				continue;
 			}
+		} else if (paused && contextSkip) {
+			// (ContextManager returned before the stage's tick: MainHUD's not ticked either)
 		} else if (paused) {
 			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
 			if (logWriteIn > 0 && --logWriteIn == 0)
@@ -5079,7 +5134,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 			                    .difficulty = gDifficulty };
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
-		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested) {
+		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested && !contextSkip) {
 			// MainHUD.CanMenuPause (playing, the level not completed): Paused
 			PauseInfo info = pauseInfo(scene, pl, story);
 			// (without the preload, its sheets load as it opens: not late loads)
@@ -5098,10 +5153,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				recEndRecording(true);
 #endif
 		}
-		if (paused || menu.open || quitFade >= 0) {
+		if (paused || menu.open || quitFade >= 0 || contextSkip) {
 			audioTick(FRAME_TIME);
 #ifdef INPUT_RECORDER
-			gRec.idleTicks++; // (the game halted, the sounds' clock on: the next frame's event)
+			if (!contextSkip) // (ContextManager's own skipped updates: the game has those too)
+				gRec.idleTicks++; // (the game halted, the sounds' clock on: the next frame's event)
 #endif
 		}
 		// (not the pause menu's own sheets: only the stage's are late loads)
@@ -5129,7 +5185,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 
 		// (From the stage's end on, the context switch's fade: ContextManager doesn't tick the stage any more.)
 		bool halted = menu.open || paused || quitFade >= 0;
-		if (!halted && hudState >= 6) {
+		if (!halted && contextSkip) {
+			// (ContextManager returned before the stage's tick: only the sounds' clock on, above)
+		} else if (!halted && hudState >= 6) {
 			u32 simDown = down, simHeld = hidKeysHeld(); // (the frame's buttons for the game)
 #ifdef INPUT_RECORDER
 			{
@@ -5139,9 +5197,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				simHeld = rin.held;
 			}
 #endif
-			audioTick(FRAME_TIME);
 			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
+			audioTick(FRAME_TIME); // (AudioManager.Tick: after the context's tick)
 #ifdef INPUT_RECORDER
 			recFrameDone(scene, pl);
 #endif
@@ -5257,7 +5315,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			u64 tickStart = svcGetSystemTick();
 			// (the playfield's color overlays: first in its object list, freeze frames or not)
 			sceneTickColorOverlays(scene, FRAME_TIME);
-			contextFadeTick(FRAME_TIME); // (ContextManager.Tick's fade, before the game's frame)
 			stageRoomsTickBefore(&gStageRooms, scene, FRAME_TIME);
 			sceneTick(scene, FRAME_TIME);
 			// Stage.Tick: the time in the stage (a level's time stops at an hour)
@@ -5286,7 +5343,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					gDelayLevelIntroVO = 0.5f;
 				}
 			}
-			audioTick(FRAME_TIME); // (AudioManager.Tick, after the stage's in the game's frame)
 			float ms = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 			frameTickMs = ms;
 			tickMs = tickMs * 0.9f + ms * 0.1f;
@@ -5389,6 +5445,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (gStory) // (message 34's popups)
 				storyPowerLevelUps(pl, hud);
 			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+			// AudioManager.Tick: after the context's whole tick in the game's frame (the scene's, the camera's, a room's
+			// switch and the HUD's), so the sounds those asked for again this frame play again in it
+			audioTick(FRAME_TIME);
 #ifdef INPUT_RECORDER
 			recFrameDone(scene, pl);
 #endif
@@ -5594,6 +5653,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	freeSpeechBubbles();
 	gPlaySoundHook = NULL;
 	gAudioHooks = NULL;
+	gContextLoading = false;
 	audioExit();
 	free(attackBlob);
 	free(chars.blob);

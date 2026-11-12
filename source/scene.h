@@ -106,6 +106,10 @@ struct SceneObject {
 	Vec3            initialPos;
 	const char*     name;
 	bool            visibleOnScreen;
+	// Its main animator's own IsAudibleOnScreen (AnimatedGameObject's, which its sounds go by): true from the animator's
+	// constructor until the object's first visibility check (an inactive one has none), then the object's audibility (no
+	// audibility zones here: its visibility). Other animators (weapons, overlays, layers) are never told: always audible.
+	bool            animAudible, animAudibleSet; // (set: given its first value)
 	bool            scrollEncountered; // AutoScrollController._encounteredObjects: seen on screen while active
 	// Added while playing and not saved with the stage (GameObjectData.Saveable false): gone at the next reset
 	bool            transient;
@@ -201,6 +205,10 @@ struct Scene {
 	int                 poolObjectCount;
 	struct Player*      players[SCENE_MAX_PLAYERS];
 	int                 playerCount;
+	// PlayerManager's players: their characters' internal names, in the scene yet or not (set by the game; none: the
+	// scene's players stand in)
+	const char*         sessionCharacters[SCENE_MAX_PLAYERS];
+	int                 sessionCharacterCount;
 	// (GetGameObjectsOfType<Player>'s cache for this tick: the players in the list as the tick began, kept even if
 	// one leaves it later in the frame)
 	struct Player*      tickPlayers[SCENE_MAX_PLAYERS];

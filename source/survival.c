@@ -1283,7 +1283,7 @@ void survivalPortalInit(SurvivalPortal* p, const LvlSurvivalPortal* data, const 
 	p->obj.initialPos = p->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	p->obj.initialized = true;
 	animatorInit(&p->anim, set);
-	p->anim.audible = &p->obj.visibleOnScreen;
+	p->anim.audible = &p->obj.animAudible;
 	p->anim.onEvent = portalAnimEvent;
 	p->anim.eventCtx = p;
 	p->scene = s;

@@ -84,10 +84,11 @@ static const TanmFrame* currentFrame(const Animator* a)
 
 void (*gPlaySoundHook)(const char* name);
 const AudioHooks* gAudioHooks;
+bool gContextLoading;
 static bool gNoMessages; // (an animator restarting without its messages)
 
 // AnimatedObject2d.ProcessAnimationMessages for the current frame: its events, and its sounds (played while the
-// animator is visible and its object audible on screen), in order.
+// animator is visible, its object audible on screen and the context not loading), in order.
 static void fireEvents(Animator* a)
 {
 	if (gNoMessages)
@@ -98,7 +99,8 @@ static void fireEvents(Animator* a)
 		if (m->kind == TANM_MSG_EVENT) {
 			if (a->onEvent)
 				a->onEvent(a->eventCtx, a, animString(a->set, m->data));
-		} else if (m->kind == TANM_MSG_SOUND && gPlaySoundHook && a->visible && (!a->audible || *a->audible)) {
+		} else if (m->kind == TANM_MSG_SOUND && gPlaySoundHook && a->visible && (!a->audible || *a->audible) &&
+		           !gContextLoading) {
 			gPlaySoundHook(animString(a->set, m->data));
 		}
 	}

@@ -425,11 +425,11 @@ void staticHazardInit(StaticHazard* h, const LvlStaticHazard* data, const LvlObj
 	h->data = data;
 	h->scene = s;
 	animatorInit(&h->anim, set);
-	h->anim.audible = &h->obj.visibleOnScreen;
+	h->anim.audible = &h->obj.animAudible;
 	h->anim.onEvent = onEvent;
 	h->anim.eventCtx = h;
 	animatorInit(&h->overlay, set);
-	h->overlay.audible = &h->obj.visibleOnScreen;
+	h->overlay.audible = NULL; // (never told its audibility: always audible)
 	h->attack = data->attack >= 0 ? attackAt(attacks, data->attack) : NULL;
 	sceneAdd(s, &h->obj);
 }
@@ -711,6 +711,6 @@ void baxterLaserInit(BaxterLaser* l, const LvlStaticHazard* data, const LvlObjec
 	c->canDoDamage = true; // (not a Character: its boxes always hurt)
 	c->canBeHurt = false;
 	animatorInit(&l->overlay, set);
-	l->overlay.audible = &c->obj.visibleOnScreen;
+	l->overlay.audible = NULL; // (never told its audibility: always audible)
 	sceneAdd(s, &c->obj);
 }

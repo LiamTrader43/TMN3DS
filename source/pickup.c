@@ -837,7 +837,8 @@ void pickupInit(Pickup* p, const LvlPickup* data, const LvlObject* obj, const An
 	p->obj.initialPos = p->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	animatorInit(&p->anim, set);
 	animatorInit(&p->steam, set);
-	p->anim.audible = p->steam.audible = &p->obj.visibleOnScreen;
+	p->anim.audible = &p->obj.animAudible;
+	p->steam.audible = NULL; // (never told its audibility: always audible)
 	p->steam.visible = false;
 	if (obj->flags & LVL_OBJ_POOLED) { // (a frog coaster's drops, a minigame's prize)
 		p->obj.pooled = p->obj.disposed = true;

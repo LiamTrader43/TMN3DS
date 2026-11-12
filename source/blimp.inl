@@ -153,9 +153,7 @@ static bool blimpRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		if (step == STEP_CONSTRUCTOR) {
 			charSetBodyEnabled(c, s, true);
 			charResetSpeed(c);
-			c->anim.visible = true; // (Visible: shown again, still stopped on its idle frame)
-			if (c->hasEquip)
-				c->equip.visible = !c->equip.paused;
+			charSetVisible(c, true); // (Visible: shown again, still stopped on its idle frame)
 			c->shadowVisible = false; // ToggleShadow(HasShadow): false for every blimp
 			int width = blimpFrameWidth(e);
 			Vec3 initial = c->obj.initialPos;

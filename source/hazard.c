@@ -431,10 +431,12 @@ static void manholeOnHitTarget(Hazard* h, Scene* s, Player* p)
 			sceneInvalidate(s, &p->c.obj);
 		}
 	}
-	// (No autoscrolling stages ported.)
-	Vec3 v = { pos.x - (p->c.obj.flipped ? -64.0f : 64.0f), pos.y, pos.z };
-	if (!playerBlockedAt(p, s, v))
-		playerSetClimbOutPosition(p, v);
+	// (the climb-out spot behind the hole: not in an autoscrolling level, where the player keeps the one it had)
+	if (!h->isAutoScrollLevel) {
+		Vec3 v = { pos.x - (p->c.obj.flipped ? -64.0f : 64.0f), pos.y, pos.z };
+		if (!playerBlockedAt(p, s, v))
+			playerSetClimbOutPosition(p, v);
+	}
 	p->climbOutRepositionDelay = 0.1f;
 	// (the fallen player's line in a speech bubble, after FallInHoleMessageDelay)
 	if (d->showBubble && h->bubbleMessageCount < SCENE_MAX_PLAYERS) {
@@ -732,12 +734,12 @@ void hazardInitLavaPit(Hazard* h, const AnimSet* overlay, const AnimSet* embers)
 {
 	if (overlay) {
 		animatorInit(&h->overlay, overlay);
-		h->overlay.audible = &h->c.obj.visibleOnScreen;
+		h->overlay.audible = NULL; // (never told its audibility: always audible)
 		h->hasOverlay = true;
 	}
 	if (embers) {
 		animatorInit(&h->embers, embers);
-		h->embers.audible = &h->c.obj.visibleOnScreen;
+		h->embers.audible = NULL; // (never told its audibility: always audible)
 		h->hasEmbers = true;
 	}
 }

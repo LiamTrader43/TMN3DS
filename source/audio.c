@@ -1480,7 +1480,8 @@ void audioTick(float dt)
 		wakePlay();
 	}
 	if (!A.paused) {
-		A.time += dt;
+		// (the game's frame for its sounds is the update's, the stage's tick and this one alike: the clock moves on after
+		// the sounds' ticks, so a play these replay starts in the same frame as a play from the stage's tick before it)
 		// (in order, as every sound's tick; a bit set meanwhile, one ahead still has its tick)
 		for (int i = 0; i < A.soundCount;) {
 			uint32_t bits = A.awake[i >> 5] >> (i & 31);
@@ -1500,6 +1501,7 @@ void audioTick(float dt)
 				A.groups[i].cooldownTimer -= dt;
 		for (int i = 0; i < A.channelCount; i++)
 			channelCleanup(&A.channels[i]);
+		A.time += dt;
 	}
 	musicTick(dt);
 }

@@ -13,11 +13,8 @@ TMN3DS Data Builder in it makes them from your copy.
 3. Pick an output folder (or your SD card) and click **Build**. It takes a while, and needs about 2 GB free while it
    runs. To bring your PC progress over too, tick **Bring over my PC save** first.
 4. Copy the `3ds` folder it made to the root of your SD card (about 550 MB), merging it with the one that's there.
-5. Start TMN3DS from the Homebrew Launcher. Or install `TMN3DS.cia` from the zip with FBI and start it from the HOME
-   Menu.
-
-**On an original 3DS or 2DS**, use the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mode the game needs
-on them.
+5. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu. It runs
+   on every 3DS and 2DS model with custom firmware.
 
 ## What's in it
 

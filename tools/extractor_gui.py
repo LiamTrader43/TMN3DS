@@ -1,8 +1,7 @@
 """TMN3DS Data Builder: a window for tools/build_romfs.py. Pick your Shredder's Revenge install (found through Steam
 when it can be) and where the files go, then Build: the output folder gets the SD card's files, 3ds/TMN3DS/ (the
-data) and 3ds/TMN3DS.3dsx (the app, when it's beside the builder: a release's), to copy to the SD card's root (or
-pick the SD card itself). With "Bring over my PC save" ticked, the PC save (tools/convert_pc_save.py) goes in too, as
-3ds/TMN3DS/story.sav.
+data), to copy to the SD card's root (or pick the SD card itself). The app is the release's TMN3DS.cia, installed with
+FBI. With "Bring over my PC save" ticked, the PC save (tools/convert_pc_save.py) goes in too, as 3ds/TMN3DS/story.sav.
 
 Usage:
     py tools/extractor_gui.py
@@ -52,14 +51,6 @@ def steam_libraries():
                 if len(parts) >= 4 and parts[1] == "path":
                     libraries.append(os.path.normpath(parts[3].replace("\\\\", "\\")))
     return list({os.path.normcase(p): p for p in reversed(libraries)}.values())[::-1]
-
-
-def find_app():
-    """TMN3DS.3dsx beside the builder (a release ships it there), or the repo's build"""
-    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))
-    path = os.path.join(base, "TMN3DS.3dsx")
-    return path if os.path.isfile(path) else None
 
 
 def find_game():
@@ -261,10 +252,6 @@ class App:
                 for line in lines:
                     self.log(line)
                 self.log("Wrote story.sav from the PC save")
-            app = find_app()
-            if app:  # (the app beside its data)
-                shutil.copy2(app, os.path.join(os.path.dirname(b.out), "TMN3DS.3dsx"))
-                self.log("Copied TMN3DS.3dsx")
             if not self.keep.get():
                 self.log("Removing the work folder")
                 shutil.rmtree(b.work, ignore_errors=True)
@@ -279,7 +266,8 @@ class App:
         if ok:
             self.status.set("Done.")
             messagebox.showinfo(TITLE, "Done!\n\nCopy the 3ds folder in\n%s\nto your SD card's root (merging it with "
-                                       "the one there), then run TMN3DS from the Homebrew Launcher." % detail + (
+                                       "the one there). Then install TMN3DS.cia (in the download, next to README.txt) "
+                                       "with FBI and start TMN3DS from the HOME Menu." % detail + (
                 "\n\nYour PC save is in it as 3ds/TMN3DS/story.sav. It replaces the progress on the SD card, so keep a "
                 "copy of the card's story.sav first." if saved else ""))
         else:

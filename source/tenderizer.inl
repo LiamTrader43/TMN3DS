@@ -1104,7 +1104,7 @@ static void tenderizerSetup(Enemy* e, const AttackList* attacks)
 	b->dynamiteAttack = attackAt(attacks, d->dynamiteAttack);
 	b->rollOverAttack = attackAt(attacks, d->rollOverAttack);
 	animatorInit(&b->passenger, e->c.anim.set);
-	b->passenger.audible = &e->c.obj.visibleOnScreen;
+	b->passenger.audible = NULL; // (never told its audibility: always audible)
 	b->passenger.onEvent = passengerEvent;
 	b->passenger.eventCtx = e;
 	e->c.facingLocked = true; // (HorizontalFlipped: always as it starts)

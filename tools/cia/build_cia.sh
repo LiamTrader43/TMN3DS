@@ -16,11 +16,12 @@ VERSION=${VERSION:-1.0.0}
 # (makerom's -ver: the title version, major << 10 | minor << 4 | micro)
 ver=$(echo "$VERSION" | awk -F. '{ printf "%d", ($1 * 1024) + ($2 * 16) + $3 }')
 TOOLS=$DEVKITPRO/tools/bin
+# (the release build, TMN3DS_release from tools/release/make_release.py, is the same title as TMN3DS)
 case $TARGET in
-	TMN3DS) id=0xF7303; code=TMN3 ;;
-	*) id=0xF7304; code=TMNP ;;
+	TMN3DS|TMN3DS_release) id=0xF7303; code=TMN3; title=TMN3DS ;;
+	*) id=0xF7304; code=TMNP; title=$TARGET ;;
 esac
 [ -f "$TARGET.elf" ] && [ -f "$TARGET.smdh" ] || { echo "no $TARGET.elf / $TARGET.smdh: run make first"; exit 1; }
 $TOOLS/makerom -f cia -o "$TARGET.cia" -elf "$TARGET.elf" -rsf tools/cia/tmn3ds.rsf -icon "$TARGET.smdh" -target t \
-	-exefslogo -ver $ver -DAPP_TITLE="$TARGET" -DAPP_PRODUCT_CODE="CTR-H-$code" -DAPP_UNIQUE_ID=$id
+	-exefslogo -ver $ver -DAPP_TITLE="$title" -DAPP_PRODUCT_CODE="CTR-H-$code" -DAPP_UNIQUE_ID=$id
 echo "built $TARGET.cia (version $VERSION)"

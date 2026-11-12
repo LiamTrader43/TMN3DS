@@ -64,6 +64,10 @@ void sceneAdd(Scene* s, SceneObject* o)
 	o->index = s->objectCount;
 	s->objectInfo[s->objectCount] = infoOf(o);
 	s->objects[s->objectCount++] = o;
+	if (!o->pooled || !o->animAudibleSet) { // (a pooled one's animator keeps what it last had: JustSpawned redoes it)
+		o->animAudible = true;
+		o->animAudibleSet = true;
+	}
 	if (!s->started)
 		s->level[s->levelCount++] = o;
 	if (o->kind == OBJ_PLAYER && s->playerCount < SCENE_MAX_PLAYERS)
@@ -79,6 +83,7 @@ void sceneAddTransient(Scene* s, SceneObject* o)
 	o->index = s->objectCount;
 	s->objectInfo[s->objectCount] = infoOf(o);
 	s->objects[s->objectCount++] = o;
+	o->animAudible = true;
 }
 
 void sceneRemoveObject(Scene* s, SceneObject* o)
@@ -280,8 +285,10 @@ void sceneReset(Scene* s)
 			s->objects[i]->vt->postReset(s->objects[i], s);
 	// (NeedsVisibilityCheck: only the active ones; an inactive one keeps what it had, not visible from the start)
 	for (int i = 0; i < s->objectCount; i++)
-		if (s->objects[i]->active && s->objects[i]->vt->updateVisibility)
+		if (s->objects[i]->active && s->objects[i]->vt->updateVisibility) {
 			s->objects[i]->vt->updateVisibility(s->objects[i], s);
+			s->objects[i]->animAudible = s->objects[i]->visibleOnScreen; // (its animator told)
+		}
 	s->started = true;
 	// GameInfo.SceneReset: SnapCameraToSpawnPosition (the first spawn point's closest spot on the camera's path)
 	if (s->camera && s->spawnPointCount > 0)
@@ -345,6 +352,7 @@ SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos)
 	if (o->vt->updateVisibility) {
 		s->justSpawning = true;
 		o->vt->updateVisibility(o, s);
+		o->animAudible = o->visibleOnScreen;
 		s->justSpawning = false;
 	}
 	if (o->kind == OBJ_BREAKABLE) {
@@ -918,8 +926,10 @@ static void playfieldPostTick(Scene* s, float dt)
 		if (!(s->objectInfo[i] & INFO_VIS))
 			continue;
 		SceneObject* o = s->objects[i];
-		if (o->active)
+		if (o->active) {
 			o->vt->updateVisibility(o, s);
+			o->animAudible = o->visibleOnScreen; // (AnimatedGameObject.IsAudibleOnScreen: its animator told)
+		}
 	}
 	// GameObject2d.UpdateChildLink: held objects follow their holders' moves
 	for (int i = 0; i < s->objectCount; i++) {

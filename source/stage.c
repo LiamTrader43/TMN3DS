@@ -261,7 +261,7 @@ void stageUpdate(Stage* st, float dt)
 
 typedef struct {
 	float    key;
-	uint16_t kind; // 0 sprite, 1 anim
+	uint16_t kind; // 0 sprite, 1 anim, 2 actor, 3 its shadow, 4 color overlay, 5 its board, 6 its overlay animator
 	uint16_t priority; // (its layer: its depth in 3D)
 	uint32_t index;
 } DrawItem;
@@ -493,6 +493,8 @@ static bool actorOffScreen(const StageActor* ac, float viewX)
 	float r = stageFrameReach(ac->set, ac->frame, ac->rotation != 0) * scale;
 	if (ac->overlaySet)
 		r = fmaxf(r, stageFrameReach(ac->overlaySet, ac->overlayFrame, false) * scale);
+	if (ac->charOverlaySet)
+		r = fmaxf(r, stageFrameReach(ac->charOverlaySet, ac->charOverlayFrame, false) * scale);
 	if (ac->underlaySet)
 		r = fmaxf(r, stageFrameReach(ac->underlaySet, ac->underlayFrame, false));
 	if (ac->vfxSet)
@@ -503,6 +505,20 @@ static bool actorOffScreen(const StageActor* ac, float viewX)
 		if (stageReachesScreen(ac->ghosts[g].x, stageFrameReach(ac->set, ac->ghosts[g].frame, false), viewX))
 			return false;
 	return !ac->boardSet || !stageReachesScreen(ac->boardX, stageFrameReach(ac->boardSet, ac->boardFrame, false), viewX);
+}
+
+// An actor's color over its sprite and its overlays: its tinted flash's (faded too for a faded boss), or its opacity;
+// false when there's none
+static bool actorTint(const StageActor* ac, C2D_ImageTint* tint)
+{
+	if (ac->tinted) {
+		u32 color = ac->tint;
+		if (ac->colorFade && ac->alpha > 0 && ac->alpha < 1) // (a faded boss in its hurt or death flash: faded too)
+			color = (color & 0x00FFFFFFu) | ((u32)(ac->alpha * 255.0f + 0.5f) << 24);
+		C2D_PlainImageTint(tint, color, ac->tintBlend);
+	} else if (ac->alpha > 0 && ac->alpha < 1)
+		C2D_PlainImageTint(tint, C2D_Color32f(1, 1, 1, ac->alpha), 0);
+	return ac->tinted || (ac->alpha > 0 && ac->alpha < 1);
 }
 
 void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float centerY, const StageActor* actors,
@@ -517,7 +533,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	float cx = centerX, cy = centerY;
 	static DrawItem* items; // (and after them, as many again: the sort's scratch)
 	static uint32_t capacity;
-	uint32_t need = h->spriteCount + h->animCount + actorCount * 3 + 1;
+	uint32_t need = h->spriteCount + h->animCount + actorCount * 4 + 1;
 	if (need > capacity) {
 		free(items);
 		items = malloc(need * 2 * sizeof(DrawItem));
@@ -580,6 +596,11 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	// (the actors' named layers, each name found once a frame: actors of a kind share theirs)
 	const char* layerNames[16];
 	int layerPriorities[16], layerCount = 0;
+	// A character's overlay animator is drawn at its render priority - 1e-5 (Character.Render). Within a layer the
+	// game's priority is its value + (0.5 - Y / PlayfieldSize.Y / 2) * PriorityStep (GameObject2d.GetRenderPriority,
+	// PriorityStep = 1 / the layer count): 1e-5 is a Y this much further down (in front), enough for the grab's arms
+	// to be over the victim held 0.1 in front of the grabber.
+	float overlayDY = 1e-5f * 2.0f * (float)h->playfieldH * (float)h->priorityCount;
 	for (int i = 0; i < actorCount; i++) {
 		if (!actors[i].set || actorOffScreen(&actors[i], viewX0))
 			continue;
@@ -605,6 +626,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
 			priority = pitPriority;
 		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, (uint16_t)priority, i };
+		if (actors[i].charOverlaySet)
+			items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y + overlayDY), 6, (uint16_t)priority, i };
 		float flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
 		uint16_t flatPriority = (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority);
 		if (actors[i].shadow)
@@ -674,14 +697,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			if (ac->vfxSet && ac->vfxBehind)
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
 			C2D_ImageTint tint;
-			if (ac->tinted) {
-				u32 color = ac->tint;
-				if (ac->colorFade && ac->alpha > 0 && ac->alpha < 1) // (a faded boss in its hurt or death flash: faded too)
-					color = (color & 0x00FFFFFFu) | ((u32)(ac->alpha * 255.0f + 0.5f) << 24);
-				C2D_PlainImageTint(&tint, color, ac->tintBlend);
-			} else if (ac->alpha > 0 && ac->alpha < 1)
-				C2D_PlainImageTint(&tint, C2D_Color32f(1, 1, 1, ac->alpha), 0);
-			bool useTint = ac->tinted || (ac->alpha > 0 && ac->alpha < 1);
+			bool useTint = actorTint(ac, &tint);
 			float scale = ac->scale > 0 ? ac->scale : 1;
 			if (ac->tinted && ac->flashMode)
 				animBeginFlash(ac->tint, ac->tintBlend);
@@ -736,6 +752,25 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			fadeEnd();
 			const StageActor* ac = &actors[items[k].index];
 			animDrawFrame(ac->boardSet, 0, ac->boardFrame, ac->boardX - viewX, ac->boardY - viewY, 0.5f, ac->boardFlipX);
+		} else if (items[k].kind == 6) {
+			// Character._overlayAnimator (drawn when the character's animator is: its tinted flash too), at its offset
+			fadeEnd();
+			const StageActor* ac = &actors[items[k].index];
+			if (ac->hidden || ac->clipped)
+				continue;
+			C2D_ImageTint tint;
+			bool useTint = actorTint(ac, &tint);
+			if (ac->tinted && ac->flashMode)
+				animBeginFlash(ac->tint, ac->tintBlend);
+			if (ac->trailMode)
+				animBeginTrail(ac->trailColor);
+			animDrawFrameScaled(ac->charOverlaySet, 0, ac->charOverlayFrame, ac->x + ac->charOverlayDX - viewX,
+			                    ac->y - ac->z + ac->charOverlayDY - viewY, 0.5f, ac->flipX, ac->scale > 0 ? ac->scale : 1,
+			                    useTint ? &tint : NULL);
+			if (ac->tinted && ac->flashMode)
+				animEndFlash();
+			if (ac->trailMode)
+				animEndTrail();
 		} else {
 			fadeEnd();
 			drawShadow(&actors[items[k].index], viewX, viewY);

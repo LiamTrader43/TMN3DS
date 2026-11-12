@@ -406,6 +406,15 @@ static void playVoiceOverFromList(CutscenePlayer* cp, const LvlCutsceneAction* a
 	int count = 0;
 	for (int i = 0; i < a->voCount && count < 8; i++) {
 		const LvlCutsceneVO* vo = &cp->vos[a->firstVO + i];
+		if (!a->needsToBeAlive && s->sessionCharacterCount > 0) {
+			// (not needing to be alive: PlayerManager's players, whether they're in the scene yet or not)
+			for (int k = 0; k < s->sessionCharacterCount; k++)
+				if (s->sessionCharacters[k] && !strcmp(vo->character, s->sessionCharacters[k])) {
+					sounds[count++] = vo->sound;
+					break;
+				}
+			continue;
+		}
 		for (int k = 0; k < s->playerCount; k++) {
 			Player* p = s->players[k];
 			if (a->needsToBeAlive && (!p->c.obj.active || charIsDead(&p->c)))

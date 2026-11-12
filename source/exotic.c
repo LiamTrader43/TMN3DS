@@ -95,7 +95,7 @@ void leatherheadTrapInit(LeatherheadTrap* t, const LvlExotic* data, const LvlObj
 	t->obj.initialPos = t->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	t->obj.initialized = true;
 	animatorInit(&t->anim, set);
-	t->anim.audible = &t->obj.visibleOnScreen;
+	t->anim.audible = &t->obj.animAudible;
 	sceneAdd(s, &t->obj);
 }
 
@@ -171,7 +171,7 @@ void vacuumPortalInit(VacuumPortal* p, const LvlExotic* data, const LvlObject* o
 	p->obj.initialPos = p->obj.pos = (Vec3){ obj->pos[0], obj->pos[1], obj->pos[2] };
 	p->obj.initialized = true;
 	animatorInit(&p->anim, set);
-	p->anim.audible = &p->obj.visibleOnScreen;
+	p->anim.audible = &p->obj.animAudible;
 	sceneAdd(s, &p->obj);
 }
 
@@ -335,7 +335,7 @@ void mouserFactoryInit(MouserFactory* f, const LvlExotic* data, const LvlObject*
 	animatorInit(&f->gearRight, set);
 	animatorInit(&f->conveyor, set);
 	animatorInit(&f->hook, set);
-	f->gearLeft.audible = f->gearRight.audible = f->conveyor.audible = f->hook.audible = &f->obj.visibleOnScreen;
+	f->gearLeft.audible = f->gearRight.audible = f->conveyor.audible = f->hook.audible = NULL; // (never told its audibility: always audible)
 	sceneAdd(s, &f->obj);
 }
 
@@ -423,7 +423,7 @@ void fireLinkParticleInit(FireLinkParticle* p, const LvlExotic* data, const LvlO
 	p->obj.disposed = p->obj.pooled;
 	p->cloneIndex = -1;
 	animatorInit(&p->anim, set);
-	p->anim.audible = &p->obj.visibleOnScreen;
+	p->anim.audible = &p->obj.animAudible;
 	if (!p->obj.pooled) // (a pooled one joins the scene when it's spawned)
 		sceneAdd(s, &p->obj);
 }

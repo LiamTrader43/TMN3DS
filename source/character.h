@@ -179,6 +179,14 @@ struct Character {
 	bool     visible, invisibleFromBlinking;
 	bool     faceRightOnStart;
 	Vec3     animOffset;          // AnimationOffset (shakes move the animation, and with it the hitboxes)
+	// Character._overlayAnimator: a second animator on the character's own set, stopped by every reset (on its set's
+	// first animation unless one was played on it). ResumeAnimation (Character's, which only FootMotorcycle calls)
+	// starts it where it is, and PlayOverlayAnimation plays one of its animations (an enemy's grab: HoldArms): it then
+	// plays, sounds and all (always audible: its IsAudibleOnScreen is never updated), and is drawn just in front of the
+	// character (its render priority 1e-5 before the character's).
+	Animator overlay;
+	Vec3     overlayOffset;       // OverlayAnimationOffset: where the overlay is drawn from the animation's position
+	                              // (an enemy's grab sets its GrabOverlayOffset; nothing clears it)
 	// The equipment animator (an enemy's weapon): it plays alongside, by animation pairs, and adds its
 	// attack and vulnerability boxes and its animation events.
 	bool                hasEquip;
@@ -514,6 +522,10 @@ Vec3 charProjectileSpawnPositionAt(const Character* c, int anchorIndex); // (Get
 // AnimatedGameObject.StopAnimation / ResumeAnimation (with the equipment's)
 void charStopAnimation(Character* c);
 void charResumeAnimation(Character* c);
+// Character.PlayOverlayAnimation: the overlay animator on the named animation (from its start with the main animator's
+// remaining frame time, or keeping its frame and time), at that speed; stopped when the set has no such animation
+void charPlayOverlayAnimation(Character* c, const char* name, bool keepFrame, float speed);
+void charSetVisible(Character* c, bool visible); // (Character.Visible's setter)
 // The virtual grab calls (the class's override, else Character's).
 bool charCanCurrentlyBeGrabbed(const Character* c);
 void charStartGrabReactionV(Character* c, Scene* s, Character* attacker);

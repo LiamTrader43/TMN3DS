@@ -310,8 +310,15 @@ static void statueReset(Enemy* e, Scene* s)
 	c->displacementEnabled = false;
 	Animator* layers[5] = { &st->bgArm, &st->fgArm, &st->krang, &st->antenna, &st->specialFX };
 	for (int i = 0; i < 5; i++)
-		if (layers[i]->set) // (Krang's and the antenna's: only once the game loads them)
+		if (layers[i]->set) { // (Krang's and the antenna's: only once the game loads them)
 			animatorReset(layers[i]);
+			// (the arms are BasicShadowAnimatedGameObjects: their Reset, UseRandomFrame on from the constructor, starts
+			// them on a random frame of their animation; the idle played after puts them back on its first)
+			if (i < 2) {
+				int frames = layers[i]->set->anims[layers[i]->anim].frameCount;
+				animatorSetFrame(layers[i], sceneRandomInt(s, "BasicAnimatedGameObject.Reset", 0, frames - 1));
+			}
+		}
 	st->bgArm.visible = st->fgArm.visible = st->krang.visible = st->antenna.visible = st->specialFX.visible = false;
 	stRepopulateActionSequence(e, s);
 	st->actionCurrent = st->actionNext = ST_ACTION_COUNT;

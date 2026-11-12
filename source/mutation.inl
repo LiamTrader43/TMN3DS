@@ -108,7 +108,7 @@ static void playerLoadMutation(Player* p, int index)
 	animatorInit(&m->anim, set);
 	m->anim.onEvent = mutAnimEvent;
 	m->anim.eventCtx = p;
-	m->anim.audible = &p->c.obj.visibleOnScreen; // (IsVisibleOnScreen: the player's)
+	m->anim.audible = NULL; // (IsVisibleOnScreen: the player's; never told its audibility: always audible)
 	const AttackList* atk = mutAttacks(p);
 	const LvlMutation* in = m->info;
 	m->standard = attackAt(atk, in->standardAttack);

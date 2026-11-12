@@ -67,12 +67,7 @@ static void cdSetAnim(Animator* a, const char* name)
 }
 
 // AnimatedGameObject.Visible (Character's: its weapon's with it, unless paused)
-static void cdSetVisible(Character* c, bool v)
-{
-	c->anim.visible = v;
-	if (c->hasEquip)
-		c->equip.visible = !c->equip.paused && v;
-}
+static void cdSetVisible(Character* c, bool v) { charSetVisible(c, v); }
 
 // ChromeDome.Reset (after BossHenchman's): no missiles, wings shut, the fist and the view stopped; his summons'
 // group's members wait inactive, his from the start

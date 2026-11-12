@@ -66,6 +66,9 @@ typedef struct {
 	const AnimSet* overlaySet;    // drawn just over the actor (an enemy's weapon), or NULL
 	uint32_t       overlayFrame;
 	bool           overlayBehind; // (EquipmentRenderInFront false: drawn just beneath it instead)
+	const AnimSet* charOverlaySet; // Character._overlayAnimator (its own set, playing): drawn just in front of it (a draw
+	uint32_t       charOverlayFrame; // of its own, its render priority 1e-5 before the actor's), or NULL
+	float          charOverlayDX, charOverlayDY; // (its OverlayAnimationOffset: x, y - z)
 	const AnimSet* vfxSet;        // drawn over everything of the actor, untinted (a player's VFX layer), or NULL
 	uint32_t       vfxFrame;
 	bool           vfxBehind;     // (drawn just beneath it instead: a burnt player's flames)

@@ -954,7 +954,7 @@ static void stopIntro(Enemy* e, Scene* s)
 	SceneObject* o = sceneFindByName(s, BD(e)->introCutsceneObjectName);
 	if (o && o->kind == OBJ_BASICANIM)
 		sceneSetActive(s, o, false);
-	charResumeAnimation(&e->c);
+	animatorResume(&e->c.anim); // (Animator.Resume: the Animator alone)
 	computeBossMaxHP(e, s); // (the boss bar's message is the HUD's)
 	B(e)->hudStarted = true; // (HasBossBar: message 80, Started, for the HUD)
 	sceneBroadcast(s, &e->c.obj, MSG_BOSS_STARTED, &e->c.obj);

@@ -22,7 +22,7 @@ static void arbalestInit(Enemy* e, const AnimSet* equipSet)
 	if (!equipSet)
 		return;
 	animatorInit(&e->ammoAnim, equipSet);
-	e->ammoAnim.audible = &e->c.obj.visibleOnScreen; // (its IsVisibleOnScreen follows the arbalest's)
+	e->ammoAnim.audible = NULL; // (its IsVisibleOnScreen follows the arbalest's; never told its audibility)
 	e->c.ammo = &e->ammoAnim;
 }
 

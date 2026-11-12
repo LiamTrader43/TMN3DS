@@ -242,7 +242,7 @@ void charInitEquipment(Character* c, const AnimSet* set, const LvlEquipPair* pai
 	if (!set)
 		return;
 	animatorInit(&c->equip, set);
-	c->equip.audible = &c->obj.visibleOnScreen;
+	c->equip.audible = NULL; // (never told its audibility: always audible)
 	c->equip.onEvent = c->anim.onEvent;
 	c->equip.eventCtx = c;
 	c->equipPairs = pairs;
@@ -255,15 +255,49 @@ void charStopAnimation(Character* c)
 	// AnimatedGameObject.StopAnimation: Animator.Stop hides the sprite as well as pausing it (a run-in or
 	// ground-pound enemy waiting to spawn isn't drawn; playing an animation shows it again).
 	animatorStop(&c->anim);
+	animatorStop(&c->overlay); // (StopOverlayAnimation)
 	if (c->hasEquip)
 		charStopEquipmentAnimation(c);
 }
 
+// Character.ResumeAnimation: the animator, the overlay animator and the equipment's (only FootMotorcycle's code calls
+// it; elsewhere the game resumes the Animator alone)
 void charResumeAnimation(Character* c)
 {
 	animatorResume(&c->anim);
+	animatorResume(&c->overlay); // (ResumeOverlayAnimation)
 	if (c->hasEquip)
 		animatorResume(&c->equip);
+}
+
+void charPlayOverlayAnimation(Character* c, const char* name, bool keepFrame, float speed)
+{
+	Animator* o = &c->overlay;
+	int anim = o->set ? animFind(o->set, name) : -1; // (TryGetAnimationByName)
+	if (anim < 0) {
+		animatorStop(o);
+		return;
+	}
+	int frame = o->frame;
+	float delay = o->delay;
+	animatorSetAnim(o, anim); // (the CurrentAnimationID setter)
+	if (keepFrame) {
+		animatorSetFrame(o, frame);
+		o->delay = delay;
+	} else {
+		animatorReplay(o); // (its first frame's messages: none for HoldArms)
+		o->delay = c->anim.delay;
+	}
+	o->playSpeed = speed;
+}
+
+// Character.Visible's setter: the overlay and equipment animators shown with it unless paused
+void charSetVisible(Character* c, bool visible)
+{
+	c->anim.visible = visible;
+	c->overlay.visible = !c->overlay.paused && visible;
+	if (c->hasEquip)
+		c->equip.visible = !c->equip.paused && visible;
 }
 
 void charPlayAnimationBase(Character* c, const char* name, bool keepFrame, float speed)
@@ -290,6 +324,7 @@ void charPlayAnimationBase(Character* c, const char* name, bool keepFrame, float
 void charSetAnimationSpeed(Character* c, float speed)
 {
 	c->anim.playSpeed = speed;
+	c->overlay.playSpeed = speed;
 	if (c->hasEquip)
 		c->equip.playSpeed = speed;
 	if (c->ammo) // (FootArbalest.SetAnimationSpeed)
@@ -299,6 +334,8 @@ void charSetAnimationSpeed(Character* c, float speed)
 void charSetPaused(Character* c, bool paused)
 {
 	c->anim.paused = paused;
+	if (c->overlay.visible)
+		c->overlay.paused = paused;
 	if (c->hasEquip && c->equip.visible)
 		c->equip.paused = paused;
 	if (c->ammo && c->ammo->visible) // (FootArbalest.Paused)
@@ -1012,7 +1049,14 @@ static bool wasHitInValidShieldBox(const Character* c, const SceneObject* attack
 {
 	const char* n = charVulnBoxName(c, vulnIndex);
 	if (!strcmp(n, "ShieldBox")) {
-		if (attacker && (attacker->kind == OBJ_PLAYER || attacker->kind == OBJ_ENEMY)) {
+		// (a Projectile, a Throwable too: the way it's flying across)
+		if (attacker && attacker->kind == OBJ_PROJECTILE) {
+			const Character* a = (const Character*)attacker;
+			if (a->speed.x != 0)
+				return (a->speed.x < 0) == !c->obj.flipped;
+		}
+		// (a Character, a player, an enemy or a breakable (a NonPlayerCharacter), in the air: the way it's flying across)
+		if (attacker && (attacker->kind == OBJ_PLAYER || attacker->kind == OBJ_ENEMY || attacker->kind == OBJ_BREAKABLE)) {
 			const Character* a = (const Character*)attacker;
 			if (!charIsOnGround(a) && a->speed.x != 0)
 				return (a->speed.x < 0) == !c->obj.flipped;
@@ -2664,9 +2708,17 @@ void charInit(Character* c, const CharacterVT* cvt, const CharClass* cls, const 
 	c->cameraMarginOverrideX = -1;
 	c->shadowVisible = true;
 	animatorInit(&c->anim, set);
-	c->anim.audible = &c->obj.visibleOnScreen; // (IsAudibleOnScreen: on screen)
+	c->anim.audible = &c->obj.animAudible; // (AnimatedGameObject's IsAudibleOnScreen)
 	c->anim.onEvent = onAnimationEvent;
 	c->anim.eventCtx = c;
+	// The overlay animator on the same set (its setup's messages: no handler, no sounds before its Init); always
+	// audible, its events unheard
+	animatorInit(&c->overlay, set);
+	c->overlay.audible = NULL;
+	c->overlay.onEvent = NULL;
+	// (stopped as the Reset that always comes before the game's first tick or render leaves it: the port's players,
+	// projectiles and hazards don't go through charReset)
+	animatorStop(&c->overlay);
 	c->box = cls->collisionBox;
 	c->state = c->previousState = c->nextState = STATE_NONE;
 	c->obj.initialized = true;
@@ -2768,6 +2820,9 @@ void charReset(Character* c, Scene* s)
 	c->textureFade = 0; // (its AnimColor)
 	c->anim.onEvent = onAnimationEvent;
 	c->anim.eventCtx = c;
+	// (Character.Reset: the overlay animator restarted on its animation, then stopped; the equipment's the same)
+	animatorReset(&c->overlay);
+	animatorStop(&c->overlay);
 	if (c->hasEquip) {
 		animatorReset(&c->equip);
 		animatorStop(&c->equip);
@@ -2837,6 +2892,7 @@ void charPreTick(Character* c, Scene* s)
 void charTick(Character* c, Scene* s, float dt)
 {
 	c->previouslyOnGround = charOnGround(c);
+	animatorTick(&c->overlay, dt); // (Character.Tick: the overlay animator, then the equipment's)
 	if (c->hasEquip)
 		animatorTick(&c->equip, dt);
 	charUpdateVehicle(c, s, dt);
@@ -3332,6 +3388,7 @@ void charUpdateVisibility(Character* c, Scene* s)
 	int cx = (int)cam->x, cy = (int)cam->y;
 	c->obj.visibleOnScreen = !cam->forceReset && x < cx + CAMERA_FRAME_W && cx < x + w && y < cy + CAMERA_FRAME_H &&
 	                         cy < y + h;
+	c->obj.animAudible = c->obj.visibleOnScreen; // (RecomputeVisibleAudibleOnScreen: its animator told)
 }
 
 // A class from the level data.

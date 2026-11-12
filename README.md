@@ -12,8 +12,7 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 
 ### What you need
 
-- A New Nintendo 3DS or New 2DS XL with the Homebrew Launcher, or an original 3DS or 2DS that can install CIAs (see
-  [Original 3DS and 2DS](#original-3ds-and-2ds)).
+- A Nintendo 3DS, 2DS, New 3DS or New 2DS XL with custom firmware and FBI (to install the CIA).
 - Shredder's Revenge installed through Steam on a Windows PC. Survival mode also needs its Dimension Shellshock DLC.
 - About 2 GB of free space on the PC while building, and about 550 MB on the SD card.
 
@@ -24,16 +23,10 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
    pick the game's folder (`...\steamapps\common\TMNT`).
 3. Pick an output folder (or your SD card) and click **Build**. It takes a while.
 4. Copy the `3ds` folder from the output folder to the root of your SD card, merging it with the one that's there.
-   That puts `TMN3DS.3dsx` in `/3ds/` and the game's data in `/3ds/TMN3DS/`.
-5. Start TMN3DS from the Homebrew Launcher. Or install `TMN3DS.cia` from the zip with FBI and start it from the HOME
-   Menu.
+   That puts the game's data in `/3ds/TMN3DS/`.
+5. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
 
 Your progress is saved in `/3ds/TMN3DS/story.sav` and your options in `/3ds/TMN3DS/settings.cfg`.
-
-### Original 3DS and 2DS
-
-These need the CIA instead of the `.3dsx`: only the CIA gets the 80 MB memory mode the game needs on them. Copy
-`TMN3DS.cia` from the zip to your SD card and install it with FBI. The game's data goes in `/3ds/TMN3DS/` as above.
 
 ### Bringing over your PC save
 
@@ -146,8 +139,8 @@ It needs:
 
 `tools/extractor_gui.py` is the Data Builder's window. `py tools/release/make_release.py --version <v> --game <gameDir>`
 makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm,
-`TMN3DS.3dsx` and `TMN3DS.cia` (built with `RELEASE=1` and libctru's default icon). It needs PyInstaller and the .NET 8
-SDK, and writes `dist/TMN3DS-<v>-windows.zip`.
+and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`; no `.3dsx`). It needs PyInstaller, the
+.NET 8 SDK and makerom, and writes `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 

@@ -7455,7 +7455,7 @@ static void stateFallInHole(Ctx* c, int step, float dt)
 		p->fallInHoleDamage = 0;
 		p->hudSpawnIDShowTimer = 0;
 		ch->canBeHurt = true;
-		charResumeAnimation(ch);
+		animatorResume(&ch->anim); // (Animator.Resume: the Animator alone)
 		ch->shadowVisible = true;
 		ch->collideWithBoundaryX = true;
 		if (ch->vehicle.hasAnim && ch->vehicleType != VEHICLE_NONE)
@@ -8839,7 +8839,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.canStepHop = true;
 	p->c.faceRightOnStart = true;
 	animatorInit(&p->underlay, set);
-	p->underlay.audible = &p->c.obj.visibleOnScreen;
+	p->underlay.audible = NULL; // (never told its audibility: always audible)
 	p->underlay.onEvent = underlayEvent;
 	p->underlay.eventCtx = p;
 	if (attacks)
@@ -8848,7 +8848,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 		p->usagiAirSuperDiveKick = attackFind(attacks, "UsagiAirSuperDiveKick");
 	// Player.Init/Reset: the VFX layer uses the player's set, hidden until an animation has an "Fx" one.
 	animatorInit(&p->vfxLayer, set);
-	p->vfxLayer.audible = &p->c.obj.visibleOnScreen;
+	p->vfxLayer.audible = NULL; // (never told its audibility: always audible)
 	animatorReset(&p->vfxLayer);
 	p->vfxLayer.visible = false;
 	p->vfxBehind = false;

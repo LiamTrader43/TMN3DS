@@ -76,7 +76,7 @@ static void runState(SpawnCoordinator* sc, Scene* s, uint8_t st, int step, float
 				enemySetActive(sc->owner, s, true);
 				owner->obj.keepFromPoolRemoval = false;
 				charSetBodyEnabled(owner, s, true);
-				charResumeAnimation(owner);
+				animatorResume(&owner->anim); // (_owner.Animator.Resume: the Animator alone)
 			}
 			if (valid(sc, d->postSpawnAnim))
 				play(sc, d->postSpawnAnim);
@@ -159,8 +159,8 @@ void spawnCoordinatorInit(SpawnCoordinator* sc, const LvlSpawnCoordinator* data,
 	if (set) {
 		animatorInit(&sc->anim, set);
 		animatorInit(&sc->overlay, set);
-		sc->anim.audible = &sc->obj.visibleOnScreen;
-		sc->overlay.audible = &sc->obj.visibleOnScreen;
+		sc->anim.audible = &sc->obj.animAudible;
+		sc->overlay.audible = NULL; // (never told its audibility: always audible)
 		sc->anim.onEvent = coordAnimEvent;
 		sc->anim.eventCtx = sc;
 	}

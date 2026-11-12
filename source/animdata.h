@@ -69,6 +69,10 @@ typedef struct Animator {
 // (NULL: sounds aren't played, as in the tests).
 extern void (*gPlaySoundHook)(const char* name);
 
+// ContextManager.Loading as the game's frames see it: true while a stage fades in at its start, when animations' sound
+// messages aren't played. Set by the game (false in the tests).
+extern bool gContextLoading;
+
 // The rest of AudioManager the game code reaches (cutscenes' sounds and music, bosses' music): set by the game
 // (NULL: none, as in the tests).
 typedef struct {

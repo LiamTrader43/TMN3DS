@@ -1,15 +1,15 @@
-"""Make the Windows release: one zip with TMN3DS.3dsx and the TMN3DS Data Builder (tools/extractor_gui.py frozen with
-PyInstaller, Python and its packages inside), and in its bin/ what the builder runs: TMNTExtract (self-contained: no
-.NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go in: the builder reads the player's own
-copy (TMNTExtract loads the game's assemblies from it), and the 3dsx gets the port's own icon (tools/release/icon.png,
-from docs/banner.png), not icon.png (the game's art).
+"""Make the Windows release: one zip with TMN3DS.cia (the app: no .3dsx, everyone installs the CIA) and the TMN3DS Data
+Builder (tools/extractor_gui.py frozen with PyInstaller, Python and its packages inside), and in its bin/ what the
+builder runs: TMNTExtract (self-contained: no .NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go
+in: the builder reads the player's own copy (TMNTExtract loads the game's assemblies from it), and the CIA gets the
+port's own icon (tools/release/icon.png, from docs/banner.png), not icon.png (the game's art).
 
 Usage:
     py tools/release/make_release.py [--version v] [--game <gameDir>]
 
-Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), devkitPro (make, tex3ds), ffmpeg (FFMPEG or on
-PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
-dist/TMN3DS-<version>-windows.zip.
+Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG
+or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
+dist/TMN3DS-<version>-windows.zip. The CIA's version is --version's (0.0.0 for the default "dev").
 """
 import ast
 import glob
@@ -60,12 +60,16 @@ def build_extract(stage, game):
             os.remove(p)
 
 
-def build_3dsx(stage):
-    """The app with the port's own icon (RELEASE=1: tools/release/icon.png), in its own build folder and name: the dev
-    build stays as it is"""
+def build_cia(stage, version):
+    """The app as a CIA with the port's own icon (RELEASE=1: tools/release/icon.png), in its own build folder and name:
+    the dev build stays as it is. tools/cia/build_cia.sh gives TMN3DS_release the TMN3DS title (the same title ID)"""
+    cia = os.path.join(REPO, "TMN3DS_release.cia")
+    if os.path.exists(cia):
+        os.remove(cia)
     run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && make "
-         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1" % REPO.replace("\\", "/")])
-    shutil.copy2(os.path.join(REPO, "TMN3DS_release.3dsx"), os.path.join(stage, "TMN3DS.3dsx"))
+         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1 && VERSION='%s' sh tools/cia/build_cia.sh TMN3DS_release"
+         % (REPO.replace("\\", "/"), version if version[:1].isdigit() else "0.0.0")])
+    shutil.copy2(cia, os.path.join(stage, "TMN3DS.cia"))
 
 
 def build_app(stage, work):
@@ -109,7 +113,7 @@ def main():
     app_dir = os.path.join(stage, APP)
     build_extract(app_dir, game)
     copy_tools(app_dir)
-    build_3dsx(app_dir)  # (beside the builder, which copies it next to the data)
+    build_cia(stage, version)  # (beside README.txt)
     shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
     shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))
     os.makedirs(dist, exist_ok=True)

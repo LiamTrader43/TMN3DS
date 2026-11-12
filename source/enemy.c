@@ -2853,7 +2853,13 @@ static bool enemyStartGrab(Enemy* e, Scene* s)
 			enemySetAttackCooldown(r->slots[RING_ATTACK_RIGHT].occupant, 0.2f);
 	}
 	charStartGrab(C(e), s);
-	// (The grab's overlay animation is drawing only.)
+	// Its arms around the victim (GrabOverlayAnim, the Foot set's HoldArms: one frame, no messages) on the overlay
+	// animator, at GrabOverlayOffset
+	const LvlEnemyFields* f = F(e);
+	if (f->grabOverlayAnim[0] && animFind(C(e)->anim.set, f->grabOverlayAnim) >= 0) {
+		C(e)->overlayOffset = (Vec3){ f->grabOverlayOffset[0], f->grabOverlayOffset[1], f->grabOverlayOffset[2] };
+		charPlayOverlayAnimation(C(e), f->grabOverlayAnim, false, 1);
+	}
 	return true;
 }
 
@@ -2889,6 +2895,7 @@ static void stateGrab(Enemy* e, Scene* s, int step, float dt)
 		// (Offline the second case always applies when there's a victim.)
 		if (!e->slot || ringHasToken(e->slot->ring, e) || c->grabTarget)
 			charStopGrabV(c, s, STOP_GRAB_ATTACKER_INTERRUPTED);
+		animatorStop(&c->overlay); // (StopOverlayAnimation: the grab's arms)
 		break;
 	}
 }
@@ -4372,9 +4379,7 @@ static void spawnStateWaitingToSpawn(Enemy* e, Scene* s, int step, float dt)
 			spawnChangeState(e, s, SPAWN_COMBAT);
 			if (isStoneWarrior(e)) {
 				charSetBodyEnabled(c, s, true);
-				c->anim.visible = true; // (Visible)
-				if (c->hasEquip)
-					c->equip.visible = !c->equip.paused;
+				charSetVisible(c, true); // (Visible)
 				c->shadowVisible = !e->hasShadowOff; // (ToggleShadow(HasShadow))
 				e->swIsRunInCharge = true;
 				changeState(e, s, 40); // (StoneWarrior.StateCharge)
@@ -5043,7 +5048,7 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 	memset(e, 0, sizeof(*e));
 	if (gDizzySet) {
 		animatorInit(&e->dizzyFX, gDizzySet);
-		e->dizzyFX.audible = &e->c.obj.visibleOnScreen;
+		e->dizzyFX.audible = NULL; // (never told its audibility: always audible)
 		e->hasDizzyFX = true;
 	}
 	e->data = data;
@@ -5095,7 +5100,7 @@ void enemyInit(Enemy* e, const LvlEnemy* data, const LvlObject* obj, const AnimS
 		animatorInit(&e->pmGround, set);
 		e->pmGround.onEvent = c->anim.onEvent;
 		e->pmGround.eventCtx = c->anim.eventCtx;
-		e->pmGround.audible = &c->obj.visibleOnScreen;
+		e->pmGround.audible = NULL; // (never told its audibility: always audible)
 	}
 	// (its LassoObject, from its own set: RoadkillRodney.Init's, the Turbo's too)
 	if (data->e.kind == ENEMY_ROADKILL_RODNEY || data->e.kind == ENEMY_ROADKILL_RODNEY_TURBO)

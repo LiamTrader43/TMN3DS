@@ -62,7 +62,7 @@ static void spawnerReset(SceneObject* o, Scene* s)
 	o->pos = o->initialPos;
 	// BasicAnimatedGameObject.Reset: the animator restarts on the object's animation.
 	animatorInit(&sp->anim, sp->anim.set);
-	sp->anim.audible = &sp->obj.visibleOnScreen;
+	sp->anim.audible = &sp->obj.animAudible;
 	sp->anim.onEvent = onAnimEvent;
 	sp->anim.eventCtx = sp;
 	int anim = sp->data->currentAnimation[0] ? animFind(sp->anim.set, sp->data->currentAnimation) : -1;
@@ -127,7 +127,7 @@ void spawnerInit(AnimatedSpawner* sp, const LvlSpawner* data, const LvlObject* o
 	sp->data = data;
 	sp->scene = s;
 	animatorInit(&sp->anim, set);
-	sp->anim.audible = &sp->obj.visibleOnScreen;
+	sp->anim.audible = &sp->obj.animAudible;
 	if (!sp->obj.pooled)
 		sceneAdd(s, &sp->obj);
 }

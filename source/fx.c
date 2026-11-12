@@ -141,7 +141,7 @@ void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set,
 	fx->obj.disposed = fx->obj.pooled;
 	fx->data = data;
 	animatorInit(&fx->anim, set);
-	fx->anim.audible = &fx->obj.visibleOnScreen;
+	fx->anim.audible = &fx->obj.animAudible;
 	if (!fx->obj.pooled) // (a pooled one joins the scene when it's spawned)
 		sceneAdd(s, &fx->obj);
 }
@@ -567,7 +567,7 @@ void basicAnimInit(BasicAnim* b, const LvlBasicAnim* data, const LvlObject* obj,
 	b->scene = s;
 	if (set)
 		animatorInit(&b->anim, set);
-	b->anim.audible = &b->obj.visibleOnScreen;
+	b->anim.audible = &b->obj.animAudible;
 	b->anim.onEvent = basicAnimEvent;
 	b->anim.eventCtx = b;
 	sceneAdd(s, &b->obj);
