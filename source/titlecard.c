@@ -283,3 +283,50 @@ void titleCardDraw(const TitleCard* tc, float fade)
 	if (fade > 0)
 		C2D_DrawRectSolid(0, 0, 1, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, (u8)(255 * (fade > 1 ? 1 : fade))));
 }
+
+// ---- The bottom screen's picture ----
+
+#define BOTTOM_W 320
+#define BOTTOM_H 240
+
+static bool gBottomShown;
+
+bool titleCardBottomShown(void) { return gBottomShown; }
+
+bool titleCardShowOnBottom(const TitleCard* tc)
+{
+	// (the loading line gone, and the console's cursor home: its own every-so-often clear, for when something's been
+	// printed, leaves the picture be)
+	consoleClear();
+	gBottomShown = false;
+	if (!tc || !tc->background.hasView || tc->background.ctl < 0)
+		return false;
+	u16 fbW, fbH;
+	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	GSPGPU_FramebufferFormat format = gfxGetScreenFormat(GFX_BOTTOM);
+	u32 fbBytes = (u32)fbW * fbH * gspGetBytesPerPixel(format);
+	// A target for this alone, gone once it's drawn (none kept in the graphics memory as the stage plays)
+	C3D_RenderTarget* t = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, GSP_SCREEN_HEIGHT_BOTTOM, GPU_RB_RGBA8, -1);
+	if (!fb || !t) {
+		if (t)
+			C3D_RenderTargetDelete(t);
+		return false;
+	}
+	C3D_RenderTargetSetOutput(t, GFX_BOTTOM, GFX_LEFT,
+	                          GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+	                          GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(format) |
+	                          GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+	// (the clear's writes out of the CPU's cache first, so none of them lands over the picture later)
+	GSPGPU_FlushDataCache(fb, fbBytes);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	animNextFrame();
+	C2D_TargetClear(t, C2D_Color32(0, 0, 0, 255));
+	C2D_SceneBegin(t);
+	drawAnim(tc, &tc->background, -(float)((HUD_W - BOTTOM_W) / 2), -(float)((HUD_H - BOTTOM_H) / 2));
+	C3D_FrameEnd(0);
+	C3D_FrameSync(); // (the frame and its transfer to the screen done: the target can go)
+	C3D_RenderTargetDelete(t);
+	GSPGPU_InvalidateDataCache(fb, fbBytes); // (and none of the screen's old pixels left in the CPU's cache)
+	gBottomShown = true;
+	return true;
+}

@@ -438,6 +438,7 @@ static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension)
 	dataUseVideoMemory(false); // (the card's pictures go when it does)
 	TitleCard* tc = titleCardCreateSurvival(dimension, fontNamed);
 	dataUseVideoMemory(true); // (the dimension's, from here on)
+	titleCardShowOnBottom(tc); // (its grey picture on the bottom screen for the dimension)
 	if (!tc)
 		return NULL;
 	for (float fade = TITLE_CARD_FADE; fade > 0 && aptMainLoop();) {
@@ -684,8 +685,10 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		PauseInfo info = survPauseInfo();
 		pausePreload(fontNamed, &info);
 		dataUseVideoMemory(true);
-		consoleClear();
-		dataPrintMemoryFree();
+		if (!titleCardBottomShown()) { // (the bottom screen's picture stays)
+			consoleClear();
+			dataPrintMemoryFree();
+		}
 		playlogSetContext("Survival");
 		playlogNewStage();
 		playlogNote("start: survival, %s, dimension %s, level %d", gSurvChr->name,
@@ -694,7 +697,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		playlogOtherMemory();
 		playlogFlush();
 		animSetLateLogging(true);
-		consoleClear(); // (the bottom screen empty in play)
+		if (!titleCardBottomShown())
+			consoleClear(); // (the bottom screen empty in play, without its picture)
 	} else {
 		consoleClear();
 		printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "survival");
@@ -810,7 +814,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					loaded = false;
 					break;
 				}
-				consoleClear(); // (empty again in play)
+				if (!titleCardBottomShown())
+					consoleClear(); // (empty again in play, without its picture)
 				playlogMemoryReport();
 				playlogOtherMemory();
 				playlogFlush();

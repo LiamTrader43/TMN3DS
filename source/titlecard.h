@@ -21,3 +21,13 @@ void titleCardTick(TitleCard* tc, float dt);
 // The card on the top screen (the game's screen centered on it; the header and footer in its corners), under
 // black at `fade` (0 clear, 1 black: ColorFadeFX).
 void titleCardDraw(const TitleCard* tc, float fade);
+
+// The port's own bottom screen (the game has none): the card's grey picture alone (its bottom layer: no boss, crystal,
+// header or text), its middle at its own size, drawn once and kept by the screen (single buffered, as the text console
+// set it up) until something else is drawn there: nothing more each frame. Call it with the card just made, the stage
+// before it gone (its drawing needs a moment's room in the graphics memory). Without a card, or without the room, the
+// bottom screen's just cleared. True if the picture's shown.
+bool titleCardShowOnBottom(const TitleCard* tc);
+// The picture's on the bottom screen (since the last titleCardShowOnBottom): the console's clears that would wipe it
+// are left out then.
+bool titleCardBottomShown(void);

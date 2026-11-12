@@ -4751,6 +4751,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					dataUseVideoMemory(false); // (the card's pictures go when it does)
 					card = titleCardCreate(n ? atoi(n + 6) : 0, fontNamed);
 					dataUseVideoMemory(true); // (the stage's, from here on)
+					titleCardShowOnBottom(card); // (its grey picture on the bottom screen for the stage)
 				}
 				int pausePreloaded = 0; // (for the log: 1 loaded now, -1 failed, 0 kept from before)
 				size_t pauseBytes = 0;
@@ -4903,7 +4904,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							preloadAllSheets(dataSet("anim/FX/RadicalMode/RadicalMode.anm"), OBJECT_PALETTE);
 						animResetLateLoads(); // (from here on, a sheet loading is one the preload missed)
 						loaded = true;
-						consoleClear();
+						if (!titleCardBottomShown()) // (the bottom screen's picture stays)
+							consoleClear();
 					}
 				}
 				if (blob && gLevel.blob != blob)
@@ -4948,7 +4950,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						playlogFlush();
 					}
 					stageContextDoneLoading(scene); // (its music, and its fade-in)
-					consoleClear();
+					if (!titleCardBottomShown()) // (the bottom screen's picture stays)
+						consoleClear();
 				}
 				if (!loaded && sweep >= 0) { // (the sweep: noted, on to the next)
 					titleCardDestroy(card);
