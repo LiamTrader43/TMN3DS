@@ -3159,6 +3159,14 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 			snprintf(c[kTexts[k].i].text, sizeof(c[0].text), "%s", str(kTexts[k].id));
 	if (info->story)
 		storyPauseSetup(m, info);
+	// (the pause's items centered on the 3DS screen's height, however many are shown: the game's place for the first,
+	// from its taller screen's top, left arcade's four high. An item's middle is 6 px above its place, as the cursor's
+	// band is drawn.)
+	if (gPause.pauseList >= 0) {
+		int items[PAUSE_ITEM_COUNT], count = pauseItems(info->story, items);
+		float first = oy + (float)m->menu.controls[gPause.pauseList].y - 6;
+		c[gPause.pauseList].dy = (float)SCREEN_H / 2 - (first + 12.0f * (float)(count - 1));
+	}
 	if (gPause.difficulty >= 0 && gPause.difficultyValue >= 0) {
 		int dv = info->difficulty < 0 ? 0 : info->difficulty > 2 ? 2 : info->difficulty;
 		snprintf(c[gPause.difficultyValue].text, sizeof(c[0].text), "%s", str(kDifficultyIds[dv]));
