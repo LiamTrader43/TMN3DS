@@ -449,8 +449,10 @@ static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension)
 		fade -= FRAME_TIME;
 		titleCardTick(tc, FRAME_TIME);
 		audioTick(FRAME_TIME);
+		titleCardBottomFade(fade > 0 ? 1 - fade / TITLE_CARD_FADE : 1); // (the bottom screen's picture with it)
 		drawTitleCardFrame(top, tc, fade > 0 ? fade / TITLE_CARD_FADE : 0);
 	}
+	titleCardBottomFade(1);
 	audioPlayMusic("MISC_Title_Card", "", false, false, 1);
 	audioTick(FRAME_TIME);
 	return tc;

@@ -26,8 +26,12 @@ void titleCardDraw(const TitleCard* tc, float fade);
 // header or text), its middle at its own size, drawn once and kept by the screen (single buffered, as the text console
 // set it up) until something else is drawn there: nothing more each frame. Call it with the card just made, the stage
 // before it gone (its drawing needs a moment's room in the graphics memory). Without a card, or without the room, the
-// bottom screen's just cleared. True if the picture's shown.
+// bottom screen's just cleared. True if the picture's shown. The screen stays black, the picture held back (a byte a
+// pixel), until titleCardBottomFade brings it in.
 bool titleCardShowOnBottom(const TitleCard* tc);
+// The held picture faded in with the card: `shown` 0 black .. 1 itself (1: done, its copy freed; titleCardDestroy does
+// that too). Only written when it changes.
+void titleCardBottomFade(float shown);
 // The picture's on the bottom screen (since the last titleCardShowOnBottom): the console's clears that would wipe it
 // are left out then.
 bool titleCardBottomShown(void);

@@ -218,6 +218,7 @@ TitleCard* titleCardCreateSurvival(const char* dimension, const GameFont* (*font
 
 void titleCardDestroy(TitleCard* tc)
 {
+	titleCardBottomFade(1); // (its bottom screen picture, if still held back: shown)
 	if (!tc)
 		return;
 	freeAnim(&tc->background);
@@ -289,12 +290,49 @@ void titleCardDraw(const TitleCard* tc, float fade)
 #define BOTTOM_W 320
 #define BOTTOM_H 240
 
-static bool gBottomShown;
+static bool     gBottomShown;
+static uint8_t* gBottomGrey;  // the picture held back for the card's fade in (titleCardBottomFade), or NULL
+static float    gBottomShade = -1; // (the shade last written: -1 none)
 
 bool titleCardBottomShown(void) { return gBottomShown; }
 
+// The held picture on the screen at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it,
+// the top screen's u8 alpha), from its grey (the green's 6 bits; red and blue its top 5, as the 3DS's own RGB565 of a
+// grey has them)
+static void bottomWrite(float shown)
+{
+	u16 fbW, fbH;
+	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	if (!fb || !gBottomGrey)
+		return;
+	u32 count = (u32)fbW * fbH, k = 255u - (u8)(255.0f * (1.0f - (shown < 0 ? 0 : shown > 1 ? 1 : shown)));
+	for (u32 i = 0; i < count; i++) {
+		u32 g = ((u32)gBottomGrey[i] * k + 127) / 255;
+		fb[i] = (u16)(((g >> 1) << 11) | (g << 5) | (g >> 1));
+	}
+	GSPGPU_FlushDataCache(fb, count * 2);
+}
+
+void titleCardBottomFade(float shown)
+{
+	if (!gBottomGrey)
+		return;
+	if (shown >= 1) { // (in: the picture as drawn, its copy gone)
+		bottomWrite(1);
+		free(gBottomGrey);
+		gBottomGrey = NULL;
+		gBottomShade = -1;
+		return;
+	}
+	if (shown != gBottomShade) {
+		bottomWrite(shown);
+		gBottomShade = shown;
+	}
+}
+
 bool titleCardShowOnBottom(const TitleCard* tc)
 {
+	titleCardBottomFade(1); // (a picture still held: done with)
 	// (the loading line gone, and the console's cursor home: its own every-so-often clear, for when something's been
 	// printed, leaves the picture be)
 	consoleClear();
@@ -328,5 +366,27 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 	C3D_RenderTargetDelete(t);
 	GSPGPU_InvalidateDataCache(fb, fbBytes); // (and none of the screen's old pixels left in the CPU's cache)
 	gBottomShown = true;
+	// Held back until the card fades in (titleCardBottomFade), the screen black meanwhile: its pixels kept a byte each
+	// (the cards' pictures are all grey; one that isn't, or another screen format, is just shown now)
+	if (format == GSP_RGB565_OES) {
+		u32 count = (u32)fbW * fbH;
+		const u16* px = (const u16*)fb;
+		uint8_t* grey = malloc(count);
+		bool isGrey = grey != NULL;
+		for (u32 i = 0; isGrey && i < count; i++) {
+			u32 g = (px[i] >> 5) & 63;
+			isGrey = (u32)(px[i] >> 11) == g >> 1 && (u32)(px[i] & 31) == g >> 1;
+			if (isGrey)
+				grey[i] = (uint8_t)g;
+		}
+		if (isGrey) {
+			gBottomGrey = grey;
+			gBottomShade = -1;
+			bottomWrite(0);
+			gBottomShade = 0;
+		} else {
+			free(grey);
+		}
+	}
 	return true;
 }

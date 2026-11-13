@@ -4490,6 +4490,7 @@ static TitleCard* titleCardIn(C3D_RenderTarget* top, TitleCard* tc)
 				song -= FRAME_TIME;
 		}
 		audioTick(FRAME_TIME);
+		titleCardBottomFade(fadedIn ? 1 : 1 - fade / TITLE_CARD_FADE); // (the bottom screen's picture with it)
 		drawTitleCardFrame(top, tc, fadedIn ? 0 : fade / TITLE_CARD_FADE);
 		if (fadedIn && song <= 0)
 			break;
