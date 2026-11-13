@@ -8,6 +8,9 @@
 # sh tools/cia/build_cia.sh TMN3DS_Playtest): its own title, installed beside the other.
 #
 # Its version (FBI shows it): VERSION, 1.0.0 unless set (VERSION=1.0.1 sh tools/cia/build_cia.sh).
+#
+# Its HOME Menu banner: tools/cia/banner.png (256x128, from docs/banner.png) with a silent tune, tools/cia/banner.wav
+# (the game's own sounds can't go in a release).
 set -e
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 cd "$(dirname "$0")/../.."
@@ -22,6 +25,9 @@ case $TARGET in
 	*) id=0xF7304; code=TMNP; title=$TARGET ;;
 esac
 [ -f "$TARGET.elf" ] && [ -f "$TARGET.smdh" ] || { echo "no $TARGET.elf / $TARGET.smdh: run make first"; exit 1; }
-$TOOLS/makerom -f cia -o "$TARGET.cia" -elf "$TARGET.elf" -rsf tools/cia/tmn3ds.rsf -icon "$TARGET.smdh" -target t \
-	-exefslogo -ver $ver -DAPP_TITLE="$title" -DAPP_PRODUCT_CODE="CTR-H-$code" -DAPP_UNIQUE_ID=$id
+$TOOLS/bannertool makebanner -i tools/cia/banner.png -a tools/cia/banner.wav -o "$TARGET.bnr" > /dev/null
+$TOOLS/makerom -f cia -o "$TARGET.cia" -elf "$TARGET.elf" -rsf tools/cia/tmn3ds.rsf -icon "$TARGET.smdh" \
+	-banner "$TARGET.bnr" -target t -exefslogo -ver $ver -DAPP_TITLE="$title" -DAPP_PRODUCT_CODE="CTR-H-$code" \
+	-DAPP_UNIQUE_ID=$id
+rm -f "$TARGET.bnr"
 echo "built $TARGET.cia (version $VERSION)"

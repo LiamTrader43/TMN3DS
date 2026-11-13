@@ -107,7 +107,9 @@ Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doe
 
 ### The CIA
 
-Run `make` first. The CIA also needs `makerom` (from Project_CTR) in `$DEVKITPRO/tools/bin`. In devkitPro's shell:
+Run `make` first. The CIA also needs `makerom` (from Project_CTR) and `bannertool` in `$DEVKITPRO/tools/bin`. Its HOME
+Menu banner is `tools/cia/banner.png` (256x128, from `docs/banner.png`) with a silent tune (`tools/cia/banner.wav`). In
+devkitPro's shell:
 
 ```sh
 sh tools/cia/build_cia.sh
@@ -140,7 +142,7 @@ It needs:
 `tools/extractor_gui.py` is the Data Builder's window. `py tools/release/make_release.py --version <v> --game <gameDir>`
 makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm,
 and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`; no `.3dsx`). It needs PyInstaller, the
-.NET 8 SDK and makerom, and writes `dist/TMN3DS-<v>-windows.zip`.
+.NET 8 SDK, makerom and bannertool, and writes `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 
