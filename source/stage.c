@@ -296,6 +296,13 @@ static float sortKey(const Stage* st, int priority, float y)
 	return priority * 100000.0f + (st->priorities[priority].background ? 0.0f : y);
 }
 
+// A listOrder stage's (Stage.listOrder): by priority layer, then its group (0 the actors before the stage's own, 1 the
+// stage's sprites and anims, 2 the other actors), then its place in its group
+static float listKey(int priority, int group, uint32_t seq)
+{
+	return priority * 100000.0f + (float)group * 30000.0f + (float)(seq < 29999 ? seq : 29999);
+}
+
 // An image's pieces a sheet at a time (citro2d starts a draw call whenever the texture changes; an image's pieces
 // never overlap, so the order doesn't change what's drawn), skipping those off the screen.
 // The palette stage sheet `sheet` is drawn through (NULL: a direct color sheet)
@@ -552,7 +559,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		float top = s->y - s->originY + (s->y + s->originY - cy) * s->parallaxY;
 		if (left > viewX + SCREEN_W || top > viewY + SCREEN_H || left + img->w < viewX || top + img->h < viewY)
 			continue;
-		items[n++] = (DrawItem){ sortKey(st, s->priority, s->y), 0, s->priority, i };
+		items[n++] = (DrawItem){ st->listOrder ? listKey(s->priority, 1, i) : sortKey(st, s->priority, s->y), 0, s->priority,
+		                         i };
 	}
 	for (uint32_t i = 0; i < h->animCount; i++) {
 		const TstgAnim* a = &st->anims[i];
@@ -575,7 +583,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		}
 		if (!animSetFor(st, i))
 			continue;
-		items[n++] = (DrawItem){ sortKey(st, a->priority, a->y), 1, a->priority, i };
+		items[n++] = (DrawItem){ st->listOrder ? listKey(a->priority, 1, h->spriteCount + i) : sortKey(st, a->priority, a->y),
+		                         1, a->priority, i };
 	}
 	// The color overlays (ColorOverlayGameObject.Render): the background's over everything behind its layer, the
 	// foreground's over everything up to its own.
@@ -625,9 +634,12 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		// Inside a pit: behind the ground over it (its PitObjects layer), from a layer in front of that
 		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
 			priority = pitPriority;
-		items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y), 2, (uint16_t)priority, i };
+		float key = st->listOrder ? listKey(priority, actors[i].beforeStageAnims ? 0 : 2, (uint32_t)i)
+		                          : sortKey(st, priority, actors[i].y);
+		items[n++] = (DrawItem){ key, 2, (uint16_t)priority, i };
 		if (actors[i].charOverlaySet)
-			items[n++] = (DrawItem){ sortKey(st, priority, actors[i].y + overlayDY), 6, (uint16_t)priority, i };
+			items[n++] = (DrawItem){ st->listOrder ? key + 0.5f : sortKey(st, priority, actors[i].y + overlayDY), 6,
+			                         (uint16_t)priority, i };
 		float flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
 		uint16_t flatPriority = (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority);
 		if (actors[i].shadow)

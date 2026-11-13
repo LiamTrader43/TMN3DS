@@ -2426,7 +2426,14 @@ static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 
 static StageActor gActors[MAX_WP * 6 + MAX_REVEALS + 2];
 
-static void addActor(int* n, int set, const Animator* a, float x, float y, float z, bool flip, const char* layer)
+// (before: its scene object comes before the map's decorations on its layer. The map isn't a 3D scene: a layer's things
+// are drawn in the scene's order, the later over the earlier (Stage.listOrder). The waypoints (objects 1-64) and the
+// vehicle (13) come before the decorations (65 on; the city picture, 0, has its layer to itself): the bridges, tunnels,
+// trees and roofs of the city's overlay (NycOl, 102, on the vehicle's Foreground layer) go over the van, Dimension X's
+// stars and water (96, on the waypoints' layer) over the dots. The path reveals (78 on) come after the decorations on
+// their layers.)
+static void addActor(int* n, int set, const Animator* a, float x, float y, float z, bool flip, const char* layer,
+                     bool before)
 {
 	if (set < 0 || !a->visible || *n >= (int)(sizeof(gActors) / sizeof(gActors[0])))
 		return;
@@ -2439,6 +2446,7 @@ static void addActor(int* n, int set, const Animator* a, float x, float y, float
 	s->z = z;
 	s->flipX = flip;
 	s->layer = layer;
+	s->beforeStageAnims = before;
 }
 
 static void draw(C3D_RenderTarget* top, Stage* st)
@@ -2450,18 +2458,19 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 		if (!w->active)
 			continue;
 		if (w->animVisible)
-			addActor(&n, dots, &w->anim, w->x, w->y, 0, false, NULL);
+			addActor(&n, dots, &w->anim, w->x, w->y, 0, false, NULL, true);
 		for (int i = 0; i < w->markerCount; i++) // (Render: the markers over it, at its priority)
 			addActor(&n, w->markers[i].set, &w->markers[i].anim, w->x + w->markers[i].ox, w->y + 0.01f * (float)(i + 1),
-			         -w->markers[i].oy + 0.01f * (float)(i + 1), false, NULL);
+			         -w->markers[i].oy + 0.01f * (float)(i + 1), false, NULL, true);
 		if (w->iconVisible) // (a side mission's icon after them)
-			addActor(&n, w->iconSet, &w->icon, w->x + w->iconX, w->y + 0.05f, -w->iconY + 0.05f, false, NULL);
+			addActor(&n, w->iconSet, &w->icon, w->x + w->iconX, w->y + 0.05f, -w->iconY + 0.05f, false, NULL, true);
 	}
 	for (int i = 0; i < M.revealCount; i++)
 		if (M.reveals[i].active)
-			addActor(&n, M.reveals[i].set, &M.reveals[i].anim, M.reveals[i].x, M.reveals[i].y, 0, false, M.reveals[i].layer);
+			addActor(&n, M.reveals[i].set, &M.reveals[i].anim, M.reveals[i].x, M.reveals[i].y, 0, false, M.reveals[i].layer,
+			         false);
 	if (V.visible)
-		addActor(&n, V.set, &V.anim, V.x, V.y, 0, V.flipped, M.vehicleLayer);
+		addActor(&n, V.set, &V.anim, V.x, V.y, 0, V.flipped, M.vehicleLayer, true);
 	float viewX = floorf(C.x + VIEW_X), viewY = floorf(C.y + VIEW_Y);
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 	gfxSet3D(false);
@@ -2634,8 +2643,10 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	stageSetAnimSetLender(NULL); // (the map's decorations: its own sets)
 	Stage st;
 	bool stageOk = stageLoad(&st, "stage/WorldMap.stg");
-	if (stageOk) // (the decorations' sets in now: the city's map is one frame bigger than the screen)
+	if (stageOk) { // (the decorations' sets in now: the city's map is one frame bigger than the screen)
+		st.listOrder = true; // (its scene isn't 3D: drawn in the scene's order, not by Y)
 		stageLoadAnimSets(&st);
+	}
 	bool hudOk = mapHudOpen(choice->animProject, choice->palette);
 	bool dataOk = loadData();
 	if (!stageOk || !hudOk || !dataOk) {

@@ -32,6 +32,11 @@ typedef struct {
 	uint8_t             foregroundColor[4]; // ...and over everything (on AboveForegroundVFX)
 	// (the layers stageDraw puts things on, found by name at load: -1 when the stage hasn't one)
 	int                 dimLayer, foregroundLayer, actorLayer, shadowLayer, pitLayer;
+	// A scene that isn't 3D (the world map; set by its caller after stageLoad): its render priorities have no Y, so
+	// everything on a layer is at one depth and the engine's list order decides (GameObjectLayer.Render: the scene's
+	// objects in order, the later over the earlier). Each layer: the actors marked beforeStageAnims, then the stage's
+	// sprites and anims, then the other actors, each in its own order; never by Y.
+	bool                listOrder;
 } Stage;
 
 // Lists the .stg files on the SD card (paths relative to the data root), sorted. Scans once.
@@ -100,6 +105,7 @@ typedef struct {
 	bool           boardFlipX;
 	bool           clipped;       // only its part within [clipL, clipR) x [clipT, clipB) (world screen space), unflipped
 	float          clipL, clipT, clipR, clipB;
+	bool           beforeStageAnims; // (a listOrder stage's: its scene object comes before the stage's own on its layer)
 } StageActor;
 
 void stageLoadAnimSets(Stage* st);
