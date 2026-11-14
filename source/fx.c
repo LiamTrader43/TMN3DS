@@ -9,6 +9,9 @@
 #include "camblock.h"
 #include "enemy.h"
 #include "particles.h"
+#include "player.h"
+#include "survival.h"
+#include <strings.h>
 #include "settings.h"
 
 static int animIndex(const Animator* a, const char* name) { return name && name[0] ? animFind(a->set, name) : -1; }
@@ -34,6 +37,7 @@ void fxStopFX(FX* fx) { fxStop(fx); }
 static void fxReset(SceneObject* o, Scene* s)
 {
 	FX* fx = (FX*)o;
+	fx->flat = false;
 	// GameObject2d.Reset, with FX's Active setter: back to its first frame, playing.
 	o->active = o->startActive;
 	sceneInvalidate(s, o);
@@ -411,6 +415,35 @@ static void basicAnimEvent(void* ctx, const Animator* a, const char* event)
 	fxSpawnFromMessage(b->scene, event, b->obj.pos, a, b->obj.flipped, b->obj.flipped);
 }
 
+// BasicSurvivalBackgroundObject.UpdateCharacterVisibility: gone (inactive) while a player plays the character it is
+// (HideWhenCharacterInScene: Mona Lisa's and Mondo Gecko's cameos)
+static void survivalBackgroundVisibility(BasicAnim* b, Scene* s)
+{
+	const char* who = b->data->hideWhenCharacterInScene;
+	if (!b->data->isSurvivalBackground || !who[0] || !b->obj.active)
+		return;
+	for (int i = 0; i < s->playerCount; i++) {
+		const Player* p = s->players[i];
+		if (p && p->chr && !strcasecmp(p->chr->name, who)) {
+			sceneSetActive(s, &b->obj, false);
+			return;
+		}
+	}
+}
+
+// BasicSurvivalBackgroundObject.GetSurvivalAnim: its victory animation while the arena's cleared (the celebration, the
+// reward and control panel portals), its defeat one at game over, else its own
+static int survivalBackgroundAnim(const BasicAnim* b)
+{
+	const char* name = b->data->currentAnimation;
+	if (gSurvival && b->data->victoryAnimation[0] && survivalIsInVictoryState(gSurvival))
+		name = b->data->victoryAnimation;
+	else if (gSurvival && b->data->defeatAnimation[0] && survivalIsInGameOverState(gSurvival))
+		name = b->data->defeatAnimation;
+	int anim = name[0] ? animFind(b->anim.set, name) : -1;
+	return anim < 0 ? b->anim.anim : anim;
+}
+
 static void basicAnimReset(SceneObject* o, Scene* s)
 {
 	BasicAnim* b = (BasicAnim*)o;
@@ -449,6 +482,7 @@ static void basicAnimReset(SceneObject* o, Scene* s)
 	b->hasAppeared = false;
 	b->timeOutsideScreen = 0;
 	memset(b->dust, 0, sizeof(b->dust));
+	survivalBackgroundVisibility(b, s); // (BasicSurvivalBackgroundObject.Reset)
 }
 
 static void basicAnimVisibility(SceneObject* o, Scene* s) { sceneUpdateAnimVisibility(s, o, &((BasicAnim*)o)->anim); }
@@ -518,6 +552,12 @@ static void basicAnimTick(SceneObject* o, Scene* s, float dt)
 	}
 	if (b->data->cutsceneTenderizer)
 		cutsceneTenderizerTick(b, s, dt);
+	if (b->data->isSurvivalBackground) { // BasicSurvivalBackgroundObject.Tick
+		int anim = survivalBackgroundAnim(b);
+		if (b->anim.anim != anim)
+			animatorSetAnim(&b->anim, anim);
+		survivalBackgroundVisibility(b, s);
+	}
 }
 
 // TriggerableBasicAnim.ProcessMessage: a wave starting with it (message 33) plays its trigger animation (the

@@ -63,6 +63,7 @@ const TstgObject* stageFindObject(const Stage* st, const char* type);
 typedef struct {
 	const AnimSet* set;
 	uint32_t       frame;
+	uint8_t        variant;       // the set's texture variant its frame's drawn from (a decoration's CurrentPalette)
 	float          x, y, z;       // ground position and height; drawn at (x, y - z)
 	bool           flipX;
 	const AnimSet* underlaySet;   // drawn just beneath the actor (Mondo's skateboard), or NULL
@@ -74,9 +75,12 @@ typedef struct {
 	const AnimSet* charOverlaySet; // Character._overlayAnimator (its own set, playing): drawn just in front of it (a draw
 	uint32_t       charOverlayFrame; // of its own, its render priority 1e-5 before the actor's), or NULL
 	float          charOverlayDX, charOverlayDY; // (its OverlayAnimationOffset: x, y - z)
+	const AnimSet* rankSet;       // drawn right over its frame, in its tint (an enemy's rank overlay, Enemy.RenderCustomOverlay)
+	uint32_t       rankFrame;
 	const AnimSet* vfxSet;        // drawn over everything of the actor, untinted (a player's VFX layer), or NULL
 	uint32_t       vfxFrame;
 	bool           vfxBehind;     // (drawn just beneath it instead: a burnt player's flames)
+	bool           vfxTinted;     // (in the actor's flash: the infinite ninja power flash, Player.Render's)
 	float          alpha;         // opacity (Animator.AnimColor's alpha); 0 means opaque
 	bool           colorFade;     // that alpha drawn as Renderer.DrawTexture draws its color's (a BasicAnim's fades)
 	int            ghostCount;    // motion-trail afterimages behind it, each one flat color (screen positions)
@@ -88,17 +92,38 @@ typedef struct {
 	const char*    layer;         // its render priority's name; NULL or "" for the Default layer
 	bool           inPit;         // inside a pit (GameObject2d.GetGamePriorityInfo): on the stage's PitObjects layer
 	                              // when that's behind its own (and its own isn't a background one)
+	u32            multiply;      // drawn multiplied by this color, its alpha too (Render's color argument), or 0
 	bool           tinted;        // a color laid over the sprite and its overlay: lerp(sprite, tint, tintBlend)
 	u32            tint;
 	float          tintBlend;
 	bool           flashMode;     // the tint is the game's Flash mode (lerp toward min(lightness + tint, 1)), not a plain lerp
 	bool           trailMode;     // the game's Trail tint mode in trailColor (anim.c animBeginTrail): untinted
 	uint8_t        trailColor[4];
+	bool           outline;       // OutlineShader (4-way): a 1-pixel outline just outside its frame's pixels, outlineColor
+	u32            outlineColor;
+	int            outlineGhostCount; // outline-only afterimages (OutlineMotionTrailFilter), before (under) it
+	struct { uint32_t frame; float x, y; bool flipX; u32 color; } outlineGhosts[3];
 	bool           shadow;        // the game's silhouette shadow on the ground at floorHeight
+	const AnimSet* shadowEquipSet; // its equipment's silhouette with it (_shadowEquipment: its weapon), or NULL
+	uint32_t       shadowEquipFrame;
+	const AnimSet* shadowVehicleSet; // its board's silhouette at its shadow's place (RenderShadowLayers' vehicle pass), or NULL
+	uint32_t       shadowVehicleFrame;
+	bool           shadowVehicleFlipX;
+	const AnimSet* shadowBlobSet; // ShadowTypes Blob / Reticle: this sprite (FX\Proto_shadow, FX\FlyingPosition) at the
+	uint32_t       shadowBlobFrame; // shadow's place instead of the silhouette (in the shadows' layer at 75% like the
+	float          shadowBlobScale; // others; a blob scaled, a reticle not)
+	bool           shadowReticle;
+	const struct StageMask* shadowMask; // its shadow drawn through this mask (the Statue's), or NULL
+	bool           shadowFromPit; // (ShadowRenderer.ForceShadowFromPit: drawn though it's below 0)
 	float          floorHeight;
 	bool           shadowFlipY;   // (its shadow source's VerticalFlipped: a projectile's)
+	bool           hasShadowZ;    // its shadow's object height shadowZ instead of z (Knucklehead's pinned to its floor)
+	float          shadowZ;
 	bool           hasShadowFrame; // the shadow drawn from shadowFrame instead of frame (ShadowOverrideAnimation)
 	uint32_t       shadowFrame;
+	const AnimSet* boardSparkSet; // its board's back spark (Character.RenderFlat: before the board), or NULL
+	uint32_t       boardSparkFrame;
+	float          boardSparkX, boardSparkY;
 	const AnimSet* boardSet;      // its board (riding, RenderFlat): drawn flat with the shadows, at boardX/boardY, or NULL
 	uint32_t       boardFrame;
 	float          boardX, boardY;
@@ -107,6 +132,23 @@ typedef struct {
 	float          clipL, clipT, clipR, clipB;
 	bool           beforeStageAnims; // (a listOrder stage's: its scene object comes before the stage's own on its layer)
 } StageActor;
+
+// The Puddle shader's masks (tools/pack_masks.py: level/<Stage>_<kind>.t3x and .txt): the game's map of where its
+// ripples (or the Statue's shadows) may show, laid over the playfield (its width across the map's); what's drawn between
+// stageMaskBegin and stageMaskEnd only shows where the map is clear (the depth buffer: the map's blocked pixels marked,
+// then put back)
+typedef struct StageMask {
+	C3D_Tex tex;
+	int     w, h;   // the map's own size (in the texture's top left)
+	float   sx, sy; // the playfield's pixels per map pixel
+	bool    ok;
+} StageMask;
+bool stageMaskLoad(StageMask* m, const char* base, float playfieldW);
+void stageMaskFree(StageMask* m);
+void stageMaskBegin(const StageMask* m, float viewX, float viewY);
+void stageMaskEnd(const StageMask* m, float viewX, float viewY);
+// A hook drawn in the stage's flat pass, just under its shadows (the puddles' ripples), or NULL
+void stageSetFlatHook(void (*hook)(void* ctx, float viewX, float viewY), void* ctx);
 
 void stageLoadAnimSets(Stage* st);
 // Where the stage's animated pieces' sets can come from instead of the stage's own copies (packed with only the

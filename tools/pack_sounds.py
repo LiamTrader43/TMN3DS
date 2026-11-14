@@ -71,6 +71,11 @@ CODE_SOUNDS = [
     "Player_RadicalBlast",      # (radical mode's FX animation, which the level's animations leave out)
     "Player_KnockdownStun_Loop",  # Player.StateDizzy, StateKnockdownStunned
 ]
+# ...and the ones a character's own code plays (its bank's)
+CHARACTER_CODE_SOUNDS = {
+    "Karai": ["Karai_ElectricDecay",                # Karai.Tick: her lightning mode wearing off
+              "Karai_Rising", "VO\\Karai\\IzunaDrop"],  # Karai.StateSlam: the Izuna Drop's start
+}
 
 
 def strings(o, out):
@@ -142,6 +147,31 @@ def find_sound_names(level, anim_dir, sound_names):
         bank = parts[3] if parts[2] == "Players" and parts[3] in CHARACTERS.values() else "level"
         add(bank, names)
     add("level", CODE_SOUNDS)
+    for name, ss in CHARACTER_CODE_SOUNDS.items():
+        if name in banks:
+            add(name, ss)
+    # Sounds the code plays for what the level has (named in no data): a board's roll (Character.PostTick, by its
+    # VehicleType), the Stage 9 frog coaster's riders' cheer (LeatherheadFrogCoaster.ROLLERCOASTER_SOUND)
+    every = set()
+    strings(level, every)
+    if every & {"CheapskateFoot", "CheapskatePlayer"}:
+        add("level", ["Object_CheapSkate_Roll"])
+    if every & {"HoverCheapskateFoot", "HoverCheapskatePlayer"}:
+        add("level", ["Object_FlyingSkate_Roll"])
+    if any(o.get("type") == "LeatherheadFrogCoaster" for o in objs):
+        add("level", ["VO\\RollerCoaster"])
+
+    # The cutscene lines the port names from parts (PlayVoiceOverOnCharacter: VO\<Character>\<VO>, pack_level's alias)
+    def composed_vo(o):
+        if isinstance(o, dict):
+            if o.get("$type") == "PlayVoiceOverOnCharacter" and o.get("Character") and o.get("VO"):
+                add("level", ["VO\\%s\\%s" % (o["Character"], o["VO"])])
+            for v in o.values():
+                composed_vo(v)
+        elif isinstance(o, list):
+            for v in o:
+                composed_vo(v)
+    composed_vo(level)
     return banks
 
 
@@ -272,12 +302,33 @@ def decode_ogg(ogg, tmp):
 def write_music(path, intro_ogg, loop_ogg, tmp):
     """A track (an optional intro, then its loop) as one stream: whole frames, one set of predictors per channel."""
     srcs = [f for f in (intro_ogg, loop_ogg) if f]
-    key = "%s.mus" % hashlib.sha1("|".join("%s:%d" % (os.path.basename(f), os.path.getsize(f)) for f in srcs)
+
+    def name(f):  # (a remix: named as such, its file's name the original's)
+        remix = os.path.basename(os.path.dirname(f)).lower() == "remix"
+        return ("Remix/" if remix else "") + os.path.basename(f)
+
+    key = "%s.mus" % hashlib.sha1("|".join("%s:%d" % (name(f), os.path.getsize(f)) for f in srcs)
                                    .encode()).hexdigest()
     data = cached(key, lambda: make_music(intro_ogg, loop_ogg, tmp))
     write_file(path, data)
     n_intro, n_loop = struct.unpack_from("<II", data, 4)
     return len(data), n_intro, n_loop
+
+
+def write_remix(romfs_dir, music_dir, song, intro, tmp):
+    """The options' Track selection, Remix (AudioManager's music search path "Remix"): the song's remix as
+    music/Remix/<song>.mus, with its intro's remix, when the game has it (Content/Audio/Music/Remix). None without."""
+    remix_dir = os.path.join(music_dir, "Remix")
+    if not os.path.isdir(remix_dir):
+        return None
+    files = {os.path.splitext(f)[0].lower(): os.path.join(remix_dir, f) for f in os.listdir(remix_dir)
+             if f.endswith(".ogg")}
+    loop = files.get(song.lower())
+    if not loop:
+        return None
+    os.makedirs(os.path.join(romfs_dir, "music", "Remix"), exist_ok=True)
+    return write_music(os.path.join(romfs_dir, "music", "Remix", song + ".mus"),
+                       files.get(intro.lower()) if intro else None, loop, tmp)
 
 
 def make_music(intro_ogg, loop_ogg, tmp):
@@ -382,6 +433,9 @@ def main():
     if os.environ.get("SURVIVAL_DATA") and os.environ.get("SURVIVAL_DIMENSION"):
         sdata = json.load(open(os.environ["SURVIVAL_DATA"], encoding="utf-8"))
         level["survivalDimension"] = next((d for d in sdata["dimensions"] if d["Name"] == os.environ["SURVIVAL_DIMENSION"]), {})
+        # (and the boss transformations, any of which a reward can give in any dimension: their animations' sounds,
+        # their lines, Bebop's gun glow)
+        level["survivalMutations"] = sdata["mutations"] + ["2d\\Animations\\Bosses\\Bebop\\GunProjectile\\GunProjectile"]
     names = set(sounds_by) | set(groups_by)
     banks = find_sound_names(level, os.path.join(EXTRACTED, "anims"), names)
     banks["level"] |= {n for n in os.environ.get("EXTRA_SOUNDS", "").split(",") if n and n.lower() in names}
@@ -471,6 +525,9 @@ def main():
                                                 tracks[intro.lower()] if intro else None, tracks[song.lower()], tmp)
             print(f"music/{song}.mus: {n_intro / RATE:.0f} s intro ({intro or 'none'}) + {n_loop / RATE:.0f} s, "
                   f"{size / 1048576:.2f} MB", flush=True)
+            remix = write_remix(romfs_dir, music_dir, song, intro, tmp)
+            if remix:
+                print(f"music/Remix/{song}.mus: {remix[0] / 1048576:.2f} MB", flush=True)
 
 
 if __name__ == "__main__":

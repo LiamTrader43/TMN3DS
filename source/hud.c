@@ -230,6 +230,9 @@ struct Hud {
 	const AnimSet* spawnIDSet;
 	const AnimSet* oneUpSet;
 	Animator       oneUp;
+	const AnimSet* buttonMashSet; // (Player._buttonMashAnim: HUD\ButtonMash, replayed on each of its Plays)
+	Animator       buttonMash;
+	uint8_t        buttonMashSerial;
 	// Survival (HudEnv.survival: MainHUD's survival part); its groups (left out of the HUD elsewhere)
 	int   svGroup, svPerkStripe, svCollapse;
 	int   svShards, svShardsLeft, svShardsIcon, svShardsGauge, svShardsCount, svPerkGroup, svPerkGauge, svPerkIcon;
@@ -851,6 +854,11 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	if (h->oneUpSet) {
 		h->env.preload(h->oneUpSet, 0);
 		animatorInit(&h->oneUp, h->oneUpSet);
+	}
+	h->buttonMashSet = h->env.dataSet("anim/HUD/ButtonMash/ButtonMash.anm");
+	if (h->buttonMashSet) {
+		h->env.preload(h->buttonMashSet, 0);
+		animatorInit(&h->buttonMash, h->buttonMashSet);
 	}
 	// The panel's controls
 	h->panel = find(h, "Panel0", -1);
@@ -1586,6 +1594,19 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 	// Over the player: the 1-UP animates while it shows
 	if (h->oneUpSet && pl->hudOneUpTimer > 0)
 		animatorTick(&h->oneUp, dt);
+	// ...the button mash prompt, from its start at each Play, while it shows
+	if (h->buttonMashSet) {
+		if (pl->buttonMashSerial != h->buttonMashSerial) {
+			h->buttonMashSerial = pl->buttonMashSerial;
+			int a = animFind(h->buttonMashSet, pl->buttonMashHold ? "Buttonhold" : "Buttonmash");
+			if (a >= 0) {
+				animatorSetAnim(&h->buttonMash, a);
+				animatorReplay(&h->buttonMash);
+			}
+		}
+		if (pl->buttonMashVisible)
+			animatorTick(&h->buttonMash, dt);
+	}
 }
 
 void hudButtonsPressed(Hud* h, bool a, bool x)
@@ -1881,7 +1902,7 @@ static void showPowerLevelUp(Hud* h, const char* character, int palette, const c
 		portraitPath(character, path, sizeof(path));
 		snprintf(anim, sizeof(anim), "%sportrait", character);
 		c->set = character[0] ? h->env.dataSet(path) : NULL;
-		c->palette = palette;
+		c->palette = gForceClassicPalette ? 1 : palette; // (StaticForceClassicPalette: the classic row)
 		if (c->set) {
 			animatorInit(&c->anim, c->set);
 			setAnim(c, anim);
@@ -1897,7 +1918,11 @@ static void showPowerLevelUp(Hud* h, const char* character, int palette, const c
 	setVisible(h, h->plDesc, true);
 	h->plTimer = powerLevelUpShownTime(h);
 	h->plAnimTimer = 0;
+	if (gPlaySoundHook) // (PowerLevelUpSound: each popup as it shows, a queued one too)
+		gPlaySoundHook(gSettings.powerLevelUpSound);
 }
+
+bool gForceClassicPalette; // (SettingsSaveGame.StaticForceClassicPalette: the options')
 
 void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details)
 {
@@ -1924,7 +1949,7 @@ void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette)
 	portraitPath(character, path, sizeof(path));
 	const AnimSet* set = h->env.dataSet(path);
 	if (set)
-		h->env.preload(set, palette);
+		h->env.preload(set, gForceClassicPalette ? 1 : palette);
 }
 
 static void tickPowerLevelUp(Hud* h, float dt)
@@ -2201,6 +2226,12 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 			drawGlyphPart(h, 7, (int)ceilf(18.0f * ratio), gx + 6 + 1, gy + 24 + 1);
 		}
 		drawButtonText(h, h->fonts[1], 5, gx + 16, gy + 16, 1, kWhite);
+	}
+	// Player.RenderOverlay: the button mash prompt (ButtonMashHUDOffset)
+	if (pl->buttonMashVisible && h->buttonMashSet) {
+		const AnimSet* sheet = h->env.sheetSet(h->buttonMashSet, 0);
+		if (sheet)
+			animDrawFrame(sheet, 0, animatorFrame(&h->buttonMash), floorf(px - 1), floorf(py - 64), DEPTH, false);
 	}
 	// The grab reaction's prompt, and the special attack reminder
 	if (pl->showGrabReactionHUD && h->grab.count > 0) {
@@ -2660,6 +2691,38 @@ static void svBlend(float x, float y, float homeX, float homeY, float wx, float 
 // The survival HUD on the 3DS screen: the counter and its icon at the bottom right corner, the perk's gauge at the
 // bottom left, the boss bars (hudDraw's), the messages and popups centered on the game screen, the portals' labels
 // and the flying shards where the arena is
+// One of the survival messages (MenuTitleHeaders: their fades' alpha): Go, Awesome, the dimension's name, crystal
+// acquired, challenge level increased
+static void svDrawTitle(Hud* h, int k, float cx, float cy)
+{
+	const CtlSet* s = &h->hud;
+	const int titles[5] = { h->svGo, h->svAwesome, h->svDimension, h->svCrystal, h->svLevel };
+	int i = titles[k];
+	if (i < 0 || !s->c[i].visible)
+		return;
+	float a = k >= 2 ? svTitleAlpha(h, k - 2) : 1;
+	const MenuControlData* d = data(s, i);
+	const GameFont* f = fontOf(h, s, i);
+	if (!f || !s->c[i].text[0] || a <= 0)
+		return;
+	char title[64];
+	snprintf(title, sizeof(title), "%s", s->c[i].text);
+	for (char* p = title; *p; p++)
+		*p = (char)toupper((unsigned char)*p);
+	menuDrawTitle(f, title, cx + s->c[i].x, cy + s->c[i].y, d->alignment, s->c[i].scale,
+	              withAlpha(menuColor(d->textColor), a), withAlpha(menuColor(d->textColor2), a),
+	              withAlpha(menuColor(d->innerOutlineColor), a), withAlpha(menuColor(d->outerOutlineColor), a));
+}
+
+void hudSurvivalDrawOverFade(Hud* h, const Survival* sm)
+{
+	if (!h || !h->ok || !h->env.survival || h->svGroup < 0 || sm->hud.hidden)
+		return;
+	const float cx = (float)(SCREEN_W - HUD_W) / 2, cy = (float)(SCREEN_H - HUD_H) / 2;
+	svDrawTitle(h, 3, cx, cy); // (crystal acquired)
+	svDrawTitle(h, 4, cx, cy); // (challenge level increased)
+}
+
 void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 {
 	if (!h || !h->ok || !h->env.survival || h->svGroup < 0 || sm->hud.hidden)
@@ -2689,24 +2752,8 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 	if (h->svModGroup >= 0 && s->c[h->svModGroup].visible)
 		drawControl(h, s, h->svModGroup, cx, ey);
 	// The messages (MenuTitleHeaders: their fades' alpha) and the perk's popup, on the centered game screen
-	const int titles[5] = { h->svGo, h->svAwesome, h->svDimension, h->svCrystal, h->svLevel };
-	for (int k = 0; k < 5; k++) {
-		int i = titles[k];
-		if (i < 0 || !s->c[i].visible)
-			continue;
-		float a = k >= 2 ? svTitleAlpha(h, k - 2) : 1;
-		const MenuControlData* d = data(s, i);
-		const GameFont* f = fontOf(h, s, i);
-		if (!f || !s->c[i].text[0] || a <= 0)
-			continue;
-		char title[64];
-		snprintf(title, sizeof(title), "%s", s->c[i].text);
-		for (char* p = title; *p; p++)
-			*p = (char)toupper((unsigned char)*p);
-		menuDrawTitle(f, title, cx + s->c[i].x, cy + s->c[i].y, d->alignment, s->c[i].scale,
-		              withAlpha(menuColor(d->textColor), a), withAlpha(menuColor(d->textColor2), a),
-		              withAlpha(menuColor(d->innerOutlineColor), a), withAlpha(menuColor(d->outerOutlineColor), a));
-	}
+	for (int k = 0; k < 5; k++)
+		svDrawTitle(h, k, cx, cy);
 	if (h->svPerkStripe >= 0 && s->c[h->svPerkStripe].visible) {
 		HudCtl* det = h->svPerkDetails >= 0 ? (HudCtl*)&s->c[h->svPerkDetails] : NULL;
 		bool detShown = det && det->visible;

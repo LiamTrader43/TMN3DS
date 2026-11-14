@@ -34,6 +34,20 @@ static void knuckleheadReset(Enemy* e, Scene* s)
 	c->shadowVisible = false; // (HasShadow = false)
 }
 
+// Knucklehead.RenderShadow (drawing): in its drop's warning, descent and rise its shadow lies at its floor (full size,
+// no height); warning of a drop and rising, the shadow's frame is Dropactive's (_shadow.OverrideAnimationID). False if
+// it isn't a Knucklehead.
+bool enemyKnuckleheadShadow(const Enemy* e, bool* pinned, int* overrideAnim)
+{
+	if (!isKnucklehead(e))
+		return false;
+	uint8_t st = e->c.state;
+	*pinned = st == KNUCKLEHEAD_DROP_WARNING || st == KNUCKLEHEAD_DROP_DESCENDING || st == KNUCKLEHEAD_DROP_ASCENDING;
+	*overrideAnim = (st == KNUCKLEHEAD_DROP_WARNING || st == KNUCKLEHEAD_DROP_ASCENDING) && e->c.anim.set
+	                    ? animFind(e->c.anim.set, "Dropactive") : -1;
+	return true;
+}
+
 // Knucklehead.GetVisibilityZone: where it'll land (its height off the floor taken out); stopped, only its spot
 static Rect knuckleheadVisibilityZone(const Character* c, Rect r)
 {

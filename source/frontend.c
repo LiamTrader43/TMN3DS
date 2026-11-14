@@ -29,6 +29,10 @@
 #include "settings.h"
 #include "video.h"
 
+// The options' gameplay settings (SettingsSaveGame's statics), kept by the game's code (player.c, hud.c)
+extern bool gGrabEscapeMash, gAutoBackAttack, gForceClassicPalette;
+extern int  gSprintOnAnalogFlickOverride;
+
 #define FRAME_TIME (1.0f / 60.0f)
 #define HUD_W      480
 #define HUD_H      270
@@ -266,6 +270,18 @@ bool frontendIsCharacter(const char* internalName)
 	for (int i = 0; i < gCharCount; i++)
 		if (!strcmp(gChars[i].internalName, internalName))
 			return true;
+	return false;
+}
+
+bool frontendCharMenuColor(const char* name, uint8_t rgba[4])
+{
+	for (int i = 0; i < gCharCount; i++)
+		if (!strcmp(gChars[i].internalName, name) || !strcmp(gChars[i].animProject, name)) {
+			u32 c = gChars[i].menuColor; // (C2D_Color32: R in the low byte)
+			for (int k = 0; k < 4; k++)
+				rgba[k] = (uint8_t)(c >> (8 * k));
+			return true;
+		}
 	return false;
 }
 
@@ -1417,8 +1433,8 @@ static void panelChangeState(FeMenu* m, Panel* p, int state)
 	case PANEL_SELECT_PALETTE:
 		c[p->ok].visible = false;
 		c[p->arrow].visible = false;
-		c[p->palette].visible = true;
-		c[p->paletteArrows].visible = true;
+		c[p->palette].visible = !gForceClassicPalette; // (not shown with the Force classic palette option)
+		c[p->paletteArrows].visible = !gForceClassicPalette;
 		if (previous == PANEL_SELECT_CHARACTER) {
 			playSound(ch->selectSound);
 			snprintf(name, sizeof(name), "%sflash", ch->internalName);
@@ -1500,7 +1516,7 @@ static void panelTick(FeMenu* m, Panel* p, u32 down, bool inputEnabled)
 			panelUpdatePalette(m, p);
 			playSound("Menus\\CharacterSelection_Move");
 		}
-		if (down & KEY_A) { // (ConfirmPalette; StartGame)
+		if ((down & KEY_A) || gForceClassicPalette) { // (ConfirmPalette; StartGame: at once with the classic one forced)
 			panelChangeState(m, p, PANEL_READY);
 		}
 		if (down & KEY_B) // (CancelCharacter)
@@ -1511,8 +1527,14 @@ static void panelTick(FeMenu* m, Panel* p, u32 down, bool inputEnabled)
 			panelChangeState(m, p, PANEL_SELECT_CHARACTER);
 			break;
 		}
-		if (inputEnabled && (down & KEY_B))
-			panelChangeState(m, p, PANEL_SELECT_PALETTE); // (CancelPalette)
+		if (inputEnabled && (down & KEY_B)) {
+			if (gForceClassicPalette) { // (back to the characters: CancelCharacter)
+				panelChangeState(m, p, PANEL_SELECT_CHARACTER);
+				p->selected = -1;
+			} else {
+				panelChangeState(m, p, PANEL_SELECT_PALETTE); // (CancelPalette)
+			}
+		}
 		break;
 	}
 }
@@ -1835,6 +1857,7 @@ int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out)
 	}
 	audioInit();
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	gSelectStory = true;
@@ -1867,6 +1890,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	srand((unsigned)svcGetSystemTick()); // (the portraits' delays)
 	audioInit();
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	preloadAll(top);
@@ -2065,6 +2089,7 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 	}
 	srand((unsigned)svcGetSystemTick()); // (the game over line's pick)
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	int result = -1;
@@ -2246,6 +2271,7 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 	}
 	srand((unsigned)svcGetSystemTick()); // (the game over line's pick)
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	int result = -1;
@@ -2348,6 +2374,7 @@ int frontendCharacterUnlock(C3D_RenderTarget* top)
 		return result;
 	}
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	FeMenu* m = menuOpen("CharacterUnlocked", NULL);
 	gMenus[0] = m;
@@ -2419,10 +2446,54 @@ static int pauseItems(bool story, int* items)
 	}
 	return n;
 }
-// Options.SetupOptions (PauseMenu), the 3DS's: the volumes and the shaking
-enum { OPTION_MASTER, OPTION_MUSIC, OPTION_SOUND, OPTION_VOICE, OPTION_SHAKING, OPTION_COUNT };
-static const char* const kOptionIds[OPTION_COUNT] = { "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume",
-                                                      "mnuVoiceOverVolume", "optnShakingEffects" };
+// Options.SetupOptions, the 3DS's (none of the PC's language, voice-over language, vibration, display filter, window
+// mode, resolution, vsync or controls): in order, the track selection (the main menu's only), the volumes, the grab
+// escape type, the shaking, the classic palette (the main menu's only), the sprint on analog flick, the automatic back
+// attacks and Reset to defaults (a TextSelectionItem, the main menu's only)
+enum {
+	OPTION_TRACK, OPTION_MASTER, OPTION_MUSIC, OPTION_SOUND, OPTION_VOICE, OPTION_GRAB_ESCAPE, OPTION_SHAKING,
+	OPTION_FORCE_PALETTE, OPTION_SPRINT_FLICK, OPTION_AUTO_BACK, OPTION_RESET, OPTION_COUNT
+};
+static const char* const kOptionIds[OPTION_COUNT] = {
+	"optnTrackSelection", "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume", "mnuVoiceOverVolume",
+	"optnGrabEscapeType", "optnShakingEffects", "optnForcePalette", "mnuSprintOnAnalogFlick", "mnuAutoBackAttack",
+	"mnuResetToDefaults",
+};
+#define OPTIONS_SHOWN       6 // (OptionsSelection: MaxShownItems)
+#define OPTIONS_OFFSET_LIST 1 // (OffsetList)
+
+// The scheme's items (MenuSchemes.MainMenu's or PauseMenu's), in order
+static int optionItems(bool mainMenu, int* out)
+{
+	int n = 0;
+	for (int k = 0; k < OPTION_COUNT; k++)
+		if (mainMenu || (k != OPTION_TRACK && k != OPTION_FORCE_PALETTE && k != OPTION_RESET))
+			out[n++] = k;
+	return n;
+}
+
+static bool optionIsVolume(int k) { return k >= OPTION_MASTER && k <= OPTION_VOICE; }
+
+// SelectionMenuControl.UpdateBasePosition (ShowSelection, nothing hidden): the first item shown, the selection kept a
+// line from the list's top and bottom
+static void optionsUpdateBase(int selection, int* base, int count)
+{
+	int num = selection > *base ? selection - *base : 0;
+	int num3 = count < OPTIONS_OFFSET_LIST ? count : OPTIONS_OFFSET_LIST;
+	bool flag = num >= OPTIONS_SHOWN - OPTIONS_OFFSET_LIST;
+	if (num < num3 || flag) {
+		int num5 = selection + (flag ? OPTIONS_OFFSET_LIST : OPTIONS_SHOWN - OPTIONS_OFFSET_LIST - 1);
+		if (num5 > count - 1)
+			num5 = count - 1;
+		if (num5 < selection)
+			num5 = selection;
+		int b = num5 - (OPTIONS_SHOWN - 1);
+		*base = b < 0 ? 0 : b;
+	} else if (selection < *base + OPTIONS_OFFSET_LIST) {
+		int b = selection - OPTIONS_OFFSET_LIST;
+		*base = b < 0 ? 0 : b;
+	}
+}
 // MovesTypes, in order
 static const char* const kMoves[] = {
 	"Walk", "Run", "Jump", "SuperJump", "Backflip", "Roundoff", "Attack", "ComboAttack", "BackKick", "Grab",
@@ -2446,8 +2517,10 @@ static const char* const kMoves[] = {
 #define MAX_INLINE      20
 #define SETTINGS_PATH   "sdmc:/3ds/TMN3DS/settings.cfg"
 
-// The options' values (the volumes 0 to 20 in 5% steps; the shaking 0 on, 1 off), as the settings file keeps them
-static int  gOptions[OPTION_COUNT] = { -1 };
+// The options' values, as the settings file keeps them: the volumes 0 to 20 in 5% steps; the track 0 original, 1
+// remix; the grab escape type 0 mash, 1 hold; the others 0 on, 1 off
+static int  gOptions[OPTION_COUNT];
+static bool gOptionsLoaded;
 static bool gShakingEnabled = true; // (SettingsSaveGame.StaticShakingEnabled)
 static bool gOptionsChanged;        // (Options.HaveChanged: saved on leaving the options)
 
@@ -2455,7 +2528,7 @@ static struct {
 	FeMenu*     m;
 	FeMenu*     popup;
 	int         state;
-	int         selection, optionSelection, moveSelection;
+	int         selection, optionSelection, optionBase, moveSelection;
 	int         pauseList, optionsList, moveList;
 	int         cursorCenterSet, stripesCenterSet, cursorLeftSet, stripesLeftSet, stripeSet;
 	uint32_t    cursorCenter, stripesCenter, cursorLeft, stripesLeft, stripe;
@@ -2474,39 +2547,71 @@ static struct {
 	bool        keptStory; // (story mode's layout loaded)
 } gPause;
 
+// The options' callbacks (MasterVolumeChanged ... AutoBackAttackChanged): the audio's volumes, the track's search
+// path, SettingsSaveGame's statics
+static void applyGameplayOptions(void);
+
 static void applyOptions(void)
 {
 	float v[4];
 	for (int k = 0; k < 4; k++)
-		v[k] = (float)gOptions[k] * 5.0f / 100.0f;
-	audioSetVolumes(v[OPTION_MASTER], v[OPTION_MUSIC], v[OPTION_SOUND], v[OPTION_VOICE]);
-	gShakingEnabled = gOptions[OPTION_SHAKING] == 0;
+		v[k] = (float)gOptions[OPTION_MASTER + k] * 5.0f / 100.0f;
+	audioSetVolumes(v[0], v[1], v[2], v[3]);
+	applyGameplayOptions();
 }
 
-// The options from the audio's volumes ((int)ceil(volume * 100) / 5) and the shaking setting
+static void applyGameplayOptions(void)
+{
+	audioSetRemix(gOptions[OPTION_TRACK] == 1);
+	gGrabEscapeMash = gOptions[OPTION_GRAB_ESCAPE] == 0;
+	gShakingEnabled = gOptions[OPTION_SHAKING] == 0;
+	gForceClassicPalette = gOptions[OPTION_FORCE_PALETTE] == 0;
+	gSprintOnAnalogFlickOverride = gOptions[OPTION_SPRINT_FLICK] == 0 ? 1 : 0;
+	gAutoBackAttack = gOptions[OPTION_AUTO_BACK] == 0;
+}
+
+// The options from the audio's volumes ((int)ceil(volume * 100) / 5) and the settings (the others' defaults: the
+// original tracks, mash to escape, shaking on, no classic palette, no sprint on analog flick
+// (DefaultSprintOnAnalogFlick), no automatic back attacks (DefaultAutoBackAttack))
 static void optionsFromSettings(void)
 {
 	float v[4];
 	audioGetVolumes(&v[0], &v[1], &v[2], &v[3]);
 	for (int k = 0; k < 4; k++)
-		gOptions[k] = (int)ceilf(v[k] * 100.0f) / 5;
+		gOptions[OPTION_MASTER + k] = (int)ceilf(v[k] * 100.0f) / 5;
+	gOptions[OPTION_TRACK] = 0;
+	gOptions[OPTION_GRAB_ESCAPE] = gGrabEscapeMash ? 0 : 1;
 	gOptions[OPTION_SHAKING] = gShakingEnabled ? 0 : 1;
+	gOptions[OPTION_FORCE_PALETTE] = gForceClassicPalette ? 0 : 1;
+	gOptions[OPTION_SPRINT_FLICK] = gSprintOnAnalogFlickOverride > 0 ? 0 : 1;
+	gOptions[OPTION_AUTO_BACK] = gAutoBackAttack ? 0 : 1;
+	gOptionsLoaded = true;
 }
+
+// The settings file: "master music sound voice shaking", then (newer) "track grab palette sprint autoback"; a file
+// with only the first five has the others' defaults
+static const int kFileOrder[] = { OPTION_MASTER, OPTION_MUSIC, OPTION_SOUND, OPTION_VOICE, OPTION_SHAKING,
+                                  OPTION_TRACK, OPTION_GRAB_ESCAPE, OPTION_FORCE_PALETTE, OPTION_SPRINT_FLICK,
+                                  OPTION_AUTO_BACK };
+#define FILE_VALUES     ((int)(sizeof(kFileOrder) / sizeof(kFileOrder[0])))
+#define FILE_VALUES_OLD 5
 
 void frontendLoadSettings(void)
 {
+	optionsFromSettings(); // (the defaults, for what the file doesn't have)
 	FILE* f = fopen(SETTINGS_PATH, "r");
-	int v[OPTION_COUNT];
-	bool ok = f && fscanf(f, "%d %d %d %d %d", &v[0], &v[1], &v[2], &v[3], &v[4]) == OPTION_COUNT;
+	int v[FILE_VALUES], n = 0;
+	while (f && n < FILE_VALUES && fscanf(f, "%d", &v[n]) == 1)
+		n++;
 	if (f)
 		fclose(f);
-	if (!ok) {
-		optionsFromSettings();
+	if (n < FILE_VALUES_OLD) { // (no settings saved: the defaults, the volumes as the audio has them)
+		applyGameplayOptions();
 		return;
 	}
-	for (int k = 0; k < OPTION_COUNT; k++) {
-		int max = k == OPTION_SHAKING ? 1 : 20;
-		gOptions[k] = v[k] < 0 ? 0 : v[k] > max ? max : v[k];
+	for (int i = 0; i < n; i++) {
+		int k = kFileOrder[i], max = optionIsVolume(k) ? 20 : 1;
+		gOptions[k] = v[i] < 0 ? 0 : v[i] > max ? max : v[i];
 	}
 	applyOptions();
 }
@@ -2517,7 +2622,8 @@ static void saveSettings(void)
 	FILE* f = fopen(SETTINGS_PATH, "w");
 	if (!f)
 		return;
-	fprintf(f, "%d %d %d %d %d\n", gOptions[0], gOptions[1], gOptions[2], gOptions[3], gOptions[4]);
+	for (int i = 0; i < FILE_VALUES; i++)
+		fprintf(f, i + 1 < FILE_VALUES ? "%d " : "%d\n", gOptions[kFileOrder[i]]);
 	fclose(f);
 }
 
@@ -2704,34 +2810,75 @@ static bool timeText(float seconds, char* out, size_t max)
 	return h > 0;
 }
 
-// OptionsSelection (the pause menu's and the main menu's): the "Left" cursor (-42, -6) and stripes (-42, -7), each
-// option's value centered 340 px right of its name, the selected one's between its arrows (4 px clear of it, a pixel
-// above the baseline)
-static void drawOptionsRows(float x, float y, int selection, int cursorSet, uint32_t cursor, int stripesSet,
-                            uint32_t stripes, const ButtonGlyph* arrowLeft, const ButtonGlyph* arrowRight)
+// OptionsSelection (the pause menu's and the main menu's): the "Left" cursor (-42, -6) and stripes (-42, -7), the
+// six items from the base shown, each option's value centered 340 px right of its name, the selected one's between
+// its arrows (4 px clear of it, a pixel above the baseline); Reset to defaults a name alone
+// OptionSelectionItem.GetOptionValue: option k's value v as shown (its case as the strings have it)
+static void optionValueText(int k, int v, char* out, size_t size)
 {
+	if (optionIsVolume(k))
+		snprintf(out, size, "%d", v * 5);
+	else if (k == OPTION_TRACK)
+		snprintf(out, size, "%s", str(v == 0 ? "optnTrackOriginal" : "optnTrackRemix"));
+	else if (k == OPTION_GRAB_ESCAPE)
+		snprintf(out, size, "%s", str(v == 0 ? "optnMashButton" : "optnHoldButton"));
+	else
+		snprintf(out, size, "%s", str(v == 0 ? "mnuOn" : "mnuOff"));
+}
+
+// The values' column: the game's, 340 px right of the names, would put the wider values (Mash Button) and their
+// arrows past the 3DS screen's right edge; here moved left just enough for the widest value the list can show, between
+// its arrows, to end the list's margin clear of the edge (the same column for every item and both menus)
+static float optionsValueColumn(float x, const int* items, int count, const ButtonGlyph* arrowRight)
+{
+	const GameFont* f = font("BigAppleEmboss");
+	float column = x + 340, widest = 0;
+	if (!f)
+		return column;
+	for (int i = 0; i < count; i++) {
+		int k = items[i];
+		if (k == OPTION_RESET)
+			continue;
+		for (int v = 0; v <= (optionIsVolume(k) ? 20 : 1); v++) {
+			char text[48];
+			optionValueText(k, v, text, sizeof(text));
+			float w = fontMeasureWidth(f, text);
+			if (w > widest)
+				widest = w;
+		}
+	}
+	float right = column + widest / 2.0f + 4 + (float)(arrowRight->ok ? arrowRight->w : 0);
+	float limit = (float)SCREEN_W - PAUSE_LIST_MARGIN;
+	return right > limit ? floorf(column - (right - limit)) : column;
+}
+
+static void drawOptionsRows(float x, float y, bool mainMenu, int selection, int base, int cursorSet, uint32_t cursor,
+                            int stripesSet, uint32_t stripes, const ButtonGlyph* arrowLeft, const ButtonGlyph* arrowRight)
+{
+	int items[OPTION_COUNT], count = optionItems(mainMenu, items);
+	float column = optionsValueColumn(x, items, count, arrowRight);
 	if (cursorSet >= 0)
-		animDrawFrameColored(&gSets[cursorSet].view, 0, cursor, floorf(x - 42), floorf(y - 6 + 24.0f * (float)selection),
-		                     DEPTH, false, -1, MENU_TEXT_SELECTED);
-	for (int k = 0; k < OPTION_COUNT; k++) {
-		float iy = y + 24.0f * (float)k;
-		bool selected = k == selection;
+		animDrawFrameColored(&gSets[cursorSet].view, 0, cursor, floorf(x - 42),
+		                     floorf(y - 6 + 24.0f * (float)(selection - base)), DEPTH, false, -1, MENU_TEXT_SELECTED);
+	for (int i = base; i < count && i < base + OPTIONS_SHOWN; i++) {
+		int k = items[i];
+		float iy = y + 24.0f * (float)(i - base);
+		bool selected = i == selection;
 		if (!selected && stripesSet >= 0)
 			animDrawFrame(&gSets[stripesSet].view, 0, stripes, floorf(x - 42), floorf(iy - 7), DEPTH, false);
 		drawMenuItem(str(kOptionIds[k]), x, iy, 0, selected);
-		char value[16];
-		if (k == OPTION_SHAKING)
-			snprintf(value, sizeof(value), "%s", str(gOptions[k] == 0 ? "mnuOn" : "mnuOff"));
-		else
-			snprintf(value, sizeof(value), "%d", gOptions[k] * 5);
+		if (k == OPTION_RESET)
+			continue;
+		char value[48];
+		optionValueText(k, gOptions[k], value, sizeof(value));
 		const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
 		if (!f)
 			continue;
 		float w = fontMeasureWidth(f, value);
-		menuDrawTextAligned(f, value, x + 340, iy, 1, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
+		menuDrawTextAligned(f, value, column, iy, 1, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
 		                    C2D_Color32(0, 0, 0, 255));
 		if (selected && arrowLeft->ok && arrowRight->ok) {
-			float left = x + 340 - w / 2.0f;
+			float left = column - w / 2.0f;
 			drawGlyph(arrowLeft, left - 4 - (float)arrowLeft->w, iy - (float)arrowLeft->h - 1);
 			drawGlyph(arrowRight, left + w + 4, iy - (float)arrowRight->h - 1);
 		}
@@ -2769,8 +2916,8 @@ static void drawPauseSelection(FeMenu* m, int i, float x, float y)
 			drawMenuItem(items[k] == PAUSE_ITEM_DEBUG ? "Debug menu" : str(id), cx, iy, 1, selected && focus);
 		}
 	} else if (i == gPause.optionsList) {
-		drawOptionsRows(x, y, gPause.optionSelection, gPause.cursorLeftSet, gPause.cursorLeft, gPause.stripesLeftSet,
-		                gPause.stripesLeft, &gPause.arrowLeft, &gPause.arrowRight);
+		drawOptionsRows(x, y, false, gPause.optionSelection, gPause.optionBase, gPause.cursorLeftSet, gPause.cursorLeft,
+		                gPause.stripesLeftSet, gPause.stripesLeft, &gPause.arrowLeft, &gPause.arrowRight);
 	} else if (i == gPause.moveList) {
 		// MoveListSelection: no selection shown (the list scrolls a move at a time), the HowToPlay stripe (-40, -12)
 		// under each move shown, items Offset (0, 41) apart; MoveListSelectionItem: its name (NutshellNewsOutline,
@@ -2842,7 +2989,7 @@ static void pauseChangeState(int state)
 	showControl(gPause.moveListTitle, state == PAUSE_STATE_MOVE_LIST);
 	showControl(gPause.moveList, state == PAUSE_STATE_MOVE_LIST);
 	if (state == PAUSE_STATE_OPTIONS)
-		gPause.optionSelection = 0; // (OptionsSelection.Reset)
+		gPause.optionSelection = gPause.optionBase = 0; // (OptionsSelection.Reset)
 	else if (state == PAUSE_STATE_MOVE_LIST)
 		gPause.moveSelection = 0; // (ResetSelection)
 	else if (popup && gPause.popup && gPause.popupDialog >= 0)
@@ -3080,7 +3227,7 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 			return false;
 		}
 	}
-	if (gOptions[0] < 0)
+	if (!gOptionsLoaded)
 		optionsFromSettings();
 	gPause.info = *info;
 	gPause.open = true;
@@ -3216,20 +3363,43 @@ void pauseFree(void)
 	memset(&gPause, 0, sizeof(gPause));
 }
 
-// OptionSelectionItem.PressedLeft / PressedRight: the volumes held at their ends, the shaking wrapping
+// OptionSelectionItem.PressedLeft / PressedRight: the volumes held at their ends, the others wrapping (Reset to
+// defaults, a TextSelectionItem: nothing)
 static void changeOption(int k, int dir)
 {
-	int max = k == OPTION_SHAKING ? 1 : 20, v = gOptions[k] + dir;
+	if (k == OPTION_RESET)
+		return;
+	int max = optionIsVolume(k) ? 20 : 1, v = gOptions[k] + dir;
 	if (v < 0 || v > max) {
-		if (k != OPTION_SHAKING)
+		if (optionIsVolume(k))
 			return;
 		v = v < 0 ? max : 0;
 	}
 	gOptions[k] = v;
 	gOptionsChanged = true;
 	applyOptions();
-	if (k == OPTION_SOUND || k == OPTION_SHAKING) // (SoundVolumeChanged, ShakingChanged: MenuSounds.Select)
+	if (k == OPTION_TRACK) // (TrackSelectionChanged: the menu's music again, from the track's start)
+		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, false, 1);
+	else if (k != OPTION_MASTER && k != OPTION_MUSIC && k != OPTION_VOICE) // (the others' MenuSounds.Select)
 		playSound("Menus\\MainMenu_Move");
+}
+
+// Options.ResetToDefaults: the port's first volumes, mash to escape, shaking on, no classic palette, the sprint on
+// analog flick's and the automatic back attacks' defaults (off); the track kept
+static void resetOptionsToDefaults(void)
+{
+	audioResetVolumes();
+	float v[4];
+	audioGetVolumes(&v[0], &v[1], &v[2], &v[3]);
+	for (int k = 0; k < 4; k++)
+		gOptions[OPTION_MASTER + k] = (int)ceilf(v[k] * 100.0f) / 5;
+	gOptions[OPTION_GRAB_ESCAPE] = 0;
+	gOptions[OPTION_SHAKING] = 0;
+	gOptions[OPTION_FORCE_PALETTE] = 1;
+	gOptions[OPTION_SPRINT_FLICK] = 1;
+	gOptions[OPTION_AUTO_BACK] = 1;
+	applyGameplayOptions(); // (the volumes as just set, not from the items' rounded values)
+	gOptionsChanged = true;
 }
 
 int pauseUpdate(u32 down, const PauseInfo* info)
@@ -3263,16 +3433,19 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 			}
 		}
 	} else if (gPause.state == PAUSE_STATE_OPTIONS) {
+		int items[OPTION_COUNT], count = optionItems(false, items);
 		if (down & KEY_UP) {
-			gPause.optionSelection = (gPause.optionSelection + OPTION_COUNT - 1) % OPTION_COUNT;
+			gPause.optionSelection = (gPause.optionSelection + count - 1) % count;
+			optionsUpdateBase(gPause.optionSelection, &gPause.optionBase, count);
 			playSound("Menus\\MainMenu_Move");
 		} else if (down & KEY_DOWN) {
-			gPause.optionSelection = (gPause.optionSelection + 1) % OPTION_COUNT;
+			gPause.optionSelection = (gPause.optionSelection + 1) % count;
+			optionsUpdateBase(gPause.optionSelection, &gPause.optionBase, count);
 			playSound("Menus\\MainMenu_Move");
 		} else if (down & KEY_LEFT) {
-			changeOption(gPause.optionSelection, -1);
+			changeOption(items[gPause.optionSelection], -1);
 		} else if (down & KEY_RIGHT) {
-			changeOption(gPause.optionSelection, 1);
+			changeOption(items[gPause.optionSelection], 1);
 		} else if (down & KEY_A) { // (Accept: its ConfirmSound)
 			playSound("Menus\\MainMenu_Confirm");
 		} else if (down & KEY_B) {
@@ -3321,6 +3494,9 @@ void pauseDraw(void)
 			p->ctl[d].dx = wx - p->menu.controls[d].x;
 			p->ctl[d].dy = wy + 8 - p->menu.controls[d].y;
 		}
+		// (MainHUD.StateWaitForPopup's Render: (0, 0, 0, 128) over the whole screen, the pause menu too, under the
+		// popup's own overlay)
+		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 128));
 		if (gPause.popupBox >= 0)
 			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(p->menu.controls[gPause.popupBox].boxColor));
 		drawWindow(ox + wx, oy + wy, w, h);
@@ -3350,6 +3526,7 @@ static const char* const kResetGameIds[2] = { "mnuResetStory", "mnuResetStoryAnd
 static struct {
 	int         state;
 	int         mainSelection, difficultySelection, optionSelection, startSelection, resetSelection, survivalSelection;
+	int         optionBase; // (OptionsSelection.BasePosition)
 	int         mainList, difficultyList, optionsList, startList, resetList, survivalList;
 	int         items[MAIN_ITEM_COUNT], itemCount; // (the main list's items: Survival only when the data has it)
 	const char* itemIds[MAIN_ITEM_COUNT];
@@ -3415,8 +3592,15 @@ static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
 	else if (i == gMainMenu.survivalList)
 		drawRightList(x, y, kSurvivalItemIds, 2, gMainMenu.survivalSelection);
 	else if (i == gMainMenu.optionsList)
-		drawOptionsRows(x, y, gMainMenu.optionSelection, gMainMenu.cursorLeftSet, gMainMenu.cursorLeft,
-		                gMainMenu.stripesLeftSet, gMainMenu.stripesLeft, &gMainMenu.arrowLeft, &gMainMenu.arrowRight);
+		drawOptionsRows(x, y, true, gMainMenu.optionSelection, gMainMenu.optionBase, gMainMenu.cursorLeftSet,
+		                gMainMenu.cursorLeft, gMainMenu.stripesLeftSet, gMainMenu.stripesLeft, &gMainMenu.arrowLeft,
+		                &gMainMenu.arrowRight);
+}
+
+static bool mainOptionIsReset(void)
+{
+	int items[OPTION_COUNT], count = optionItems(true, items);
+	return gMainMenu.optionSelection < count && items[gMainMenu.optionSelection] == OPTION_RESET;
 }
 
 // FSM.ChangeState: the states' constructors and destructors (their lists shown; the options: the portraits hidden,
@@ -3441,7 +3625,7 @@ static void mainMenuChangeState(FeMenu* m, int state)
 	if (state == MAIN_MENU_SURVIVAL)
 		gMainMenu.survivalSelection = 0; // (StateSurvivalGame: ResetSelection)
 	if (state == MAIN_MENU_OPTIONS) {
-		gMainMenu.optionSelection = 0;
+		gMainMenu.optionSelection = gMainMenu.optionBase = 0;
 		gOptionsChanged = false;
 	}
 	if (state == MAIN_MENU_START_GAME) { // (Continue disabled without stages in the save; ResetSelection)
@@ -3482,7 +3666,7 @@ static int portraitSlides(FeMenu* m, PortraitSlide* slides, int max)
 
 // MainMenu's popups (ContextManager.Popup, OkBack): the story reset's prompts (no title) and the modes' tutorials, once a
 // session each (_showedArcadePopupThisSession, _showedSurvivalPopupThisSession: a title over the text)
-enum { POPUP_FOR_RESET_STORY, POPUP_FOR_RESET_HEROES, POPUP_FOR_ARCADE, POPUP_FOR_SURVIVAL };
+enum { POPUP_FOR_RESET_STORY, POPUP_FOR_RESET_HEROES, POPUP_FOR_ARCADE, POPUP_FOR_SURVIVAL, POPUP_FOR_RESET_DEFAULTS };
 typedef struct {
 	FeMenu*     m;
 	ButtonGlyph window;
@@ -3581,7 +3765,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	gMainMenu.stripesLeftSet = loadListAnimNamed("anim/Menu/Common/Stripes/Stripes.anm", "Left", &gMainMenu.stripesLeft);
 	loadGlyph(&gMainMenu.arrowLeft, "ArrowLeft");
 	loadGlyph(&gMainMenu.arrowRight, "ArrowRight");
-	if (gOptions[0] < 0)
+	if (!gOptionsLoaded)
 		optionsFromSettings();
 	// (the corner pieces at the 3DS screen's corners, as the button prompts are)
 	int header = find(m, "Header", -1), footer = find(m, "Footer", -1);
@@ -3655,6 +3839,11 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 				} else if (what == POPUP_FOR_SURVIVAL) { // (ConfirmSurvivalTutorial: GameMode Survival, SurvivalGame)
 					gMainMenu.story = false;
 					mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
+				} else if (what == POPUP_FOR_RESET_DEFAULTS) { // (ConfirmResetToDefaults: Accept)
+					resetOptionsToDefaults();
+					// (the port's: saved at once. The game's isn't saved unless something changes after it: going back to
+					// its options state clears Options.HaveChanged)
+					saveSettings();
 				} else {
 					// ConfirmedResetGamePopup / ConfirmedResetHeroProgressionPopup: the save reset (the heroes' power
 					// levels too for the second), then the difficulty (Normal selected)
@@ -3673,12 +3862,18 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					gMainMenu.resetSelection = 0;
 				popup.forWhat = -1;
 			}
+			// (ConfirmResetToDefaults either way: the options' state again, its selection kept, StateOptions'
+			// constructor clearing Options.HaveChanged: backed out of, what changed before isn't saved on leaving unless
+			// something changes after; a reset was saved above)
+			if (what == POPUP_FOR_RESET_DEFAULTS && popup.forWhat < 0)
+				gOptionsChanged = false;
 			down = 0;
 		}
 		if (!leaving && fade.level <= 0 && section < 0 && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&
 		    gMainMenu.state != MAIN_MENU_CRYSTALS) {
 			// (SelectionMenuControl.MoveUp / MoveDown: wrapping, its MoveSound; Accept: its ConfirmSound; Cancel: the
 			// menu's CancelSound)
+			int optionList[OPTION_COUNT];
 			int* sel = gMainMenu.state == MAIN_MENU_MAIN ? &gMainMenu.mainSelection
 			         : gMainMenu.state == MAIN_MENU_SURVIVAL ? &gMainMenu.survivalSelection
 			         : gMainMenu.state == MAIN_MENU_DIFFICULTY ? &gMainMenu.difficultySelection
@@ -3687,15 +3882,19 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			int count = gMainMenu.state == MAIN_MENU_MAIN ? gMainMenu.itemCount : gMainMenu.state == MAIN_MENU_SURVIVAL ? 2
 			          : gMainMenu.state == MAIN_MENU_DIFFICULTY ? 3
 			          : gMainMenu.state == MAIN_MENU_START_GAME ? (gMainMenu.continueEnabled ? 2 : 1)
-			          : gMainMenu.state == MAIN_MENU_RESET_GAME ? 2 : OPTION_COUNT;
+			          : gMainMenu.state == MAIN_MENU_RESET_GAME ? 2 : optionItems(true, optionList);
 			if (down & KEY_UP) {
 				*sel = (*sel + count - 1) % count;
+				if (gMainMenu.state == MAIN_MENU_OPTIONS)
+					optionsUpdateBase(*sel, &gMainMenu.optionBase, count);
 				playSound("Menus\\MainMenu_Move");
 			} else if (down & KEY_DOWN) {
 				*sel = (*sel + 1) % count;
+				if (gMainMenu.state == MAIN_MENU_OPTIONS)
+					optionsUpdateBase(*sel, &gMainMenu.optionBase, count);
 				playSound("Menus\\MainMenu_Move");
 			} else if (gMainMenu.state == MAIN_MENU_OPTIONS && (down & (KEY_LEFT | KEY_RIGHT))) {
-				changeOption(gMainMenu.optionSelection, (down & KEY_RIGHT) ? 1 : -1);
+				changeOption(optionList[gMainMenu.optionSelection], (down & KEY_RIGHT) ? 1 : -1);
 			} else if (down & KEY_A) {
 				playSound("Menus\\MainMenu_Confirm");
 				if (gMainMenu.state == MAIN_MENU_MAIN) {
@@ -3777,6 +3976,9 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					mainPopupShow(&popup, NULL,
 					              str(gMainMenu.resetSelection == 0 ? "mnuResetStoryPrompt" : "mnuResetPowerLevelsPrompt"),
 					              gMainMenu.resetSelection == 0 ? POPUP_FOR_RESET_STORY : POPUP_FOR_RESET_HEROES);
+				} else if (gMainMenu.state == MAIN_MENU_OPTIONS && optionList[gMainMenu.optionSelection] == OPTION_RESET) {
+					// (ResetToDefaultsSelected: its popup, OkBack, no title)
+					mainPopupShow(&popup, NULL, str("mnuConfirmResetToDefaults"), POPUP_FOR_RESET_DEFAULTS);
 				}
 			} else if (down & KEY_B) {
 				playSound("Menus\\MainMenu_Back");
@@ -3816,7 +4018,8 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			crystalsDraw();
 		mainPopupDraw(&popup, ox, oy);
 		if (gMainMenu.state != MAIN_MENU_CRYSTALS)
-			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS, true); // (ToggleMenuActions; the options: Cancel only)
+			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset(), true); // (ToggleMenuActions; the
+			// options: Cancel only, Accept too on an item with a SelectCallback: Reset to defaults)
 		frameEnd(&fade);
 		if (leaving && fade.level >= 1) {
 			result = leaveResult;

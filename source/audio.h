@@ -58,6 +58,12 @@ void audioStopMusic(float fadeDuration);
 // AudioManager.MasterVolume, MusicVolume, SoundVolume, VoiceOverVolume (0 to 1; the options'), kept across audioInit
 void audioSetVolumes(float master, float music, float sound, float voice);
 void audioGetVolumes(float* master, float* music, float* sound, float* voice);
+// The volumes the port starts with (the settings' mix: master 35%, music 42%, sound and voice 75%): the options'
+// Reset to defaults
+void audioResetVolumes(void);
+// The options' Track selection (SettingsSaveGame.StaticTrackSelection's AudioManager.SetMusicSearchPath("Remix")):
+// a song played from now on from music/Remix/<song>.mus when there's one, its original's otherwise
+void audioSetRemix(bool on);
 // The DSP's output silent or not, nothing of the sounds' own state changed (the recorder build's fast-forward)
 void audioMuteOutput(bool mute);
 const char* audioCurrentMusic(void);

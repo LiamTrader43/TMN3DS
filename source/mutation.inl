@@ -84,10 +84,56 @@ static void mutReset(Player* p)
 	m->poseActive = false;
 	m->poseAnim[0] = 0;
 	m->outlineGlowTimer = 0;
+	m->trailCount = m->trailFirst = 0; // (_outlineMotionTrail.Reset, then Following its animator)
+	m->trailTimer = 0;
 	m->specialRechargeTimer = (float)(gSettings.maxNP / 2);
 	if (m->hasBlastFX) {
 		animatorReset(&m->blastFX);
 		animatorStop(&m->blastFX);
+	}
+}
+
+// _outlineMotionTrail.Tick (MotionTrail(3, 0.02, 2), GameSettings.MutationOutlineTrailEnabled, true in every level):
+// every 0.02 s two items, halfway and all the way from the last one to where its animator is (both its position as is
+// when either one's hidden). Drawing only.
+#define MUT_TRAIL_CAP 6
+static void mutTrailAdd(PlayerMutation* m, const __typeof__(m->trail[0])* it)
+{
+	int slot;
+	if (m->trailCount < MUT_TRAIL_CAP)
+		slot = (m->trailFirst + m->trailCount++) % MUT_TRAIL_CAP;
+	else {
+		slot = m->trailFirst;
+		m->trailFirst = (m->trailFirst + 1) % MUT_TRAIL_CAP;
+	}
+	m->trail[slot] = *it;
+}
+
+static void mutTrailTick(Player* p, float dt)
+{
+	PlayerMutation* m = MU(p);
+	if (m->trailTimer > 0) {
+		m->trailTimer -= dt;
+		return;
+	}
+	m->trailTimer = 0.02f;
+	const Character* c = &p->c;
+	__typeof__(m->trail[0]) cur = {
+		.visible = m->anim.visible,
+		.x = c->obj.pos.x + c->animOffset.x,
+		.y = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z),
+		.frame = m->anim.set ? animatorFrame(&m->anim) : 0,
+		.flipped = m->animFlipped,
+	};
+	__typeof__(m->trail[0]) prev = m->trailCount > 0 ? m->trail[(m->trailFirst + m->trailCount - 1) % MUT_TRAIL_CAP] : cur;
+	for (int i = 0; i < 2; i++) {
+		__typeof__(m->trail[0]) it = cur;
+		if (prev.visible && cur.visible) {
+			float t = (float)(i + 1) / 2.0f;
+			it.x = prev.x + (cur.x - prev.x) * t;
+			it.y = prev.y + (cur.y - prev.y) * t;
+		}
+		mutTrailAdd(m, &it);
 	}
 }
 
@@ -188,6 +234,13 @@ static void onActivateMutationComplete(Player* p, bool keepOldMutationHP)
 	mutActivate(p);
 	p->hudSpawnIDShowTimer = 0;
 	// (message 44: the HUD's portrait)
+	if (p->chr->kind == TCHR_KIND_KARAI) { // Karai.OnActivateMutationComplete: her lightning mode over
+		p->lightningModeActive = false;
+		p->lightningModeComboPointsHigh = 0;
+		karaiOverlayStop(p);
+		computeMovementSpeedMultiplier(p);
+		charSetAnimationSpeed(&p->c, 1);
+	}
 }
 
 // Player.ActivateMutation
@@ -360,6 +413,7 @@ static void mutTick(Player* p, float dt)
 		}
 	}
 	m->outlineGlowTimer += dt;
+	mutTrailTick(p, dt);
 	if (m->hasBlastFX) // (BebopMutation.Tick)
 		animatorTick(&m->blastFX, dt);
 	if (before < m->specialRechargeTimer && m->specialRechargeTimer >= (float)gSettings.maxNP)
@@ -948,6 +1002,7 @@ static void mutPlayerTick(Player* p, float dt)
 {
 	if (mutApplied(p))
 		mutTick(p, dt);
+	p->c.anim.audioOff = mutApplied(p); // (Animator.AudioMessageEnabled = !IsMutationApplied: the mutation's sounds instead)
 }
 
 static void mutPlayerTickEnd(Player* p, float dt)
@@ -1151,3 +1206,118 @@ void playerMutationRender(Scene* s)
 }
 
 static bool cvtOwnBoxFlipped(const Character* c) { return ((const Player*)c)->mutation.animFlipped; }
+
+// ---- PlayerMutation.Render, for drawing ----
+
+// (XNA's Color * float: each channel times it, truncated, clamped; then WithAlpha(1))
+static void mutColorScaled(const uint8_t c[4], float k, uint8_t out[4])
+{
+	for (int i = 0; i < 3; i++) {
+		int v = (int)((float)c[i] * k);
+		out[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+	}
+	out[3] = 255;
+}
+
+// (ParisMath.Lerp(Color, Color, step))
+static void mutColorLerp(const uint8_t a[4], const uint8_t b[4], float t, uint8_t out[4])
+{
+	for (int i = 0; i < 4; i++) {
+		float v = (float)a[i] + ((float)b[i] - (float)a[i]) * t;
+		out[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+	}
+}
+
+// (ColorHelper.ToHSV / FromHSV / WithHue, in whole numbers as the game has them)
+static void mutToHSV(const uint8_t c[4], int* h, int* s, int* v)
+{
+	int r = c[0], g = c[1], b = c[2];
+	int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b), d = mx - mn;
+	*h = 0;
+	if (d > 0) {
+		if (r == mx)
+			*h = (360 + 60 * (g - b) / d) % 360;
+		else if (g == mx)
+			*h = (120 + 60 * (b - r) / d) % 360;
+		else
+			*h = (240 + 60 * (r - g) / d) % 360;
+	}
+	*s = mx > 0 ? d * 255 / mx : 0;
+	*v = mx;
+}
+
+static void mutWithHue(const uint8_t c[4], int hue, uint8_t out[4])
+{
+	int h, s, v;
+	mutToHSV(c, &h, &s, &v);
+	h = (hue + 360) % 360;
+	int sector = h / 60, f = (h << 8) / 60 - (sector << 8);
+	int p = v * (255 - s) >> 8, q = v * (255 - (s * f >> 8)) >> 8, t = v * (255 - (s * (255 - f) >> 8)) >> 8;
+	int rgb[6][3] = { { v, t, p }, { q, v, p }, { p, v, t }, { p, q, v }, { t, p, v }, { v, p, q } };
+	for (int i = 0; i < 3; i++)
+		out[i] = (uint8_t)(sector < 6 ? rgb[sector][i] : 0);
+	out[3] = c[3];
+}
+
+bool playerMutationDraw(const Player* p, const uint8_t menuColor[4], PlayerMutationDraw* out)
+{
+	const PlayerMutation* m = &p->mutation;
+	const Character* c = &p->c;
+	// ShouldRenderMutation: applied, the player shown (not blinked out), in a state the mutation knows
+	if (!mutApplied(p) || !c->visible || c->invisibleFromBlinking || !mutRecognizedState(p) || !m->anim.set)
+		return false;
+	memset(out, 0, sizeof(*out));
+	out->anim = &m->anim;
+	out->flash = &m->flash;
+	// The outline: pulsing from the hero's menu color * 1.5 to * 0.65 (sin(timer * 3))
+	float step = ((float)sin((double)(m->outlineGlowTimer * 3.0f)) + 1.0f) / 2.0f;
+	uint8_t bright[4], dark[4];
+	mutColorScaled(menuColor, 1.5f, bright);
+	mutColorScaled(menuColor, 0.65f, dark);
+	mutColorLerp(bright, dark, step, out->outline);
+	// The outline trail (MotionTrail.Render: every second item from the one the interval's progress picks, 1 with two
+	// per tick; each one's outline from FillColorEnd, the oldest, to FillColorStart, the newest): the menu color to its
+	// * 0.7 turned 40 degrees in hue
+	uint8_t start[4] = { menuColor[0], menuColor[1], menuColor[2], menuColor[3] }, end[4], scaled[4];
+	int hue, s, v;
+	mutToHSV(menuColor, &hue, &s, &v);
+	mutColorScaled(menuColor, 0.7f, scaled);
+	mutWithHue(scaled, hue + 40, end);
+	int visible = 0;
+	for (int i = 1; i < m->trailCount; i += 2)
+		visible += m->trail[(m->trailFirst + i) % MUT_TRAIL_CAP].visible;
+	int k = 0;
+	for (int i = 1; i < m->trailCount && k < 3; i += 2) {
+		const __typeof__(m->trail[0])* it = &m->trail[(m->trailFirst + i) % MUT_TRAIL_CAP];
+		if (!it->visible)
+			continue;
+		out->ghosts[k].frame = it->frame;
+		out->ghosts[k].x = it->x;
+		out->ghosts[k].y = it->y;
+		out->ghosts[k].flipped = it->flipped;
+		mutColorLerp(start, end, 1.0f - (float)(k + 1) / (float)visible, out->ghosts[k].color);
+		k++;
+	}
+	out->ghostCount = k;
+	// BebopMutation.Render: its gun's glow at the frame's first anchor
+	if (m->hasBlastFX && m->blastFX.visible && m->blastFX.set) {
+		const TanmFrame* fr = &m->anim.set->frames[animatorFrame(&m->anim)];
+		float ax = 0, ay = 0;
+		if (fr->anchorCount > 0) {
+			ax = (float)m->anim.set->anchors[fr->anchorFirst].x;
+			ay = (float)m->anim.set->anchors[fr->anchorFirst].y;
+		}
+		out->blastFX = &m->blastFX;
+		out->blastX = c->obj.pos.x + c->animOffset.x + (p->c.obj.flipped ? -ax : ax);
+		out->blastY = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z) + ay;
+	}
+	return true;
+}
+
+// Player.StopTintedFlashEffect
+void playerStopTintedFlash(Player* p)
+{
+	flashStop(&p->c.flash);
+	if (mutApplied(p))
+		flashStop(&p->mutation.flash);
+}

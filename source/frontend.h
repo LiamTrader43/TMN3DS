@@ -194,6 +194,8 @@ void lairReset(void);
 bool lairOpen(const LairInfo* info, bool lockDojo);
 // Whether a character of that internal name is there (CharacterManager.GetCharacterIndexByInternalName)
 bool frontendIsCharacter(const char* internalName);
+// CharacterInfo.MenuColor (RGBA) of the character of that internal or animation project name; false if none
+bool frontendCharMenuColor(const char* name, uint8_t rgba[4]);
 // NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a
 // DLC's
 int frontendHeroesMaxedOut(int count);

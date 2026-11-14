@@ -516,6 +516,7 @@ static void collectibleStateCollected(Pickup* p, int step, float dt)
 		stateCollected(p, step, dt); // (Pickup's: _localTimer 0 again)
 		if (p->targetPlayer)
 			scenePlaySound(p->scene, D(p)->voiceOverOnPickup);
+		p->foreground = true; // (OverrideRenderPriority.ID = "Foreground": over the scenery in front of the player)
 		break;
 	case STEP_TICK:
 		if (p->postPickupStarted) {
@@ -544,6 +545,9 @@ static void collectibleStateCollected(Pickup* p, int step, float dt)
 			p->obj.pos.z += 72.0f;
 			sceneInvalidate(p->scene, &p->obj);
 		}
+		break;
+	case STEP_DESTRUCTOR:
+		p->foreground = false; // (OverrideRenderPriority.Clear)
 		break;
 	}
 }
@@ -642,6 +646,7 @@ static void pickupReset(SceneObject* o, Scene* s)
 	o->pos = o->initialPos;
 	animatorReset(&p->anim);
 	p->visible = D(p)->visible;
+	p->foreground = false;
 	p->animOffset = (Vec3){ 0, 0, 0 };
 	p->isPartyForm = true; // (PartyPizza, before the rest)
 	// Pickup.Reset

@@ -158,7 +158,28 @@ typedef struct PlayerMutation {
 	Animator            blastFX;          // BebopMutation._blastFXAnim (drawing)
 	bool                hasBlastFX;
 	TintedFlash         flash;            // its own TintedFlashFX (drawing)
+	struct {
+		bool     visible;
+		float    x, y;                    // where its animator was (screen space: y less height)
+		uint32_t frame;
+		bool     flipped;
+	} trail[6];                           // _outlineMotionTrail.Items, oldest first (MotionTrail(3, 0.02, 2): drawing only)
+	int                 trailCount, trailFirst;
+	float               trailTimer;
 } PlayerMutation;
+
+// Player.Render's mutation part (PlayerMutation.Render, BebopMutation.Render), for drawing: the mutation's animator drawn
+// instead of the player's (ShouldRenderMutation), its tinted flash, its outline's color now, its outline trail's
+// afterimages (oldest first, each an outline only in its color) and Bebop's gun glow (at its frame's first anchor)
+typedef struct {
+	const Animator*    anim;
+	const TintedFlash* flash;
+	uint8_t            outline[4];
+	int                ghostCount;
+	struct { uint32_t frame; float x, y; bool flipped; uint8_t color[4]; } ghosts[3];
+	const Animator*    blastFX;           // (NULL: none shown)
+	float              blastX, blastY;
+} PlayerMutationDraw;
 
 typedef struct Player {
 	Character            c;               // must stay first: a Player is a Character
@@ -399,6 +420,10 @@ typedef struct Player {
 	} scorePopups[4];
 	int   scorePopupCount;
 	bool  showGrabReactionHUD, showSpecialAttackReminderHUD;
+	// _buttonMashAnim (the HUD's ButtonMash over it while lassoed, whipped, bitten or frozen: drawing only): shown, which
+	// one (Buttonhold: the hold to escape option), and a count of its Plays (the HUD replays it on each)
+	bool    buttonMashVisible, buttonMashHold;
+	uint8_t buttonMashSerial;
 	float specialAttackReminderDelayTimer, specialAttackReminderShowTimer;
 	int   hudLastNinjaPowerStacks;
 	int   notEnoughNinjaPowerCount; // (message 26 each time: the panel's ninja power bar shakes)
@@ -612,6 +637,12 @@ void playerStartThrown(Player* p, Character* instigator, Vec3 startPosition, flo
                        const float impulseFactors[2], Impulse depth, const DamageInfo* throwDamage);
 // SettingsSaveGame.StaticGrabEscapeType: struggling out by mashing (true, the game's default setting) or by holding
 extern bool gGrabEscapeMash;
+// SettingsSaveGame.StaticAutoBackAttack (off by default) and StaticSprintOnAnalogFlick (-1: the character settings'
+// default; 0 off, 1 on)
+extern bool gAutoBackAttack;
+extern int  gSprintOnAnalogFlickOverride;
+// _buttonMashAnim.Play (Buttonmash, or Buttonhold without gGrabEscapeMash): shown over it, from its start
+void playerShowButtonMash(Player* p);
 bool playerHasStatusEffect(const Player* p, int type);
 // ---- Survival (survival.c's manager and portals) ----
 struct SurvivalPortal;
@@ -622,6 +653,11 @@ void playerRemoveFromScene(Player* p, Scene* s);
 // Player.IsMutationApplied / IsMutationMorphDelayActive, LoadMutation + ActivateMutation (boss transformations)
 bool playerIsMutationApplied(const Player* p);
 void playerMutationRender(Scene* s);            // (the frame's Render: the mutation animator's facing)
+// What Player.Render draws of the mutation (drawing only): false when ShouldRenderMutation isn't (the player's own
+// animator is drawn, if any); menuColor is the hero's CharacterInfo.MenuColor (RGBA)
+bool playerMutationDraw(const Player* p, const uint8_t menuColor[4], PlayerMutationDraw* out);
+// Player.StopTintedFlashEffect: its own flash and, while mutated, the mutation's
+void playerStopTintedFlash(Player* p);
 int playerNP(const Player* p);                 // (Player.NP: a mutation's special recharge while mutated)
 int playerNinjaPowerStackCount(const Player* p); // (Player.NinjaPowerStackCount)
 // Survival: the mutations' animation sets by path (the host loads them; NULL: none)

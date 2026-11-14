@@ -26,6 +26,11 @@ typedef struct MouserModel3State {
 	bool     hasGrabbedPlayer, hasThrownPlayer;
 	int      swingCount;
 	Player*  grabTarget;
+	// Its jump attack's Trail (Trail(2, 0.05, 1): drawing only): on, its extra time, MotionTrail's items (oldest first)
+	bool     trailActive;
+	float    trailExtraTimer, trailTimer;
+	struct { bool visible; float x, y; uint32_t frame; bool flipped; } trailItems[2];
+	int      trailCount, trailFirst;
 } MouserModel3State;
 
 static bool isMouserModel3(const Enemy* e) { return F(e)->kind == ENEMY_MOUSER_MODEL3; }
@@ -608,6 +613,7 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		switch (step) {
 		case STEP_CONSTRUCTOR:
 			charResetSpeed(c);
+			MM3(e)->trailActive = true; // (_trail.Start: its two colors)
 			charStartTintedFlash(c, &kMM3JumpAttackFlash, FLASH_LOOP);
 			charStartShake(c, F(e)->jumpAttackApexDelay, F(e)->jumpAttackApexShakeFrequency, F(e)->jumpAttackApexShakeAmplitude);
 			c->localTimer = F(e)->jumpAttackApexDelay;
@@ -628,6 +634,8 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 				if (!animIs(e, "Pounceland")) {
 					c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
 					play(e, "Pounceland");
+					MM3(e)->trailExtraTimer = 0.1f; // (its trail a little longer, then stopped)
+					MM3(e)->trailActive = false;
 					flashStop(&c->flash);
 					FX* fx = fxSpawn(s, gSettings.environmentalVFXPath, (Vec3){ pos(e).x, pos(e).y - 0.1f, pos(e).z });
 					if (fx) {
@@ -641,6 +649,7 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			}
 			break;
 		case STEP_DESTRUCTOR:
+			MM3(e)->trailActive = false;
 			flashStop(&c->flash);
 			e->attackCooldownTimer = 0; // (SetAttackCooldown(0))
 			c->hasArmor = false;
@@ -657,10 +666,68 @@ static bool mm3RunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 	return false;
 }
 
+// Character.Tick's Trail.Tick (not while frozen): following its animator while on (and its extra time), every 0.05 s an
+// item (an empty one when not following: the trail fades out)
+static void mm3TrailTick(Enemy* e, float dt)
+{
+	MouserModel3State* m = MM3(e);
+	if (m->trailExtraTimer > 0)
+		m->trailExtraTimer -= dt;
+	bool following = m->trailActive || m->trailExtraTimer > 0;
+	if (m->trailTimer > 0) {
+		m->trailTimer -= dt;
+		return;
+	}
+	m->trailTimer = 0.05f;
+	int slot;
+	if (m->trailCount < 2) {
+		slot = (m->trailFirst + m->trailCount++) % 2;
+	} else {
+		slot = m->trailFirst;
+		m->trailFirst = (m->trailFirst + 1) % 2;
+	}
+	memset(&m->trailItems[slot], 0, sizeof(m->trailItems[slot]));
+	if (following) {
+		const Character* c = &e->c;
+		m->trailItems[slot].visible = c->anim.visible;
+		m->trailItems[slot].x = c->obj.pos.x + c->animOffset.x;
+		m->trailItems[slot].y = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z);
+		m->trailItems[slot].frame = animatorFrame(&c->anim);
+		m->trailItems[slot].flipped = c->obj.flipped;
+	}
+}
+
+// Its trail's afterimages to draw (oldest first): IndexedTintedFlashMotionTrailFilter's colors, JumpAttackTrailColor2
+// (red) for the older, JumpAttackTrailColor1 (dark red) for the newer
+int enemyMouserModel3TrailGhosts(const Enemy* e, PlayerTrailGhost* out, int max)
+{
+	if (!isMouserModel3(e) || !e->mm3)
+		return 0;
+	const MouserModel3State* m = e->mm3;
+	int count = 0, n = 0;
+	for (int i = 0; i < m->trailCount; i++)
+		count += m->trailItems[(m->trailFirst + i) % 2].visible;
+	static const uint8_t colors[2][4] = { { 139, 0, 0, 255 }, { 255, 0, 0, 255 } }; // (Color.DarkRed, Color.Red)
+	for (int i = 0, k = 0; i < m->trailCount && n < max; i++) {
+		const __typeof__(m->trailItems[0])* it = &m->trailItems[(m->trailFirst + i) % 2];
+		if (!it->visible)
+			continue;
+		int idx = (int)((float)k / (float)count * 2.0f);
+		idx = 1 - (idx < 0 ? 0 : idx > 1 ? 1 : idx);
+		out[n++] = (PlayerTrailGhost){ it->frame, it->x, it->y, it->flipped,
+		                               { colors[idx][0], colors[idx][1], colors[idx][2], colors[idx][3] } };
+		k++;
+	}
+	return n;
+}
+
 // MouserModel3.Reset (after the rest)
 static void mm3Reset(Enemy* e)
 {
 	MouserModel3State* m = MM3(e);
+	m->trailActive = false; // (Trail.Reset)
+	m->trailExtraTimer = m->trailTimer = 0;
+	m->trailCount = m->trailFirst = 0;
 	e->hasQuickMeleeReach = false; // (_quickMeleeReach = null)
 	mm3ArmsReset(e);
 	m->armsState = MM3_ARMS_INACTIVE;
@@ -678,6 +745,8 @@ static void mm3Tick(Enemy* e, float dt)
 {
 	if (e->c.obj.active) // (its arms are active with it)
 		animatorTick(&MM3(e)->arms, dt);
+	if (!charIsFrozen(&e->c))
+		mm3TrailTick(e, dt);
 }
 
 // MouserModel3.PostTick's part: once it's been fully on screen, it stays in the camera's bounds while seeking

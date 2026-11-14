@@ -154,8 +154,6 @@ static void storyPowerLevelUps(Player* p, Hud* hud)
 		else if (bonus == POWER_BONUS_RADICAL_MODE)
 			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpRadical,
 			                gSettings.powerLevelUpRadicalDesc);
-		if (desc || bonus) // (ShowPowerLevelUp's sound)
-			audioPlayName(gSettings.powerLevelUpSound);
 	}
 	if (p->powerLevelUps > 0 && gStoryHero) {
 		gStoryHero->powerLevel = p->powerLevel;
@@ -339,6 +337,48 @@ static struct {
 } gSheetKeys[MAX_SHEET_SETS];
 static const AnimSet* gWarningData; // (the HUD's warning icon: warningScreenX)
 static float          gViewX;       // (the 3DS view's left within the stage, this frame)
+// A render priority offset as a Y offset on the actors' layer (GetRenderPriority: the priority step is 1 / the layer count,
+// spread over half a playfield height: 2 * playfieldH * layers per unit; smaller priority, in front, is a bigger Y)
+static float          gPriorityDY;
+static const AnimSet* gReticleData, *gBlobData; // (ShadowRenderer's FX\FlyingPosition and FX\Proto_shadow)
+static StageMask      gPuddleMask, gStatueMask; // (PuddleRendererObject's map, the Statue's shadow mask)
+static const AnimSet* sheetSet(const AnimSet* data, int row);
+
+// An animation's frame (absolute index) this long since it started, looping (an animator nobody ticks: drawing only)
+static uint32_t animFrameAtTime(const AnimSet* set, const char* name, float t)
+{
+	int a = animFind(set, name);
+	if (a < 0)
+		a = 0;
+	const TanmAnim* an = &set->anims[a];
+	if (an->frameCount == 0)
+		return an->firstFrame;
+	float total = 0;
+	for (uint32_t k = 0; k < an->frameCount; k++)
+		total += set->frames[an->firstFrame + k].duration;
+	if (total > 0)
+		t = fmodf(t, total);
+	for (uint32_t k = 0; k < an->frameCount; k++) {
+		t -= set->frames[an->firstFrame + k].duration;
+		if (t < 0)
+			return an->firstFrame + k;
+	}
+	return an->firstFrame + an->frameCount - 1;
+}
+
+// ShadowRenderer's blob animator in place of the silhouette: Reticle ("Active", the hover board stage's level default
+// type) or Blob ("Idle", 0.75 of its size from 20 above its floor)
+static void actorShadowBlob(const Character* c, StageActor* a, bool reticle)
+{
+	const AnimSet* data = reticle ? gReticleData : gBlobData;
+	const AnimSet* set = data ? sheetSet(data, FX_PALETTE) : NULL;
+	if (!set)
+		return;
+	a->shadowBlobSet = set;
+	a->shadowBlobFrame = animFrameAtTime(data, reticle ? "Active" : "Idle", c->shadowAnimTime);
+	a->shadowReticle = reticle;
+	a->shadowBlobScale = !reticle && c->obj.pos.z - fmaxf(a->floorHeight, 0) >= 20 ? 0.75f : 1;
+}
 
 // The level's own copies of shared sets it draws only a few animations of (tools/pack_level_subsets.py: the same set,
 // its animations' sheets first): anim/level/<Stage_NN>/sets.txt lists the sets, each read from
@@ -712,6 +752,7 @@ typedef struct {
 	const char**         basicLayers;  // each BasicAnim's render priority, once linked to its stage anim (else NULL)
 	const char**         fxLayers;     // each FX's render priority (NULL: the default one), one pointer per name
 	int*                 basicRows;    // ...and its palette row
+	uint8_t*             basicVariants; // ...and its texture variant (its CurrentPalette's, a multi-texture set's)
 	CutscenePlayer*      cutscenePlayers;
 	RoomExit*            roomExits;
 	CutsceneLibrary      cutsceneLib;
@@ -825,6 +866,7 @@ static void levelFree(Level* L)
 	free(L->basicLayers);
 	free(L->fxLayers);
 	free(L->basicRows);
+	free(L->basicVariants);
 	if (L->cutscenePlayers)
 		for (uint32_t i = 0; i < L->lh->cutscenePlayerCount; i++)
 			cutscenePlayerFree(&L->cutscenePlayers[i]);
@@ -1146,6 +1188,14 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	enemySetWarningSet(gWarningData = dataSet("anim/HUD/Warning/Warning.anm"));
 	hazardSetWarningSet(gWarningData);
 	projectileSetWarningSet(gWarningData);
+	// (ShadowRenderer's blob and reticle sprites, LoadAnimationData's: the hover board stage's reticles, the moving
+	// turrets' blobs; small, loaded with every level)
+	gReticleData = dataSet("anim/FX/FlyingPosition/FlyingPosition.anm");
+	gBlobData = dataSet("anim/FX/Proto_shadow/Proto_shadow.anm");
+	if (gReticleData)
+		preloadAllSheets(gReticleData, FX_PALETTE);
+	if (gBlobData)
+		preloadAllSheets(gBlobData, FX_PALETTE);
 	L->groups = (LevelGroups){ (const LvlGroup*)(lvl + lh->groupsOffset), (const int32_t*)(lvl + lh->groupMembersOffset),
 	                           (int)lh->groupCount };
 	int nall = (int)lh->objectCount, nobj = 0; // all objects (pooled ones last); the scene's own
@@ -1219,6 +1269,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 		}
 	}
 	L->basicRows = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(int));
+	L->basicVariants = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, 1);
 	L->cutscenePlayers = calloc(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, sizeof(CutscenePlayer));
 	L->cutsceneLib = (CutsceneLibrary){
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
@@ -1451,8 +1502,15 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			break;
 		case LVL_OBJ_SPAWNER: {
 			const LvlSpawner* sd = &spawnerData[o->data];
-			if ((set = dataSet(path = sd->animSet)))
+			if ((set = dataSet(path = sd->animSet))) {
 				spawnerInit(&L->spawners[o->data], sd, o, set, s);
+				if (sd->equipAnimSet[0]) { // (its equipment: the weapon it holds as it comes in)
+					const AnimSet* eq = dataSet(sd->equipAnimSet);
+					spawnerSetEquipment(&L->spawners[o->data], eq);
+					if (eq)
+						preloadAllSheets(eq, OBJECT_PALETTE);
+				}
+			}
 			break;
 		}
 		case LVL_OBJ_HOWTOPLAY_SEQUENCE: { // (the How To Play's: gameHowToPlay's HUD runs them)
@@ -2042,6 +2100,35 @@ static int wrapString(const GameFont* f, const char* text, int width, char lines
 	if (n < max)
 		snprintf(lines[n++], 96, "%s", text + start);
 	return n;
+}
+
+// SideMissionCollectible's and CameoPickup's StateCollected Render: the celebration ("<name> found!", AverageJoe, white
+// over a black outline, centered) over the player who took it, sliding in and fading in half a second after the pickup,
+// out after 4 s (pickupCelebration: its place within the camera's frame and its alpha), at render priority 0: over the
+// scene, under the HUD
+static void drawPickupCelebrations(const Scene* s, float camX, float camY, float drawX, float drawY)
+{
+	const GameFont* f = fontNamed("AverageJoe");
+	if (!f)
+		return;
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		if (o->kind != OBJ_PICKUP || !o->active)
+			continue;
+		const char* text;
+		float alpha, x, y;
+		if (!pickupCelebration((const Pickup*)o, camX, camY, 0, 0, &text, &alpha, &x, &y) || !(alpha > 0))
+			continue;
+		// (MeasureString: its width, and its tallest glyph's height)
+		int h = 0;
+		for (const unsigned char* c = (const unsigned char*)text; *c; c++) {
+			int gh = *c < 0x80 ? fontGlyphHeight(f, *c) : 0;
+			h = gh > h ? gh : h;
+		}
+		pickupCelebration((const Pickup*)o, camX, camY, fontMeasureWidth(f, text), (float)h, &text, &alpha, &x, &y);
+		u8 a = (u8)(255.0f * alpha);
+		menuDrawTextAligned(f, text, x - drawX, y - drawY, 1, 1, C2D_Color32(255, 255, 255, a), C2D_Color32(0, 0, 0, a));
+	}
 }
 
 // SpeechBubbleFX.RenderOverlay: the bubble (a nine-patch growing with its progress, fading in 4 steps, rising 20 px
@@ -2903,6 +2990,29 @@ static bool actorInsidePit(const Character* c)
 	return c->col.insidePit;
 }
 
+// The tinted flash (hurt flash, death flash and dim) on an actor. Only its AlphaBlend mode, lerp(sprite, color, alpha),
+// maps onto the 3DS's tint as is; Flash mode goes through anim.c's luminance stage.
+static void actorFlash(const TintedFlash* f, StageActor* out)
+{
+	uint8_t color[4], mode;
+	bool flashing = flashCurrent(f, color, &mode);
+	if (flashing && mode == FLASH_MODE_ALPHA_BLEND && color[3]) {
+		out->tinted = true;
+		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
+		out->tintBlend = color[3] / 255.0f;
+	} else if (flashing && mode == FLASH_MODE_FLASH && color[3]) {
+		// Flash mode (the hurt, heal and super jump flashes): each pixel toward min(its lightness + the color, 1)
+		// (anim.c animBeginFlash).
+		out->tinted = true;
+		out->flashMode = true;
+		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
+		out->tintBlend = color[3] / 255.0f;
+	} else if (flashing && mode == FLASH_MODE_TRAIL) { // (the specials' flash: anim.c animBeginTrail)
+		out->trailMode = true;
+		memcpy(out->trailColor, color, 4);
+	}
+}
+
 // A character as drawn by Character.Render: its animator (unless hidden or blinking), its weapon over it,
 // and its shadow.
 static bool characterActor(const Character* c, int row, bool shadow, StageActor* out)
@@ -2924,32 +3034,72 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 		.shadow = shadow && c->shadowVisible && !charHasFlyingVehicle(c), // (a hover board's rider: none)
 		.floorHeight = shadowFloorHeight(c),
 	};
-	if (c->hasEquip && c->equip.visible && (out->overlaySet = sheetSet(c->equip.set, OBJECT_PALETTE)))
+	if (c->hasEquip && c->equip.visible && (out->overlaySet = sheetSet(c->equip.set, OBJECT_PALETTE))) {
 		out->overlayFrame = animatorFrame(&c->equip);
+		if (out->shadow) { // (RenderShadowLayers: _shadowEquipment, its weapon's silhouette with its own)
+			out->shadowEquipSet = out->overlaySet;
+			out->shadowEquipFrame = out->overlayFrame;
+		}
+	}
+	// (the hover board stage: every shadow of the level's default type a reticle)
+	if (out->shadow && c->scene && c->scene->allowSpawningOverPits)
+		actorShadowBlob(c, out, true);
 	// (Character._overlayAnimator, when it's shown: its own frame from the character's sheets)
 	if (c->overlay.visible && c->overlay.set && (out->charOverlaySet = sheetSet(c->overlay.set, row))) {
 		out->charOverlayFrame = animatorFrame(&c->overlay);
 		out->charOverlayDX = c->overlayOffset.x;
 		out->charOverlayDY = c->overlayOffset.y - c->overlayOffset.z;
 	}
-	// The tinted flash (hurt flash, death flash and dim). Only its AlphaBlend mode, lerp(sprite, color, alpha),
-	// maps onto the 3DS's tint as is; Flash mode goes through anim.c's luminance stage.
-	uint8_t color[4], mode;
-	bool flashing = flashCurrent(&c->flash, color, &mode);
-	if (flashing && mode == FLASH_MODE_ALPHA_BLEND && color[3]) {
-		out->tinted = true;
-		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
-		out->tintBlend = color[3] / 255.0f;
-	} else if (flashing && mode == FLASH_MODE_FLASH && color[3]) {
-		// Flash mode (the hurt, heal and super jump flashes): each pixel toward min(its lightness + the color, 1)
-		// (anim.c animBeginFlash).
-		out->tinted = true;
-		out->flashMode = true;
-		out->tint = C2D_Color32(color[0], color[1], color[2], 255);
-		out->tintBlend = color[3] / 255.0f;
-	} else if (flashing && mode == FLASH_MODE_TRAIL) { // (the specials' flash: anim.c animBeginTrail)
-		out->trailMode = true;
-		memcpy(out->trailColor, color, 4);
+	actorFlash(&c->flash, out);
+	return true;
+}
+
+// Survival: a mutated player (Player.Render's ShouldRenderMutation part: PlayerMutation.Render, BebopMutation.Render)
+// drawn as its mutation: that animator where the player is, facing its way, in its own flash, its outline in the hero's
+// menu color pulsing, the outline trail under it; its shadow (PlayerMutation.RenderShadow: the mutation's frame where
+// the player's would be; the player's own isn't drawn while mutated). Bebop's gun glow is the second actor (`glow`,
+// priority 0 of Render(): over everything). Returns false when the player is drawn as itself.
+static bool mutationActor(const Player* p, StageActor* a, StageActor* glow, bool* hasGlow)
+{
+	*hasGlow = false;
+	static const TchrCharacter* lastChr;
+	static uint8_t menu[4];
+	if (p->chr != lastChr) {
+		lastChr = p->chr;
+		if (!p->chr || !frontendCharMenuColor(p->chr->name, menu))
+			menu[0] = menu[1] = menu[2] = menu[3] = 255;
+	}
+	PlayerMutationDraw d;
+	if (!playerMutationDraw(p, menu, &d))
+		return false;
+	const AnimSet* set = d.anim->visible ? sheetSet(d.anim->set, OBJECT_PALETTE) : NULL; // (its CurrentAnimationTextureID 1)
+	if (!set)
+		return true; // (nothing of it shows: nor does the player)
+	const Character* c = &p->c;
+	*a = (StageActor){
+		.set = set,
+		.frame = animatorFrame(d.anim),
+		.x = c->obj.pos.x + c->animOffset.x, .y = c->obj.pos.y + c->animOffset.y, .z = c->obj.pos.z + c->animOffset.z,
+		.flipX = c->obj.flipped,
+		.layer = c->renderLayer,
+		.inPit = actorInsidePit(c),
+		.shadow = c->shadowVisible,
+		.floorHeight = shadowFloorHeight(c),
+		.outline = true,
+		.outlineColor = C2D_Color32(d.outline[0], d.outline[1], d.outline[2], 255),
+		.outlineGhostCount = d.ghostCount,
+	};
+	for (int k = 0; k < d.ghostCount; k++)
+		a->outlineGhosts[k] = (__typeof__(a->outlineGhosts[0])){ d.ghosts[k].frame, d.ghosts[k].x, d.ghosts[k].y,
+		                                                       d.ghosts[k].flipped,
+		                                                       C2D_Color32(d.ghosts[k].color[0], d.ghosts[k].color[1],
+		                                                                   d.ghosts[k].color[2], 255) };
+	actorFlash(d.flash, a);
+	const AnimSet* gs = d.blastFX ? sheetSet(d.blastFX->set, OBJECT_PALETTE) : NULL;
+	if (gs) {
+		*glow = (StageActor){ .set = gs, .frame = animatorFrame(d.blastFX), .x = d.blastX, .y = d.blastY, .z = 0,
+		                      .layer = "HUD" };
+		*hasGlow = true;
 	}
 	return true;
 }
@@ -2968,6 +3118,18 @@ static void boardActor(Character* c, int row, StageActor* a)
 	a->boardX = v->animPos[0];
 	a->boardY = v->animPos[1];
 	a->boardFlipX = v->animFlipped;
+	if (a->shadow && !charHasFlyingVehicle(c)) { // (RenderShadowLayers: the shadow's source the board for a pass)
+		a->shadowVehicleSet = a->boardSet;
+		a->shadowVehicleFrame = a->boardFrame;
+		a->shadowVehicleFlipX = a->boardFlipX;
+	}
+	// (Character.RenderFlat: its back spark first, its FX's animator shown for that draw only)
+	const FX* sp = v->sparkBack;
+	if (sp && sp->obj.active && sp->anim.set && (a->boardSparkSet = sheetSet(sp->anim.set, FX_PALETTE))) {
+		a->boardSparkFrame = animatorFrame(&sp->anim);
+		a->boardSparkX = sp->obj.pos.x;
+		a->boardSparkY = sp->obj.pos.y - sp->obj.pos.z;
+	}
 }
 
 // Rectangle.Raycast: the segment from (x0, y0) to (x1, y1) touches the rectangle
@@ -3091,6 +3253,27 @@ static bool survivalPortalIconAt(const SurvivalPortal* p, float* x, float* y, fl
 	return true;
 }
 
+// ParticleFX.Render: each live particle drawn on its own (they sort by their own Y), added at out[n]; returns the new n
+static int particleActors(const ParticleFX* pfx, StageActor* out, int n, int max)
+{
+	for (int k = 0; k < pfx->systemCount; k++) {
+		const ParticleSystem* sys = &pfx->systems[k];
+		for (int j = 0; j < sys->particleCount && n < max; j++) {
+			const Particle* pt = &sys->particles[j];
+			if (!pt->active || pt->shouldRelease || !particleVisible(pt) || !pt->anim.set)
+				continue;
+			const AnimSet* set = sheetSet(pt->anim.set, FX_PALETTE);
+			if (!set)
+				continue;
+			Vec3 pos = particlePosition(sys, pt);
+			out[n++] = (StageActor){ .set = set, .frame = animatorFrame(&pt->anim), .x = pos.x, .y = pos.y, .z = pos.z,
+			                         .flipX = pt->animFlipX, .flipY = pt->animFlipY, .rotation = pt->animRotation,
+			                         .layer = particlePriority(pt) };
+		}
+	}
+	return n;
+}
+
 static int sceneActors(const Scene* s, StageActor* out, int max)
 {
 	int n = 0;
@@ -3105,7 +3288,41 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 		switch (o->kind) {
 		case OBJ_PLAYER: {
 			const Player* p = (const Player*)o;
+			// Player.RenderSurvivalGameOver: survival's game over lightmote (its overlay animator, where the mote is, in
+			// its palette), at its priority less 1e-5 (just in front of it)
+			if (p->survivalGameOverActive && p->lightmote.set && p->lightmote.visible && n + 1 < max) {
+				const AnimSet* ls = sheetSet(p->lightmote.set, gPlayerPalette);
+				if (ls) {
+					float sy = p->c.obj.pos.y + 0.001f;
+					out[n++] = (StageActor){ .set = ls, .frame = animatorFrame(&p->lightmote), .x = p->lightmotePos.x,
+					                         .y = sy, .z = sy - (p->lightmotePos.y - p->lightmotePos.z),
+					                         .flipX = p->c.obj.flipped, .layer = p->c.renderLayer };
+					a = &out[n];
+				}
+			}
+			StageActor glow;
+			bool hasGlow = false;
+			if (playerIsMutationApplied(p) && mutationActor(p, a, &glow, &hasGlow)) {
+				// (drawn as its mutation; its VFX layer still drawn where it is, in its palette: Player.Render)
+				ok = a->set != NULL;
+				if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette))) {
+					a->vfxFrame = animatorFrame(&p->vfxLayer);
+					a->vfxBehind = p->vfxBehind;
+				}
+				if (ok && hasGlow && n + 1 < max) {
+					n++;
+					out[n] = glow;
+					a = &out[n];
+				}
+				break;
+			}
 			ok = characterActor(&p->c, gPlayerPalette, true, a);
+			if (ok && playerIsMutationApplied(p)) // (ShouldRenderPrimaryShadow: none while mutated, the morph's frames)
+				a->shadow = false;
+			// (squished, state 81: AnimatorOrientation Flat, drawn in the flat pass at _squishedRenderPriority, the
+			// main ground's layer: under every standing thing)
+			if (ok && p->drawFlat)
+				a->layer = "BG/Main Ground";
 			if (ok)
 				boardActor((Character*)&p->c, DEFAULT_PALETTE, a);
 			// (OverlayComponent.Render: the player's texture, its palette row: Mondo's skateboard in his costume)
@@ -3127,13 +3344,52 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette))) {
 				a->vfxFrame = animatorFrame(&p->vfxLayer);
 				a->vfxBehind = p->vfxBehind;
+				// (in the infinite ninja power flash, the flash's own draw of it)
+				a->vfxTinted = p->c.flash.active && p->c.flash.anim == &p->infiniteNinjaPowerFlash;
 			}
 			break;
 		}
 		case OBJ_ENEMY: {
-			ok = characterActor((const Character*)o, ((const Enemy*)o)->data->e.shaderPaletteIndex, true, a);
+			// (its CurrentAnimationTextureID: its ShaderPaletteIndex, or survival's rank's)
+			ok = characterActor((const Character*)o, ((const Enemy*)o)->paletteIndex, true, a);
+			int selfIndex = n; // (its own actor, for what's set on it below)
+			{ // Knucklehead.RenderShadow: its drop's shadow, drawn with its animator stopped too (Character.RenderShadow
+			  // asks ShouldRenderShadow, not the animator's Visible), at its floor, in Dropactive's frame
+				const Character* kc = (const Character*)o;
+				bool pinned;
+				int over;
+				if (enemyKnuckleheadShadow((const Enemy*)o, &pinned, &over)) {
+					if (!ok && kc->visible && !kc->invisibleFromBlinking && !kc->anim.visible && kc->shadowVisible &&
+					    o->visibleOnScreen && kc->anim.set) {
+						const AnimSet* ks = sheetSet(kc->anim.set, ((const Enemy*)o)->paletteIndex);
+						if (ks) {
+							*a = (StageActor){ .set = ks, .frame = animatorFrame(&kc->anim), .x = o->pos.x, .y = o->pos.y,
+							                   .z = o->pos.z, .hidden = true, .shadow = true,
+							                   .floorHeight = shadowFloorHeight(kc), .layer = kc->renderLayer };
+							ok = true;
+						}
+					}
+					if (ok && pinned) {
+						a->hasShadowZ = true;
+						a->shadowZ = kc->floorHeight;
+						a->floorHeight = kc->floorHeight;
+					}
+					if (ok && over >= 0) { // (GetDrawArguments: the override animation at the current frame, clamped)
+						const TanmAnim* oa = &kc->anim.set->anims[over];
+						int k = kc->anim.frame < (int)oa->frameCount ? kc->anim.frame : (int)oa->frameCount - 1;
+						a->hasShadowFrame = oa->frameCount > 0;
+						a->shadowFrame = oa->firstFrame + (uint32_t)(k > 0 ? k : 0);
+					}
+				}
+			}
 			if (ok)
 				a->overlayBehind = enemyEquipmentBehind((const Enemy*)o); // (EquipmentRenderInFront)
+			{ // Enemy.RenderCustomOverlay: survival's rank armor (its OverlayComponent: shown, the enemy drawn)
+				const Enemy* re = (const Enemy*)o;
+				if (ok && !a->hidden && re->rankOverlaySet && re->rankOverlay.visible &&
+				    (a->rankSet = sheetSet(re->rankOverlaySet, re->rankOverlayPalette)))
+					a->rankFrame = animatorFrame(&re->rankOverlay);
+			}
 			if (ok && ((const Character*)o)->textureFade > 0) { // (Character.SetTextureColor: survival's boss fade)
 				float fade = ((const Character*)o)->textureFade;
 				if (fade >= 1) {
@@ -3145,7 +3401,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					a->colorFade = true;
 				}
 			}
-			{ // PizzaMonster.Render: its ground animation, just under it (where it last played it)
+			{ // PizzaMonster.Render: its ground animation (where it last played it) at its priority - 1e-5, just in front of
+			  // it (its flash's copy at its own priority, behind that: hidden)
 				bool gf;
 				Vec3 gp;
 				const Animator* g = enemyPizzaMonsterGround((const Enemy*)o, &gf, &gp);
@@ -3153,7 +3410,9 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				if (gs && n + 1 < max) {
 					if (ok)
 						n++;
-					out[n] = (StageActor){ .set = gs, .frame = animatorFrame(g), .x = gp.x, .y = gp.y - 0.001f, .z = gp.z, .flipX = gf };
+					float gy = o->pos.y + 1e-5f * gPriorityDY;
+					out[n] = (StageActor){ .set = gs, .frame = animatorFrame(g), .x = gp.x, .y = gy, .z = gy - (gp.y - gp.z),
+					                       .flipX = gf };
 					if (!ok) { // (the monster itself isn't drawn: the ground animation in its place)
 						ok = true;
 					}
@@ -3190,6 +3449,10 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				extern int enemySuperShredderTrailGhosts(const Enemy* e, PlayerTrailGhost* out, int max);
 				PlayerTrailGhost g[3];
 				int ng = enemySuperShredderTrailGhosts((const Enemy*)o, g, 3);
+				if (!ng) { // (MouserModel3's jump attack: Character.Render's trail)
+					extern int enemyMouserModel3TrailGhosts(const Enemy* e, PlayerTrailGhost* out, int max);
+					ng = enemyMouserModel3TrailGhosts((const Enemy*)o, g, 3);
+				}
 				for (int k = 0; k < ng; k++)
 					a->ghosts[k] = (__typeof__(a->ghosts[0])){ g[k].frame, g[k].x, g[k].y, g[k].flipped,
 					                                           C2D_Color32(g[k].color[0], g[k].color[1], g[k].color[2], g[k].color[3]) };
@@ -3232,8 +3495,9 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					float ax = ec->obj.pos.x + ec->animOffset.x + (ec->obj.flipped ? -an->x : an->x);
 					float ay = (ec->obj.pos.y + ec->animOffset.y) - (ec->obj.pos.z + ec->animOffset.z) + an->y;
 					n++;
+					// (_dizzyFX.Render(): priority 0, in front of everything, the foreground too)
 					out[n] = (StageActor){ .set = dzSet, .frame = animatorFrame(&en->dizzyFX), .x = ax,
-					                       .y = ec->obj.pos.y + 0.01f, .z = ec->obj.pos.y + 0.01f - ay };
+					                       .y = ec->obj.pos.y + 0.01f, .z = ec->obj.pos.y + 0.01f - ay, .layer = "HUD" };
 					a = &out[n];
 					break;
 				}
@@ -3253,6 +3517,17 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					                       .flipX = sf, .layer = a->layer, .tinted = dmg > 0,
 					                       .tint = C2D_Color32(tc[0], tc[1], tc[2], 255), .tintBlend = dmg, .flashMode = true };
 					a = &out[n];
+					// (and again over that, in the same flash, its color multiplied by EnforcerShieldDamageTextureModulateColor
+					// at the damage's alpha, premultiplied: the red added, what's behind kept the less the more it's hurt)
+					const uint8_t* mc = gSettings.enforcerShieldDamageTextureModulateColor;
+					if (dmg > 0 && n + 1 < max) {
+						n++;
+						out[n] = out[n - 1];
+						out[n].y += 0.0001f;
+						out[n].z += 0.0001f;
+						out[n].multiply = C2D_Color32(mc[0], mc[1], mc[2], (u8)(dmg * 255.0f + 0.5f));
+						a = &out[n];
+					}
 				}
 			}
 			// MouserModel3.Render: its arms (ArmObject.Render: the arm tile so many times back toward it, the claw at the tip)
@@ -3312,14 +3587,30 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				bool ffx, ffy;
 				n++;
 				if (enemyBossOverlayPlacement((const Enemy*)o, &fx2, &fy2, &ffx, &ffy)) {
-					float fy = o->pos.y + (enemyBossOverlayBehind((const Enemy*)o) ? -0.001f : 0.01f);
+					// (Baxter's shield, Character's overlay animator: its priority - 1e-5, just in front, in his flash;
+					// Wingnut's effects: his priority + 0.01, well behind him)
+					bool shield = enemyBossOverlayBehind((const Enemy*)o);
+					float fy = o->pos.y + (shield ? 1e-5f : -0.01f) * gPriorityDY;
 					out[n] = (StageActor){ .set = fxSet, .frame = animatorFrame(fx), .x = fx2, .y = fy,
 					                       .z = fy - fy2, .flipX = ffx, .flipY = ffy, .layer = a->layer };
+					if (shield)
+						actorFlash(&((const Character*)o)->flash, &out[n]);
 				} else {
 					Vec3 p = charProjectileSpawnPosition((const Character*)o);
-					out[n] = (StageActor){ .set = fxSet, .frame = animatorFrame(fx), .x = p.x, .y = p.y + 0.01f, .z = p.z + 0.01f };
+					// (Bebop.Render's _blastFXAnim.Render(): priority 0, in front of everything)
+					out[n] = (StageActor){ .set = fxSet, .frame = animatorFrame(fx), .x = p.x, .y = p.y + 0.01f, .z = p.z + 0.01f,
+					                       .layer = "HUD" };
 				}
 				a = &out[n];
+			}
+			// StatueOfTyranny.RenderShadow: through its shadow mask (ForceShadowFromPit), its arms' shadows and its own
+			// through its Tiara Laser only
+			bool statue = enemyStatueLayer(en, 0, &(float){ 0 }, &(float){ 0 }, &(float){ 0 }) != NULL;
+			if (ok && statue) {
+				StageActor* self = &out[selfIndex];
+				self->shadow = self->shadow && enemyStatueBodyShadow(en);
+				self->shadowFromPit = true;
+				self->shadowMask = gStatueMask.ok ? &gStatueMask : NULL;
 			}
 			// StatueOfTyranny.Render: its back arm (at its own place, behind it), then over it Krang, the antenna, its effect
 			// and its front arm (at its own place); its arms flash with it
@@ -3339,6 +3630,12 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				out[n] = (StageActor){ .set = ls, .frame = animatorFrame(la), .x = lx, .y = ly, .z = lz, .flipX = o->flipped,
 				                       .layer = a->layer, .tinted = arm && a->tinted, .tint = a->tint, .tintBlend = a->tintBlend,
 				                       .flashMode = a->flashMode };
+				if (arm) { // (an arm: a BasicShadowAnimatedGameObject, its shadow's floor never set: 0)
+					out[n].shadow = true;
+					out[n].floorHeight = 0;
+					out[n].shadowFromPit = true;
+					out[n].shadowMask = gStatueMask.ok ? &gStatueMask : NULL;
+				}
 				a = &out[n];
 			}
 			// SuperShredder.Render: his back effect just under him, his front one just over him (where he is)
@@ -3372,6 +3669,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 		case OBJ_BREAKABLE: {
 			const Breakable* b = (const Breakable*)o;
 			ok = characterActor(&b->c, OBJECT_PALETTE, true, a);
+			if (ok && a->shadow && b->data->b.shadowType == 2) // (ClassShadowType Blob: the moving turrets)
+				actorShadowBlob(&b->c, a, false);
 			// BalloonMiniGame.Render: its balloon at the pump's first anchor (unflipped), growing as the pump's hurt
 			const AnimSet* bs = ok && b->data->b.isBalloon && b->balloon.visible ? sheetSet(b->balloon.set, OBJECT_PALETTE) : NULL;
 			if (bs && n + 1 < max) {
@@ -3463,8 +3762,10 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					os = NULL;
 			}
 			if (os) {
-				*a = (StageActor){ .set = os, .frame = animatorFrame(&bl->overlay), .x = o->pos.x, .y = o->pos.y + 0.001f,
-				                   .z = o->pos.z, .flipX = o->flipped };
+				// (RenderOverlayUnder false: its priority + 1e-5, just behind it)
+				float oy = o->pos.y - 1e-5f * gPriorityDY;
+				*a = (StageActor){ .set = os, .frame = animatorFrame(&bl->overlay), .x = o->pos.x, .y = oy,
+				                   .z = o->pos.z - (o->pos.y - oy), .flipX = o->flipped };
 				ok = true;
 			}
 			break;
@@ -3519,6 +3820,13 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// Projectile.RenderShadow: the level's default shadow (none where that's a reticle: a stage spawning over pits),
 			// flipped as it is, from its shadow animation if it has one (GetDrawArguments: the same frame, clamped)
 			const Projectile* pj = (const Projectile*)o;
+			// (Projectile.Render: its trail's particles first, whether or not it's shown itself)
+			if (pj->hasTrail) {
+				n = particleActors(&pj->trail, out, n, max);
+				if (n >= max)
+					break;
+				a = &out[n];
+			}
 			ok = characterActor((const Character*)o, OBJECT_PALETTE, pj->data->hasShadow && !s->allowSpawningOverPits, a);
 			if (ok)
 				a->flipY = pj->verticalFlipped; // (its Animator.VerticalFlipped: aimed down, or up with CanFlipVertical)
@@ -3548,33 +3856,16 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			const FX* fx = (const FX*)o;
 			int fi = (int)(fx - gLevel.fxs);
 			const char* layer = fi >= 0 && fi < (int)gLevel.lh->fxCount ? gLevel.fxLayers[fi] : NULL;
-			const AnimSet* set = fx->anim.visible ? sheetSet(fx->anim.set, FX_PALETTE) : NULL;
+			const AnimSet* set = fx->anim.visible && !fx->flat ? sheetSet(fx->anim.set, FX_PALETTE) : NULL;
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&fx->anim),
 				                   .x = fx->anim.set == gWarningData && s->camera ? warningScreenX(s, o->pos.x) : o->pos.x,
 				                   .y = o->pos.y, .z = o->pos.z, .flipX = o->flipped, .alpha = fx->alpha, .layer = layer };
 			break;
 		}
-		case OBJ_PARTICLEFX: {
-			// Each live particle is drawn on its own (they sort by their own Y).
-			const ParticleFX* pfx = (const ParticleFX*)o;
-			for (int k = 0; k < pfx->systemCount; k++) {
-				const ParticleSystem* sys = &pfx->systems[k];
-				for (int j = 0; j < sys->particleCount && n < max; j++) {
-					const Particle* pt = &sys->particles[j];
-					if (!pt->active || pt->shouldRelease || !particleVisible(pt) || !pt->anim.set)
-						continue;
-					const AnimSet* set = sheetSet(pt->anim.set, FX_PALETTE);
-					if (!set)
-						continue;
-					Vec3 pos = particlePosition(sys, pt);
-					out[n++] = (StageActor){ .set = set, .frame = animatorFrame(&pt->anim), .x = pos.x, .y = pos.y, .z = pos.z,
-					                         .flipX = pt->animFlipX, .flipY = pt->animFlipY, .rotation = pt->animRotation,
-					                         .layer = particlePriority(pt) };
-				}
-			}
+		case OBJ_PARTICLEFX:
+			n = particleActors((const ParticleFX*)o, out, n, max);
 			break;
-		}
 		case OBJ_BASICANIM: {
 			// A decoration or cutscene puppet: as its object is (where cutscenes move it, shown or not).
 			const BasicAnim* b = (const BasicAnim*)o;
@@ -3604,7 +3895,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&b->anim), .x = o->pos.x, .y = o->pos.y, .z = o->pos.z,
 				                   .flipX = o->flipped, .alpha = alpha < 1 ? alpha : 0, .layer = layer,
 				                   .shadow = b->data->hasShadow, .floorHeight = floor, .scale = b->scale,
-				                   .colorFade = true };
+				                   .colorFade = true, .variant = gLevel.basicVariants[bi] };
 			break;
 		}
 		case OBJ_SURVIVAL_PORTAL: {
@@ -3652,7 +3943,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			const AnimSet* set = p->visible && p->anim.visible ? sheetSet(p->anim.set, row) : NULL;
 			if ((ok = set != NULL)) {
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&p->anim), .x = o->pos.x + p->animOffset.x,
-				                   .y = o->pos.y + p->animOffset.y, .z = o->pos.z + p->animOffset.z, .flipX = o->flipped };
+				                   .y = o->pos.y + p->animOffset.y, .z = o->pos.z + p->animOffset.z, .flipX = o->flipped,
+				                   .layer = p->foreground ? "Foreground" : NULL };
 				// FlyingPizza.RenderShadow: on screen, the level's default shadow (none where that's a reticle) on the
 				// floor under it: its body's, or with the body off the playfield's height where it is
 				if (p->data->hasShadow && o->visibleOnScreen && !s->allowSpawningOverPits) {
@@ -3686,8 +3978,10 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			const AnimSet* os = h->overlay.visible ? sheetSet(h->overlay.set, OBJECT_PALETTE) : NULL;
 			if (os) {
 				h->overlayFlipped = o->flipped;
-				*a = (StageActor){ .set = os, .frame = animatorFrame(&h->overlay), .x = o->pos.x, .y = o->pos.y - 0.001f,
-				                   .z = o->pos.z, .flipX = o->flipped };
+				// (StaticHazard.Render: RenderOverlayUnder, its priority - 1e-5, just in front of it)
+				float oy = o->pos.y + 1e-5f * gPriorityDY;
+				*a = (StageActor){ .set = os, .frame = animatorFrame(&h->overlay), .x = o->pos.x, .y = oy,
+				                   .z = o->pos.z + (oy - o->pos.y), .flipX = o->flipped };
 				ok = true;
 				if (set && n + 1 < max)
 					a = &out[++n];
@@ -3712,13 +4006,17 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if ((ok = set != NULL))
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&sc->anim), .x = o->pos.x, .y = o->pos.y,
 				                   .z = o->pos.z, .flipX = o->flipped, .layer = layer };
-			if (ok && sc->overlay.set && sc->overlay.visible && n + 1 < max) {
+			// (AnimatedSpawnCoordinator.Render: its overlay, whenever it shows, at its priority - 1e-5: just in front)
+			if (sc->overlay.set && sc->overlay.visible && n + 1 < max) {
 				const AnimSet* os = sheetSet(sc->overlay.set, OBJECT_PALETTE);
 				if (os) {
-					n++;
+					if (ok)
+						n++;
+					float oy = o->pos.y + 1e-5f * gPriorityDY;
 					out[n] = (StageActor){ .set = os, .frame = animatorFrame(&sc->overlay), .x = o->pos.x,
-					                       .y = o->pos.y - 0.001f, .z = o->pos.z, .flipX = o->flipped, .layer = layer };
+					                       .y = oy, .z = o->pos.z + (oy - o->pos.y), .flipX = o->flipped, .layer = layer };
 					a = &out[n];
+					ok = true;
 				}
 			}
 			break;
@@ -3738,10 +4036,33 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// (in its own palette row, on its own layer: the Foot jumping in over Stage 4's fence, behind it)
 			const AnimatedSpawner* sp = (const AnimatedSpawner*)o;
 			const AnimSet* set = sp->anim.visible ? sheetSet(sp->anim.set, sp->data->shaderPaletteIndex) : NULL;
-			if ((ok = set != NULL))
+			if ((ok = set != NULL)) {
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&sp->anim), .x = o->pos.x, .y = o->pos.y,
 				                   .z = o->pos.z, .flipX = o->flipped,
 				                   .layer = sp->data->renderPriority[0] ? sp->data->renderPriority : NULL };
+				// BasicShadowAnimatedGameObject.RenderShadow (ShadowEnabled): on the floor under its detection zone, or
+				// at its override height
+				if (sp->data->shadowEnabled) {
+					a->shadow = true;
+					if (sp->data->shadowFloorHeightOverride > -1) {
+						a->floorHeight = sp->data->shadowFloorHeightOverride;
+					} else if (s->map) {
+						const Rect* z = &sp->data->shadowDetectionZone;
+						uint16_t flags;
+						bool empty;
+						a->floorHeight = physicsFindFloor(s->map, (BodyBox){ z->x, z->y, z->w, z->h }, o->pos.x, o->pos.y,
+						                                  &flags, &empty);
+					}
+				}
+				// AnimatedSpawner.Render: its equipment over it, where it is, while both show
+				const AnimSet* es = sp->hasEquip && sp->equip.visible ? sheetSet(sp->equip.set, OBJECT_PALETTE) : NULL;
+				if (es && n + 1 < max) {
+					n++;
+					out[n] = (StageActor){ .set = es, .frame = animatorFrame(&sp->equip), .x = o->pos.x, .y = o->pos.y + 0.0001f,
+					                       .z = o->pos.z + 0.0001f, .flipX = sp->data->horizontalFlip, .layer = out[n - 1].layer };
+					a = &out[n];
+				}
+			}
 			break;
 		}
 		default:
@@ -4301,8 +4622,115 @@ static bool       gPlayerIn; // the player has joined the scene (the intro bring
 
 static int gRoomsLoaded; // the rooms with their stage's data loaded and their scene set up
 
+// ---- PuddleRendererObject (Stages 1, 4, 5; drawing only) and the Statue's shadow mask (Stage 16) ----
+
+#define MAX_PUDDLES 30
+// (gPuddleMask, gStatueMask: declared with the actors' globals)
+static const AnimSet* gWaterData;    // (FX\Water: its Walkripple)
+static float gPuddleDuration, gPuddleCheckTimer;
+static struct { Vec3 pos; float time; } gPuddles[MAX_PUDDLES];
+static int gPuddleCount;
+
+// Ripples drawn in the flat pass through the puddle map: each at its frame for its age (GetFrameIDAtTime)
+static void puddlesDraw(void* ctx, float viewX, float viewY)
+{
+	(void)ctx;
+	const AnimSet* set = gWaterData && gPuddleCount ? sheetSet(gWaterData, FX_PALETTE) : NULL;
+	if (!set)
+		return;
+	int a = animFind(gWaterData, "Walkripple");
+	if (a < 0)
+		return;
+	const TanmAnim* an = &gWaterData->anims[a];
+	stageMaskBegin(&gPuddleMask, viewX, viewY);
+	for (int i = 0; i < gPuddleCount; i++) {
+		float t = gPuddles[i].time;
+		uint32_t f = an->firstFrame + (an->frameCount ? an->frameCount - 1 : 0);
+		for (uint32_t k = 0; k < an->frameCount; k++) {
+			t -= gWaterData->frames[an->firstFrame + k].duration;
+			if (t < 0) {
+				f = an->firstFrame + k;
+				break;
+			}
+		}
+		animDrawFrame(set, 0, f, floorf(gPuddles[i].pos.x - viewX), floorf(gPuddles[i].pos.y - gPuddles[i].pos.z - viewY), 0.5f,
+		              false);
+	}
+	stageMaskEnd(&gPuddleMask, viewX, viewY);
+}
+
+// Its Init (a stage with a puddle map), and the Statue's mask
+static void puddlesStart(int stageNumber, const Stage* st)
+{
+	stageMaskFree(&gPuddleMask);
+	stageMaskFree(&gStatueMask);
+	gPuddleCount = 0;
+	gPuddleCheckTimer = 2;
+	char base[48];
+	snprintf(base, sizeof(base), "level/Stage_%02d_puddles", stageNumber);
+	if (stageMaskLoad(&gPuddleMask, base, (float)st->hdr->playfieldW)) {
+		gWaterData = dataSet("anim/FX/Water/Water.anm");
+		int a = gWaterData ? animFind(gWaterData, "Walkripple") : -1;
+		gPuddleDuration = 0;
+		if (a >= 0) {
+			preloadSheets(gWaterData, FX_PALETTE, (const char* const[]){ "Walkripple" }, 1);
+			for (uint32_t k = 0; k < gWaterData->anims[a].frameCount; k++)
+				gPuddleDuration += gWaterData->frames[gWaterData->anims[a].firstFrame + k].duration;
+		}
+		stageSetFlatHook(puddlesDraw, NULL);
+	} else {
+		stageSetFlatHook(NULL, NULL);
+	}
+	snprintf(base, sizeof(base), "level/Stage_%02d_statuemask", stageNumber);
+	stageMaskLoad(&gStatueMask, base, (float)st->hdr->playfieldW);
+}
+
+static void puddlesFree(void)
+{
+	stageMaskFree(&gPuddleMask);
+	stageMaskFree(&gStatueMask);
+	stageSetFlatHook(NULL, NULL);
+	gPuddleCount = 0;
+}
+
+// UpdatePuddles: the old ones gone once played; every character on the ground just landed (or, each second, moving)
+// on screen leaves one where it is, 30 at most
+static void puddlesTick(const Scene* s, float dt)
+{
+	if (!gPuddleMask.ok)
+		return;
+	for (int i = gPuddleCount - 1; i >= 0; i--) {
+		gPuddles[i].time += dt;
+		if (gPuddles[i].time > gPuddleDuration) {
+			memmove(&gPuddles[i], &gPuddles[i + 1], (size_t)(gPuddleCount - i - 1) * sizeof(gPuddles[0]));
+			gPuddleCount--;
+		}
+	}
+	gPuddleCheckTimer -= dt;
+	if (gPuddleCount >= MAX_PUDDLES)
+		return;
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		if (o->kind != OBJ_PLAYER && o->kind != OBJ_ENEMY && o->kind != OBJ_BREAKABLE)
+			continue;
+		const Character* c = (const Character*)o;
+		bool landed = charOnGround(c) && !c->previouslyOnGround; // (JustLanded)
+		if (!charOnGround(c) || !o->active)
+			continue;
+		if (!landed && gPuddleCheckTimer < 0)
+			landed = c->speed.x * c->speed.x + c->speed.y * c->speed.y > 0;
+		if (landed && o->visibleOnScreen && gPuddleCount < MAX_PUDDLES) {
+			gPuddles[gPuddleCount].pos = o->pos;
+			gPuddles[gPuddleCount++].time = 0;
+		}
+	}
+	if (gPuddleCheckTimer < 0)
+		gPuddleCheckTimer = 1;
+}
+
 static void freeRooms(void)
 {
+	puddlesFree();
 	for (int r = 0; r < gRoomsLoaded; r++) {
 		sceneFree(&gScenes[r]);
 		stageFree(&gStages[r]);
@@ -4413,6 +4841,7 @@ static void linkStageAnims(Level* L, Stage* st, int room)
 			st->animLive[i] = true;
 			L->basicLayers[b] = stageString(st, st->priorities[a->priority].name);
 			L->basicRows[b] = a->palette;
+			L->basicVariants[b] = a->variant;
 			break;
 		}
 	}
@@ -4654,6 +5083,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	gArcadeInfo.carry = false;
 	gArcadeSessionTime = 0;
 	gDisableCameraShake = !frontendShakingEnabled();
+	gCharShakingEnabled = frontendShakingEnabled();
 	bool toTitle = false; // (the game over or the credits: back to the title screen)
 
 	Stage* st = &gStages[0]; // (the current room's)
@@ -4873,6 +5303,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							const char* n = strstr(stagePaths[stageIndex], "Stage_");
 							for (int r = 0; r < gRoomsLoaded; r++)
 								gScenes[r].stageNumber = n ? atoi(n + 6) : 0;
+							puddlesStart(n ? atoi(n + 6) : 0, st); // (its PuddleRendererObject, the Statue's mask)
 							// (story mode: GameInfo.StartStage's challenges, the save's completed ones completed)
 							if (gStory) {
 								snprintf(gStoryStage, sizeof(gStoryStage), "Stage%02d", n ? atoi(n + 6) : 0);
@@ -5121,6 +5552,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
 			gDisableCameraShake = !frontendShakingEnabled();
+			gCharShakingEnabled = frontendShakingEnabled();
 			scene->disableCameraShake = gDisableCameraShake;
 			if (r == PAUSE_RESUME) {
 				pauseClose();
@@ -5321,6 +5753,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			sceneTickColorOverlays(scene, FRAME_TIME);
 			stageRoomsTickBefore(&gStageRooms, scene, FRAME_TIME);
 			sceneTick(scene, FRAME_TIME);
+			puddlesTick(scene, FRAME_TIME); // (PuddleRendererObject.Tick: drawing only)
 			// Stage.Tick: the time in the stage (a level's time stops at an hour)
 			scene->timeInStage += FRAME_TIME;
 			if (scene->timeInStage > 3599.99f)
@@ -5463,6 +5896,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			animSetSheetEvictor(evictEffectSheet);
 			animNextFrame();
 			gViewX = view.x;
+			gPriorityDY = 2.0f * (float)st->hdr->playfieldH * (float)st->hdr->priorityCount; // (a render priority's step as a Y)
 			sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 			recShowFast();
 			continue;
@@ -5473,6 +5907,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		animNextFrame();
 		u64 t0 = svcGetSystemTick();
 		gViewX = view.x;
+		gPriorityDY = 2.0f * (float)st->hdr->playfieldH * (float)st->hdr->priorityCount; // (a render priority's step as a Y)
 		int actorCount = sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 		// The port's stereoscopic 3D (the slider up): the picture an eye at a time, the stage's layers at their depths
 		float slider = osGet3DSliderState();
@@ -5495,6 +5930,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			drawEnemyWarnings(scene, drawX, drawY);
 			drawThrowableMarkers(scene, drawX, drawY);
 			drawSpeechBubbles(scene, drawX, drawY);
+			drawPickupCelebrations(scene, cam->x, cam->y, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
 			if (gPlayerIn)
 				drawRadicalModeHUD(pl, drawX, drawY, 0.86f);
@@ -5834,6 +6270,7 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	animSetSheetEvictor(evictEffectSheet);
 	animNextFrame();
 	gViewX = view->x;
+	gPriorityDY = 2.0f * (float)st->hdr->playfieldH * (float)st->hdr->priorityCount; // (a render priority's step as a Y)
 	int actorCount = sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 	gfxSet3D(false);
@@ -5922,6 +6359,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	gPlayerPalette = DEFAULT_PALETTE; // (GamePlayerInfo.SelectedPalette: the players' first)
 	gDifficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
 	gDisableCameraShake = !frontendShakingEnabled();
+	gCharShakingEnabled = frontendShakingEnabled();
 	gHtpCharacters = &chars;
 	gHtpAttacks = &attacks;
 	gHtpCharCount = 0;

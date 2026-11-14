@@ -247,6 +247,30 @@ static void survArenaStarted(void* ctx)
 		if (!needed)
 			survDropSheets(ba->anim.set);
 	}
+	// The boss transformations (drawn as the player while it has one: PlayerMutation.Render): the player's, or the one it
+	// spawns in with, loaded now whole; the others let go of
+	{
+		int want = gPlayer.mutationLoaded && playerIsMutationApplied(&gPlayer) ? gPlayer.mutation.index : -1;
+		if (gSurvInfo.pendingMutationIndex != 255 && gSurvInfo.pendingMutationIndex >= 0)
+			want = gSurvInfo.pendingMutationIndex;
+		const LvlSurvival* sv = gSurv.data;
+		for (int i = 0; sv && i < sv->mutationCount && i < 3; i++) {
+			const AnimSet* ms = sv->mutations[i].animSet[0] ? dataSet(sv->mutations[i].animSet) : NULL;
+			bool bebop = !strcmp(sv->mutations[i].internalName, "Bebop");
+			const AnimSet* fx = bebop && sv->bebopMutationBlastFXSet[0] ? dataSet(sv->bebopMutationBlastFXSet) : NULL;
+			bool needed = false;
+			for (int j = 0; j < n && !needed; j++) // (an arena's enemy of that set: kept, loaded anyway)
+				needed = need[j].set == ms;
+			if (i == want) {
+				if (ms)
+					preloadAllSheets(ms, OBJECT_PALETTE);
+				if (fx)
+					preloadAllSheets(fx, OBJECT_PALETTE);
+			} else if (!needed) {
+				survDropSheets(ms);
+			}
+		}
+	}
 	// This arena's: loaded now (the background's pieces as they play; the enemies' whole)
 	for (int j = 0; j < n; j++) {
 		if (need[j].basic < 0) {
@@ -282,6 +306,15 @@ static void survPreloadEffects(Scene* s, const LvlSurvival* sv)
 			dataSet(sv->mutations[i].animSet);
 	if (sv->bebopMutationBlastFXSet[0])
 		dataSet(sv->bebopMutationBlastFXSet);
+	// (the ranks' armor overlays, Enemy.SetRank's: small sets, every one the dimension's enemies can wear, loaded now in
+	// their rows)
+	for (uint32_t i = 0; i < gLevel.lh->enemyCount; i++) {
+		const LvlEnemyFields* f = &gLevel.enemies[i].data->e;
+		if (f->rank2OverlayAnimSet[0])
+			preloadAllSheets(dataSet(f->rank2OverlayAnimSet), f->rank2OverlayShaderPaletteIndex);
+		if (f->rank3OverlayAnimSet[0])
+			preloadAllSheets(dataSet(f->rank3OverlayAnimSet), f->rank3OverlayShaderPaletteIndex);
+	}
 	static const char* const morph[] = { "Mutation" };
 	const int pools[] = { sv->mutationMorphFXPool, sv->crystalSpinTrailPool, sv->strongWindsFXPool,
 	                      sv->strongWindsIntroFXPool, sv->lightmoteTrailPool };
@@ -361,6 +394,7 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 	gSurv.data = sv;
 	gSurvival = &gSurv;
 	gMutationSetLoader = dataSet;
+	gEnemyRankOverlayLoader = dataSet; // (Enemy.SetRank's armor overlays)
 	gSurvPlayerAdded = false;
 	gPlayerIn = false;
 	enemyResetWanderSpots();
@@ -524,6 +558,7 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	animSetSheetEvictor(evictEffectSheet);
 	animNextFrame();
 	gViewX = view->x;
+	gPriorityDY = 2.0f * (float)st->hdr->playfieldH * (float)st->hdr->priorityCount; // (a render priority's step as a Y)
 	gSurvForegroundAlpha = gSurv.foregroundAlpha;
 	int actorCount = sceneActors(scene, gActors, STAGE_MAX_ACTORS);
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -561,6 +596,9 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 		const uint8_t* cc = gContextFade.color;
 		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
 	}
+	// (GameContextManager.RenderUI: MainHUD.RenderOverFade, the crystal acquired and challenge level increased messages
+	// again over the context's fade, the crystal meter's white one)
+	hudSurvivalDrawOverFade(hud, &gSurv);
 	if (quitFade >= 0)
 		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (quitFade > 1 ? 1 : quitFade))));
 	C3D_FrameEnd(0);
@@ -586,6 +624,7 @@ static void survUnload(void)
 	gSurvActive = false;
 	gSurvival = NULL;
 	gMutationSetLoader = NULL;
+	gEnemyRankOverlayLoader = NULL;
 	gSurvivalCrystalHook = NULL;
 	gSurvivalSaveHighestLevel = NULL;
 	freeRooms();
@@ -640,6 +679,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	gPlayerPalette = palette > 0 ? palette : DEFAULT_PALETTE;
 	gDifficulty = SURV_DIFFICULTY;
 	gDisableCameraShake = !frontendShakingEnabled();
+	gCharShakingEnabled = frontendShakingEnabled();
 	gSurvCarrying = gSurvPlayerAdded = gSurvTracked = false;
 	gSurvivalCrystalHook = survCrystalHook;
 	gSurvivalSaveHighestLevel = survSaveHighestLevel;
@@ -752,6 +792,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			int r = pauseUpdate(down, &info);
 			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
 			gDisableCameraShake = !frontendShakingEnabled();
+			gCharShakingEnabled = frontendShakingEnabled();
 			scene->disableCameraShake = gDisableCameraShake;
 			if (r == PAUSE_RESUME) {
 				pauseClose();

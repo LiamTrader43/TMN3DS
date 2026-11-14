@@ -3378,7 +3378,7 @@ const Animator* enemyBossOverlay(const Enemy* e)
 
 bool enemyIsBoss(const Enemy* e) { return e->boss != NULL; }
 
-bool enemyBossOverlayBehind(const Enemy* e) { return e->boss && e->boss->bx; } // (Character's overlay: just under it)
+bool enemyBossOverlayBehind(const Enemy* e) { return e->boss && e->boss->bx; } // (Baxter: his shield, Character's overlay)
 
 
 int enemyBossAttacks(const Enemy* e, const AttackList* attacks, const AttackStats** out)

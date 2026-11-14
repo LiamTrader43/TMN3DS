@@ -14,6 +14,15 @@ static void changeState(AnimatedSpawner* sp, uint8_t st)
 		int anim = sp->data->spawnAnim[0] ? animFind(sp->anim.set, sp->data->spawnAnim) : -1;
 		if (anim >= 0)
 			animatorSetAnim(&sp->anim, anim);
+		if (sp->hasEquip) { // (its equipment's spawn animation, unless it's already on it; else stopped)
+			int e = sp->data->spawnEquipmentAnimation[0] ? animFind(sp->equip.set, sp->data->spawnEquipmentAnimation) : -1;
+			if (e >= 0) {
+				if (!sp->equip.visible || sp->equip.anim != e)
+					animatorSetAnim(&sp->equip, e);
+			} else {
+				animatorStop(&sp->equip);
+			}
+		}
 	}
 }
 
@@ -70,7 +79,24 @@ static void spawnerReset(SceneObject* o, Scene* s)
 		animatorSetAnim(&sp->anim, anim);
 	sp->anim.visible = o->startActive && sp->data->startVisible; // (the spawn animation shows it again)
 	o->flipped = sp->data->horizontalFlip;
+	if (sp->hasEquip) { // (its equipment's own animation, else stopped)
+		animatorReset(&sp->equip);
+		int e = sp->data->currentEquipmentAnimation[0] ? animFind(sp->equip.set, sp->data->currentEquipmentAnimation) : -1;
+		if (e >= 0)
+			animatorSetAnim(&sp->equip, e);
+		else
+			animatorStop(&sp->equip);
+	}
 	sp->state = SPAWNER_IDLE; // (Idle has no constructor)
+}
+
+void spawnerSetEquipment(AnimatedSpawner* sp, const AnimSet* set)
+{
+	if (!set)
+		return;
+	animatorInit(&sp->equip, set);
+	sp->equip.audible = &sp->obj.animAudible;
+	sp->hasEquip = true;
 }
 
 static void spawnerTick(SceneObject* o, Scene* s, float dt)
@@ -78,6 +104,8 @@ static void spawnerTick(SceneObject* o, Scene* s, float dt)
 	(void)s;
 	AnimatedSpawner* sp = (AnimatedSpawner*)o;
 	animatorTick(&sp->anim, dt);
+	if (sp->hasEquip && sp->equip.visible) // (after its FSM in the game: the order doesn't matter, drawing only)
+		animatorTick(&sp->equip, dt);
 	switch (sp->state) {
 	case SPAWNER_IDLE:
 		if (!sp->isPartOfCamBlock && o->visibleOnScreen)

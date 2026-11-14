@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 14
+#define LVL_VERSION 15
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -619,8 +619,10 @@ typedef struct {
 	int32_t  grenadeCountRank3;
 	int32_t  weightBlock;
 	int32_t  weightAttackForBlock;
+	float    rank2VulnerableDelay;
+	float    rank3VulnerableDelay;
 } LvlEnemyFields;
-_Static_assert(sizeof(LvlEnemyFields) == 3924, "LvlEnemyFields layout");
+_Static_assert(sizeof(LvlEnemyFields) == 3932, "LvlEnemyFields layout");
 
 typedef struct {
 	char     ninjaPowerBar1FilledSound[32];
@@ -2660,8 +2662,14 @@ typedef struct {
 	int32_t  horizontalFlip;
 	int32_t  shaderPaletteIndex;
 	char     renderPriority[32];
+	char     equipAnimSet[96];
+	char     currentEquipmentAnimation[48];
+	char     spawnEquipmentAnimation[48];
+	int32_t  shadowEnabled;
+	Rect     shadowDetectionZone;
+	float    shadowFloorHeightOverride;
 } LvlSpawner;
-_Static_assert(sizeof(LvlSpawner) == 260, "LvlSpawner layout");
+_Static_assert(sizeof(LvlSpawner) == 476, "LvlSpawner layout");
 
 typedef struct {
 	char     hitWallSound[48];
@@ -2828,8 +2836,13 @@ typedef struct {
 	int32_t  deactivationEvent;
 	int32_t  deactivateCount;
 	LvlIndex deactivateTargets[4];
+	char     deathSound[48];
+	char     landingSound[48];
+	int32_t  hasShadow;
+	int32_t  removeShadowEvent;
+	int32_t  shadowType;
 } LvlBreakableFields;
-_Static_assert(sizeof(LvlBreakableFields) == 864, "LvlBreakableFields layout");
+_Static_assert(sizeof(LvlBreakableFields) == 972, "LvlBreakableFields layout");
 
 typedef struct {
 	LvlCharClass       cls;

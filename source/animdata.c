@@ -99,8 +99,8 @@ static void fireEvents(Animator* a)
 		if (m->kind == TANM_MSG_EVENT) {
 			if (a->onEvent)
 				a->onEvent(a->eventCtx, a, animString(a->set, m->data));
-		} else if (m->kind == TANM_MSG_SOUND && gPlaySoundHook && a->visible && (!a->audible || *a->audible) &&
-		           !gContextLoading) {
+		} else if (m->kind == TANM_MSG_SOUND && gPlaySoundHook && !a->audioOff && a->visible &&
+		           (!a->audible || *a->audible) && !gContextLoading) {
 			gPlaySoundHook(animString(a->set, m->data));
 		}
 	}

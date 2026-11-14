@@ -16,6 +16,30 @@ enum { TENDERIZER_ACTION_OUT_OF_CONTROL = 4, TENDERIZER_ACTION_MACHINE_GUN, TEND
 
 static bool isTenderizer(const Enemy* e) { return e->boss && e->boss->isTenderizer; }
 
+// Its WarningIcon (drawing only): PlayRight, shown, from its start
+static void tenderizerWarningShow(Enemy* e)
+{
+	if (!e->warning.set)
+		return;
+	int i = animFind(e->warning.set, "Right");
+	if (i < 0)
+		return;
+	animatorSetAnim(&e->warning, i);
+	animatorReplay(&e->warning);
+	e->warning.playSpeed = 1;
+	e->warning.visible = true;
+}
+
+// ...ticked in the intro, hidden once it's done
+static void tenderizerWarningTick(Enemy* e, float dt)
+{
+	if (!e->warning.set)
+		return;
+	animatorTick(&e->warning, dt);
+	if (e->warning.finished)
+		e->warning.visible = false;
+}
+
 // ParisMath.Lerp (in doubles)
 static float tLerpd(double from, double to, double step) { return (float)((to - from) * step + from); }
 static float tClamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -407,6 +431,7 @@ static void tenderizerStateIntro(Enemy* e, Scene* s, int step, float dt)
 		if (!b->introStarted) {
 			updateMovementAnimation(e);
 			animatorStop(&b->passenger);
+			tenderizerWarningShow(e); // (_warning.PlayRight: the right edge's warning as it drives in)
 			sceneBroadcast(s, &c->obj, MSG_CUTSCENE_LOCK, NULL); // (message 14)
 			b->introStarted = true;
 			if (!d->isMidCutscene && gAudioHooks)
@@ -419,6 +444,7 @@ static void tenderizerStateIntro(Enemy* e, Scene* s, int step, float dt)
 			s->backgroundAmbient[3] = (uint8_t)(156.0f * t + 0.5f); // (Color.Lerp from transparent to (0,0,0,156))
 		}
 		c->localTimer += dt;
+		tenderizerWarningTick(e, dt);
 		float n = sineEaseOut((double)tClamp01((c->localTimer - 1.5f) / 2.0f));
 		float k = 0.3f;
 		for (int i = 0; i < s->playerCount; i++) {
@@ -465,6 +491,7 @@ static void tenderizerStateIntro(Enemy* e, Scene* s, int step, float dt)
 	case STEP_DESTRUCTOR:
 		c->minHP = 0;
 		sceneBroadcast(s, &c->obj, MSG_CUTSCENE_UNLOCK, NULL); // (message 15)
+		e->warning.visible = false;
 		animatorStop(&b->passenger);
 		stopIntro(e, s);
 		e->c.canBeHurt = true;
@@ -777,9 +804,12 @@ static void tenderizerStateMidCutsceneStart(Enemy* e, Scene* s, int step, float 
 		c->minHP = c->maxHP;
 		break;
 	case STEP_TICK: {
-		if (!b->introStarted)
-			b->introStarted = true; // (its warning icon: drawing only)
+		if (!b->introStarted) {
+			tenderizerWarningShow(e);
+			b->introStarted = true;
+		}
 		c->localTimer += dt;
+		tenderizerWarningTick(e, dt);
 		float n = sineEaseOut((double)tClamp01((c->localTimer - 1.5f) / 2.0f));
 		Vec3 a = b->tempPositionStart, t = b->tempPositionEnd;
 		c->obj.pos = (Vec3){ tLerpd(a.x, t.x, n), tLerpd(a.y, t.y, n), tLerpd(a.z, t.z, n) };
@@ -793,6 +823,7 @@ static void tenderizerStateMidCutsceneStart(Enemy* e, Scene* s, int step, float 
 		break;
 	}
 	case STEP_DESTRUCTOR:
+		e->warning.visible = false;
 		c->anim.playSpeed = 1;
 		break;
 	}
@@ -1050,6 +1081,13 @@ static void tenderizerReset(Enemy* e, Scene* s)
 {
 	struct BossState* b = B(e);
 	Character* c = C(e);
+	if (!e->warning.set && enemyWarningSet()) // (its WarningIcon: Init)
+		animatorInit(&e->warning, enemyWarningSet());
+	if (e->warning.set) { // (_warning.Reset: stopped; hidden)
+		animatorReset(&e->warning);
+		e->warning.paused = true;
+		e->warning.visible = false;
+	}
 	c->canBeMovedByClientAttack = false;
 	animatorReset(&b->passenger);
 	animatorStop(&b->passenger);

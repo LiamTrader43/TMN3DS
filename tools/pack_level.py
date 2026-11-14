@@ -733,6 +733,9 @@ def main():
             values["@isShredderClone"] = o["type"] == "SuperShredderClone"
             values["@cloneProjectileAttack"] = "SuperShredderTurretBlastProjectile" if o["type"] == "SuperShredderClone" else None
             values["@isBalloon"] = o["type"] == "BalloonMiniGame"
+            values["@hasShadow"] = p.get("HasShadow", True)  # (Character.HasShadow; RemoveShadowEvent's default PostDeath)
+            values["@removeShadowEvent"] = p.get("RemoveShadowEvent", "PostDeath")
+            values["@shadowType"] = p.get("ShadowType", "LevelDefault")
             values["@animSet"] = anim_path(p["AnimationSet"])
             values["@hasPreDeathFX"] = bool(p.get("PreDeathFXPath"))
             values["@hasDeathFX"] = bool(p.get("DeathFXPath"))
@@ -787,7 +790,8 @@ def main():
             values["@pickupVO"] = ["None", "Pizza", "NinjaPower", "SuperPizza", "Sushi"].index(p.get("PickupVO") or "None")
             values["@statusEffectType"] = STATUS_EFFECT_TYPES.index(p.get("StatusEffectType") or "Count")
             values["@hasShadow"] = (o["type"] == "FlyingPizza" and p.get("HasShadow", True)) or \
-                                   (o["type"] == "CrystalShardPickup" and p.get("HasShadow", True))
+                                   (o["type"] == "CrystalShardPickup" and p.get("HasShadow", True)) or \
+                                   (o["type"] == "CameoPickup" and p.get("HasShadow", True))  # (CameoPickup.RenderShadow)
             if o["type"] in ("CameoPickup", "SideMissionCollectible"):  # (story mode's)
                 values["@storyId"] = p.get("Id") or ""
                 values["@storyIdleAnim"] = p.get("IdleAnim", "Idle")
@@ -952,6 +956,10 @@ def main():
             # (its class's priority, BasicAnimatedGameObject, is no layer of the stage's: the default one)
             values["@renderPriority"] = p.get("InstanceRenderPriority") or ""
             values["AnimationSet"] = anim_path(p["AnimationSet"])
+            values["@equipAnimSet"] = anim_or_empty(p.get("EquipmentAnimationSet"))
+            values["@shadowEnabled"] = p.get("ShadowEnabled", False)
+            values["@shadowDetectionZone"] = p.get("ShadowDetectionZone") or [-8, -8, 16, 16]
+            values["@shadowFloorHeightOverride"] = p.get("ShadowFloorHeightOverride", -1)
             spawners.append(lf.pack(lf.SPAWNER_FIELDS, values, attack_index))
         pos = p.get("InitialPosition") or p["Position"]
         box = [int(v) for v in p["CollisionBox"]] if o["type"] == "Bumper" else [0, 0, 0, 0]

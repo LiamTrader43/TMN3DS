@@ -19,6 +19,10 @@ typedef struct AnimatedSpawner {
 	uint8_t           state;
 	bool              hasSpawned;      // IsBlockingWaveCompletion while false
 	bool              isPartOfCamBlock;
+	Animator          equip;           // _equipmentAnimator (EquipmentAnimationSet: the spear it holds; drawing only)
+	bool              hasEquip;
 } AnimatedSpawner;
 
 void spawnerInit(AnimatedSpawner* sp, const LvlSpawner* data, const LvlObject* obj, const AnimSet* set, Scene* s);
+// Its EquipmentAnimationSet's data (the host loads it; drawing only)
+void spawnerSetEquipment(AnimatedSpawner* sp, const AnimSet* set);

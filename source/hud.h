@@ -49,6 +49,9 @@ void hudButtonsPressed(Hud* h, bool a, bool x);
 void hudChallengeUpdate(Hud* h, bool completed, const char* text);
 // Story mode (MainHUD on message 34): a power level up's reward (its description and details, either may be empty),
 // with the character's portrait (its LevelComplete set, palette row), queued behind one showing
+// The options' Force classic palette (SettingsSaveGame.StaticForceClassicPalette): the power level popup's portrait in
+// the classic row (1)
+extern bool gForceClassicPalette;
 void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details);
 // Story mode: that portrait loaded now, so a power level up reads nothing from the SD card
 void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette);
@@ -77,3 +80,5 @@ void hudSurvivalTick(Hud* h, struct Survival* sm, float dt);
 void hudSurvivalDraw(Hud* h, const struct Survival* sm, float ox, float oy);
 // The game over's portal collapse: over the rest of the HUD (the panel and boss bars too), so drawn after hudDraw
 void hudSurvivalDrawCollapse(Hud* h, const struct Survival* sm);
+// MainHUD.RenderOverFade: the crystal acquired and challenge level increased messages again, over the context's fade
+void hudSurvivalDrawOverFade(Hud* h, const struct Survival* sm);

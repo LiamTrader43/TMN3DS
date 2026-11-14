@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #include "data.h"
 
@@ -563,7 +564,12 @@ static void groupPlay(Group* g, int playerID)
 
 // AudioManager's volumes, as the options set them (the settings' defaults: master 35%, music 42%, sound and voice
 // 75%). Kept outside A: they outlast the audio's restarts.
-static float gMasterVolume = 0.35f, gMusicOption = 0.42f, gSoundOption = 0.75f, gVoiceOption = 0.75f;
+#define DEFAULT_MASTER 0.35f
+#define DEFAULT_MUSIC  0.42f
+#define DEFAULT_SOUND  0.75f
+#define DEFAULT_VOICE  0.75f
+static float gMasterVolume = DEFAULT_MASTER, gMusicOption = DEFAULT_MUSIC, gSoundOption = DEFAULT_SOUND,
+             gVoiceOption = DEFAULT_VOICE;
 
 static void musicMix(void);
 
@@ -583,6 +589,13 @@ void audioSetVolumes(float master, float music, float sound, float voice)
 	applyVolumes();
 	if (A.ok)
 		musicMix(); // (the song playing at its new volume at once; sounds take theirs as they play)
+}
+
+void audioResetVolumes(void)
+{
+	// (the game's Options.ResetToDefaults sets master 100% and the others to EngineSettings' 80%, its first-run values;
+	// the port's first-run values fold the game's SoundSettings mix in, so they're these)
+	audioSetVolumes(DEFAULT_MASTER, DEFAULT_MUSIC, DEFAULT_SOUND, DEFAULT_VOICE);
 }
 
 void audioGetVolumes(float* master, float* music, float* sound, float* voice)
@@ -1242,7 +1255,28 @@ static void musicSubmitReady(void)
 	}
 }
 
-// Songs read whole into memory (audioPreloadMusic)
+static bool gRemix; // (AudioManager._musicSearchPath "Remix")
+
+void audioSetRemix(bool on) { gRemix = on; }
+
+// AudioManager.PlayMusic's search path: the song's file (relative to the data root, without its extension), in Remix
+// when the search path's set and the remix is there (the intro with it: one file here)
+static void songFile(const char* song, char* out, size_t size)
+{
+	if (gRemix) {
+		char rel[160], path[256];
+		snprintf(rel, sizeof(rel), "music/Remix/%s.mus", song);
+		dataPath(rel, path, sizeof(path));
+		struct stat st;
+		if (stat(path, &st) == 0) {
+			snprintf(out, size, "Remix/%s", song);
+			return;
+		}
+	}
+	snprintf(out, size, "%s", song);
+}
+
+// Songs read whole into memory (audioPreloadMusic), by their file (songFile's)
 #define MAX_PRELOADED_SONGS 4
 static struct {
 	char     name[64];
@@ -1250,8 +1284,10 @@ static struct {
 	size_t   size;
 } gPreloaded[MAX_PRELOADED_SONGS];
 
-bool audioPreloadMusic(const char* song)
+bool audioPreloadMusic(const char* songName)
 {
+	char song[64];
+	songFile(songName, song, sizeof(song));
 	int slot = -1;
 	for (int i = 0; i < MAX_PRELOADED_SONGS; i++) {
 		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, song))
@@ -1261,7 +1297,7 @@ bool audioPreloadMusic(const char* song)
 	}
 	if (slot < 0)
 		return false;
-	char rel[96];
+	char rel[80];
 	snprintf(rel, sizeof(rel), "music/%s.mus", song);
 	size_t size;
 	uint8_t* data = dataReadFile(rel, &size);
@@ -1324,10 +1360,14 @@ static bool musicStart(const char* name, bool hasIntro, bool loop, float volume,
 	musicFree();
 	gSong.asSound = asSound;
 	uint8_t head[MUSIC_HEAD];
-	char path[256];
+	char path[256], file[64];
+	if (asSound) // (a sound of its own: never a remix)
+		snprintf(file, sizeof(file), "%s", name);
+	else
+		songFile(name, file, sizeof(file));
 	int pre = -1;
 	for (int i = 0; i < MAX_PRELOADED_SONGS && pre < 0; i++)
-		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, name))
+		if (gPreloaded[i].data && !strcasecmp(gPreloaded[i].name, file))
 			pre = i;
 	if (pre >= 0) {
 		if (gPreloaded[pre].size < sizeof(head) || memcmp(gPreloaded[pre].data, "TMUS", 4) != 0)
@@ -1336,7 +1376,7 @@ static bool musicStart(const char* name, bool hasIntro, bool loop, float volume,
 		gSong.mem = gPreloaded[pre].data;
 		gSong.memSize = gPreloaded[pre].size;
 	} else {
-		snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", name);
+		snprintf(path, sizeof(path), TMN_DATA_ROOT "music/%s.mus", file);
 		readerStart();
 		if (!gReader) { // (no reader: opened here)
 			FILE* f = fopen(path, "rb");

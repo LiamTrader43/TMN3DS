@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "data.h"
+
 #define SCREEN_W 400
 #define SCREEN_H 240
 // Decorative anims don't know their size until their set is loaded; treat anything this close to the
@@ -359,6 +361,42 @@ static void fadeEnd(void)
 	gFading = false;
 }
 
+// Renderer.Render with a color (c', a) over a sprite, in its shader (the Enforcer's shield's red pass, in its flash):
+// the shaded texel times the color's RGB, its alpha times a, through premultiplied blending, so the color's added in
+// full where the sprite is and what's behind kept times 1 - t a (the game's textures premultiplied: t c c'). Here
+// citro2d's stages give the shaded c and t (its tint the flash's, or none), texture stage 4 makes that c t and t a (a
+// from its constant), stage 5 c t c' (c' from its constant), blended ONE, ONE_MINUS_SRC_ALPHA.
+static void premulColorBegin(u32 color)
+{
+	fadeEnd();
+	C2D_Flush();
+	C3D_TexEnv* e = C3D_GetTexEnv(4);
+	C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, 0);
+	C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, 0);
+	C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_CONSTANT, 0);
+	C3D_TexEnvOpAlpha(e, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA, 0);
+	C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
+	C3D_TexEnvColor(e, C2D_Color32(255, 255, 255, (u8)(color >> 24)));
+	C3D_TexEnv* e5 = C3D_GetTexEnv(5);
+	C3D_TexEnvSrc(e5, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, 0);
+	C3D_TexEnvOpRgb(e5, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, 0);
+	C3D_TexEnvFunc(e5, C3D_RGB, GPU_MODULATE);
+	C3D_TexEnvSrc(e5, C3D_Alpha, GPU_PREVIOUS, 0, 0);
+	C3D_TexEnvOpAlpha(e5, GPU_TEVOP_A_SRC_ALPHA, 0, 0);
+	C3D_TexEnvFunc(e5, C3D_Alpha, GPU_REPLACE);
+	C3D_TexEnvColor(e5, color | 0xFF000000u);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+}
+
+static void premulColorEnd(void)
+{
+	C2D_Flush();
+	C3D_TexEnvInit(C3D_GetTexEnv(4));
+	C3D_TexEnvInit(C3D_GetTexEnv(5));
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+	               GPU_ONE_MINUS_SRC_ALPHA);
+}
+
 static void drawImage(const Stage* st, const TstgImage* img, float left, float top, uint8_t flags,
                       const C2D_ImageTint* tint)
 {
@@ -418,25 +456,45 @@ static int findPriority(const Stage* st, const char* name)
 
 // Characters' shadows (ShadowRenderer, silhouette type): the current frame, black, squashed to a quarter
 // of its height (and to three quarters overall in mid-air) on the ground below. The game draws all
-// shadows into one layer that it lays over the stage at 75% opacity; with one character, drawing the
-// shadow directly at that opacity is the same.
+// shadows into one layer (GameObjectLayer's shadow render target) that it lays over the stage at 75% opacity
+// (EngineSettings.ShadowOpacity): where shadows overlap (a character's and its weapon's, two characters') it's no
+// darker. Here each is drawn straight on at that opacity, each pixel darkened once (shadowLayerState).
 #define SHADOW_OPACITY 0.75f
-static void drawShadow(const StageActor* ac, float viewX, float viewY)
+// (the shadows' pass: the first shadow over a pixel lifts its depth to this, its test GREATER, so the others over it
+// are cut there; then the same shadows again, depth only, put it back)
+#define SHADOW_LAYER_DEPTH 0.6f
+static float gShadowDepth = 0.5f;
+static bool  gShadowRestore;
+
+// 1: drawing the shadows; 2: putting the depth back where they were drawn; 0: done (citro2d's own state)
+static void shadowLayerState(int pass)
 {
-	float floorZ = ac->floorHeight;
-	if ((int)ac->z < 0 || (int)floorZ < 0)
-		return;
-	uint32_t frame = ac->hasShadowFrame ? ac->shadowFrame : ac->frame;
-	const TanmFrame* f = &ac->set->frames[frame];
+	C2D_Flush();
+	if (pass == 1) {
+		C3D_AlphaTest(true, GPU_GREATER, 0);
+		C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL);
+	} else if (pass == 2) {
+		C3D_AlphaTest(true, GPU_GREATER, 0);
+		C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_DEPTH);
+	} else {
+		C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+		C3D_AlphaTest(false, GPU_ALWAYS, 0);
+	}
+	gShadowDepth = pass == 1 ? SHADOW_LAYER_DEPTH : 0.5f;
+	gShadowRestore = pass == 2;
+}
+// (ShadowRenderer.Render's silhouette: one source's frame)
+static void drawSilhouetteShadow(const AnimSet* set, uint32_t frame, bool flipX, bool flipY, float shadowX, float shadowY,
+                                 float air, float viewX, float viewY)
+{
+	const TanmFrame* f = &set->frames[frame];
 	if (f->rectW <= 0)
 		return;
-	float air = fmaxf(ac->z - fmaxf(floorZ, 0), 0);
-	float shadowX = ac->x, shadowY = ac->y - fmaxf(floorZ, 0);
 	// The frame's offset from its origin, mirrored when flipped (AnimatedObject2dData.GetDrawArguments).
 	float offX = (float)-f->rectX, offY = (float)-f->rectY;
-	if (ac->flipX)
+	if (flipX)
 		offX = (float)f->rectW - offX;
-	if (ac->shadowFlipY)
+	if (flipY)
 		offY = (float)f->rectH - offY;
 	float w = (float)f->rectW, h = (float)f->rectH * 0.25f;
 	if (air >= 20) {
@@ -445,8 +503,163 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	}
 	h = fmaxf((float)(int)h, 3);
 	offY = offY * 0.25f + (float)(int)(4.0f + air * 0.0f);
-	animDrawSilhouette(ac->set, 0, frame, ac->flipX, ac->shadowFlipY, shadowX - offX - viewX, shadowY - offY - viewY, w, h, 0.5f,
+	animDrawSilhouette(set, 0, frame, flipX, flipY, shadowX - offX - viewX, shadowY - offY - viewY, w, h, gShadowDepth,
 	                   C2D_Color32f(0, 0, 0, SHADOW_OPACITY));
+}
+
+static void drawShadow(const StageActor* ac, float viewX, float viewY)
+{
+	float floorZ = ac->floorHeight, z = ac->hasShadowZ ? ac->shadowZ : ac->z;
+	// (a reticle's drawn over a pit too)
+	if (((int)z < 0 && !ac->shadowFromPit) || ((int)floorZ < 0 && !(ac->shadowBlobSet && ac->shadowReticle)))
+		return;
+	if (ac->shadowMask && !gShadowRestore) { // (the Statue's: through its shadow mask; its depth put back unmasked)
+		const StageMask* m = ac->shadowMask;
+		StageActor plain = *ac;
+		plain.shadowMask = NULL;
+		stageMaskBegin(m, viewX, viewY);
+		shadowLayerState(1); // (the mask in: the shadows' own test again, against it too)
+		drawShadow(&plain, viewX, viewY);
+		stageMaskEnd(m, viewX, viewY);
+		shadowLayerState(1);
+		return;
+	}
+	float air = fmaxf(z - fmaxf(floorZ, 0), 0);
+	float shadowX = ac->x, shadowY = ac->y - fmaxf(floorZ, 0);
+	if (ac->shadowBlobSet) { // (its blob animator, at the shadow's place: Blob scaled 0.75 from 20 up; a reticle too,
+	                         // into the same layer)
+		C2D_ImageTint t;
+		C2D_PlainImageTint(&t, C2D_Color32f(1, 1, 1, SHADOW_OPACITY), 0);
+		animDrawFrameScaled(ac->shadowBlobSet, 0, ac->shadowBlobFrame, shadowX - viewX, shadowY - viewY, gShadowDepth,
+		                    false, ac->shadowBlobScale > 0 ? ac->shadowBlobScale : 1, &t);
+		return;
+	}
+	drawSilhouetteShadow(ac->set, ac->hasShadowFrame ? ac->shadowFrame : ac->frame, ac->flipX, ac->shadowFlipY, shadowX,
+	                     shadowY, air, viewX, viewY);
+	if (ac->shadowEquipSet) // (_shadowEquipment, at the same floor)
+		drawSilhouetteShadow(ac->shadowEquipSet, ac->shadowEquipFrame, ac->flipX, false, shadowX, shadowY, air, viewX, viewY);
+	if (ac->shadowVehicleSet) // (its board: the shadow's source switched to the vehicle animator)
+		drawSilhouetteShadow(ac->shadowVehicleSet, ac->shadowVehicleFrame, ac->shadowVehicleFlipX, false, shadowX, shadowY,
+		                     air, viewX, viewY);
+}
+
+// Its board (riding: Character.RenderFlat), its back spark before it
+static void drawBoard(const StageActor* ac, float viewX, float viewY)
+{
+	if (ac->boardSparkSet)
+		animDrawFrame(ac->boardSparkSet, 0, ac->boardSparkFrame, ac->boardSparkX - viewX, ac->boardSparkY - viewY, 0.5f,
+		              false);
+	animDrawFrame(ac->boardSet, 0, ac->boardFrame, ac->boardX - viewX, ac->boardY - viewY, 0.5f, ac->boardFlipX);
+}
+
+bool stageMaskLoad(StageMask* m, const char* base, float playfieldW)
+{
+	memset(m, 0, sizeof(*m));
+	char path[96];
+	snprintf(path, sizeof(path), "%s.txt", base);
+	size_t size;
+	char* txt = dataReadFile(path, &size);
+	if (!txt)
+		return false;
+	char buf[64];
+	snprintf(buf, sizeof(buf), "%.*s", (int)(size < sizeof(buf) - 1 ? size : sizeof(buf) - 1), txt);
+	free(txt);
+	int fx = 1;
+	if (sscanf(buf, "%d %d %d", &m->w, &m->h, &fx) < 2 || m->w <= 0 || m->h <= 0)
+		return false;
+	snprintf(path, sizeof(path), "%s.t3x", base);
+	if (!dataLoadTexture(path, &m->tex))
+		return false;
+	// (_scale: the playfield's width over the game's map width, both ways; a halved map's pixels twice as wide)
+	float scale = playfieldW / (float)(m->w * (fx > 0 ? fx : 1));
+	m->sx = scale * (float)(fx > 0 ? fx : 1);
+	m->sy = scale;
+	m->ok = true;
+	return true;
+}
+
+void stageMaskFree(StageMask* m)
+{
+	if (m->ok)
+		C3D_TexDelete(&m->tex);
+	m->ok = false;
+}
+
+// (the map over the playfield, at that depth, alpha tested: only its blocked pixels)
+static void maskDraw(const StageMask* m, float viewX, float viewY, float depth)
+{
+	Tex3DS_SubTexture sub = { .width = (u16)m->w, .height = (u16)m->h, .left = 0, .top = 1,
+	                          .right = (float)m->w / m->tex.width, .bottom = 1.0f - (float)m->h / m->tex.height };
+	C2D_Image img = { (C3D_Tex*)&m->tex, &sub };
+	C2D_DrawImageAt(img, -viewX, -viewY, depth, NULL, m->sx, m->sy);
+}
+
+void stageMaskBegin(const StageMask* m, float viewX, float viewY)
+{
+	if (!m || !m->ok)
+		return;
+	C2D_Flush();
+	C3D_AlphaTest(true, GPU_GREATER, 0);
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_DEPTH);
+	maskDraw(m, viewX, viewY, 0.9f);
+	C2D_Flush();
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+	C3D_AlphaTest(false, GPU_ALWAYS, 0);
+}
+
+void stageMaskEnd(const StageMask* m, float viewX, float viewY)
+{
+	if (!m || !m->ok)
+		return;
+	C2D_Flush();
+	C3D_AlphaTest(true, GPU_GREATER, 0);
+	C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_DEPTH);
+	maskDraw(m, viewX, viewY, 0.5f);
+	C2D_Flush();
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL); // (citro2d's)
+	C3D_AlphaTest(false, GPU_ALWAYS, 0);
+}
+
+static void (*gFlatHook)(void* ctx, float viewX, float viewY);
+static void* gFlatHookCtx;
+
+void stageSetFlatHook(void (*hook)(void* ctx, float viewX, float viewY), void* ctx)
+{
+	gFlatHook = hook;
+	gFlatHookCtx = ctx;
+}
+
+// OutlineShader (Is8Way false): every pixel outside a frame's opaque pixels with one of them left, right, above or below
+// it, in one color. Drawn as the frame's silhouette a pixel each way; ringOnly keeps those off the frame's own pixels
+// (the outline trail's afterimages, nothing drawn over them): its silhouette first marks the depth buffer (alpha
+// tested, nothing drawn), the four copies are depth-tested against it, and the mark is put back to the 2D depth after.
+// Without ringOnly the frame itself is drawn over them right after, which comes to the same.
+static void drawOutline(const AnimSet* set, uint32_t frame, float x, float y, bool flipX, u32 color, bool ringOnly)
+{
+	const TanmFrame* f = &set->frames[frame];
+	if (f->rectW <= 0 || f->rectH <= 0)
+		return;
+	float left = flipX ? x - (float)f->rectX - (float)f->rectW : x + (float)f->rectX, top = y + (float)f->rectY;
+	float w = (float)f->rectW, h = (float)f->rectH;
+	if (ringOnly) {
+		C2D_Flush();
+		C3D_AlphaTest(true, GPU_GREATER, 0);
+		C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_DEPTH);
+		animDrawSilhouette(set, 0, frame, flipX, false, left, top, w, h, 0.9f, color);
+		C2D_Flush();
+		C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL);
+	}
+	static const float d[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
+	for (int i = 0; i < 4; i++)
+		animDrawSilhouette(set, 0, frame, flipX, false, left + d[i][0], top + d[i][1], w, h, 0.5f, color);
+	if (ringOnly) {
+		C2D_Flush();
+		C3D_DepthTest(true, GPU_ALWAYS, GPU_WRITE_DEPTH);
+		animDrawSilhouette(set, 0, frame, flipX, false, left, top, w, h, 0.5f, color);
+		C2D_Flush();
+		C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_ALL); // (citro2d's)
+		C3D_AlphaTest(false, GPU_ALWAYS, 0);
+	}
 }
 
 // ---- The port's stereoscopic 3D: each layer at a depth (the eyes' views moved apart by it) ----
@@ -540,7 +753,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	float cx = centerX, cy = centerY;
 	static DrawItem* items; // (and after them, as many again: the sort's scratch)
 	static uint32_t capacity;
-	uint32_t need = h->spriteCount + h->animCount + actorCount * 4 + 1;
+	uint32_t need = h->spriteCount + h->animCount + actorCount * 4 + 4;
 	if (need > capacity) {
 		free(items);
 		items = malloc(need * 2 * sizeof(DrawItem));
@@ -614,6 +827,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		if (!actors[i].set || actorOffScreen(&actors[i], viewX0))
 			continue;
 		int priority = actorPriority;
+		bool top = false; // (priority 0, an animator's Render(): in front of every layer)
 		if (actors[i].layer && actors[i].layer[0]) {
 			// A named layer (one the stage lacks, such as HUD, goes over everything).
 			int found = 0;
@@ -628,13 +842,16 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 					layerPriorities[layerCount++] = priority;
 				}
 			}
-			if (priority < 0)
+			if (priority < 0) {
 				priority = st->hdr->priorityCount - 1;
+				top = true;
+			}
 		}
 		// Inside a pit: behind the ground over it (its PitObjects layer), from a layer in front of that
 		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
 			priority = pitPriority;
 		float key = st->listOrder ? listKey(priority, actors[i].beforeStageAnims ? 0 : 2, (uint32_t)i)
+		          : top           ? (float)h->priorityCount * 100000.0f + actors[i].y // (after the last layer, its overlay too)
 		                          : sortKey(st, priority, actors[i].y);
 		items[n++] = (DrawItem){ key, 2, (uint16_t)priority, i };
 		if (actors[i].charOverlaySet)
@@ -647,6 +864,11 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		// (Its board: drawn flat right after its shadow.)
 		if (actors[i].boardSet)
 			items[n++] = (DrawItem){ flatKey, 5, flatPriority, i };
+	}
+	// (the flat pass's hook, just under the shadows: the puddles' ripples)
+	if (gFlatHook && n < capacity) {
+		float hookKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99998.0f : sortKey(st, actorPriority, -2);
+		items[n++] = (DrawItem){ hookKey, 7, (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority), 0 };
 	}
 	sortDrawItems(items, items + capacity, n);
 
@@ -682,7 +904,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				fadeBegin();
 			else
 				fadeEnd();
-			animDrawFrameTinted(an->set, 0, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
+			animDrawFrameTinted(an->set, a->variant, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
 			                    faded ? &fade : NULL);
 		} else if (items[k].kind == 2) {
 			const StageActor* ac = &actors[items[k].index];
@@ -692,8 +914,15 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			bool faded = ac->colorFade && !ac->tinted && ac->alpha > 0 && ac->alpha < 1 &&
 			             fadeTint(ac->alpha, &fade, &fadeHidden);
 			if (!faded || ac->hidden || ac->clipped || ac->ghostCount || ac->underlaySet || ac->overlaySet ||
-			    (ac->vfxSet && ac->vfxBehind))
+			    (ac->vfxSet && ac->vfxBehind) || ac->outline || ac->outlineGhostCount)
 				fadeEnd();
+			// (a mutation's outline trail: outlines only, under everything of it)
+			for (int g = 0; g < ac->outlineGhostCount; g++)
+				drawOutline(ac->set, ac->outlineGhosts[g].frame, ac->outlineGhosts[g].x - viewX,
+				            ac->outlineGhosts[g].y - viewY, ac->outlineGhosts[g].flipX, ac->outlineGhosts[g].color, true);
+			// (its outline, before any flash's drawing mode: under it, which covers their part on its own pixels)
+			if (ac->outline && !ac->hidden && !ac->clipped)
+				drawOutline(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, ac->flipX, ac->outlineColor, false);
 			// Trail.Render: the afterimages, before (under) the character
 			for (int g = 0; g < ac->ghostCount; g++) {
 				C2D_ImageTint gt;
@@ -728,14 +957,23 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				const C2D_ImageTint* t = faded ? &fade : useTint ? &tint : NULL;
 				if (faded)
 					fadeBegin();
-				if (scale != 1)
-					animDrawFrameScaled(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
-					                    scale, t);
+				if (ac->multiply) { // (in its flash, if it has one: its tint)
+					premulColorBegin(ac->multiply);
+					animDrawFrameTinted(ac->set, ac->variant, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                    t);
+					premulColorEnd();
+				} else if (scale != 1)
+					animDrawFrameScaled(ac->set, ac->variant, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
+					                    ac->flipX, scale, t);
 				else if (ac->flipY || ac->rotation != 0)
 					animDrawFrameEx(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
 					                ac->flipY, ac->rotation, t);
 				else
-					animDrawFrameTinted(ac->set, 0, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX, t);
+					animDrawFrameTinted(ac->set, ac->variant, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                    t);
+				if (ac->rankSet) // (Enemy.RenderCustomOverlay: its armor, its priority, after it and its flash)
+					animDrawFrameScaled(ac->rankSet, 0, ac->rankFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+					                    scale, t);
 				if (ac->vfxSet || ac->underlaySet || (ac->overlaySet && !faded))
 					fadeEnd();
 			}
@@ -751,8 +989,20 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				animEndFlash();
 			if (ac->trailMode)
 				animEndTrail();
-			if (ac->vfxSet && !ac->vfxBehind)
+			if (ac->vfxSet && !ac->vfxBehind && ac->vfxTinted) { // (TintedFlashEffect.Render(_vfxLayerAnimator))
+				if (ac->tinted && ac->flashMode)
+					animBeginFlash(ac->tint, ac->tintBlend);
+				if (ac->trailMode)
+					animBeginTrail(ac->trailColor);
+				animDrawFrameTinted(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
+				                    useTint ? &tint : NULL);
+				if (ac->tinted && ac->flashMode)
+					animEndFlash();
+				if (ac->trailMode)
+					animEndTrail();
+			} else if (ac->vfxSet && !ac->vfxBehind) {
 				animDrawFrame(ac->vfxSet, 0, ac->vfxFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX);
+			}
 			if (ac->underlaySet && ac->underlayOver) // (its priority just before the actor's: over its VFX layer too)
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,
 				              ac->flipX);
@@ -762,8 +1012,10 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			C2D_DrawRectSolid(0, 0, 0.5f, SCREEN_W, SCREEN_H, C2D_Color32(c[0], c[1], c[2], c[3]));
 		} else if (items[k].kind == 5) {
 			fadeEnd();
-			const StageActor* ac = &actors[items[k].index];
-			animDrawFrame(ac->boardSet, 0, ac->boardFrame, ac->boardX - viewX, ac->boardY - viewY, 0.5f, ac->boardFlipX);
+			drawBoard(&actors[items[k].index], viewX, viewY);
+		} else if (items[k].kind == 7) {
+			fadeEnd();
+			gFlatHook(gFlatHookCtx, viewX, viewY);
 		} else if (items[k].kind == 6) {
 			// Character._overlayAnimator (drawn when the character's animator is: its tinted flash too), at its offset
 			fadeEnd();
@@ -784,8 +1036,26 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			if (ac->trailMode)
 				animEndTrail();
 		} else {
+			// The shadows' layer (GameObjectLayer.Render: every shadow into its render target, laid over at the shadow
+			// priority, then each object's RenderFlat): the run of shadows at this place, each pixel darkened once,
+			// then the boards drawn flat with them
 			fadeEnd();
-			drawShadow(&actors[items[k].index], viewX, viewY);
+			uint32_t end = k;
+			while (end < n && (items[end].kind == 3 || items[end].kind == 5) && items[end].key == items[k].key)
+				end++;
+			for (int pass = 1; pass <= 2; pass++) {
+				shadowLayerState(pass);
+				for (uint32_t j = k; j < end; j++)
+					if (items[j].kind == 3)
+						drawShadow(&actors[items[j].index], viewX0 - (items[j].priority < shiftCount ? shift[items[j].priority] : 0),
+						           viewY);
+			}
+			shadowLayerState(0);
+			for (uint32_t j = k; j < end; j++)
+				if (items[j].kind == 5)
+					drawBoard(&actors[items[j].index], viewX0 - (items[j].priority < shiftCount ? shift[items[j].priority] : 0),
+					          viewY);
+			k = end - 1;
 		}
 	}
 	fadeEnd();

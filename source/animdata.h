@@ -63,6 +63,7 @@ typedef struct Animator {
 	AnimEventFn    onEvent;          // optional
 	void*          eventCtx;
 	const bool*    audible;          // its object's IsAudibleOnScreen (NULL: always, as an animator's own default)
+	bool           audioOff;         // !AudioMessageEnabled (a mutated player's own animator: its sounds not played)
 } Animator;
 
 // AudioManager.PlaySound for animations' sound messages (and the game's other sounds by name): set by the game

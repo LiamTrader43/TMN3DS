@@ -1127,6 +1127,16 @@ static bool statueRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 }
 
 // Drawing: the statue's layers (back arm, Krang, antenna, effect, front arm) and where they are
+// StatueOfTyranny.RenderShadow's base shadow: only through its Tiara Laser (and its moves to and from it)
+bool enemyStatueBodyShadow(const Enemy* e)
+{
+	if (!isStatue(e))
+		return true;
+	uint8_t s = e->c.state;
+	return s == ST_TIARA_LASER || ((s == ST_MOVE_TO_ATTACK_POSITION || s == ST_RETURN_FROM_ATTACK_POSITION) &&
+	                               e->boss->statue->moveToAttackNextState == ST_TIARA_LASER);
+}
+
 const Animator* enemyStatueLayer(const Enemy* e, int i, float* x, float* y, float* z)
 {
 	if (!isStatue(e))

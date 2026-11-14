@@ -130,6 +130,7 @@ static const struct {
 	{ "GameInfo.SelectRandomizedFX", "Helpers.Shuffle" },
 	// Enemy.StopAttack, inlined into RoadkillRodney's attack loop late in the run.
 	{ "RoadkillRodney.StateAttackLoop", "Enemy.StopAttack" },
+	{ "RoadkillRodneySurvival.StateGrenadeDrop < FSM.ChangeState", "Enemy.StopAttack" },
 	{ "RoadkillRodney.StateLassoAttack", "Enemy.StopAttack" },
 	{ "RoadkillRodney.StateLassoGrab", "Enemy.StopAttack" },
 	{ "FootAxe.StateAttackDefault", "Enemy.StopAttack" },
@@ -861,6 +862,12 @@ int main(int argc, char** argv)
 	bool verbose = argc > 8 && !strcmp(argv[8], "-v");
 	if (getenv("SCNSOUNDS"))
 		gPlaySoundHook = printSound;
+	// (the options the recording was made with: SCNAUTOBACK=1 Automatic back attacks on, SCNFLICK=1 Sprint on analog
+	// flick on)
+	if (getenv("SCNAUTOBACK") && atoi(getenv("SCNAUTOBACK")))
+		gAutoBackAttack = true;
+	if (getenv("SCNFLICK") && atoi(getenv("SCNFLICK"))) // (Sprint on analog flick on)
+		gSprintOnAnalogFlickOverride = 1;
 
 	// (a survival run's next dimension: its level and stage loaded in place of the last's, the run going on from the
 	// frame of the switch)
@@ -974,7 +981,9 @@ reload:;
 	const AnimSet* warningSet = loadSet(romfs, "anim/HUD/Warning/Warning.anm");
 	enemySetWarningSet(warningSet);
 	hazardSetWarningSet(warningSet);
-	gGrabEscapeMash = true; // (the oracle runs without settings: SettingsSaveGame.staticGrabEscapeType starts true)
+	// (the oracle runs without settings: SettingsSaveGame.staticGrabEscapeType starts true; SCNGRABHOLD=1 for one
+	// recorded with it false)
+	gGrabEscapeMash = !(getenv("SCNGRABHOLD") && atoi(getenv("SCNGRABHOLD")));
 	const LvlSpawner* spawnerData = (const LvlSpawner*)(lvl + lh->spawnersOffset);
 	const LvlPool* poolData = (const LvlPool*)(lvl + lh->poolsOffset);
 	AnimatedSpawner* spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
@@ -1215,7 +1224,10 @@ reload:;
 		// SCNWAVESEED), then the dimension's context: SurvivalManager.LoadDimension's scene (spawner off, Init, Reset,
 		// SwitchToScene: in play)
 		if (resumeFrame < 0) // (a next dimension: the run's SurvivalInfo goes on)
-			survivalInfoStart(&gSurvInfo, sv, getenv("SCNWAVESEED") ? atoi(getenv("SCNWAVESEED")) : 1, -1, 0);
+			// (SCNDIMENSION set: the oracle's run forced into its first dimension, the level's here)
+			survivalInfoStart(&gSurvInfo, sv, getenv("SCNWAVESEED") ? atoi(getenv("SCNWAVESEED")) : 1,
+			                  getenv("SCNDIMENSION") && getenv("SCNDIMENSION")[0] ? sv->dimension : -1,
+			                  getenv("SCNSKIPLEVEL") ? atoi(getenv("SCNSKIPLEVEL")) : 0); // (SurvivalInfo.SkipToLevel)
 		if (gSurvInfo.currentDimension != sv->dimension) {
 			fprintf(stderr, "the run starts in dimension %d, the level is %d\n", gSurvInfo.currentDimension, sv->dimension);
 			return 2;

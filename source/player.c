@@ -90,6 +90,8 @@ static void mutOnStateGetUp(Player* p, int step);
 static void mutOnStateHurt(Player* p, int step);
 static void mutOnStateIdleAnim(Player* p, int step);
 static void mutOnStateCelebration(Player* p, int step);
+static bool sprintOnAnalogFlick(const Player* p);
+static bool shouldDoBackKickAttack(Player* p);
 #define ATTACK_SLOT_MUTATION (-2) // (CurrentPlayerAttack: a mutation's attack, in c.currentAttack)
 static Ctx ctxOf(Player* p) { return (Ctx){ p, p->in, p->c.scene->map, p->c.scene->camera }; }
 
@@ -552,9 +554,9 @@ static void removeStatusEffect(Player* p, int type)
 	if (i < 0)
 		return;
 	if (type == PLAYER_STATUS_INFINITE_NINJA_POWER && p->c.flash.active && p->c.flash.anim == &p->infiniteNinjaPowerFlash)
-		flashStop(&p->c.flash); // (and the trail's hue override: drawing only)
+		playerStopTintedFlash(p); // (and the trail's hue override: drawing only)
 	else if (type == PLAYER_STATUS_WHIRLWIND && p->c.flash.active && p->c.flash.anim == &p->whirlwindFlash)
-		flashStop(&p->c.flash);
+		playerStopTintedFlash(p);
 	memmove(&p->statusEffects[i], &p->statusEffects[i + 1], (size_t)(p->statusEffectCount - i - 1) * sizeof(p->statusEffects[0]));
 	p->statusEffectCount--;
 }
@@ -989,7 +991,7 @@ static void startSprintCheck(Ctx* c)
 	if (!c->in)
 		return;
 	float ax = c->in->analogPressedX, ay = c->in->analogPressedY;
-	if (p->settings->sprintOnAnalogFlick) {
+	if (sprintOnAnalogFlick(p)) {
 		if (fabsf(ax) > fabsf(ay)) {
 			p->sprintAnalogFlickTimer = p->settings->sprintAnalogFlickTime;
 			p->sprintDir = signf(ax);
@@ -1007,7 +1009,7 @@ static void startSprintCheck(Ctx* c)
 
 static void updateSprintCheck(Player* p, float dt, bool checkInMovement)
 {
-	bool flick = p->settings->sprintOnAnalogFlick;
+	bool flick = sprintOnAnalogFlick(p);
 	if (flick && p->sprintAnalogFlickTimer > 0) {
 		p->sprintAnalogFlickTimer -= dt;
 	} else if (p->sprintAnalogDoubleTapTimer > 0) {
@@ -1049,7 +1051,7 @@ static bool trySprint(Ctx* c, bool checkInMovement)
 		if (p->sprintAnalogCheckDoubleTap && p->sprintAnalogDoubleTapTimer > 0 && signf(ax) == p->sprintDir &&
 		    fabsf(ax) > fabsf(ay))
 			return true;
-	} else if (p->settings->sprintOnAnalogFlick && p->sprintAnalogFlickTimer > 0) {
+	} else if (sprintOnAnalogFlick(p) && p->sprintAnalogFlickTimer > 0) {
 		return true;
 	}
 	return false;
@@ -1452,6 +1454,9 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 			p->trailActive = true;
 			flashStartColor(&p->c.flash, FLASH_MODE_TRAIL, p->pf->specialFlashColor, 0, gSettings.specialFlashInterval,
 			                gSettings.specialFlashIntervalTimeVisible);
+			if (playerIsMutationApplied(p)) // (the mutation's too: drawing only)
+				flashStartColor(&p->mutation.flash, FLASH_MODE_TRAIL, p->pf->specialFlashColor, 0,
+				                gSettings.specialFlashInterval, gSettings.specialFlashIntervalTimeVisible);
 		}
 	} else if (!strcmp(event, "SpecialHold")) {
 		if (p->specialActivationCanHoldFrame)
@@ -1490,8 +1495,9 @@ static void checkIdleInputs(Ctx* c, float dt, bool canGoIdle)
 			return;
 		}
 		// (Sandwich, tubular spin and homerun attacks need other players or enemies.)
-		if (tryStartAttack(p, TCHR_ATTACK_STATIONARY1))
-			changeState(c, PLAYER_STATE_STATIONARY_ATTACK);
+		bool back = shouldDoBackKickAttack(p);
+		if (tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_STATIONARY1))
+			changeState(c, back ? PLAYER_STATE_BACK_KICK : PLAYER_STATE_STATIONARY_ATTACK);
 	} else if (shouldTaunt(p)) {
 		changeState(c, canUseRadicalMode(p) ? PLAYER_STATE_RADICAL_MODE_START : PLAYER_STATE_TAUNT);
 	} else if (shouldRevive(c)) {
@@ -1619,9 +1625,10 @@ static void stateWalk(Ctx* c, int step, float dt)
 				startMutationAttack(p, p->mutation.standardMoving ? p->mutation.standardMoving : p->mutation.standard);
 				return;
 			}
-			// (Back kicks, sandwich and homerun attacks need enemies.)
-			if (tryStartAttack(p, TCHR_ATTACK_MOVING1))
-				changeState(c, PLAYER_STATE_MOVING_ATTACK);
+			// (Sandwich and homerun attacks need other players.)
+			bool back = shouldDoBackKickAttack(p);
+			if (tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_MOVING1))
+				changeState(c, back ? PLAYER_STATE_BACK_KICK : PLAYER_STATE_MOVING_ATTACK);
 			if (p->c.stateChanged)
 				return;
 			break;
@@ -1649,7 +1656,7 @@ static void stateWalk(Ctx* c, int step, float dt)
 			if (doSprintCheck(c, false))
 				return;
 			if (p->sprintDigitalDoubleTapTimer <= 0 &&
-			    (p->settings->sprintOnAnalogFlick || p->sprintAnalogDoubleTapTimer <= 0)) {
+			    (sprintOnAnalogFlick(p) || p->sprintAnalogDoubleTapTimer <= 0)) {
 				changeState(c, PLAYER_STATE_IDLE);
 				return;
 			}
@@ -1777,7 +1784,7 @@ static void stateSprint(Ctx* c, int step, float dt)
 			return;
 		}
 		Vec2 d = getDirection(c);
-		if (d.x == 0 && d.y == 0 && !p->settings->sprintOnAnalogFlick) {
+		if (d.x == 0 && d.y == 0 && !sprintOnAnalogFlick(p)) {
 			if (p->c.localTimer >= (mutApplied(p) ? p->mutation.info->sprintMinimumDuration : p->settings->sprintMinimumDuration)) {
 				changeState(c, PLAYER_STATE_IDLE);
 				return;
@@ -2163,7 +2170,8 @@ static void baseStateAttack(Ctx* c, int step, float dt, bool enableInterruptWith
 			const AttackStats* ca = p->c.currentAttack;
 			mutNext = ca ? attackAt(mutAttacks(p), dirSign == (float)hValue(p) ? ca->nextMovingAttack : ca->nextStationaryAttack) : NULL;
 			next = mutNext ? 0 : TCHR_NO_STATE;
-		} else if (p->currentAttack != TCHR_ATTACK_BACK_KICK && dirSign > 0 && dirSign != (float)hValue(p) && onGround(p)) {
+		} else if (!gAutoBackAttack && p->currentAttack != TCHR_ATTACK_BACK_KICK && dirSign > 0 && dirSign != (float)hValue(p) &&
+		           onGround(p)) {
 			next = slotAttack(p, TCHR_ATTACK_BACK_KICK) ? PLAYER_STATE_BACK_KICK : TCHR_NO_STATE;
 		}
 		bool jumpCancellable = mutated ? (p->c.currentAttack && p->c.currentAttack->isJumpCancellable)
@@ -2189,6 +2197,9 @@ static void baseStateAttack(Ctx* c, int step, float dt, bool enableInterruptWith
 					startMutationAttack(p, mutNext);
 				return;
 			}
+			// (ShouldDoBackKickAttack: the Automatic back attacks option's, an enemy behind only)
+			if (shouldDoBackKickAttack(p) && slotAttack(p, TCHR_ATTACK_BACK_KICK))
+				next = PLAYER_STATE_BACK_KICK;
 			// (The next attack's stats only matter for ninja power, which combo attacks don't use.)
 			changeState(c, (uint8_t)next);
 			return;
@@ -3306,6 +3317,8 @@ static void stateRevive(Ctx* c, int step, float dt)
 		ch->affectedByPassiveSpeed = true;
 		break;
 	}
+	if (mutApplied(p)) // (PlayerMutation.OnStateRevive)
+		mutOnStateIdleAnim(p, step);
 }
 
 // State 70: the revive's end
@@ -3330,6 +3343,8 @@ static void stateReviveRecovery(Ctx* c, int step, float dt)
 		ch->affectedByPassiveSpeed = true;
 		break;
 	}
+	if (mutApplied(p)) // (PlayerMutation.OnStateReviveRecovery)
+		mutOnStateIdleAnim(p, step);
 }
 
 // State 71: revived, its effect (and its flash), then back up with RevivedHP
@@ -3407,6 +3422,12 @@ static void stateKOBNO(Ctx* c, int step, float dt)
 			p->reviveAnimPaused = revived;
 			p->reviveAnimWasPaused = revived;
 		}
+		// (a cutscene pausing KOs, the Paradox final boss's: held down through it; its message 98 is the bubble's resume,
+		// a co-op network one)
+		if (p->currentCutscene && p->currentCutscene->kind == OBJ_CUTSCENE &&
+		    ((const CutscenePlayer*)p->currentCutscene)->data &&
+		    ((const CutscenePlayer*)p->currentCutscene)->data->isPausingPlayerKO)
+			break;
 		if (!hasOtherPlayerToReviveMe(p) || (p->lifeCount <= 0 && ch->obj.active) || p->currentCutscene) {
 			changeState(c, PLAYER_STATE_KO);
 			break;
@@ -4094,7 +4115,7 @@ static void stateSpecialAttack(Ctx* c, int step, float dt)
 		break;
 	case STEP_DESTRUCTOR:
 		stopTrail(p);
-		flashStop(&p->c.flash); // StopTintedFlashEffect
+		playerStopTintedFlash(p); // StopTintedFlashEffect
 		break;
 	}
 	baseStateAttack(c, step, dt, false);
@@ -6272,6 +6293,57 @@ static void stateGrabReaction(Ctx* c, int step, float dt)
 }
 
 bool gGrabEscapeMash = true;
+bool gAutoBackAttack = false;          // (SettingsSaveGame.StaticAutoBackAttack: DefaultAutoBackAttack)
+int  gSprintOnAnalogFlickOverride = -1; // (StaticSprintOnAnalogFlick from the options; -1: the settings' default)
+
+// (SettingsSaveGame.StaticSprintOnAnalogFlick)
+static bool sprintOnAnalogFlick(const Player* p)
+{
+	return gSprintOnAnalogFlickOverride >= 0 ? gSprintOnAnalogFlickOverride != 0 : p->settings->sprintOnAnalogFlick != 0;
+}
+
+// (NonPlayerCharacter.CanBeTargeted, EnemySpawn's: active, shown, on screen, not KO'd or knocked down, not inactive)
+static bool backKickTarget(const Enemy* e)
+{
+	const Character* c = &e->c;
+	return c->obj.active && c->visible && c->obj.visibleOnScreen && !enemyIsInStateKO(e) && !enemyIsInStateKnockdown(e) &&
+	       c->state != ENEMY_INACTIVE && !charIsDead(c);
+}
+
+// Player.ShouldDoBackKickAttack (the Automatic back attacks option): on the ground, unmutated, no enemy ahead within
+// BackKickFrontDetectionLength (64) and BackKickFrontDetectionDepth (-16, 16) but one behind within the same
+// (GameSettings' values, every level's)
+static bool shouldDoBackKickAttack(Player* p)
+{
+	if (!gAutoBackAttack || !onGround(p) || mutApplied(p))
+		return false;
+	const Scene* s = S(p);
+	Vec3 P = p->c.obj.pos;
+	bool flipped = p->c.obj.flipped;
+	int fx = (int)(flipped ? P.x - 64.0f - 1.0f : P.x + 1.0f), bx = (int)(flipped ? P.x + 1.0f : P.x - 64.0f - 1.0f);
+	int ry = (int)(P.y + -16.0f), rw = 64, rh = 32;
+	for (int pass = 0; pass < 2; pass++) {
+		int rx = pass == 0 ? fx : bx;
+		for (int i = 0; i < s->objectCount; i++) {
+			const SceneObject* o = s->objects[i];
+			if (o->kind != OBJ_ENEMY || !backKickTarget((const Enemy*)o))
+				continue;
+			// (Rectangle.Contains of its Position2D: GameObject2d's X and Y, its height not in it)
+			float x = o->pos.x, y = o->pos.y;
+			if (x >= (float)rx && x < (float)(rx + rw) && y >= (float)ry && y < (float)(ry + rh))
+				return pass == 1;
+		}
+	}
+	return false;
+}
+
+// _buttonMashAnim.Play: the prompt over the player, Buttonmash (Buttonhold with the hold to escape option), from its start
+void playerShowButtonMash(Player* p)
+{
+	p->buttonMashVisible = true;
+	p->buttonMashHold = !gGrabEscapeMash;
+	p->buttonMashSerial++;
+}
 
 // Player.IsInStateGrabReaction: held by something (a grab, a lasso, a whip, a bite...) or frozen, burnt, shocked
 static bool isInStateGrabReaction(const Character* ch)
@@ -6861,7 +6933,7 @@ static void stateSmallBiteGrabReaction(Ctx* c, int step, float dt)
 		playAnimation(p, "GrabbedMauser", false, 1);
 		p->specialGrabInstigator = ch->grabInstigator && ch->grabInstigator->obj.kind == OBJ_ENEMY ? (struct Enemy*)ch->grabInstigator : NULL;
 		ch->wasStateInterrupted = true;
-		p->showGrabReactionHUD = true; // (its button prompt)
+		playerShowButtonMash(p); // (_buttonMashAnim.Play: Buttonmash, or Buttonhold to hold)
 		break;
 	case STEP_TICK: {
 		charUpdateGrabReactionEx(ch, s, dt, true); // (keepOwnPlayfieldPassiveSpeed: a conveyor takes the mouser along)
@@ -6873,7 +6945,7 @@ static void stateSmallBiteGrabReaction(Ctx* c, int step, float dt)
 		break;
 	}
 	case STEP_DESTRUCTOR: {
-		p->showGrabReactionHUD = false;
+		p->buttonMashVisible = false;
 		Vec3 a = anchorOffset3D(ch, !ch->obj.flipped);
 		p->smallBiteEndGrabPosition = (Vec3){ ch->obj.pos.x + a.x, ch->obj.pos.y + a.y, ch->obj.pos.z + a.z };
 		if (p->specialGrabInstigator && p->specialGrabInstigator->c.obj.active)
@@ -6905,7 +6977,7 @@ static void statePizzaMonsterBiteGrabReaction(Ctx* c, int step, float dt)
 		if (ch->grabInstigator)
 			charSetFlipped(ch, !ch->grabInstigator->obj.flipped);
 		ch->wasStateInterrupted = true;
-		p->showGrabReactionHUD = true;
+		playerShowButtonMash(p); // (_buttonMashAnim.Play: Buttonmash, or Buttonhold to hold)
 		ch->localTimer = 5;
 		break;
 	case STEP_TICK: {
@@ -6936,7 +7008,7 @@ static void statePizzaMonsterBiteGrabReaction(Ctx* c, int step, float dt)
 		break;
 	}
 	case STEP_DESTRUCTOR:
-		p->showGrabReactionHUD = false;
+		p->buttonMashVisible = false;
 		ch->canBeHurt = true;
 		if (ch->wasStateInterrupted && p->specialGrabInstigator && p->specialGrabInstigator->c.obj.active)
 			enemyOnSpecialGrabVictimInterrupt(p->specialGrabInstigator, s, p);
@@ -6968,7 +7040,7 @@ static void stateBigBiteGrabReaction(Ctx* c, int step, float dt)
 			charSetFlipped(ch, !gi->obj.flipped);
 		}
 		ch->wasStateInterrupted = true;
-		p->showGrabReactionHUD = true;
+		playerShowButtonMash(p); // (_buttonMashAnim.Play: Buttonmash, or Buttonhold to hold)
 		ch->localTimer = 5;
 		charSetBodyEnabled(ch, s, false);
 		break;
@@ -7010,7 +7082,7 @@ static void stateBigBiteGrabReaction(Ctx* c, int step, float dt)
 		break;
 	}
 	case STEP_DESTRUCTOR:
-		p->showGrabReactionHUD = false;
+		p->buttonMashVisible = false;
 		ch->canBeHurt = true;
 		charSetBodyEnabled(ch, s, true);
 		charRepositionOutsideWalls(ch, s);
@@ -7046,7 +7118,7 @@ static void stateLassoGrabReaction(Ctx* c, int step, float dt)
 		if (ch->state == PLAYER_STATE_WHIP_GRAB_REACTION && ch->grabInstigator)
 			ch->obj.pos.y = ch->grabInstigator->obj.pos.y + 0.001f;
 		ch->wasStateInterrupted = true;
-		p->showGrabReactionHUD = true; // (its button prompt)
+		playerShowButtonMash(p); // (_buttonMashAnim.Play: Buttonmash, or Buttonhold to hold)
 		break;
 	case STEP_TICK: {
 		charUpdateGrabReaction(ch, s, dt);
@@ -7101,7 +7173,7 @@ static void stateLassoGrabReaction(Ctx* c, int step, float dt)
 		break;
 	}
 	case STEP_DESTRUCTOR:
-		p->showGrabReactionHUD = false;
+		p->buttonMashVisible = false;
 		if (ch->wasStateInterrupted && p->specialGrabInstigator && p->specialGrabInstigator->c.obj.active)
 			enemyOnSpecialGrabVictimInterrupt(p->specialGrabInstigator, s, p);
 		p->specialGrabInstigator = NULL;
@@ -7236,6 +7308,7 @@ static void stateFrozenReaction(Ctx* c, int step, float dt)
 		playAnimation(p, p->frozenParadoxCrystal ? "HitstunFrozenCrystalStart" : "HitstunFrozenStart", false, 1);
 		scenePlaySound(S(p), p->pf->startFrozenReactionSound);
 		ch->wasStateInterrupted = true;
+		playerShowButtonMash(p);
 		if (!p->frozenCanBeHurtFromOutside)
 			ch->canBeHurt = false;
 		p->frozenBrokeFree = false;
@@ -7254,6 +7327,7 @@ static void stateFrozenReaction(Ctx* c, int step, float dt)
 			if (result == 2 || p->currentCutscene) {
 				playAnimation(p, "HitstunFrozenEnd", false, 1);
 				spawnFrozenEndFX(p);
+				p->buttonMashVisible = false;
 				ch->canBeHurt = true;
 				p->frozenBrokeFree = true;
 			} else if (result == 1) {
@@ -7270,6 +7344,7 @@ static void stateFrozenReaction(Ctx* c, int step, float dt)
 		p->recurringDamageHitsLimited = false;
 		p->grabReactionFrozen = false;
 		ch->canBeHurt = true;
+		p->buttonMashVisible = false;
 		p->frozenCanBeHurtFromOutside = false;
 		p->frozenParadoxCrystal = false;
 		break;
@@ -7730,6 +7805,8 @@ static void stateSlamKarai(Ctx* c, int step, float dt)
 		setAttackSlot(p, -1);
 		p->c.currentAttack = p->flingSlamAttack;
 		playAnimation(p, p->flingSlamAttack->anim, false, 1);
+		scenePlaySound(S(p), "Karai_Rising"); // (IzunaDropStartSound, IzunaDropVOSound)
+		scenePlaySound(S(p), "VO\\Karai\\IzunaDrop");
 		repositionFlingSlamSyncTarget(p);
 		challengesPlayerAction(S(p), "FlingSlam"); // (Karai.StateSlam: message 31)
 		break;
@@ -8126,6 +8203,8 @@ static void stateHurt(Ctx* c, int step, float dt)
 		charStopNormalHit(ch, false);
 		break;
 	}
+	if (mutApplied(p)) // (PlayerMutation.OnStateHurt)
+		mutOnStateHurt(p, step);
 }
 
 // Player.StateDizzy: stunned (a blinding flash); stars until the time's up, then back to it
@@ -8383,9 +8462,30 @@ static void cvtPlayAnimation(Character* ch, const char* name, bool keepFrame, fl
 static void cvtTickComponents(Character* ch, float dt)
 {
 	Player* p = (Player*)ch;
-	// OverlayComponent.Tick: Mondo's skateboard runs while he's visible (and it isn't paused, even hidden)
-	if (isMondo(p) && ch->visible)
+	// OverlayComponent.Tick: Mondo's skateboard runs while he's visible (and it isn't paused, even hidden); Karai's
+	// lightning mode overlay the same
+	if ((isMondo(p) || p->chr->kind == TCHR_KIND_KARAI) && ch->visible)
 		animatorTick(&p->underlay, dt);
+}
+
+// Karai's _overlay (OverlayComponent "LightningMode overlay": her own set, drawn just behind her; the player's underlay
+// animator, which Mondo's skateboard uses): Play (shown, from its start) and Stop (hidden)
+static void karaiOverlayPlay(Player* p, const char* name)
+{
+	int a = p->underlay.set ? animFind(p->underlay.set, name) : -1;
+	if (a < 0)
+		return;
+	animatorSetAnim(&p->underlay, a);
+	animatorReplay(&p->underlay);
+	p->underlay.paused = false;
+	p->underlayVisible = true;
+	p->underlayOver = false;
+}
+
+static void karaiOverlayStop(Player* p)
+{
+	animatorStop(&p->underlay);
+	p->underlayVisible = false;
 }
 
 // Player.Paused: the VFX layer pauses with the player while it shows.
@@ -8503,6 +8603,8 @@ static void computeMovementSpeedMultiplier(Player* p)
 // Karai.OnComboPointsChanged: a long enough combo starts (or feeds) her lightning mode.
 static void karaiOnComboPointsChanged(Player* p, int prev, int now)
 {
+	if (playerIsMutationApplied(p)) // (none while mutated)
+		return;
 	int gain = now - prev;
 	bool changed = false;
 	if (p->lightningModeActive && gain > 0 && (float)now < p->lightningModeComboPointsHigh) {
@@ -8664,9 +8766,10 @@ static void tickHUD(Player* p, float dt)
 	// (_showReviveInstigatorHUD: standing or walking with a downed player in reach to revive, or reviving one)
 	p->showReviveInstigatorHUD = ((p->c.state == PLAYER_STATE_IDLE || p->c.state == PLAYER_STATE_WALK) && findPlayerToRevive(p)) ||
 	                             (p->c.state == PLAYER_STATE_REVIVE && p->reviveTarget);
-	// UpdateSpecialAttackReminder (none with the revive's bubble or button over it)
+	// UpdateSpecialAttackReminder (none with the button mash, the revive's bubble or button over it)
 	p->showSpecialAttackReminderHUD = false;
-	if (playerNinjaPowerStackCount(p) > 0 && !charIsDead(&p->c) && !p->reviveAnimVisible && !p->showReviveInstigatorHUD) {
+	if (playerNinjaPowerStackCount(p) > 0 && !charIsDead(&p->c) && !p->buttonMashVisible && !p->reviveAnimVisible &&
+	    !p->showReviveInstigatorHUD) {
 		p->specialAttackReminderDelayTimer -= dt;
 		if (p->specialAttackReminderDelayTimer <= 0) {
 			p->specialAttackReminderShowTimer += dt;
@@ -8717,7 +8820,7 @@ static void tickHealthBlink(Player* p)
 	if (low && !f->active)
 		charStartTintedFlash(&p->c, &gPlayerHealthBlink, FLASH_LOOP);
 	else if (!low && blinking)
-		flashStop(f); // StopTintedFlashEffect
+		playerStopTintedFlash(p); // StopTintedFlashEffect
 }
 
 // Player.ProcessMessage: a cutscene that locks the players started (find it), or the lock ended; its own killing
@@ -8907,6 +9010,7 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->hudSpawnIDShowTimer = p->hudOneUpTimer = 0;
 	p->scorePopupCount = 0;
 	p->showGrabReactionHUD = p->showSpecialAttackReminderHUD = p->showReviveInstigatorHUD = false;
+	p->buttonMashVisible = false; // (_buttonMashAnim.Reset, hidden)
 	p->specialAttackReminderDelayTimer = gSettings.specialAttackReminderInitialDelay;
 	p->specialAttackReminderShowTimer = 0;
 	p->hudLastNinjaPowerStacks = p->ninjaPowerStacks;
@@ -9072,7 +9176,7 @@ static void playerTick(Player* p, float dt)
 		p->radicalModeTimer -= dt;
 		if (p->radicalModeTimer <= 0) {
 			p->radicalModeTrailActive = false;
-			flashStop(&p->c.flash);
+			playerStopTintedFlash(p);
 		} else if (!p->c.flash.active && p->radicalModeFlashBuilt) {
 			charStartTintedFlash(&p->c, &p->radicalModeFlash, FLASH_LOOP);
 		}
@@ -9110,21 +9214,38 @@ static void playerTick(Player* p, float dt)
 	}
 	tickSuperDiveKickImpact(p, dt);
 	mutPlayerTickEnd(p, dt);
-	// Karai.Tick (after Player's): her lightning mode wears off once the combo has ended, and keeps her animations
-	// sped up while she's in control. (Its overlay is drawing only.)
+	// Karai.Tick (after Player's; nothing while mutated): her lightning mode wears off once the combo has ended, and keeps
+	// her animations sped up while she's in control; its overlay ("LightningMode overlay", her own set behind her)
+	// activates, loops, decays (its sound), and stops when it's over or she's out of control
 	bool hasControl = playerHasControl(p); // (as it is now)
-	if (p->chr->kind == TCHR_KIND_KARAI && p->lightningModeActive && hasControl) {
-		if (p->comboPoints == 0) {
-			p->lightningModeComboPointsHigh -= gSettings.karaiLightningModeDecay * dt;
-			if (p->lightningModeComboPointsHigh > (float)gSettings.karaiLightningModeComboPointsMin) {
-				p->lightningModeValue = p->lightningModeComboPointsHigh * 0.01f * gSettings.karaiLightningModeComboPointsFactor;
-			} else {
-				p->lightningModeActive = false;
-				p->lightningModeComboPointsHigh = 0;
+	if (p->chr->kind == TCHR_KIND_KARAI && p->lightningModeActive && !mutApplied(p)) {
+		if (hasControl) {
+			if (!p->underlayVisible)
+				karaiOverlayPlay(p, "LightningmodeActivate");
+			else if (p->underlay.finished && !strcmp(animatorName(&p->underlay), "LightningmodeActivate"))
+				karaiOverlayPlay(p, "Lightningmode");
+			if (p->comboPoints == 0) {
+				p->lightningModeComboPointsHigh -= gSettings.karaiLightningModeDecay * dt;
+				if (strcmp(animatorName(&p->underlay), "LightningmodeDecay") != 0) {
+					karaiOverlayPlay(p, "LightningmodeDecay");
+					scenePlaySound(S(p), "Karai_ElectricDecay"); // (LightningDecaySound)
+				}
+				if (p->lightningModeComboPointsHigh > (float)gSettings.karaiLightningModeComboPointsMin) {
+					p->lightningModeValue = p->lightningModeComboPointsHigh * 0.01f * gSettings.karaiLightningModeComboPointsFactor;
+				} else {
+					p->lightningModeActive = false;
+					p->lightningModeComboPointsHigh = 0;
+					karaiOverlayStop(p);
+				}
+				computeMovementSpeedMultiplier(p);
+			} else if (strcmp(animatorName(&p->underlay), "Lightningmode") != 0 &&
+			           strcmp(animatorName(&p->underlay), "LightningmodeActivate") != 0) {
+				karaiOverlayPlay(p, "Lightningmode");
 			}
-			computeMovementSpeedMultiplier(p);
+			charSetAnimationSpeed(&p->c, 1.0f + (p->lightningModeActive ? p->lightningModeValue : 0.0f));
+		} else if (p->underlayVisible) {
+			karaiOverlayStop(p);
 		}
-		charSetAnimationSpeed(&p->c, 1.0f + (p->lightningModeActive ? p->lightningModeValue : 0.0f));
 	}
 }
 

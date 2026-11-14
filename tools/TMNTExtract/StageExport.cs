@@ -95,6 +95,8 @@ static class StageExport
                     set = Get<string>(go, "AnimationSet"),
                     anim = IdString(Get(go, "CurrentAnimation")),
                     palette = Get<int>(go, "ShaderPaletteIndex"),
+                    // (BasicAnimatedGameObject.CurrentPalette: a texture of its set by name, its row when the set has it)
+                    paletteName = (Get(go, "CurrentPalette") as Paris.Engine.Graphics.Animations.PaletteID)?.ID,
                     parallax = V2(Get(go, "ParallaxSpeed")),
                     flipH = Get<bool>(go, "HorizontalFlip"),
                     flipV = Get<bool>(go, "VerticalFlip"),

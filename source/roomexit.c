@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "autoscroll.h"
 #include "camblock.h"
 #include "character.h"
 #include "player.h"
@@ -42,6 +43,9 @@ static void doRoomExit(RoomExit* x, Scene* s)
 	for (int i = 0; i < s->objectCount; i++) // (Bumper.ProcessMessage 114: its body off, so everyone walks out)
 		if (s->objects[i]->kind == OBJ_BUMPER)
 			((Bumper*)s->objects[i])->bodyEnabled = false;
+	AutoScroll* scroll = sceneAutoScroll(s); // (AutoScrollController.ProcessMessage 114: the elevators stop)
+	if (scroll)
+		autoScrollOnRoomExit(scroll, x->data, s);
 	if (s->roomExit)
 		s->roomExit(s, x->data, s->roomExitCtx); // (Stage.ProcessMessage)
 	sceneSetActive(s, &x->obj, false);

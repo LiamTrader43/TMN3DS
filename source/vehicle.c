@@ -378,6 +378,7 @@ static void spawnSparks(Character* c, Scene* s, const VehicleInfo* vi, const cha
 			fxPlay(fx, back);
 			fx->dieOnAnimationFinish = dieOnFinish;
 			fx->obj.flipped = false;
+			fx->flat = true; // (Flat, Visible false: its rider draws it with its shadow, under its board)
 		}
 		v->sparkBack = fx;
 	}

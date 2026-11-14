@@ -123,7 +123,8 @@ SURVIVAL_PERKS = ["Vampire", "Brute", "AllIn", "Trickster", "UltraRad", "Chef", 
 SURVIVAL_MODIFIERS = ["FasterEnemies", "ExplodingEnemies", "LowGravity", "BouncingEnemies", "MissileAttacks", "StrongWinds"]
 SURVIVAL_SOUNDS = ["StageModifier_LowGravity", "CrystalShardAdd", "Object_NinpoPizza", "Object_PowerPizza", "Object_Pizza",
                    "StrongWind", "Object_PartyPizza", "CrystalShard_PortalSpawn", "CrystalShard_Complete", "CrystalSpiral",
-                   "SurvivalGameOver", "SurvivalGameOver_EnergyBall", "Player_SurvivalPerkSound", "VO\\GoMessage"]
+                   "SurvivalGameOver", "SurvivalGameOver_EnergyBall", "Player_SurvivalPerkSound", "VO\\GoMessage",
+                   "StageModifierAlert"]  # (the HUD's ModifierSurvival "Modifierwarning" animation plays it)
 SURVIVAL_CUTSCENES = ["SurvivalStoryIntro", "SurvivalStoryEnding", "SurvivalGameOverEnding"]
 # Survival is the Dimension Shellshock DLC's (MainMenu: DLCManager.IsUnlocked(0)). Its depot (2348930), downloaded only
 # when the DLC is owned, has the dimensions' scenes, tilesets and backgrounds and survival's music; the rest (its data,
@@ -162,7 +163,11 @@ STRINGS = {
     "PauseStrings": [
         "mnuPaused", "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu", "mnuReturnToMainMenuWarning",
         "pauseTime", "mnuFilterDifficulty", "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume", "mnuVoiceOverVolume",
-        "optnShakingEffects", "mnuOn", "mnuOff", "mnuMoveTeamAttackDetail", "mnuConfirm", "mnuBack"] + [
+        "optnShakingEffects", "mnuOn", "mnuOff", "mnuMoveTeamAttackDetail", "mnuConfirm", "mnuBack",
+        # (the options' other items: Options.SetupOptions' that aren't the PC's own)
+        "optnTrackSelection", "optnTrackOriginal", "optnTrackRemix", "optnGrabEscapeType", "optnMashButton",
+        "optnHoldButton", "optnForcePalette", "mnuSprintOnAnalogFlick", "mnuAutoBackAttack", "mnuResetToDefaults",
+        "mnuConfirmResetToDefaults"] + [
         "mnuMove" + m + k for m in MOVES for k in ("Name", "Details", "ExtraInfo")],
     "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS],
     # The How To Play's: its HUD's texts and notes, its hold to skip, each sequence's controls
@@ -210,10 +215,15 @@ STRINGS = {
 MENU_SOUNDS = ["Menus\\SideMissionComplete", "Menus\\CharacterSelection_Confirm", "Menus\\CharacterSelection_Move", "Menus\\MainMenu_Back",
                "Menus\\MainMenu_Confirm", "Menus\\MainMenu_Move", "VO\\Leo\\CharacterSelect", "VO\\TitlePressStart",
                "VO\\TitleScreen"] + ["VO\\%s\\Selected" % c for c in CHARACTERS] + [
-               "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")] + ["VO\\LevelComplete"]
+               "VO\\%s\\GameOver" % c for c in ("Leo", "Michelangelo", "Raphael", "Donatello")] + ["VO\\LevelComplete"] + [
+               # (the menus' animations' own sounds: the heroes' Idlewait in the character select and the crystal
+               # collection, the survival results' level up sparkle (FX\Revive's) and Mona's level complete pose)
+               "Leo_Idlewait", "Mike_Idlewait", "Raphael_Idlewait_01", "Raphael_Idlewait_02", "Donnie_Idlewait_01",
+               "Donnie_Idlewait_02", "Donnie_Idlewait_03", "Mona_IdleWait", "Mondo_IdleWait_01", "Mondo_IdleWait_02",
+               "Player_Revive", "Mona_LvlCompleted"]
 # The world map's own bank: the side mission menu's sounds (its NPCs' lines: SideMissionMenu.FindAndPlayVO finds
-# Rasputin's for the Punk Frogs, Dask's for the Neutrino kids)
-SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete"] + [
+# Rasputin's for the Punk Frogs, Dask's for the Neutrino kids); the map's path dots' and the van's teleport
+SIDE_MISSION_SOUNDS = ["Menus\\SideMissionComplete", "Object_TurtleToken_01", "Object_TurtleToken_02", "VanTeleport"] + [
     "VO\\%s\\Sidequest%s" % (n, k) for n in ("Burne", "Irma", "Rasputin", "Vernon", "Dask") for k in ("Intro", "Complete")]
 MENU_MUSIC = ["MISC_Character_Select_Loop:MISC_Character_Select_Intro", "MISC_Menu_Loop:MISC_Menu_Intro", "MISC_Continue",
               "MISC_Game_Over", "MISC_World_Map_Normal", "MISC_World_Map_Dimm_X",
@@ -671,7 +681,9 @@ def step_levels(b):
                                os.path.join(b.out, "level", "Survival_%s.lvl" % d), cost=3))
     jobs += [b.pack_job("attacks", "pack_attacks.py", b.ext("level", "Stage_01.json"), os.path.join(b.out, "attacks.bin")),
              b.pack_job("characters", "pack_characters.py", b.ext("characters"), b.out),
-             b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out)]
+             b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out),
+             # (the puddle maps and the Statue's shadow mask: level/<Stage>_<kind>.t3x)
+             b.pack_job("masks", "pack_masks.py", b.game, b.out)]
     b.parallel(jobs, PACK_WORKERS)
 
 

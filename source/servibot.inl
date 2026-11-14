@@ -173,7 +173,13 @@ static void sbStateVulnerable(Enemy* e, Scene* s, int step, float dt)
 			play(e, "Backidle");
 		} else if (!animIs(e, F(e)->hitstunAnim)) {
 			play(e, "Flipover");
-			e->sbVulnerabilityTimer = F(e)->vulnerableDelay; // (its rank's: arcade's is 0)
+			// (its rank's, survival's: else its own)
+			if (e->rank == 2)
+				e->sbVulnerabilityTimer = F(e)->rank2VulnerableDelay > 0 ? F(e)->rank2VulnerableDelay : F(e)->vulnerableDelay;
+			else if (e->rank == 3)
+				e->sbVulnerabilityTimer = F(e)->rank3VulnerableDelay > 0 ? F(e)->rank3VulnerableDelay : F(e)->vulnerableDelay;
+			else
+				e->sbVulnerabilityTimer = F(e)->vulnerableDelay;
 		}
 		break;
 	case STEP_TICK:

@@ -2666,6 +2666,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	}
 	audioInit();
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	audioLoadBank("SideMission"); // (the side mission menu's: only the map's)
 	// Init: the waypoints and pieces linked; each waypoint locked, the vehicle's set
 	updateLinks();

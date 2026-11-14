@@ -37,6 +37,15 @@ bool enemyIsInStateKO(const struct Enemy* e);
 void enemySetRank(struct Enemy* e, Scene* s, int rank);
 bool enemyIsKO(const struct Enemy* e);
 void enemyKill(struct Enemy* e, Scene* s);
+// The rank overlay's animator following the enemy's (Enemy.PlayAnimation / StopAnimation / ResumeAnimation: drawing only)
+void enemyRankOverlayPlay(struct Enemy* e, const char* name, bool keepFrame, float speed);
+// Knucklehead's drop shadow (drawing): pinned to its floor in its drop states, Dropactive's frame (-1: its own) while it
+// warns and rises; false for anything else
+bool enemyKnuckleheadShadow(const struct Enemy* e, bool* pinned, int* overrideAnim);
+// The Statue of Tyranny's own shadow shown (true for anything else)
+bool enemyStatueBodyShadow(const struct Enemy* e);
+void enemyRankOverlayStop(struct Enemy* e);
+void enemyRankOverlayResume(struct Enemy* e);
 // (the overlay sets by path: the host loads them; NULL: none)
 extern const AnimSet* (*gEnemyRankOverlayLoader)(const char* path);
 bool enemyIsInStateKnockdown(const struct Enemy* e);
@@ -118,6 +127,10 @@ typedef struct Enemy {
 	bool               triWasStampedeCharge, triIsStampedeCharge, triDespawnAfterStampede, triChargeEnteredScreen;
 	// StoneWarrior: charging in from off screen; StoneWarriorGrenadier/FootDynamite: their throw, and whether it's gone
 	bool               swIsRunInCharge, swHasThrown;
+	// Teleporter (StoneWarrior's, Triceraton's: survival, rank 2 and up): its timer (_teleportTimer, set at Reset), the
+	// wait's, its states' done flags
+	bool               teleHasTimer, teleOutDone, teleWaitDone;
+	float              teleTimer, teleWaitTimer;
 	const AttackStats* swThrowAttack;
 	bool               triCanSpawnShield;                              // TriceratonEnforcer: its shield's to come
 	// FootArbalest: out of bolts until it reloads; its ammo animator
@@ -223,6 +236,7 @@ typedef struct Enemy {
 	int               paletteIndex;
 	const AnimSet*    rankOverlaySet;
 	int               rankOverlayPalette;
+	Animator          rankOverlay;      // (its OverlayComponent's animator: the enemy's animations by name, drawing only)
 	bool              canBeExplodingEnemy;
 } Enemy;
 

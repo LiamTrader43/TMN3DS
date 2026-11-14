@@ -101,7 +101,7 @@ typedef struct {
 	uint8_t  priority;
 	uint8_t  flags;          // TSTG_*
 	uint8_t  palette;
-	uint8_t  reserved;
+	uint8_t  variant;        // its texture variant (CurrentPalette naming one of a multi-texture set's: 0 otherwise)
 	uint8_t  color[4];
 } TstgAnim;
 

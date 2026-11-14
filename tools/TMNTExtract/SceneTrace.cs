@@ -115,6 +115,15 @@ static class SceneTrace
         // SCNDIFF=<0 easy, 1 normal, 2 hard>
         if (int.TryParse(Environment.GetEnvironmentVariable("SCNDIFF"), out int difficulty))
             gameInfo.DifficultySetting = (Paris.Engine.Game.Data.Difficulty)difficulty;
+        // SCNAUTOBACK=1: the Automatic back attacks option on; SCNGRABHOLD=1: the grab escape type Hold (the options'
+        // SettingsSaveGame statics)
+        if (Environment.GetEnvironmentVariable("SCNAUTOBACK") == "1")
+            Paris.Game.SettingsSaveGame.StaticAutoBackAttack = true;
+        if (Environment.GetEnvironmentVariable("SCNGRABHOLD") == "1")
+            Paris.Game.SettingsSaveGame.StaticGrabEscapeType = false;
+        // SCNFLICK=1: the Sprint on analog flick option on (the bot's moves on the circle pad)
+        if (Environment.GetEnvironmentVariable("SCNFLICK") == "1")
+            Paris.Game.SettingsSaveGame.StaticSprintOnAnalogFlick = true;
         Console.WriteLine($"stage {stageIndex}: mode {gameInfo.GameMode}, difficulty {gameInfo.DifficultySetting}, scenes {string.Join(", ", gameInfo.CurrentStageData.ScenePaths)}");
 
         // The game's input manager and actions, set up like its startup does (controllers resolve actions by
@@ -410,6 +419,9 @@ static class SceneTrace
         var survival = gameInfo.SurvivalInfo;
         survival.WaveRandomizer = Environment.GetEnvironmentVariable("SCNWAVERNG") is string waveLog && waveLog != ""
             ? new TracingTwister(waveSeed, waveLog) : new Paris.MersenneTwister(waveSeed);
+        // SCNSKIPLEVEL=<n>: SurvivalInfo.SkipToLevel (the dimension skip menu's: the run from that level)
+        if (int.TryParse(Environment.GetEnvironmentVariable("SCNSKIPLEVEL"), out int skipLevel) && skipLevel > 1)
+            survival.SkipToLevel = skipLevel;
         // CharacterSelect.StartSurvival (and LaunchGame's: no intro, the oracle skips its cutscene)
         gameInfo.StartSurvival();
         if (!string.IsNullOrEmpty(dimension))
@@ -746,6 +758,7 @@ static class SceneTrace
         var recorder = new Recorder();
         int prevHeld = 0;
         Vector2 prevDigital = Vector2.Zero;
+        bool flick = Environment.GetEnvironmentVariable("SCNFLICK") == "1";
         bool livesSet = false;
         // (SCNCHG: f -1 is the state the frames start from)
         void LogChanges(int f)
@@ -799,10 +812,23 @@ static class SceneTrace
                 livesSet = true;
             }
             var (dir, held) = bot.Next(scene, player);
-            controller.Analog = controller.AnalogPressed = Vector2.Zero;
-            controller.Digital = dir;
-            controller.DigitalPressed = new Vector2(dir.X != 0 && dir.X != prevDigital.X ? dir.X : 0,
-                                                   dir.Y != 0 && dir.Y != prevDigital.Y ? dir.Y : 0);
+            // (SCNFLICK: every 2 s while moving across, the stick let go for a frame, pushed 3 and let go again: a flick)
+            if (flick && dir.X != 0 && (f % 120 == 0 || f % 120 == 4))
+                dir = Vector2.Zero;
+            var dirPressed = new Vector2(dir.X != 0 && dir.X != prevDigital.X ? dir.X : 0,
+                                         dir.Y != 0 && dir.Y != prevDigital.Y ? dir.Y : 0);
+            if (flick) // (SCNFLICK=1: the moves on the circle pad)
+            {
+                controller.Digital = controller.DigitalPressed = Vector2.Zero;
+                controller.Analog = dir;
+                controller.AnalogPressed = dirPressed;
+            }
+            else
+            {
+                controller.Analog = controller.AnalogPressed = Vector2.Zero;
+                controller.Digital = dir;
+                controller.DigitalPressed = dirPressed;
+            }
             controller.Held = held;
             controller.Pressed = held & ~prevHeld;
             prevHeld = held;

@@ -258,6 +258,8 @@ void charStopAnimation(Character* c)
 	animatorStop(&c->overlay); // (StopOverlayAnimation)
 	if (c->hasEquip)
 		charStopEquipmentAnimation(c);
+	if (c->obj.kind == OBJ_ENEMY) // (Enemy.StopAnimation: its rank overlay's too)
+		enemyRankOverlayStop((Enemy*)c);
 }
 
 // Character.ResumeAnimation: the animator, the overlay animator and the equipment's (only FootMotorcycle's code calls
@@ -268,6 +270,8 @@ void charResumeAnimation(Character* c)
 	animatorResume(&c->overlay); // (ResumeOverlayAnimation)
 	if (c->hasEquip)
 		animatorResume(&c->equip);
+	if (c->obj.kind == OBJ_ENEMY) // (Enemy.ResumeAnimation)
+		enemyRankOverlayResume((Enemy*)c);
 }
 
 void charPlayOverlayAnimation(Character* c, const char* name, bool keepFrame, float speed)
@@ -695,8 +699,12 @@ SceneObject* charStartDeathFX(Character* c, Scene* s)
 	return o;
 }
 
+bool gCharShakingEnabled = true;
+
 void charStartShake(Character* c, float duration, float frequency, float amplitude)
 {
+	if (!gCharShakingEnabled) // (Character.StartShake / StartHitShake / StartBlockShake: the Shaking option)
+		return;
 	c->shakeTimer = duration;
 	c->shakeAmplitude = amplitude;
 	c->shakeHalfCycleLength = frequency > 0 ? 1.0f / frequency * 0.5f : 0.0f;
@@ -2769,20 +2777,36 @@ void charOnThrowImpactEvent(Character* c, Scene* s, const char* event)
 	}
 }
 
+// (Player.StartTintedFlashEffect / SetTintedFlashEffectInterruptible: a mutated player's mutation flashes the same,
+// drawing only)
+static TintedFlash* mutationFlashOf(Character* c)
+{
+	return c->obj.kind == OBJ_PLAYER && playerIsMutationApplied((Player*)c) ? &((Player*)c)->mutation.flash : NULL;
+}
+
 void charStartTintedFlash(Character* c, const FlashAnim* anim, uint8_t loop)
 {
 	flashStart(&c->flash, anim, loop);
+	TintedFlash* mf = mutationFlashOf(c);
+	if (mf)
+		flashStart(mf, anim, loop);
 }
 
 void charStartTintedFlashUninterruptible(Character* c, const FlashAnim* anim, uint8_t loop)
 {
 	charStartTintedFlash(c, anim, loop);
 	c->flash.interruptible = false;
+	TintedFlash* mf = mutationFlashOf(c);
+	if (mf)
+		mf->interruptible = false;
 }
 
 void charForceStartTintedFlash(Character* c, const FlashAnim* anim, uint8_t loop)
 {
 	c->flash.interruptible = true;
+	TintedFlash* mf = mutationFlashOf(c);
+	if (mf)
+		mf->interruptible = true;
 	charStartTintedFlashUninterruptible(c, anim, loop);
 }
 
@@ -2799,6 +2823,7 @@ void charReset(Character* c, Scene* s)
 	c->hitCount = 0;
 	c->scale = 1; // (AnimatedObject2d.Reset)
 	c->shadowVisible = true; // Character.Reset: _shadow.Visible = HasShadow (true for every ported class)
+	c->shadowAnimTime = 0;   // (_shadow.Reset: its blob or reticle animator from its start)
 	// RigidBody.Reset
 	c->speed = c->accel = c->maxSpeed = (Vec3){ 0, 0, 0 };
 	c->hasOverrideDecel = false;
@@ -2892,6 +2917,7 @@ void charPreTick(Character* c, Scene* s)
 void charTick(Character* c, Scene* s, float dt)
 {
 	c->previouslyOnGround = charOnGround(c);
+	c->shadowAnimTime += dt; // (ShadowRenderer.Tick: its blob or reticle animator)
 	animatorTick(&c->overlay, dt); // (Character.Tick: the overlay animator, then the equipment's)
 	if (c->hasEquip)
 		animatorTick(&c->equip, dt);

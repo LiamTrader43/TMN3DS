@@ -92,6 +92,9 @@ def main():
                                                    tracks[intro.lower()] if intro else None, tracks[song.lower()], tmp)
             print(f"music/{song}.mus: {n_intro / ps.RATE:.0f} s intro ({intro or 'none'}) + {n_loop / ps.RATE:.0f} s, "
                   f"{size / 1048576:.2f} MB", flush=True)
+            remix = ps.write_remix(romfs_dir, music_dir, song, intro, tmp)
+            if remix:
+                print(f"music/Remix/{song}.mus: {remix[0] / 1048576:.2f} MB", flush=True)
 
 
 if __name__ == "__main__":

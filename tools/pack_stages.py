@@ -125,7 +125,8 @@ def pack_stage(doc, content_dir, romfs_dir, out_rel, anim_json_dir, intro):
             anim_sets.append(path)
         used.setdefault(path, (a["set"], set()))[1].add(a["anim"].lower())
         anims.append((anim_sets.index(path), max(0, a["initialFrame"]), strings.add(a["anim"]), *c["pos"],
-                      *a["parallax"], prio(c["priority"]), flags(a, c), max(0, a["palette"]) & 0xFF, 0, *a["color"]))
+                      *a["parallax"], prio(c["priority"]), flags(a, c), palette_row(a, anim_json_dir) & 0xFF,
+                      (named_texture(a, anim_json_dir) or 0) & 0xFF, *a["color"]))
 
     objects = [(strings.add(o["type"]), strings.add(o["name"]), *o["pos"], prio(o["priority"]),
                 0 if o["startActive"] else START_OFF, 0) for o in doc["objects"]]
@@ -196,6 +197,25 @@ def take_shard(argv):
         del argv[k:k + 2]
         return i, n
     return 0, 1
+
+
+def named_texture(a, anim_json_dir):
+    """BasicAnimatedGameObject.ResetPalette's CurrentPalette (PaletteID.GetPaletteID): the named texture's index in its
+    set when the set has it (a multi-texture set's variant, a paletted one's row), else None"""
+    name = a.get("paletteName")
+    if name:
+        p = os.path.join(anim_json_dir, *a["set"].replace("\\", "/").split("/")) + ".json"
+        if os.path.exists(p):
+            textures = json.load(open(p, encoding="utf-8")).get("textures") or []
+            if name in textures:
+                return textures.index(name)
+    return None
+
+
+def palette_row(a, anim_json_dir):
+    """Its palette row: CurrentPalette's when it names one of its set's textures, else its ShaderPaletteIndex"""
+    named = named_texture(a, anim_json_dir)
+    return max(0, a["palette"]) if named is None else named
 
 
 def main():

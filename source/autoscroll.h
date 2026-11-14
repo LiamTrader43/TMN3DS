@@ -66,6 +66,8 @@ int autoScrollSprites(const AutoScroll* a, ScrollSpriteDraw* out, int max);
 AutoScroll* sceneAutoScroll(const Scene* s);
 // AutoScrollController.GetEffectiveScrollSpeed: how an object moving with the scroll at that factor goes
 Vec3 autoScrollEffectiveSpeed(const AutoScroll* a, float factor);
+// AutoScrollController.ProcessMessage(114): a RoomExit went (its sound; StopAutoScroll: the scroll slows to a stop)
+void autoScrollOnRoomExit(AutoScroll* a, const LvlRoomExit* x, Scene* s);
 
 // CameraBlockSequencer
 #define SEQUENCER_MAX_BLOCKS 32

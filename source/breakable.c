@@ -224,6 +224,7 @@ static void stateIdle(Breakable* b, Scene* s, int step, float dt)
 				changeState(b, s, BREAKABLE_PRE_DEATH);
 			}
 		} else if (!b->hasLanded) {
+			scenePlaySound(s, D(b)->landingSound); // (LandingSound: survival's falling crates)
 			b->hasLanded = true;
 			if (D(b)->canOnlyBreakOnGround)
 				c->canBeHurt = true;
@@ -504,6 +505,13 @@ static void groundDudIdle(Breakable* b, Scene* s, int step, float dt)
 	}
 }
 
+// Breakable.ProcessShadow: its shadow off at RemoveShadowEvent's death state (drawing only)
+static void processShadow(Breakable* b, int event)
+{
+	if (D(b)->removeShadowEvent == event)
+		b->c.shadowVisible = false;
+}
+
 static void statePreDeath(Breakable* b, Scene* s, int step, float dt)
 {
 	if (D(b)->isGroundDud && step == STEP_CONSTRUCTOR && !b->wasDetonated) {
@@ -532,6 +540,7 @@ static void statePreDeath(Breakable* b, Scene* s, int step, float dt)
 		processPickup(b, s, BREAKABLE_EVENT_PRE_DEATH);
 		processAttackOnDeath(b, s, BREAKABLE_EVENT_PRE_DEATH);
 		processAttack2(b, s, BREAKABLE_EVENT_PRE_DEATH);
+		processShadow(b, BREAKABLE_EVENT_PRE_DEATH);
 		c->localTimer = 0;
 		break;
 	}
@@ -565,6 +574,7 @@ static void stateDeath(Breakable* b, Scene* s, int step, float dt)
 		processPickup(b, s, BREAKABLE_EVENT_DEATH);
 		processAttackOnDeath(b, s, BREAKABLE_EVENT_DEATH);
 		processAttack2(b, s, BREAKABLE_EVENT_DEATH);
+		processShadow(b, BREAKABLE_EVENT_DEATH);
 		charStartDeathFX(&b->c, s); // StartDeath (its effect isn't waited on)
 		c->canBeHurt = false;
 		if (!D(b)->deathAnimation[0]) {
@@ -579,6 +589,7 @@ static void stateDeath(Breakable* b, Scene* s, int step, float dt)
 			c->accel = (Vec3){ D(b)->deathHorizontalImpulse.deceleration, 0, charGravityAccel(c) };
 		}
 		c->localTimer = 0;
+		scenePlaySound(s, D(b)->deathSound); // (DeathSound: the exploding barrels' blast)
 		if (b->deathInstigator && b->deathInstigator->kind == OBJ_PLAYER)
 			statIncrement(STAT_BREAKABLES_DESTROYED, 1);
 		if (D(b)->isBalloon) { // BalloonMiniGame.StateDeath: its balloon pops
@@ -596,6 +607,7 @@ static void stateDeath(Breakable* b, Scene* s, int step, float dt)
 			c->localTimer += dt;
 			if (c->localTimer > gSettings.deathBlinkDuration) {
 				charStopAnimation(c);
+				c->shadowVisible = false; // ToggleShadow(false)
 				despawn(b, s); // (no death effect to wait for)
 			}
 		} else if (!D(b)->deathAnimation[0]) {
@@ -622,6 +634,7 @@ static void statePostDeath(Breakable* b, Scene* s, int step, float dt)
 		processPickup(b, s, BREAKABLE_EVENT_POST_DEATH);
 		processAttackOnDeath(b, s, BREAKABLE_EVENT_POST_DEATH);
 		processAttack2(b, s, BREAKABLE_EVENT_POST_DEATH);
+		processShadow(b, BREAKABLE_EVENT_POST_DEATH);
 		playFlippable(b, D(b)->postDeathAnimation);
 		c->localTimer = 0;
 		break;
@@ -649,6 +662,7 @@ static void statePostDeath(Breakable* b, Scene* s, int step, float dt)
 			}
 		} else {
 			charStopAnimation(c);
+			c->shadowVisible = false; // ToggleShadow(false)
 			despawn(b, s);
 		}
 		break;
@@ -853,6 +867,7 @@ static void brkReset(SceneObject* o, Scene* s)
 		}
 	}
 	charReset(c, s);
+	c->shadowVisible = D(b)->hasShadow; // (Character.Reset: _shadow.Visible = HasShadow, a class's)
 	b->deathInstigator = NULL;
 	if (D(b)->isPlayfield) {
 		c->collisionType = COL_PLAYFIELD | COL_BREAKABLE; // (a wall: the bodies run into it)

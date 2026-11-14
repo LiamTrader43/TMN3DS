@@ -156,6 +156,45 @@ static void svText(FeMenu* m, int i, const char* text)
 		snprintf(m->ctl[i].text, sizeof(m->ctl[0].text), "%s", text);
 }
 
+// SurvivalResultsMenu.SetProgressionCrystalsCount / SetProgressionCrystalsCountMax: the right-aligned "have/need" (or
+// MAX) nudged left by half its width's difference from the control's first text, so it stays centered; the count's
+// width is the one with its last digit a 9 (have/10 then 9), so it doesn't wobble as it counts up
+static float gSvCountDefaultW;
+static float svCountWidth(const FeMenu* m, int i, const char* text)
+{
+	const MenuControlData* d = &m->menu.controls[i];
+	const GameFont* f = font(d->font);
+	return f ? fontMeasureWidth(f, text) * (d->scale > 0 ? d->scale : 1) : 0;
+}
+
+static void svCountNudge(FeMenu* m, int i, const char* measured)
+{
+	if (i >= 0)
+		m->ctl[i].dx = -(gSvCountDefaultW - svCountWidth(m, i, measured)) * 0.5f;
+}
+
+static void svSetCount(FeMenu* m, int i, int have, int need)
+{
+	if (i < 0)
+		return;
+	char text[24];
+	if (have > 9)
+		snprintf(text, sizeof(text), "%d9/%d", have / 10, need);
+	else
+		snprintf(text, sizeof(text), "9/%d", need);
+	svCountNudge(m, i, text);
+	snprintf(text, sizeof(text), "%d/%d", have, need);
+	svText(m, i, text);
+}
+
+static void svSetCountMax(FeMenu* m, int i)
+{
+	if (i < 0)
+		return;
+	svText(m, i, str("mnuMaxShort"));
+	svCountNudge(m, i, m->ctl[i].text);
+}
+
 // A control's place moved to (x, y) on the game screen (it and what's in it: MenuObject.Position's setter)
 static void svPlace(FeMenu* m, int i, float x, float y)
 {
@@ -948,6 +987,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	}
 	audioInit();
 	audioLoadBank("Menu");
+	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
 	FeMenu* m = menuOpen("SurvivalResults", NULL);
@@ -1031,17 +1071,17 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	}
 	int displayed = startTotal, displayedLevel = survPowerLevel(startTotal);
 	int count0 = find(m, "CrystalProgressionCount0", -1), gauge0 = find(m, "CrystalProgressionGauge0", -1);
+	gSvCountDefaultW = count0 >= 0 ? svCountWidth(m, count0, m->ctl[count0].text) : 0; // (its text as it's loaded)
 	int value0 = find(m, "ProgressionLevelValue0", -1);
 	int need, have;
 	snprintf(num, sizeof(num), "%d", displayedLevel);
 	svText(m, value0, num);
 	if (survStrict(displayedLevel, displayed, &need, &have)) {
-		snprintf(num, sizeof(num), "%d/%d", have, need);
-		svText(m, count0, num);
+		svSetCount(m, count0, have, need);
 		if (gauge0 >= 0)
 			gSvRatio[gauge0] = need > 0 ? (float)have / (float)need : 0;
 	} else {
-		svText(m, count0, str("mnuMaxShort"));
+		svSetCountMax(m, count0);
 		if (gauge0 >= 0)
 			gSvRatio[gauge0] = 1;
 	}
@@ -1135,7 +1175,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 							svText(m, value0, num);
 							svPowerLevelReward(displayed);
 							if (displayedLevel >= gSurvPowerCount) {
-								svText(m, count0, str("mnuMaxShort"));
+								svSetCountMax(m, count0);
 								if (gauge0 >= 0)
 									gSvRatio[gauge0] = 1;
 							}
@@ -1173,8 +1213,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 						int req = survRequirement(displayedLevel);
 						if (displayed >= req && displayedLevel < gSurvPowerCount) {
 							int base = displayedLevel > 0 ? survRequirement(displayedLevel - 1) : 0;
-							snprintf(num, sizeof(num), "%d/%d", req - base, req - base);
-							svText(m, count0, num);
+							svSetCount(m, count0, req - base, req - base);
 							if (gauge0 >= 0)
 								gSvRatio[gauge0] = 1;
 							if (skip) { // (DoLevelGain at once)
@@ -1183,7 +1222,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 								svText(m, value0, num);
 								svPowerLevelReward(displayed);
 								if (displayedLevel >= gSurvPowerCount) {
-									svText(m, count0, str("mnuMaxShort"));
+									svSetCountMax(m, count0);
 									if (gauge0 >= 0)
 										gSvRatio[gauge0] = 1;
 								}
@@ -1197,8 +1236,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 							survStrict(displayedLevel, displayed, &need, &have);
 							if (need <= 0)
 								need = have;
-							snprintf(num, sizeof(num), "%d/%d", have, need);
-							svText(m, count0, num);
+							svSetCount(m, count0, have, need);
 							timer = 1.0f / (gSurvCrystalCountSpeed > 0 ? gSurvCrystalCountSpeed : 4);
 							if (gauge0 >= 0)
 								gSvRatio[gauge0] = need > 0 ? (float)have / (float)need : 0;

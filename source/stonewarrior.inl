@@ -58,7 +58,7 @@ static void swReset(Enemy* e, Scene* s)
 		e->defaultAttack = e->meleeAttack;
 		e->currentAttackReach = charGetAttackReach(c, e->defaultAttack);
 		e->swIsRunInCharge = false;
-		(void)sceneRandomFloat(s, "StoneWarrior.Reset", 2, 3); // (its teleporter's timer: TeleportCooldownInitial)
+		teleporterSetTimer(e, sceneRandomFloat(s, "StoneWarrior.Reset", 2, 3)); // (TeleportCooldownInitial)
 	} else { // FootDynamite.Reset: its melee's reach
 		e->currentAttackReach = charGetAttackReach(c, e->meleeAttack);
 	}
@@ -293,9 +293,14 @@ static bool swRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			stateIdle(e, s, step, dt);
 		else
 			stateSeeking(e, s, step, dt);
-		if (step == STEP_TICK && isStoneWarrior(e) && !c->stateChanged)
-			swTryRangedAttack(e, s);
+		// (its ranged attack, else CheckSurvivalBehaviors: its teleport)
+		if (step == STEP_TICK && isStoneWarrior(e) && (c->stateChanged || !swTryRangedAttack(e, s)))
+			teleporterCheck(e, s, SW_TELEPORT_OUT);
 		return true;
+	case ENEMY_ROAMING: // (StoneWarrior.StateRoaming: CheckSurvivalBehaviors first, then EnemySpawn's)
+		if (isStoneWarrior(e) && step == STEP_TICK)
+			teleporterCheck(e, s, SW_TELEPORT_OUT);
+		return false;
 	case ENEMY_GET_UP:
 		if (!isStoneWarrior(e))
 			return false;
@@ -326,6 +331,31 @@ static bool swRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 		if (!isStoneWarrior(e))
 			return false;
 		swStateChargeRecovery(e, s, step, dt);
+		return true;
+	case SW_TELEPORT_OUT:
+		if (!isStoneWarrior(e))
+			return false;
+		teleporterStateOut(e, step, "Teleportout", false);
+		if (step == STEP_TICK && e->teleOutDone)
+			changeState(e, s, SW_TELEPORT_WAIT);
+		return true;
+	case SW_TELEPORT_WAIT:
+		if (!isStoneWarrior(e))
+			return false;
+		teleporterStateWait(e, step, dt);
+		if (step == STEP_TICK && e->teleWaitDone)
+			changeState(e, s, SW_TELEPORT_IN);
+		return true;
+	case SW_TELEPORT_IN: // (then straight into its jump to position)
+		if (!isStoneWarrior(e))
+			return false;
+		teleporterStateIn(e, s, step, "Teleportin", "Teleportout");
+		if (step == STEP_CONSTRUCTOR)
+			charFaceObject(c, e->target ? &e->target->c.obj : NULL);
+		else if (step == STEP_TICK)
+			changeState(e, s, ENEMY_JUMP_TO_POSITION);
+		else if (step == STEP_DESTRUCTOR) // (TeleportCooldown)
+			teleporterSetTimer(e, sceneRandomFloat(s, "StoneWarrior.StateTeleportIn", 3, 4));
 		return true;
 	case SW_GRENADE_THROW:
 		if (!isGrenadier(e))

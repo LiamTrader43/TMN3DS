@@ -5,7 +5,8 @@
 // Zorax (zorax.inl) carries the same shield. Teleporting only happens at survival ranks. Included at the end of
 // enemy.c (after boss.inl).
 
-enum { TRI_POKE_ATTACK = 40, TRI_CHARGE, TRI_RUN_IN_CHARGE, TRI_CHARGE_RECOVERY, TRI_SHOOT };
+enum { TRI_POKE_ATTACK = 40, TRI_CHARGE, TRI_RUN_IN_CHARGE, TRI_CHARGE_RECOVERY, TRI_SHOOT, TRI_TELEPORT_OUT, TRI_TELEPORT_WAIT,
+       TRI_TELEPORT_IN };
 enum { ENFORCER_SPAWN_SHIELD = 48, ENFORCER_WAIT_TO_TURN };
 
 // EnforcerShield (its DamageTaker: HP out of MaxHP; never invulnerable from a hurt)
@@ -180,7 +181,7 @@ static void triReset(Enemy* e, Scene* s)
 	c->currentPokeTriggerDamage = damageInfoGenerate(e->specialAttack4, &c->obj);
 	c->currentPokeAttackDamage = damageInfoGenerate(e->specialAttack3, &c->obj);
 	e->triWasStampedeCharge = e->triIsStampedeCharge = e->triDespawnAfterStampede = false;
-	(void)sceneRandomFloat(s, "Triceraton.Reset", 2, 3); // (its teleporter's timer: TeleportCooldownInitial)
+	teleporterSetTimer(e, sceneRandomFloat(s, "Triceraton.Reset", 2, 3)); // (TeleportCooldownInitial)
 	if (isEnforcer(e)) {
 		e->triCanSpawnShield = true;
 		if (e->shield)
@@ -292,10 +293,13 @@ static void triTick(Enemy* e, Scene* s, float dt)
 				changeState(e, s, koStateOf(e)); // (Kill)
 		}
 	}
+	teleporterTick(e, dt); // (Triceraton.Tick's end)
 	if (isEnforcer(e)) { // TriceratonEnforcer.Tick
 		shieldTick(e, dt);
 		if (charIsDead(c) && shieldActive(e->shield) && !shieldIsDead(e->shield))
 			shieldDestroy(e->shield);
+		else if (shieldActive(e->shield) && e->teleHasTimer && e->teleTimer < 0.5f)
+			e->teleTimer = 0.5f; // (its shield up: no teleport, _teleporter.SetMinimumTimer(0.5))
 	}
 }
 
@@ -554,8 +558,35 @@ static bool triRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 			stateIdle(e, s, step, dt);
 		else
 			stateSeeking(e, s, step, dt);
-		if (step == STEP_TICK && !c->stateChanged)
-			triTryRangedAttack(e, s);
+		// (its ranged attack, else CheckSurvivalBehaviors: its teleport)
+		if (step == STEP_TICK && (c->stateChanged || !triTryRangedAttack(e, s)))
+			teleporterCheck(e, s, TRI_TELEPORT_OUT);
+		return true;
+	case ENEMY_ROAMING: // (Triceraton.StateRoaming: CheckSurvivalBehaviors first, then EnemySpawn's)
+		if (step == STEP_TICK)
+			teleporterCheck(e, s, TRI_TELEPORT_OUT);
+		return false;
+	case TRI_TELEPORT_OUT: // (its spawn animation played backwards)
+		teleporterStateOut(e, step, "Spawnteleport", true);
+		if (step == STEP_TICK && e->teleOutDone)
+			changeState(e, s, TRI_TELEPORT_WAIT);
+		return true;
+	case TRI_TELEPORT_WAIT:
+		teleporterStateWait(e, step, dt);
+		if (step == STEP_TICK && e->teleWaitDone)
+			changeState(e, s, TRI_TELEPORT_IN);
+		return true;
+	case TRI_TELEPORT_IN:
+		teleporterStateIn(e, s, step, "Teleportin", "Spawnteleport");
+		if (step == STEP_CONSTRUCTOR) {
+			charFaceObject(c, e->target ? &e->target->c.obj : NULL);
+		} else if (step == STEP_TICK) {
+			if (c->anim.finished)
+				changeState(e, s, ENEMY_IDLE);
+		} else if (step == STEP_DESTRUCTOR) {
+			applyInitialAttackCooldown(e, s);
+			teleporterSetTimer(e, sceneRandomFloat(s, "Triceraton.StateTeleportIn", 3, 4)); // (TeleportCooldown)
+		}
 		return true;
 	case ENEMY_GET_UP:
 		stateGetUp(e, s, step, dt);

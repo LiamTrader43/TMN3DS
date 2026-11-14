@@ -19,6 +19,7 @@ typedef struct FX {
 	int          linkType;       // LinkType (1: a character's vehicle position, its ground point)
 	Vec3         linkAttachmentOffset, linkPrevious;
 	bool         dieOnAnimationFinish; // FX.DieOnAnimationFinish (from its data at reset; spawners may change it)
+	bool         flat;           // (a board's back spark: AnimatorOrientation Flat, hidden, drawn by its rider's RenderFlat)
 } FX;
 
 void fxInit(FX* fx, const LvlFX* data, const LvlObject* obj, const AnimSet* set, Scene* s);

@@ -171,6 +171,14 @@ static bool cdAttackBoxDepth(const Character* c, int i, Range* out);
 static bool isDynamite(const Enemy* e);
 static bool isWaitThrower(const Enemy* e);
 static bool swRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
+// (Teleporter: StoneWarrior's and Triceraton's, below)
+static void teleporterSetTimer(Enemy* e, float t);
+static void teleporterTick(Enemy* e, float dt);
+static void teleporterOnHurtEnd(Enemy* e);
+static void teleporterCheck(Enemy* e, Scene* s, uint8_t outState);
+static void teleporterStateOut(Enemy* e, int step, const char* anim, bool reversed);
+static void teleporterStateWait(Enemy* e, int step, float dt);
+static void teleporterStateIn(Enemy* e, Scene* s, int step, const char* inAnim, const char* outAnim);
 static void swReset(Enemy* e, Scene* s);
 static bool swNeedsToken(const Enemy* e);
 static int swSlotTypes(const Enemy* e);
@@ -3233,7 +3241,15 @@ void enemyOnBoomerangDone(Enemy* e, Scene* s, bool wasDestroyed)
 
 // ---- Behaviour hooks ----
 
+static void onHurtEndBase(Enemy* e, Scene* s);
 static void onHurtEnd(Enemy* e, Scene* s)
+{
+	onHurtEndBase(e, s);
+	if (isStoneWarrior(e) || isTriceraton(e)) // (StoneWarrior/Triceraton.OnHurtEnd: after the base's)
+		teleporterOnHurtEnd(e);
+}
+
+static void onHurtEndBase(Enemy* e, Scene* s)
 {
 	if (isKrangTorso(e)) {
 		ktOnHurtEnd(e, s);
@@ -3773,6 +3789,43 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 
 const AnimSet* (*gEnemyRankOverlayLoader)(const char* path);
 
+// Enemy.PlayAnimation's rank overlay part: its animation of the same name (keeping its frame, or from the start at the
+// enemy's delay), else it stops (drawing only)
+void enemyRankOverlayPlay(Enemy* e, const char* name, bool keepFrame, float speed)
+{
+	if (!e->rankOverlaySet)
+		return;
+	Animator* o = &e->rankOverlay;
+	int anim = animFind(o->set, name); // (TryGetAnimationByName)
+	if (anim < 0) {
+		animatorStop(o);
+		return;
+	}
+	int frame = o->frame;
+	float delay = o->delay;
+	animatorSetAnim(o, anim);
+	if (keepFrame) {
+		animatorSetFrame(o, frame);
+		o->delay = delay;
+	} else {
+		animatorReplay(o);
+		o->delay = C(e)->anim.delay;
+	}
+	o->playSpeed = speed;
+}
+
+void enemyRankOverlayStop(Enemy* e)
+{
+	if (e->rankOverlaySet)
+		animatorStop(&e->rankOverlay);
+}
+
+void enemyRankOverlayResume(Enemy* e)
+{
+	if (e->rankOverlaySet)
+		animatorResume(&e->rankOverlay);
+}
+
 // Enemy.ComputeMaxHP (SetupMaxHP: its own, or its rank's)
 static void computeRankMaxHP(Enemy* e)
 {
@@ -3798,6 +3851,10 @@ void enemySetRank(Enemy* e, Scene* s, int rank)
 		if (set[0]) {
 			e->rankOverlaySet = gEnemyRankOverlayLoader ? gEnemyRankOverlayLoader(set) : NULL;
 			e->rankOverlayPalette = rank == 2 ? F(e)->rank2OverlayShaderPaletteIndex : F(e)->rank3OverlayShaderPaletteIndex;
+			if (e->rankOverlaySet) { // (_rankOverlay.Init, then PlayAnimation(its current animation, keepFrame))
+				animatorInit(&e->rankOverlay, e->rankOverlaySet);
+				enemyRankOverlayPlay(e, animatorName(&c->anim), true, c->anim.playSpeed);
+			}
 		}
 	} else {
 		e->paletteIndex = F(e)->shaderPaletteIndex;
@@ -3933,6 +3990,7 @@ static void cvtPlayAnimation(Character* c, const char* name, bool keepFrame, flo
 	if (isBallAndChain((Enemy*)c) && ballChainPlayAnimation(c, name, keepFrame, speed))
 		return;
 	charPlayAnimationBase(c, name, keepFrame, speed);
+	enemyRankOverlayPlay((Enemy*)c, name, keepFrame, speed); // (Enemy.PlayAnimation: its rank's armor follows)
 	if (isStatue((Enemy*)c)) {
 		extern void statuePlayLayers(Enemy* e, const char* name, bool keepFrame, float speed);
 		statuePlayLayers((Enemy*)c, name, keepFrame, speed);
@@ -3976,6 +4034,14 @@ static void cvtOnAttackBlock(Character* c, Scene* s, const AttackResult* r)
 static bool cvtCanAlwaysBlock(const Character* c)
 {
 	return isServibot((const Enemy*)c) && ((const Enemy*)c)->sbCanAlwaysBlock;
+}
+
+// (OverlayComponent.Tick: the rank overlay's animator while the enemy's shown)
+static void cvtTickComponents(Character* c, float dt)
+{
+	Enemy* e = (Enemy*)c;
+	if (e->rankOverlaySet && c->anim.visible)
+		animatorTick(&e->rankOverlay, dt);
 }
 
 static void cvtSetPaused(Character* c, bool paused)
@@ -4023,6 +4089,7 @@ static const CharacterVT enemyVT = {
 	.blocksAttack = cvtBlocksAttack,
 	.onAttackBlock = cvtOnAttackBlock,
 	.setPaused = cvtSetPaused,
+	.tickComponents = cvtTickComponents,
 	.canAlwaysBlock = cvtCanAlwaysBlock,
 	.adjustPosition = jetpackAdjustPosition,
 	.hpChanged = jetpackHPChanged,
@@ -4921,6 +4988,8 @@ static void enemyTick(SceneObject* o, Scene* s, float dt)
 		mm3Tick(e, dt);
 	if (isTriceraton(e))
 		triTick(e, s, dt);
+	if (isStoneWarrior(e)) // (StoneWarrior.Tick's end)
+		teleporterTick(e, dt);
 	if (isServibot(e))
 		servibotTick(e, s, dt);
 	if (isKrangTorso(e))
@@ -5166,6 +5235,123 @@ void footKatanaDoDownStab(Enemy* e, Scene* s)
 	e->isDoingJumpStabForSpawnStrategy = true;
 	charSetBodyEnabled(&e->c, s, true);
 	charChangeState(&e->c, s, ENEMY_KATANA_JUMP_STAB);
+}
+
+// ---- Teleporter (StoneWarrior's and Triceraton's: survival only, rank 2 and up) ----
+
+// Teleporter.SetTimer
+static void teleporterSetTimer(Enemy* e, float t)
+{
+	e->teleTimer = t;
+	e->teleHasTimer = true;
+}
+
+// Teleporter.Tick: its timer counting down once set
+static void teleporterTick(Enemy* e, float dt)
+{
+	if (e->teleHasTimer)
+		e->teleTimer -= dt;
+}
+
+// Teleporter.SetMinimumTimer (OnHurtEnd's: at least half a second more, not KO'd)
+static void teleporterOnHurtEnd(Enemy* e)
+{
+	if (!isKO(e) && e->teleHasTimer && e->teleTimer < 0.5f)
+		e->teleTimer = 0.5f;
+}
+
+// CheckSurvivalBehaviors: ranked 2 or up, its timer out, it teleports (outState: its TeleportOut)
+static void teleporterCheck(Enemy* e, Scene* s, uint8_t outState)
+{
+	if (!C(e)->stateChanged && e->rank >= 2 && e->teleHasTimer && e->teleTimer <= 0)
+		changeState(e, s, outState);
+}
+
+// Teleporter.StateTeleportOut: its out animation (reversed: Triceraton's spawn), then hidden, its shadow off
+static void teleporterStateOut(Enemy* e, int step, const char* anim, bool reversed)
+{
+	Character* c = C(e);
+	if (step == STEP_CONSTRUCTOR) {
+		c->maxSpeed = (Vec3){ 0, 0, charGravityMax(c) };
+		play(e, anim);
+		if (reversed)
+			animatorPlayReversed(&c->anim);
+		e->teleOutDone = false;
+	} else if (step == STEP_TICK && c->anim.finished) {
+		charStopAnimation(c);
+		c->shadowVisible = false; // ToggleShadow(false)
+		e->teleOutDone = true;
+	}
+}
+
+// Teleporter.StateTeleportWait: TeleportInDelay (1 s, every class's), out of harm's way and harmless
+static void teleporterStateWait(Enemy* e, int step, float dt)
+{
+	Character* c = C(e);
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		c->canBeHurt = false;
+		c->canDoDamage = false;
+		e->teleWaitTimer = 1.0f;
+		e->teleWaitDone = false;
+		break;
+	case STEP_TICK:
+		e->teleWaitTimer -= dt;
+		if (e->teleWaitTimer <= 0)
+			e->teleWaitDone = true;
+		break;
+	case STEP_DESTRUCTOR:
+		c->canBeHurt = true;
+		c->canDoDamage = true;
+		break;
+	}
+}
+
+// Teleporter.StateTeleportIn: back at the free attack slot closest to its player on the player's floor (a wait slot if
+// a player has none), out of the walls; its shadow back, its in animation (the out one replayed forward if the same)
+static void teleporterStateIn(Enemy* e, Scene* s, int step, const char* inAnim, const char* outAnim)
+{
+	Character* c = C(e);
+	if (step != STEP_CONSTRUCTOR)
+		return;
+	float best = FLT_MAX;
+	bool found = false;
+	Vec3 at = { 0, 0, 0 };
+	for (int i = 0; i < s->playerCount; i++) {
+		Player* pl = s->players[i];
+		CombatRing* r = playerCombatRing(pl);
+		for (int pass = 0; pass < 2; pass++) {
+			if (pass == 1 && found) // (an attack slot found: no wait slot looked at)
+				break;
+			for (int k = 0; k < (int)(sizeof(r->slots) / sizeof(r->slots[0])); k++) {
+				CombatRingSlot* sl = &r->slots[k];
+				if (sl->type != (pass == 0 ? SLOT_ATTACK : SLOT_WAIT) || slotIsBlockedFor(sl, s, e))
+					continue;
+				Vec3 p = slotPosition(sl, s, e);
+				Vec3 q = pl->c.obj.pos;
+				float d = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) + (p.z - q.z) * (p.z - q.z);
+				uint16_t flags;
+				bool empty;
+				int16_t h = physicsFindFloor(s->map, c->box, p.x, p.y, &flags, &empty);
+				if (d < best && (float)h == pl->c.floorHeight) {
+					best = d;
+					at = p;
+					found = true;
+				}
+			}
+		}
+	}
+	if (found) {
+		charSetPosition(c, at);
+		charRepositionOutsideWalls(c, s);
+	}
+	c->shadowVisible = !e->hasShadowOff; // ToggleShadow(HasShadow)
+	if (!strcmp(inAnim, outAnim)) {
+		animatorReplay(&c->anim); // (Replay(resetReversed: true))
+		c->anim.reversed = false;
+	} else {
+		play(e, inAnim);
+	}
 }
 
 #include "boss.inl"

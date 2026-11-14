@@ -332,6 +332,7 @@ struct Character {
 	const char*        renderLayer;       // OverrideRenderPriority's layer name, or NULL for the default
 	float              textureFade;       // SetTextureColor's (White * (1 - this): survival's boss fade); drawing only
 	bool               shadowVisible;     // _shadow.Visible (ToggleShadow); drawing only
+	float              shadowAnimTime;    // (its ShadowRenderer's blob or reticle animator's time since Reset: drawing only)
 	uint8_t            vehicleType;       // VehicleType (riding a board on the autoscroll stages)
 	CharVehicle        vehicle;           // the ride's animator and effects (vehicle.h)
 	int8_t             canAutoScrollOverride; // CanAutoScrollOverride (-1: none)
@@ -513,6 +514,9 @@ Rect charAnimVulnBox(const Character* c, const char* anim, int frame, int index)
 void charOnThrowImpactEvent(Character* c, Scene* s, const char* event);
 // StartTintedFlashEffect (optionally setting Interruptible after) and ForceStartTintedFlashEffect.
 void charStartTintedFlash(Character* c, const FlashAnim* anim, uint8_t loop);
+// SettingsSaveGame.StaticShakingEnabled (Options' Shaking, true by default): off, characters don't shake (hits, blocks,
+// grabs), nor does the camera (the host's own switch)
+extern bool gCharShakingEnabled;
 void charStartTintedFlashUninterruptible(Character* c, const FlashAnim* anim, uint8_t loop);
 void charForceStartTintedFlash(Character* c, const FlashAnim* anim, uint8_t loop);
 // The weapon's current frame rectangle (GetCurrentFrameRect), flipped with the character.

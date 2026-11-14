@@ -409,6 +409,24 @@ Vec3 autoScrollEffectiveSpeed(const AutoScroll* a, float factor)
 	return (Vec3){ -a->speed.x * factor, -a->speed.y * factor, -a->speed.z * factor };
 }
 
+// AutoScrollController.ProcessMessage(114) from a RoomExit: its RoomExitSound (the elevators' stop), and with
+// StopAutoScroll the scroll slowing to a stop (max speed 0, its acceleration the speed's direction, positive, times
+// DecelerateAutoScroll)
+void autoScrollOnRoomExit(AutoScroll* a, const LvlRoomExit* x, Scene* s)
+{
+	scenePlaySound(s, a->data->roomExitSound);
+	if (!x->stopAutoScroll)
+		return;
+	a->maxSpeed = (Vec3){ 0, 0, 0 };
+	Vec3 v = a->speed;
+	if (v.x != 0 || v.y != 0 || v.z != 0) { // (NormalizedOrZero: Vector3.Normalize)
+		float k = 1.0f / (float)sqrt((double)(v.x * v.x + v.y * v.y + v.z * v.z));
+		v = (Vec3){ v.x * k, v.y * k, v.z * k };
+	}
+	float d = x->decelerateAutoScroll;
+	a->accel = (Vec3){ fabsf(v.x) * d, fabsf(v.y) * d, fabsf(v.z) * d };
+}
+
 // AutoScrollController.Tick
 static void asTick(SceneObject* o, Scene* s, float dt)
 {

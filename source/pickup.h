@@ -48,6 +48,7 @@ typedef struct Pickup {
 	int              bounceCount, reward;
 	// Story mode's CameoPickup and SideMissionCollectible: their post-pickup and celebration message
 	bool             postPickupStarted;
+	bool             foreground;       // (OverrideRenderPriority "Foreground": a collected side mission item, drawing only)
 	float            postPickupTimer;
 } Pickup;
 

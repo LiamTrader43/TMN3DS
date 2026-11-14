@@ -292,6 +292,7 @@ void survivalInfoTick(SurvivalInfo* info, Survival* sm, float dt)
 static void changeState(Survival* sm, uint8_t st);
 
 static Player* firstPlayer(Survival* sm) { return sm->s->playerCount > 0 ? (Player*)sm->s->players[0] : NULL; }
+static void playReviveVFXOnPlayerHUD(Survival* sm, int index);
 
 static SceneObject* levelObject(Survival* sm, int index) { return index >= 0 ? sceneLevelObject(sm->s, index) : NULL; }
 
@@ -2059,6 +2060,7 @@ static void stateCelebration(Survival* sm, int step, float dt)
 				if (p->lifeCount <= 0) {
 					p->lifeCount++;
 					playerSetHP(p, gSettings.revivedHP);
+					playReviveVFXOnPlayerHUD(sm, 0);
 				}
 			}
 		}
@@ -2437,6 +2439,14 @@ static void stateCrystalMeterAcquisition(Survival* sm, int step, float dt)
 	}
 }
 
+// MainHUD.PlayReviveVFXOnPlayerHUD: FX\Revive's sparkle over the player's HUD panel (where it is on the camera's frame then)
+static void playReviveVFXOnPlayerHUD(Survival* sm, int index)
+{
+	const StageCamera* cam = sm->s->camera;
+	if (cam)
+		sceneSpawnByPath(sm->s, "FX\\Revive", (Vec3){ cam->x + 40.0f + (float)index * 80.0f, cam->y + 20.0f, 0 });
+}
+
 static void stateCrystalMeterRevive(Survival* sm, int step, float dt)
 {
 	if (step == 0) {
@@ -2446,6 +2456,7 @@ static void stateCrystalMeterRevive(Survival* sm, int step, float dt)
 		if (p && p->lifeCount <= 0) {
 			p->lifeCount++;
 			playerSetHP(p, gSettings.revivedHP);
+			playReviveVFXOnPlayerHUD(sm, 0);
 		}
 		setPlayfieldTint(sm, 1);
 		hideForeground(sm);
