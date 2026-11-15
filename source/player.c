@@ -299,8 +299,9 @@ static void updateActionBackBuffers(Ctx* c, float dt)
 			p->actionBuffers[i] = 0;
 		return;
 	}
-	for (int i = 0; i < 6; i++)
-		p->actionBuffers[i] -= dt;
+	if (!S(p) || S(p)->freezeFrameDuration <= 0) // (Scene2d.Active's freeze frame holds them: radical mode's cut-in too)
+		for (int i = 0; i < 6; i++)
+			p->actionBuffers[i] -= dt;
 	if (!c->in)
 		return;
 	float duration = p->settings->inputBackBufferDuration;
@@ -8547,6 +8548,10 @@ static void cvtProcessAttackResult(Character* ch, Scene* s, const AttackResult* 
 		changeState(&c, onGround(p) || isInStateGrabReaction(ch) ? PLAYER_STATE_HURT : PLAYER_STATE_KNOCKDOWN_FALL);
 		break;
 	case RESULT_ARMORED:
+		charStartNormalHit(ch, s, true);
+		charStartTintedFlash(ch, &gFlashHurt, FLASH_PLAY_ONCE); // (TintedFlashAnimation.HURT)
+		charStopNormalHit(ch, true);
+		break;
 	case RESULT_BLOCKED:
 		charStartNormalHit(ch, s, true);
 		charStopNormalHit(ch, true);
@@ -8742,12 +8747,16 @@ static void onLevelCompleted(Player* p, Scene* s)
 	s->levelCompleteStreak = p->longestStreak;
 	s->levelCompleteKOs = p->enemiesDefeated;
 	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
-	if (s->story) // (a point reward for each life left)
-		playerIncrementScore(p, gSettings.levelCompleteScorePerLifeReward * p->lifeCount);
-	else
-		playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
-	if (p->enemiesDefeated > 0)
-		playerIncrementScore(p, gSettings.specialRewardScoreBonus);
+	// (survival: GameMode.Survival has no level reward, and SurvivalManager sends message 74 without the info, so no
+	// award either: an arena's clear scores nothing)
+	if (!gSurvival) {
+		if (s->story) // (a point reward for each life left)
+			playerIncrementScore(p, gSettings.levelCompleteScorePerLifeReward * p->lifeCount);
+		else
+			playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
+		if (p->enemiesDefeated > 0)
+			playerIncrementScore(p, gSettings.specialRewardScoreBonus);
+	}
 	p->shouldCelebrate = true;
 	p->shouldCelebrateWithVO = true; // (the local host player: there are no award winners alone)
 }
@@ -8968,6 +8977,9 @@ void playerInit(Player* p, const TchrCharacter* chr, const TchrSettings* setting
 	p->c.collideWithBoundaryX = p->c.collideWithBoundaryY = true;
 	p->c.affectedByPassiveSpeed = true; // (RigidBody.Reset)
 	charVehicleReset(&p->c); // (Character.Reset: its starting ride, and its effects allowed)
+	// (Character.Reset: _tintedFlashFX.Reset, its Stop: none showing, and interruptible, so the next one starts: the
+	// low health blink, the special's flash...)
+	flashStop(&p->c.flash);
 	// The player's health lives in its player info: an arcade game starts with the game's starting HP.
 	p->c.maxHP = gSettings.startingMaxHP > 0 ? gSettings.startingMaxHP : 1;
 	p->maxNPStacks = 1; // (an arcade game's: GamePlayerInfo.StartGame)
@@ -9080,6 +9092,8 @@ void playerSetClass(Player* p, const LvlPlayerClass* pc)
 	p->infiniteNinjaPowerFlash = (FlashAnim){ pc->p.infiniteNinjaPowerFlash.delay, (uint8_t)pc->p.infiniteNinjaPowerFlash.mode,
 	                                          pc->p.infiniteNinjaPowerFlash.count,
 	                                          (uint8_t(*)[4])pc->p.infiniteNinjaPowerFlash.colors };
+	p->ninjaPowerGainFlash = (FlashAnim){ pc->p.ninjaPowerGainFlash.delay, (uint8_t)pc->p.ninjaPowerGainFlash.mode,
+	                                      pc->p.ninjaPowerGainFlash.count, (uint8_t(*)[4])pc->p.ninjaPowerGainFlash.colors };
 	if (pc->p.shoulderThrowAttack >= 0 && p->c.scene->attacks)
 		p->shoulderThrowAttack = attackAt(p->c.scene->attacks, pc->p.shoulderThrowAttack);
 	p->c.box = p->cls.collisionBox;
@@ -9119,6 +9133,10 @@ static void playerTick(Player* p, float dt)
 	} else {
 		p->crushedTimer = 0;
 	}
+	// (the VFX layer here, before the state machine: an animation it starts this frame isn't ticked till the next, like
+	// its character's)
+	if (p->vfxLayer.visible)
+		animatorTick(&p->vfxLayer, dt);
 	uint8_t st = p->c.state;
 	if (playerHasControl(p) && st != 65)
 		updateClimbOutPosition(&c, dt); // (and in state 63 on a conveyor: one player, never)
@@ -9141,8 +9159,6 @@ static void playerTick(Player* p, float dt)
 		tickTrail(p, dt); // (Character.Tick)
 	if (p->lightmote.set) // (Character.Tick: its overlay animator, survival's game over lightmote)
 		animatorTick(&p->lightmote, dt);
-	if (p->vfxLayer.visible)
-		animatorTick(&p->vfxLayer, dt);
 	// The status effects' looping flashes (the trail's hue follows infinite ninja power's: drawing only)
 	if (!charIsDead(&p->c) && !p->currentCutscene) {
 		if (playerHasStatusEffect(p, PLAYER_STATUS_INFINITE_NINJA_POWER) && p->infiniteNinjaPowerFlash.count > 0 &&
@@ -9352,7 +9368,7 @@ Vec3 playerGroundPosition(const Player* p, const Scene* s)
 // Player.StartNinjaPowerGainFX: a flash over the player as a stack fills.
 static void startNinjaPowerGainFX(Player* p)
 {
-	// (The rumble and the tinted NinjaPowerGainFlash aren't ported yet.)
+	// (no rumble on the 3DS)
 	scenePlaySound(S(p), p->ninjaPowerStacks == 1 ? p->pf->ninjaPowerBar1FilledSound
 	                     : p->ninjaPowerStacks == 2 ? p->pf->ninjaPowerBar2FilledSound : p->pf->ninjaPowerBar3FilledSound);
 	scenePlaySound(S(p), p->pf->ninjaPowerBar1FilledSound);
@@ -9368,6 +9384,8 @@ static void startNinjaPowerGainFX(Player* p)
 		snprintf(anim, sizeof(anim), "Ninjapowerflash%s", p->pf->internalName);
 		fxPlay(fx, anim);
 	}
+	if (p->ninjaPowerGainFlash.count > 0) // (CharacterInfo.NinjaPowerGainFlash, once: drawing only)
+		charStartTintedFlash(&p->c, &p->ninjaPowerGainFlash, FLASH_PLAY_ONCE);
 }
 
 // The NP setter: Player.UpdateNinjaPowerStacks (Arcade: one stack at most).

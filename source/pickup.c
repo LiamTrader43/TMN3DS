@@ -685,6 +685,7 @@ static void pickupReset(SceneObject* o, Scene* s)
 	}
 	if (isCrystal(p)) { // CrystalShardPickup.Reset (its palette the dimension's: drawing)
 		p->reward = 1;
+		p->crystalPalette = gSurvival ? survivalCrystalPalette(gSurvival->info) : p->data->shaderPaletteIndex;
 		if (gSurvival) {
 			int lv = gSurvival->info->level - 1; // (SurvivalCrystalShardDropAmount: 1 at every level)
 			(void)lv;

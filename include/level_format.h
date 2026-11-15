@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 15
+#define LVL_VERSION 16
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -671,6 +671,7 @@ typedef struct {
 	LvlFlash superJumpFlash;
 	LvlFlash whirlwindFlash;
 	LvlFlash infiniteNinjaPowerFlash;
+	LvlFlash ninjaPowerGainFlash;
 	uint8_t  radicalModeStartColor1[4];
 	uint8_t  radicalModeStartColor2[4];
 	uint8_t  radicalModeStartColor3[4];
@@ -756,7 +757,7 @@ typedef struct {
 	float    reviveAnimOffset[2];
 	float    reviveInstigatorHUDOffset[2];
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 6116, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 7152, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];

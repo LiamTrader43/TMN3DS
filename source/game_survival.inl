@@ -236,7 +236,6 @@ static void survArenaStarted(void* ctx)
 				survDropSheets(sets[k]);
 		}
 	}
-	free(pooled);
 	for (uint32_t b = 0; b < lh->basicAnimCount; b++) {
 		const BasicAnim* ba = &gLevel.basicAnims[b];
 		if (!ba->data || !ba->data->isSurvivalBackground || !ba->anim.set)
@@ -261,6 +260,13 @@ static void survArenaStarted(void* ctx)
 			bool needed = false;
 			for (int j = 0; j < n && !needed; j++) // (an arena's enemy of that set: kept, loaded anyway)
 				needed = need[j].set == ms;
+			// (the level's other users of the set: kept as the level's preload left them. Shredder's is also the
+			// Paradox dimension's cutscene Shredder, whose knockout plays at the final boss's defeat)
+			for (uint32_t b = 0; b < lh->basicAnimCount && !needed; b++)
+				needed = gLevel.basicAnims[b].data && !gLevel.basicAnims[b].data->isSurvivalBackground &&
+				         gLevel.basicAnims[b].anim.set == ms;
+			for (uint32_t q = 0; q < lh->enemyCount && !needed; q++)
+				needed = pooled && pooled[q] && gLevel.enemies[q].c.anim.set == ms;
 			if (i == want) {
 				if (ms)
 					preloadAllSheets(ms, OBJECT_PALETTE);
@@ -271,6 +277,7 @@ static void survArenaStarted(void* ctx)
 			}
 		}
 	}
+	free(pooled);
 	// This arena's: loaded now (the background's pieces as they play; the enemies' whole)
 	for (int j = 0; j < n; j++) {
 		if (need[j].basic < 0) {
@@ -316,8 +323,13 @@ static void survPreloadEffects(Scene* s, const LvlSurvival* sv)
 			preloadAllSheets(dataSet(f->rank3OverlayAnimSet), f->rank3OverlayShaderPaletteIndex);
 	}
 	static const char* const morph[] = { "Mutation" };
+	// (and the Paradox dimension's crystal debris, its pool's particles: the final boss's crystals breaking)
+	int debris = -1;
+	for (int p = 0; p < s->poolCount && debris < 0; p++)
+		if (s->pools[p].key && !strcasecmp(s->pools[p].key, "FX\\DebrisCrystal"))
+			debris = p;
 	const int pools[] = { sv->mutationMorphFXPool, sv->crystalSpinTrailPool, sv->strongWindsFXPool,
-	                      sv->strongWindsIntroFXPool, sv->lightmoteTrailPool };
+	                      sv->strongWindsIntroFXPool, sv->lightmoteTrailPool, debris };
 	for (unsigned k = 0; k < sizeof(pools) / sizeof(pools[0]); k++) {
 		int pool = pools[k];
 		if (pool < 0 || pool >= s->poolCount || s->pools[pool].count == 0)
@@ -575,15 +587,20 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	drawEnemyWarnings(scene, drawX, drawY);
 	drawThrowableMarkers(scene, drawX, drawY);
 	drawSpeechBubbles(scene, drawX, drawY);
+	// Player.RenderOverlay, then MainHUD.Render: its RadicalModeHUD's, then its HUD menu
 	if (gSurvPlayerAdded) {
-		drawRadicalModeHUD(&gPlayer, drawX, drawY, 0.86f);
 		hudDrawOverlay(hud, scene, &gPlayer, drawX, drawY);
+		drawRadicalModeHUD(&gPlayer, drawX, drawY, 0.9f);
 	}
 	// MainHUD: the survival HUD (its parts kept to the 3DS screen's edges; what's over the arena where the camera's
-	// frame has it), the panel, the boss bars
+	// frame has it), the panel, the boss bars, the RadicalMode group, the balloon title (none here)
 	hudSurvivalDraw(hud, &gSurv, cam->x - view->x, cam->y - view->y);
-	if (!gSurv.hud.hidden)
+	if (!gSurv.hud.hidden) {
 		hudDraw(hud, scene, &gPlayer);
+		if (gSurvPlayerAdded)
+			drawRadicalModeGroup(&gPlayer, drawX, drawY, 0.9f);
+		hudDrawTop(hud);
+	}
 	hudSurvivalDrawCollapse(hud, &gSurv); // (the HUD menu's last: over all of it)
 	if (paused)
 		pauseDraw();
@@ -911,8 +928,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			viewUpdate(&view, &gCams[0], &gStages[0], gSurvPlayerAdded ? &gPlayer : NULL, false);
 			enemyChromeDomeRender(scene);
 			playerMutationRender(scene);
-			if (fr == SURVIVAL_FRAME_TICK) {
-				hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0);
+			if (fr == SURVIVAL_FRAME_TICK && !scene->frozeThisFrame) { // (MainHUD.Tick: not in a freeze frame)
+				hudButtonsPressed(hud, (down & KEY_A) != 0, (down & KEY_X) != 0, (down & KEY_L) != 0);
 				hudTick(hud, scene, &gPlayer, &gCams[0], false, FRAME_TIME);
 			}
 			hudSurvivalTick(hud, &gSurv, FRAME_TIME);

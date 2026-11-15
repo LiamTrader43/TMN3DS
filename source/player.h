@@ -318,7 +318,7 @@ typedef struct Player {
 	const LvlPlayerFields* pf;
 	FlashAnim              reviveFlash;  // CharacterInfo.ReviveFlash (pf's colors)
 	FlashAnim              superJumpFlash; // CharacterInfo.SuperJumpFlash
-	FlashAnim              whirlwindFlash, infiniteNinjaPowerFlash; // CharacterInfo's
+	FlashAnim              whirlwindFlash, infiniteNinjaPowerFlash, ninjaPowerGainFlash; // CharacterInfo's
 	// Status effects (Player.StatusEffect: a type, its time left unless it lasts), and the Whirlwind attack's dust
 	struct {
 		uint8_t type;

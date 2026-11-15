@@ -1240,11 +1240,15 @@ AttackResult charApplyAttack(Character* c, Scene* s, Character* attacker, int at
 		// GetAdjustedIncomingAttackBox (3D): moved by the depth difference.
 		attackBox.y += (int)(c->obj.pos.y - attacker->obj.pos.y);
 	}
-	r.overlap = rectIntersect(charVulnBox(c, vulnIndex, true), attackBox);
 	int reaction = d->attack ? d->attack->hitDirectionType : HIT_DIR_RELATIVE_TO_PIVOT;
 	r.normal = (Vec3){ 1.0f * (float)charHitDirection(reaction, d->owner, &c->obj, signi(c->obj.pos.x - attacker->obj.pos.x)), 0, 0 };
 	c->lastAttacker = &attacker->obj;
-	if (attacker && c->cvt->blocksAttack && c->cvt->blocksAttack(c, attacker, d)) {
+	// (TriceratonEnforcer.ApplyAttack, Zorax's: a shield breaker breaks the shield before base.ApplyAttack's
+	// CreateDefaultAttackResult, so the overlap is with its Death animation's box: none, no hit spark. A block's
+	// result is made before the block, the shield as it was: the checks change nothing.)
+	bool blocked = attacker && c->cvt->blocksAttack && c->cvt->blocksAttack(c, attacker, d);
+	r.overlap = rectIntersect(charVulnBox(c, vulnIndex, true), attackBox);
+	if (blocked) {
 		charAddHitToProcessed(c, d);
 		charBlockIncomingAttack(c, s, &r);
 		return r;

@@ -1050,6 +1050,24 @@ static bool balancedWrap(const GameFont* f, const char* text, float width, char*
 	return true;
 }
 
+// The port's version (the Makefile's VERSION: build_cia.sh's too)
+#ifndef TMN_VERSION
+#define TMN_VERSION "1.0.0"
+#endif
+
+// MainMenu's VersionNumber (its StringValue VERSION_TEXT: the game's assembly version; here the port's), grey in the
+// top right corner of the title and the main menu: pinned to the 3DS screen's corner as the other corner pieces are
+static void showVersionNumber(FeMenu* m)
+{
+	int v = find(m, "VersionNumber", -1);
+	if (v < 0)
+		return;
+	snprintf(m->ctl[v].text, sizeof(m->ctl[v].text), "%s", TMN_VERSION);
+	m->ctl[v].dx = (float)(SCREEN_W - HUD_W) / 2;
+	m->ctl[v].dy = -(float)(SCREEN_H - HUD_H) / 2;
+	m->floatText = true;
+}
+
 // true: a button was pressed (the press start), false: the app is closing
 enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
 
@@ -1059,10 +1077,11 @@ static int runTitle(C3D_RenderTarget* top)
 {
 	achievementsSetEnabled(true);
 	achievementsUpdateCompleteCast();
-	FeMenu* m = menuOpen("MainMenu", "TitleScreen"); // (the title covers the main menu's other parts)
+	FeMenu* m = menuOpen("MainMenu", "TitleScreen,VersionNumber"); // (the title covers the main menu's other parts)
 	gMenus[0] = m;
 	if (!m)
 		return aptMainLoop() ? TITLE_PRESSED : TITLE_CLOSING;
+	showVersionNumber(m);
 	int title = find(m, "TitleScreen", -1), banner = find(m, "StartBanner", -1), label = find(m, "PressAnyButton", -1);
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	// (the 3DS's title layout: see TITLE_LOGO_SHIFT)
@@ -1782,7 +1801,7 @@ static void preloadAll(C3D_RenderTarget* top)
 	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 	C3D_FrameEnd(0);
 	static const char* const kMenus[][2] = {
-		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait" }, // (runTitle's and runMainMenu's)
+		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,VersionNumber" }, // (runTitle's and runMainMenu's)
 		{ "CharacterSelect", NULL },
 	};
 	for (unsigned k = 0; k < sizeof(kMenus) / sizeof(kMenus[0]); k++) {
@@ -3737,10 +3756,12 @@ static void mainPopupDraw(MainPopup* p, float ox, float oy)
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle)
 {
 	FeMenu* m = menuOpen("MainMenu",
-	                     "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait");
+	                     "Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait,"
+	                     "VersionNumber");
 	gMenus[0] = m;
 	if (!m)
 		return aptMainLoop() ? 0 : -1;
+	showVersionNumber(m);
 	FeCtl* c = m->ctl;
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	m->drawSelection = drawMainMenuSelection;
@@ -3844,6 +3865,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					// (the port's: saved at once. The game's isn't saved unless something changes after it: going back to
 					// its options state clears Options.HaveChanged)
 					saveSettings();
+					gOptionsChanged = false;
 				} else {
 					// ConfirmedResetGamePopup / ConfirmedResetHeroProgressionPopup: the save reset (the heroes' power
 					// levels too for the second), then the difficulty (Normal selected)
@@ -3862,11 +3884,9 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					gMainMenu.resetSelection = 0;
 				popup.forWhat = -1;
 			}
-			// (ConfirmResetToDefaults either way: the options' state again, its selection kept, StateOptions'
-			// constructor clearing Options.HaveChanged: backed out of, what changed before isn't saved on leaving unless
-			// something changes after; a reset was saved above)
-			if (what == POPUP_FOR_RESET_DEFAULTS && popup.forWhat < 0)
-				gOptionsChanged = false;
+			// (ConfirmResetToDefaults backed out of: the options' state again, its selection kept. The game's StateOptions
+			// constructor clears Options.HaveChanged there, so what changed before isn't saved on leaving; the port keeps
+			// it, saved on leaving the options as usual)
 			down = 0;
 		}
 		if (!leaving && fade.level <= 0 && section < 0 && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&

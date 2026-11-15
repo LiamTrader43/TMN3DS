@@ -2276,16 +2276,43 @@ static void drawCutsceneOverlays(const Scene* s, float camX, float camY, float v
 	}
 }
 
-static void completionShake(void* ctx, float x, float y, float duration) { sceneCameraShake((Scene*)ctx, x, y, duration); }
+// The level complete screen's shake. MainHUD ticks in Scene2d.Tick before Playfield.PostTick, where the camera's
+// PostTick runs its shake: the engine's shakes from that frame on. The game ticks the screen after the scene's tick, so
+// the camera's turn this frame is run here (none in a freeze frame: the scene's PostTick doesn't run then).
+static void completionShake(void* ctx, float x, float y, float duration)
+{
+	Scene* s = (Scene*)ctx;
+	sceneCameraShake(s, x, y, duration);
+	if (s->frozeThisFrame)
+		return;
+	for (int i = 0; i < s->objectCount; i++)
+		if (s->objects[i]->kind == OBJ_CAMERA && s->objects[i]->active && s->objects[i]->initialized) {
+			sceneUpdateCameraShake(s, FRAME_TIME);
+			break;
+		}
+}
 
-// MainHUD.CanShowCompletionHUD: the player is on the ground (or celebrating), and not down with lives left.
-static bool canShowCompletionHUD(const Player* pl)
+// MainHUD.CanShowCompletionHUD: the player is on the ground (or celebrating), and not down with lives left; and no
+// power level popup up (story mode). The engine checks after the frame's message 34 and TickPowerLevelUp, the game
+// before storyPowerLevelUps and hudTick: the frame's new popups, and the one showing as that tick leaves it (none in a
+// freeze frame: hudDt 0).
+static bool canShowCompletionHUD(const Player* pl, const Hud* mainHud, float hudDt)
 {
 	const Character* c = &pl->c;
-	if (!c->obj.active)
-		return true;
-	bool ko = c->state == PLAYER_STATE_KO || c->state == PLAYER_STATE_KO + 1;
-	return !((!charIsOnGround(c) && c->state != PLAYER_STATE_LEVEL_CELEBRATION) || (ko && pl->lifeCount > 0));
+	if (c->obj.active) {
+		bool ko = c->state == PLAYER_STATE_KO || c->state == PLAYER_STATE_KO + 1;
+		if ((!charIsOnGround(c) && c->state != PLAYER_STATE_LEVEL_CELEBRATION) || (ko && pl->lifeCount > 0))
+			return false;
+	}
+	if (gStory)
+		for (int i = 0; i < pl->powerLevelUps; i++) { // (storyPowerLevelUps' popups, as it shows them)
+			int type = pl->powerLevelUpTypes[i][0], bonus = pl->powerLevelUpTypes[i][1];
+			if (type == POWER_LEVEL_EXTRA_H_P || type == POWER_LEVEL_EXTRA_N_P || type == POWER_LEVEL_EXTRA_LIFE ||
+			    bonus == POWER_BONUS_SPECIAL_ATTACK_AIR || bonus == POWER_BONUS_SPECIAL_ATTACK_DODGE ||
+			    bonus == POWER_BONUS_RADICAL_MODE)
+				return false;
+		}
+	return !hudPowerLevelUpShownAfter(mainHud, hudDt);
 }
 
 // ---- MainHUD's go arrow (UpdateGoArrow) ----
@@ -2530,18 +2557,15 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 	}
 }
 
-// MainHUD's RadicalModeHUD.Render (radical mode's start, the scene held): its background (RadicalModeBackground,
-// black at 192, eased in and out), then (its start) the three trails' four copies each closing in on the player, in
-// their colors, the last first, then the player (its RadicalModeStart, or its frame held in the air); (its flash) the
-// player in the flash's color, then the flash (FX/RadicalMode's Fx<character>) over it. At `depth`: MainHUD's under
-// its panels, the How To Play's over its own.
+// RadicalModeHUD.Render (radical mode's start, the scene held): (its start) the three trails' four copies each closing
+// in on the player, in their colors, the last first, then the player (its RadicalModeStart, or its frame held in the
+// air); (its flash) the player in the flash's color, then the flash (FX/RadicalMode's Fx<character>) over it. MainHUD
+// draws it before its HUD menu (so under the menu's RadicalMode group: drawRadicalModeGroup), the How To Play after.
 static void drawRadicalModeHUD(const Player* p, float drawX, float drawY, float depth)
 {
 	const __typeof__(p->radicalHud)* r = &p->radicalHud;
 	if (r->state == 0)
 		return;
-	float bp = r->backgroundShown;
-	C2D_DrawRectSolid(0, 0, depth, 400, 240, C2D_Color32(0, 0, 0, (u8)(int)(192.0f * bp))); // (Color.Lerp: truncated)
 	const AnimSet* set = r->player.set ? sheetSet(r->player.set, gPlayerPalette) : NULL;
 	if (!set)
 		return;
@@ -2572,6 +2596,30 @@ static void drawRadicalModeHUD(const Player* p, float drawX, float drawY, float 
 		if (fx)
 			animDrawFrame(fx, 0, animatorFrame(&r->flash), floorf(x), floorf(y), depth, false);
 	}
+}
+
+// The HUD menu's RadicalMode group (shown while radical mode's start or flash is), drawn in the menu's order: after the
+// panels, the boss bars and the popups, before the balloon minigame's title. Its background (RadicalModeBackground,
+// black at 192, eased in and out) over all that and what RadicalModeHUD.Render drew before it (MainHUD: the trails),
+// then RadicalModePlayer, RadicalModePlayerUnderlay and RadicalModeFlash as they are (the player plainly, the flash
+// again).
+static void drawRadicalModeGroup(const Player* p, float drawX, float drawY, float depth)
+{
+	const __typeof__(p->radicalHud)* r = &p->radicalHud;
+	if (r->state == 0)
+		return;
+	float bp = r->backgroundShown;
+	C2D_DrawRectSolid(0, 0, depth, 400, 240, C2D_Color32(0, 0, 0, (u8)(int)(192.0f * bp))); // (Color.Lerp: truncated)
+	const AnimSet* set = r->player.set ? sheetSet(r->player.set, gPlayerPalette) : NULL;
+	float x = r->playerX - drawX, y = r->playerY - drawY;
+	if (set) {
+		animDrawFrame(set, 0, animatorFrame(&r->player), floorf(x), floorf(y), depth, r->playerFlipped);
+		if (r->underlay.visible)
+			animDrawFrame(set, 0, animatorFrame(&r->underlay), floorf(x), floorf(y), depth, r->playerFlipped);
+	}
+	const AnimSet* fx = r->flashSet && r->flash.visible ? sheetSet(r->flashSet, OBJECT_PALETTE) : NULL;
+	if (fx)
+		animDrawFrame(fx, 0, animatorFrame(&r->flash), floorf(x), floorf(y), depth, false);
 }
 
 // MainHUD at the level's end: the level complete message gives the completion screen its tally; once the boss's
@@ -2667,8 +2715,8 @@ static Ending* nextEnding(void)
 	return e;
 }
 
-static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, bool* postCreditStarted, u32 down,
-                        u32 held, int stageIndex, char* const* stagePaths)
+static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD* hud, int state, bool* postCreditStarted,
+                        u32 down, u32 held, int stageIndex, char* const* stagePaths)
 {
 	// (message 74 comes once: not again after the screen has gone, which clears its tally)
 	if (s->levelCompleted && !hud->hasInfo && state == 0) {
@@ -2682,14 +2730,18 @@ static int tickLevelEnd(Scene* s, Player* pl, CompletionHUD* hud, int state, boo
 		}
 		audioPlayMusic(gSettings.completionMusic, "", false, false, 1); // (MainHUD on message 74)
 	}
-	if (s->levelCompletionRequested && canShowCompletionHUD(pl)) {
+	// (MainHUD.Tick switches to the screen at its end, after its state machine has ticked: the screen's constructor
+	// now, its first tick the next frame)
+	bool justShown = false;
+	if (s->levelCompletionRequested && canShowCompletionHUD(pl, mainHud, s->frozeThisFrame ? 0 : FRAME_TIME)) {
 		if (state != 4) {
 			state = 4;
 			completionShow(hud);
+			justShown = true;
 		}
 		s->levelCompletionRequested = false;
 	}
-	if (state == 4) {
+	if (state == 4 && !justShown) {
 		if (down & KEY_A)
 			completionConfirm(hud); // (MainHUD.Accept)
 		completionTick(hud, FRAME_TIME, completionShake, s);
@@ -3369,6 +3421,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 							ok = true;
 						}
 					}
+					// (only _shadow's: _shadowEquipment, the walker's, keeps the object position the Position setter gave
+					// it, up where the walker is: stage.c's drawShadow)
 					if (ok && pinned) {
 						a->hasShadowZ = true;
 						a->shadowZ = kc->floorHeight;
@@ -3379,6 +3433,13 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 						int k = kc->anim.frame < (int)oa->frameCount ? kc->anim.frame : (int)oa->frameCount - 1;
 						a->hasShadowFrame = oa->frameCount > 0;
 						a->shadowFrame = oa->firstFrame + (uint32_t)(k > 0 ? k : 0);
+						// (_shadowEquipment's: the equipment's own Dropactive, at the equipment animator's frame)
+						int eo = a->shadowEquipSet && kc->equip.set ? animFind(kc->equip.set, "Dropactive") : -1;
+						if (eo >= 0 && kc->equip.set->anims[eo].frameCount > 0) {
+							const TanmAnim* ea = &kc->equip.set->anims[eo];
+							int ek = kc->equip.frame < (int)ea->frameCount ? kc->equip.frame : (int)ea->frameCount - 1;
+							a->shadowEquipFrame = ea->firstFrame + (uint32_t)(ek > 0 ? ek : 0);
+						}
 					}
 				}
 			}
@@ -3512,20 +3573,26 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				                           ? sheetSet(sa->set, en->data->e.shaderPaletteIndex) : NULL;
 				if (shSet && n + 1 < max) {
 					const uint8_t* tc = gSettings.enforcerShieldDamageTintShaderColor;
+					// (Color.WithAlpha(damage): FNA's float color truncated to a byte; the flash's amount that over 255)
+					int a8 = (int)(dmg * 255.0f);
 					n++;
 					out[n] = (StageActor){ .set = shSet, .frame = animatorFrame(sa), .x = sp.x, .y = sp.y + 0.001f, .z = sp.z,
 					                       .flipX = sf, .layer = a->layer, .tinted = dmg > 0,
-					                       .tint = C2D_Color32(tc[0], tc[1], tc[2], 255), .tintBlend = dmg, .flashMode = true };
+					                       .tint = C2D_Color32(tc[0], tc[1], tc[2], 255), .tintBlend = (float)a8 / 255.0f,
+					                       .flashMode = true };
 					a = &out[n];
-					// (and again over that, in the same flash, its color multiplied by EnforcerShieldDamageTextureModulateColor
-					// at the damage's alpha, premultiplied: the red added, what's behind kept the less the more it's hurt)
+					// (and again over that, in the same flash, with EnforcerShieldDamageTextureModulateColor at that alpha,
+					// which Renderer.DrawTexture multiplies whole by the alpha again (FNA's Color * float, each channel
+					// truncated): premultiplied, that red times the alpha added, what's behind kept times 1 - its square)
 					const uint8_t* mc = gSettings.enforcerShieldDamageTextureModulateColor;
-					if (dmg > 0 && n + 1 < max) {
+					float s = (float)a8 / 255.0f;
+					u32 red = C2D_Color32((u8)(mc[0] * s), (u8)(mc[1] * s), (u8)(mc[2] * s), (u8)(a8 * s));
+					if (red && n + 1 < max) { // (all of it 0: nothing added, nothing taken)
 						n++;
 						out[n] = out[n - 1];
 						out[n].y += 0.0001f;
 						out[n].z += 0.0001f;
-						out[n].multiply = C2D_Color32(mc[0], mc[1], mc[2], (u8)(dmg * 255.0f + 0.5f));
+						out[n].multiply = red;
 						a = &out[n];
 					}
 				}
@@ -3937,18 +4004,27 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			break;
 		}
 		case OBJ_PICKUP: {
-			// A pickup (and an opened box's steam, over it); flashing, it's drawn in its flash palette.
+			// A pickup (and an opened box's steam, over it); flashing, it's drawn in its flash palette (a crystal shard
+			// otherwise in its dimension's crystal palette).
 			const Pickup* p = (const Pickup*)o;
-			int row = pickupShouldRenderFlash(p) ? p->data->flashPalette : p->data->shaderPaletteIndex;
+			int row = pickupShouldRenderFlash(p) ? p->data->flashPalette
+			          : pickupIsCrystalShard(p)  ? p->crystalPalette
+			                                     : p->data->shaderPaletteIndex;
 			const AnimSet* set = p->visible && p->anim.visible ? sheetSet(p->anim.set, row) : NULL;
 			if ((ok = set != NULL)) {
 				*a = (StageActor){ .set = set, .frame = animatorFrame(&p->anim), .x = o->pos.x + p->animOffset.x,
 				                   .y = o->pos.y + p->animOffset.y, .z = o->pos.z + p->animOffset.z, .flipX = o->flipped,
 				                   .layer = p->foreground ? "Foreground" : NULL };
-				// FlyingPizza.RenderShadow: on screen, the level's default shadow (none where that's a reticle) on the
-				// floor under it: its body's, or with the body off the playfield's height where it is
+				// FlyingPizza.RenderShadow (CrystalShardPickup's, CameoPickup's): on screen, the level's default shadow
+				// (none where that's a reticle) on the floor under it: its body's, or with the body off the playfield's
+				// height where it is. At the pickup's position (_shadow.ObjectPosition: the Position setter's), not the
+				// sprite's (a crystal shard's 8 up, a shaking one's)
 				if (p->data->hasShadow && o->visibleOnScreen && !s->allowSpawningOverPits) {
 					a->shadow = true;
+					a->shadowDX = -p->animOffset.x;
+					a->shadowDY = -p->animOffset.y;
+					a->hasShadowZ = true;
+					a->shadowZ = o->pos.z;
 					if (s->map && p->bodyEnabled) {
 						const Rect* b = &p->data->collisionBox;
 						uint16_t flags;
@@ -5633,7 +5709,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				simHeld = rin.held;
 			}
 #endif
-			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
+			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
 			audioTick(FRAME_TIME); // (AudioManager.Tick: after the context's tick)
 #ifdef INPUT_RECORDER
@@ -5854,7 +5930,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
 			playerMutationRender(scene);
-			hudState = tickLevelEnd(scene, pl, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
+			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
 #ifdef PLAYTEST
 			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
@@ -5878,10 +5954,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				}
 			}
 			goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
-			hudButtonsPressed(hud, (simDown & KEY_A) != 0, (simDown & KEY_X) != 0);
 			if (gStory) // (message 34's popups)
 				storyPowerLevelUps(pl, hud);
-			hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+			// MainHUD.Tick: not in a freeze frame (Scene2d.TickFreezeFrame returns before the HUD's tick)
+			if (!scene->frozeThisFrame) {
+				hudButtonsPressed(hud, (simDown & KEY_A) != 0, (simDown & KEY_X) != 0, (simDown & KEY_L) != 0);
+				hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+			}
 			// AudioManager.Tick: after the context's whole tick in the game's frame (the scene's, the camera's, a room's
 			// switch and the HUD's), so the sounds those asked for again this frame play again in it
 			audioTick(FRAME_TIME);
@@ -5932,13 +6011,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			drawSpeechBubbles(scene, drawX, drawY);
 			drawPickupCelebrations(scene, cam->x, cam->y, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
-			if (gPlayerIn)
-				drawRadicalModeHUD(pl, drawX, drawY, 0.86f);
-			// Player.RenderOverlay, then MainHUD's screen
-			if (gPlayerIn)
+			// Player.RenderOverlay (the playfield's overlay), then MainHUD.Render: its RadicalModeHUD's, then its HUD
+			// menu (the RadicalMode group between its popups and the balloon minigame's title)
+			if (gPlayerIn) {
 				hudDrawOverlay(hud, scene, pl, drawX, drawY);
-			if (loaded)
+				drawRadicalModeHUD(pl, drawX, drawY, 0.9f);
+			}
+			if (loaded) {
 				hudDraw(hud, scene, pl);
+				if (gPlayerIn)
+					drawRadicalModeGroup(pl, drawX, drawY, 0.9f);
+				hudDrawTop(hud);
+			}
 			if (paused)
 				pauseDraw();
 			// The camera's fader (ColorFadeFX.Render: over the HUD, under what it draws over the drapes)
@@ -6291,7 +6375,8 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 		if (hc && hc->panelStarted)
 			hudDrawOverlay(hc->panel, scene, scene->players[i], drawX, drawY);
 	}
-	// HowToPlay.Render: its menu over the game, the panels, the notes by them, radical mode's HUD, the action flashes
+	// HowToPlay.Render: its menu over the game, the panels, its HUD menu (the RadicalMode group), the notes by the
+	// panels, radical mode's HUD, the action flashes
 	htpHudDraw(&gHtp, ox, oy);
 	float dx[2] = { 0, 0 }, zone[2][4] = { { 0 } };
 	for (int k = 0; k < 2; k++)
@@ -6299,6 +6384,8 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 			dx[k] = htpPanelFit(gHtpShown[k], ox, zone[k]);
 			hudPanelDraw(gHtpShown[k]->panel, ox + dx[k], oy + HTP_PANEL_DY);
 		}
+	for (int i = 0; i < scene->playerCount; i++)
+		drawRadicalModeGroup(scene->players[i], drawX, drawY, HTP_HUD_DEPTH);
 	for (int k = 0; k < 2; k++)
 		if (gHtpShown[k] && htpInScene(scene, &gHtpShown[k]->p))
 			htpHudDrawNotes(howToPlayPlayerIndex(&gHtp, &gHtpShown[k]->p), zone[k][0], zone[k][1], zone[k][2],

@@ -336,6 +336,67 @@ static const uint8_t* trailPalette(const uint8_t* source)
 	return out;
 }
 
+// A sprite drawn with a color C (RGB c', alpha a: what Renderer.DrawTexture leaves of it) in the TintedFlash shader's
+// Flash mode (flash color F, amount f): the shader takes the texel (the game's textures premultiplied: t c) times c',
+// s = t c c', then lays the flash over that, s + (min(lightness(s) + F, 1) - s) f, lightness (min + max) / 2 of s's
+// channels; its alpha t a; blended ONE, ONE_MINUS_SRC_ALPHA (the Enforcer's shield's red pass, in its damage's flash:
+// matches the game's colors exactly). An index sheet is drawn in a palette of its colors so made (the last few kept).
+static bool    gColorFlash;
+static uint8_t gColorFlashColor[4], gColorFlashFlash[4];
+#define COLOR_FLASH_PALETTES 4
+static struct {
+	const uint8_t* source;
+	uint8_t        color[4], flash[4];
+	unsigned       use;
+	uint8_t        palette[256 * 4];
+} gColorFlashPalettes[COLOR_FLASH_PALETTES];
+static unsigned gColorFlashUse;
+
+void animBeginColorFlash(const uint8_t color[4], const uint8_t flash[4])
+{
+	gColorFlash = true;
+	memcpy(gColorFlashColor, color, 4);
+	memcpy(gColorFlashFlash, flash, 4);
+}
+
+void animEndColorFlash(void) { gColorFlash = false; }
+
+static const uint8_t* colorFlashPalette(const uint8_t* source)
+{
+	int slot = 0;
+	for (int i = 0; i < COLOR_FLASH_PALETTES; i++) {
+		if (gColorFlashPalettes[i].source == source && !memcmp(gColorFlashPalettes[i].color, gColorFlashColor, 4) &&
+		    !memcmp(gColorFlashPalettes[i].flash, gColorFlashFlash, 4)) {
+			gColorFlashPalettes[i].use = ++gColorFlashUse;
+			return gColorFlashPalettes[i].palette;
+		}
+		if (gColorFlashPalettes[i].use < gColorFlashPalettes[slot].use)
+			slot = i;
+	}
+	uint8_t* out = gColorFlashPalettes[slot].palette;
+	palForget(out); // (its colors change where they are)
+	float f = (float)gColorFlashFlash[3] / 255.0f, a = (float)gColorFlashColor[3] / 255.0f;
+	for (int e = 0; e < 256; e++) {
+		const uint8_t* c = source + e * 4;
+		uint8_t* o = out + e * 4;
+		float t = (float)c[3] / 255.0f, s[3];
+		for (int k = 0; k < 3; k++)
+			s[k] = (float)c[k] / 255.0f * t * ((float)gColorFlashColor[k] / 255.0f);
+		float light = (fminf(s[0], fminf(s[1], s[2])) + fmaxf(s[0], fmaxf(s[1], s[2]))) / 2;
+		for (int k = 0; k < 3; k++) {
+			float over = fminf(light + (float)gColorFlashFlash[k] / 255.0f, 1);
+			float v = s[k] * (1 - f) + over * f * t; // (nothing where the texel's clear)
+			o[k] = (uint8_t)(fminf(v, 1) * 255.0f + 0.5f);
+		}
+		o[3] = (uint8_t)(t * a * 255.0f + 0.5f);
+	}
+	gColorFlashPalettes[slot].source = source;
+	memcpy(gColorFlashPalettes[slot].color, gColorFlashColor, 4);
+	memcpy(gColorFlashPalettes[slot].flash, gColorFlashFlash, 4);
+	gColorFlashPalettes[slot].use = ++gColorFlashUse;
+	return out;
+}
+
 // Before a frame's pieces are drawn, and after each piece
 static void flashPre(void)
 {
@@ -521,6 +582,8 @@ static void drawSheetPieces(const AnimSet* set, int sheet, C3D_Tex* tex, const T
 	C2D_ImageTint trailTint;
 	if (gTrail && palette) {
 		palette = trailPalette(palette);
+	} else if (gColorFlash && palette) {
+		palette = colorFlashPalette(palette);
 	} else if (gTrail) {
 		C2D_PlainImageTint(&trailTint, C2D_Color32(gTrailColor[0], gTrailColor[1], gTrailColor[2], 255), 1.0f);
 		tint = &trailTint;
@@ -584,6 +647,17 @@ static const TanmFrameImage* frameImage(const AnimSet* set, int variant, uint32_
 	if (variant < 0 || variant >= set->hdr->variantCount)
 		variant = 0;
 	return &set->frameImages[variant * set->hdr->frameCount + frame];
+}
+
+bool animFrameIndexed(const AnimSet* set, int variant, uint32_t frame)
+{
+	const TanmFrameImage* fi = frameImage(set, variant, frame);
+	if (fi->pieceFirst == TANM_NONE)
+		return true;
+	for (int i = 0; i < fi->pieceCount; i++)
+		if (!sheetPalette(set, set->pieces[fi->pieceFirst + i].sheet))
+			return false;
+	return true;
 }
 
 void animDrawFrame(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX)

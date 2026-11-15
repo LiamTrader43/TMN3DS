@@ -296,10 +296,24 @@ def color_keys(img, translucent):
     return np.where(a > 0, keys, -1)
 
 
+def straight(rgba):
+    """XNA's content is premultiplied (a pixel's color already times its alpha: the game blends ONE,
+    ONE_MINUS_SRC_ALPHA); the port blends straight alpha (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), so a partly clear pixel's
+    color is divided back by its alpha (rounded, at most 255): drawn, it comes out as the game's. An RGBA array."""
+    a = rgba[..., 3:4].astype(np.float64)
+    partial = (a > 0) & (a < 255)
+    color = np.clip(np.round(rgba[..., :3] * 255.0 / np.maximum(a, 1)), 0, 255).astype(np.uint8)
+    out = np.array(rgba, np.uint8)
+    out[..., :3] = np.where(partial, color, rgba[..., :3])
+    return out
+
+
 def key_color(key, translucent):
-    """A color key's RGBA8 as drawn (5-bit channels widened as the GPU does: the top bits repeated below)"""
+    """A color key's RGBA8 as drawn (5-bit channels widened as the GPU does: the top bits repeated below; a
+    translucent one's color straight: straight())"""
     if translucent:
-        return (key >> 24) & 255, (key >> 16) & 255, (key >> 8) & 255, key & 255
+        rgba = np.array([(key >> 24) & 255, (key >> 16) & 255, (key >> 8) & 255, key & 255], np.uint8)
+        return tuple(int(v) for v in straight(rgba))
     c = [(key >> 10) & 31, (key >> 5) & 31, key & 31]
     return tuple(v << 3 | v >> 2 for v in c) + (255,)
 
@@ -453,7 +467,7 @@ class Atlas:
                         Image.fromarray(np.stack([gray] * 3, axis=-1)).save(png)
                         fmt = "l4" if small else "l8"
                     else:
-                        Image.fromarray(canvas).save(png)
+                        Image.fromarray(straight(canvas) if translucent else canvas).save(png)
                         fmt = "rgba8" if translucent else "rgba5551"
                     convert_sheet(png, os.path.join(romfs_dir, rel), fmt)
                     if not os.environ.get("KEEP_PNG"):

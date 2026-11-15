@@ -85,8 +85,8 @@ static bool autoScrollObject(const SceneObject* o, bool* can, bool* canDespawn, 
 			*can = false;
 		if (e->data->e.kind == ENEMY_WINGNUT)
 			*can = false;
-		// EnemySpawn: dropped only once in combat; FootBlimp: never
-		*canDespawn = *can && e->spawnState == SPAWN_COMBAT && e->data->e.kind != ENEMY_FOOT_BLIMP &&
+		// EnemySpawn: dropped only once in combat (a Boss isn't one: Character's, CanAutoScroll); FootBlimp: never
+		*canDespawn = *can && (!enemyHasSpawnFSM(e) || e->spawnState == SPAWN_COMBAT) && e->data->e.kind != ENEMY_FOOT_BLIMP &&
 		              e->data->e.kind != ENEMY_WINGNUT;
 		*factor = charAutoScrollSpeedFactor(c);
 		return true;

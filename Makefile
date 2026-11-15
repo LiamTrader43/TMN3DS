@@ -88,6 +88,10 @@ endif
 ifneq ($(SURVIVAL_TEST),)
 CFLAGS	+=	-DSURVIVAL_TEST
 endif
+# VERSION: the port's version on the title screen and the main menu (tools/cia/build_cia.sh gives the CIA the same;
+# 1.0.0 unless set: make VERSION=1.0.1)
+VERSION	?=	1.0.0
+CFLAGS	+=	-DTMN_VERSION=\"$(VERSION)\"
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 
@@ -242,6 +246,13 @@ $(OUTPUT).3dsx	:	$(OUTPUT).elf $(_3DSXDEPS)
 $(OFILES_SOURCES) : $(HFILES)
 
 $(OUTPUT).elf	:	$(OFILES)
+
+# (frontend.c shows VERSION: rebuilt when it isn't the one it was built with)
+frontend.o	:	version.stamp
+version.stamp	:	FORCE
+	@if [ "$$(cat $@ 2>/dev/null)" != '$(VERSION)' ]; then echo '$(VERSION)' > $@; fi
+.PHONY	:	FORCE
+FORCE	:
 
 #---------------------------------------------------------------------------------
 # you need a rule like this for each extension you use as binary data

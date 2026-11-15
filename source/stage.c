@@ -361,7 +361,8 @@ static void fadeEnd(void)
 	gFading = false;
 }
 
-// Renderer.Render with a color (c', a) over a sprite, in its shader (the Enforcer's shield's red pass, in its flash):
+// Renderer.Render with a color (c', a) over a sprite, in its shader (the Enforcer's shield's red pass, in its flash;
+// the color as Renderer.DrawTexture leaves it, already times its own alpha: game.c):
 // the shaded texel times the color's RGB, its alpha times a, through premultiplied blending, so the color's added in
 // full where the sprite is and what's behind kept times 1 - t a (the game's textures premultiplied: t c c'). Here
 // citro2d's stages give the shaded c and t (its tint the flash's, or none), texture stage 4 makes that c t and t a (a
@@ -395,6 +396,34 @@ static void premulColorEnd(void)
 	C3D_TexEnvInit(C3D_GetTexEnv(5));
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
 	               GPU_ONE_MINUS_SRC_ALPHA);
+}
+
+// The same with an index sheet, exactly: its color, then its flash over that if it has one (the shader's order: the
+// texel times the color first), anim.c's palette of them, blended ONE, ONE_MINUS_SRC_ALPHA
+static void drawColorFlash(const StageActor* ac, float x, float y)
+{
+	fadeEnd();
+	bool flash = ac->tinted && ac->flashMode;
+	uint8_t color[4] = { (uint8_t)ac->multiply, (uint8_t)(ac->multiply >> 8), (uint8_t)(ac->multiply >> 16),
+	                     (uint8_t)(ac->multiply >> 24) };
+	uint8_t over[4] = { 0, 0, 0, 0 };
+	if (flash) {
+		over[0] = (uint8_t)ac->tint;
+		over[1] = (uint8_t)(ac->tint >> 8);
+		over[2] = (uint8_t)(ac->tint >> 16);
+		over[3] = (uint8_t)(ac->tintBlend * 255.0f + 0.5f);
+		animEndFlash();
+	}
+	C2D_Flush();
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+	animBeginColorFlash(color, over);
+	animDrawFrameTinted(ac->set, ac->variant, ac->frame, x, y, 0.5f, ac->flipX, NULL);
+	animEndColorFlash();
+	C2D_Flush();
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+	               GPU_ONE_MINUS_SRC_ALPHA);
+	if (flash)
+		animBeginFlash(ac->tint, ac->tintBlend);
 }
 
 static void drawImage(const Stage* st, const TstgImage* img, float left, float top, uint8_t flags,
@@ -456,10 +485,12 @@ static int findPriority(const Stage* st, const char* name)
 
 // Characters' shadows (ShadowRenderer, silhouette type): the current frame, black, squashed to a quarter
 // of its height (and to three quarters overall in mid-air) on the ground below. The game draws all
-// shadows into one layer (GameObjectLayer's shadow render target) that it lays over the stage at 75% opacity
-// (EngineSettings.ShadowOpacity): where shadows overlap (a character's and its weapon's, two characters') it's no
-// darker. Here each is drawn straight on at that opacity, each pixel darkened once (shadowLayerState).
-#define SHADOW_OPACITY 0.75f
+// shadows into one layer (GameObjectLayer's shadow render target) that it lays over the stage with
+// Color.White.WithAlpha(EngineSettings.ShadowOpacity, 0.75): alpha 191, which Renderer.DrawTexture multiplies by
+// 191/255 again (FNA's Color * float, its alpha too, truncated), so 143: the shadows (black, the blob too) leave what's
+// behind times 1 - 143/255. Where shadows overlap (a character's and its weapon's, two characters') it's no darker.
+// Here each is drawn straight on at that alpha, each pixel darkened once (shadowLayerState).
+#define SHADOW_OPACITY (143.0f / 255.0f)
 // (the shadows' pass: the first shadow over a pixel lifts its depth to this, its test GREATER, so the others over it
 // are cut there; then the same shadows again, depth only, put it back)
 #define SHADOW_LAYER_DEPTH 0.6f
@@ -525,9 +556,10 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 		return;
 	}
 	float air = fmaxf(z - fmaxf(floorZ, 0), 0);
-	float shadowX = ac->x, shadowY = ac->y - fmaxf(floorZ, 0);
-	if (ac->shadowBlobSet) { // (its blob animator, at the shadow's place: Blob scaled 0.75 from 20 up; a reticle too,
-	                         // into the same layer)
+	float shadowX = ac->x + ac->shadowDX, shadowY = ac->y + ac->shadowDY - fmaxf(floorZ, 0);
+	if (ac->shadowBlobSet && ac->shadowReticle) // (not in the layer: drawn flat after it, drawReticle)
+		return;
+	if (ac->shadowBlobSet) { // (its blob animator, at the shadow's place: Blob scaled 0.75 from 20 up)
 		C2D_ImageTint t;
 		C2D_PlainImageTint(&t, C2D_Color32f(1, 1, 1, SHADOW_OPACITY), 0);
 		animDrawFrameScaled(ac->shadowBlobSet, 0, ac->shadowBlobFrame, shadowX - viewX, shadowY - viewY, gShadowDepth,
@@ -536,11 +568,26 @@ static void drawShadow(const StageActor* ac, float viewX, float viewY)
 	}
 	drawSilhouetteShadow(ac->set, ac->hasShadowFrame ? ac->shadowFrame : ac->frame, ac->flipX, ac->shadowFlipY, shadowX,
 	                     shadowY, air, viewX, viewY);
-	if (ac->shadowEquipSet) // (_shadowEquipment, at the same floor)
-		drawSilhouetteShadow(ac->shadowEquipSet, ac->shadowEquipFrame, ac->flipX, false, shadowX, shadowY, air, viewX, viewY);
+	// (_shadowEquipment, at the same floor; its object position the Position setter's: the object's own height even when
+	// _shadow's is pinned to its floor, so Knucklehead's walker's is three quarters of its size as it drops)
+	if (ac->shadowEquipSet && (!ac->hasShadowZ || (int)ac->z >= 0))
+		drawSilhouetteShadow(ac->shadowEquipSet, ac->shadowEquipFrame, ac->flipX, false, shadowX, shadowY,
+		                     ac->hasShadowZ ? fmaxf(ac->z - fmaxf(floorZ, 0), 0) : air, viewX, viewY);
 	if (ac->shadowVehicleSet) // (its board: the shadow's source switched to the vehicle animator)
 		drawSilhouetteShadow(ac->shadowVehicleSet, ac->shadowVehicleFrame, ac->shadowVehicleFlipX, false, shadowX, shadowY,
 		                     air, viewX, viewY);
+}
+
+// A reticle (the hover board stage's shadows: Character.RenderFlat's RenderShadowLayers(reticle: true)): not in the
+// shadows' layer but drawn as it is, flat, after it (before its board), over a pit too; its equipment's _shadowEquipment
+// (a reticle too, its own animator at the same time) once more at the same place
+static void drawReticle(const StageActor* ac, float viewX, float viewY)
+{
+	if (!ac->shadowBlobSet || !ac->shadowReticle || ((int)ac->z < 0 && !ac->shadowFromPit))
+		return;
+	float shadowX = ac->x + ac->shadowDX - viewX, shadowY = ac->y + ac->shadowDY - fmaxf(ac->floorHeight, 0) - viewY;
+	for (int k = ac->shadowEquipSet ? 2 : 1; k > 0; k--)
+		animDrawFrameScaled(ac->shadowBlobSet, 0, ac->shadowBlobFrame, shadowX, shadowY, 0.5f, false, 1, NULL);
 }
 
 // Its board (riding: Character.RenderFlat), its back spark before it
@@ -957,7 +1004,9 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				const C2D_ImageTint* t = faded ? &fade : useTint ? &tint : NULL;
 				if (faded)
 					fadeBegin();
-				if (ac->multiply) { // (in its flash, if it has one: its tint)
+				if (ac->multiply && animFrameIndexed(ac->set, ac->variant, ac->frame)) {
+					drawColorFlash(ac, ac->x - viewX, ac->y - ac->z - viewY);
+				} else if (ac->multiply) { // (a direct color sheet: in its flash, if it has one, its tint, the color after)
 					premulColorBegin(ac->multiply);
 					animDrawFrameTinted(ac->set, ac->variant, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f, ac->flipX,
 					                    t);
@@ -1051,10 +1100,13 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 						           viewY);
 			}
 			shadowLayerState(0);
-			for (uint32_t j = k; j < end; j++)
-				if (items[j].kind == 5)
-					drawBoard(&actors[items[j].index], viewX0 - (items[j].priority < shiftCount ? shift[items[j].priority] : 0),
-					          viewY);
+			for (uint32_t j = k; j < end; j++) {
+				float vx = viewX0 - (items[j].priority < shiftCount ? shift[items[j].priority] : 0);
+				if (items[j].kind == 3)
+					drawReticle(&actors[items[j].index], vx, viewY);
+				else if (items[j].kind == 5)
+					drawBoard(&actors[items[j].index], vx, viewY);
+			}
 			k = end - 1;
 		}
 	}

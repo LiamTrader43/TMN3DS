@@ -119,6 +119,8 @@ typedef struct {
 	bool           shadowFlipY;   // (its shadow source's VerticalFlipped: a projectile's)
 	bool           hasShadowZ;    // its shadow's object height shadowZ instead of z (Knucklehead's pinned to its floor)
 	float          shadowZ;
+	float          shadowDX, shadowDY; // its shadow's place this far from (x, y) (a pickup's: its position's, the
+	                                   // sprite's AnimationOffset left out)
 	bool           hasShadowFrame; // the shadow drawn from shadowFrame instead of frame (ShadowOverrideAnimation)
 	uint32_t       shadowFrame;
 	const AnimSet* boardSparkSet; // its board's back spark (Character.RenderFlat: before the board), or NULL

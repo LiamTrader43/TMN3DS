@@ -39,11 +39,14 @@ void hudRoomChanged(Hud* h);
 // The HUD screen's parts, each kept to its 3DS screen edge (the game's 480x270 screen's are its own): the panel at
 // the top left, the go arrow at the top right, the boss bars along the bottom, centered.
 void hudDraw(Hud* h, Scene* s, struct Player* pl);
+// The HUD menu's controls after its RadicalMode group (the balloon minigame's title): drawn after hudDraw and the
+// player's radical mode group (game.c's).
+void hudDrawTop(Hud* h);
 // Player.RenderOverlay, over the player in the stage ((drawX, drawY): the view's top left in the world).
 void hudDrawOverlay(Hud* h, Scene* s, struct Player* pl, float drawX, float drawY);
-// ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, or X, the special's) shows its pressed
-// look for a moment wherever a prompt shows it.
-void hudButtonsPressed(Hud* h, bool a, bool x);
+// ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, X, the special's, or L, the taunt's) shows
+// its pressed look for a moment wherever a prompt shows it.
+void hudButtonsPressed(Hud* h, bool a, bool x, bool l);
 // Story mode (MainHUD on message 30): a challenge completed or failed, its text, shown at the screen's bottom left
 // (queued behind one showing)
 void hudChallengeUpdate(Hud* h, bool completed, const char* text);
@@ -55,6 +58,9 @@ extern bool gForceClassicPalette;
 void hudPowerLevelUp(Hud* h, const char* character, int palette, const char* description, const char* details);
 // Story mode: that portrait loaded now, so a power level up reads nothing from the SD card
 void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette);
+// MainHUD.CanShowCompletionHUD's _powerLevelUpStripe.Visible as the HUD's tick of dt will leave it (the game checks
+// before that tick, the engine after its TickPowerLevelUp): a popup showing still, or the next queued one shown
+bool hudPowerLevelUpShownAfter(const Hud* h, float dt);
 // MainHUD.Tick while the game's paused (pausedState: the pause menu's Paused state, not the options, the move list or
 // the popup): story mode's popups go on, a challenge's cut to its last half second each time Paused is entered
 void hudPausedTick(Hud* h, bool pausedState, float dt);

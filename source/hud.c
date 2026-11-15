@@ -116,7 +116,7 @@ typedef struct {
 	bool           visible;
 	float          x, y;          // Position2D
 	float          renderOffsetX; // RenderOffset (MenuObjectShake)
-	char           text[64];      // what a text control shows ("" for none)
+	char           text[128];     // what a text control shows ("" for none; a challenge's is up to 82 characters)
 	u32            color, outline;
 	u32            shadow;        // DropShadowColor
 	float          scale;
@@ -172,9 +172,10 @@ struct Hud {
 	Gauge  gauges[MAX_GAUGE];
 	int    gaugeCount;
 	const GameFont* fonts[3]; // NutshellNewsOutline (popups), AverageJoe (buttons), BigAppleOutline
-	// A, A pressed, X, X pressed, START; (the How To Play's co-op overlays) L, the reviver's gauge's background and bar
-	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[8];
-	float  flashA, flashX;
+	// A, A pressed, X, X pressed, START; (the How To Play's co-op overlays) L, the reviver's gauge's background and bar;
+	// (the radical mode popup's taunt) L, L pressed
+	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[10];
+	float  flashA, flashX, flashL;
 	// (the How To Play's) a downed player's revive bubble (HUD/Revive's Revivebubble), from its start each time it shows
 	const AnimSet* reviveSet;
 	Animator       revive;
@@ -703,6 +704,10 @@ Hud* hudCreate(const HudEnv* env)
 	loadGlyph(h, 2, "ButtonX");
 	loadGlyph(h, 3, "ButtonX_Selected");
 	loadGlyph(h, 4, "ButtonStart3DS");
+	if (env->story) {
+		loadGlyph(h, 8, "ButtonLB");
+		loadGlyph(h, 9, "ButtonLB_Selected");
+	}
 	return h;
 }
 
@@ -713,7 +718,7 @@ void hudDestroy(Hud* h)
 	menuFree(&h->hud.menu);
 	menuFree(&h->reminder.menu);
 	menuFree(&h->grab.menu);
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < (int)(sizeof(h->glyphs) / sizeof(h->glyphs[0])); i++)
 		if (h->glyphs[i].ok)
 			C3D_TexDelete(&h->glyphs[i].tex);
 	if (h->svWindow.ok)
@@ -1064,12 +1069,27 @@ static void panelTickReady(Hud* h, Player* pl, float dt)
 	int stacks = pl->ninjaPowerStacks;
 	float npRatio = gSettings.maxNP > 0 ? (float)pl->np / (float)gSettings.maxNP : 0;
 	Gauge* bars[3] = { gaugeOf(h, h->special[0]), gaugeOf(h, h->special[1]), gaugeOf(h, h->special[2]) };
-	if (bars[0])
-		gaugeSetRatio(bars[0], stacks == 0 ? npRatio : 1, 0);
-	if (bars[1])
-		gaugeSetRatio(bars[1], stacks < 1 ? 0 : stacks > 1 ? 1 : npRatio, 0);
-	if (bars[2])
-		gaugeSetRatio(bars[2], stacks < 2 ? 0 : stacks > 2 ? 1 : npRatio, 0);
+	// In radical mode (or its cut-in: MainHUD's RadicalModeHUD.Instigator, not How To Play's HUD), the time left
+	// instead, in the second or third bar by turns (every 0.075 s), and no count
+	if (pl->radicalModeTimer > 0 || (!pl->htp.active && pl->radicalHud.state != 0)) {
+		for (int k = 0; k < 3; k++)
+			if (bars[k])
+				gaugeSetRatio(bars[k], 0, 0);
+		const float num = 0.15f;
+		Gauge* g = !(fmodf(pl->radicalModeTimer, num) < num / 2.0f) ? bars[2] : bars[1];
+		if (g) {
+			float r = pl->radicalModeTimer / gSettings.radicalModeTime;
+			gaugeSetRatio(g, r < 0 ? 0 : r > 1 ? 1 : r, 0);
+		}
+		setVisible(h, h->specialCount, false);
+	} else {
+		if (bars[0])
+			gaugeSetRatio(bars[0], stacks == 0 ? npRatio : 1, 0);
+		if (bars[1])
+			gaugeSetRatio(bars[1], stacks < 1 ? 0 : stacks > 1 ? 1 : npRatio, 0);
+		if (bars[2])
+			gaugeSetRatio(bars[2], stacks < 2 ? 0 : stacks > 2 ? 1 : npRatio, 0);
+	}
 	if (h->specialCount >= 0)
 		snprintf(s->c[h->specialCount].text, sizeof(s->c[0].text), "%d", stacks);
 	if (stacks != h->ninjaPowerLastCount) {
@@ -1591,6 +1611,8 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 		h->flashA -= dt;
 	if (h->flashX > 0)
 		h->flashX -= dt;
+	if (h->flashL > 0)
+		h->flashL -= dt;
 	// Over the player: the 1-UP animates while it shows
 	if (h->oneUpSet && pl->hudOneUpTimer > 0)
 		animatorTick(&h->oneUp, dt);
@@ -1609,7 +1631,7 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 	}
 }
 
-void hudButtonsPressed(Hud* h, bool a, bool x)
+void hudButtonsPressed(Hud* h, bool a, bool x, bool l)
 {
 	if (!h)
 		return;
@@ -1617,6 +1639,8 @@ void hudButtonsPressed(Hud* h, bool a, bool x)
 		h->flashA = 0.08f;
 	if (x)
 		h->flashX = 0.08f;
+	if (l)
+		h->flashL = 0.08f;
 }
 
 // ---- Drawing ----
@@ -1630,18 +1654,63 @@ static void drawAnimated(const Hud* h, const HudCtl* c, float x, float y)
 		animDrawFrameColored(sheet, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, c->flipped, -1, c->animColor);
 }
 
-// A text's "[action=...]": its button's glyph (the menus' pause: START; the super attack: X; else A, each flashing as
-// pressed)
+// A text's "[action=...]": its button's glyph (the menus' pause: START; the super attack: X; the taunt: L; else A, each
+// flashing as pressed). Any case (a DialogControl's upper case text's).
 static int buttonGlyph(const Hud* h, const char* text)
 {
 	const char* end = strchr(text, ']');
 	int n = end ? (int)(end - text) : (int)strlen(text);
 	char code[48];
 	snprintf(code, sizeof(code), "%.*s", n, text);
-	if (strstr(code, "MenuPause"))
+	for (char* p = code; *p; p++)
+		*p = (char)tolower((unsigned char)*p);
+	if (strstr(code, "menupause"))
 		return 4;
-	int g = strstr(code, "SpecialAttack") ? (h->flashX > 0 ? 3 : 2) : (h->flashA > 0 ? 1 : 0);
+	int g = strstr(code, "specialattack") ? (h->flashX > 0 ? 3 : 2)
+	      : strstr(code, "playertaunt")   ? (h->flashL > 0 ? 9 : 8)
+	                                      : (h->flashA > 0 ? 1 : 0);
 	return h->glyphs[g].ok ? g : g & ~1;
+}
+
+// GameFont.FindActionCode: an "[action=...]" code at text[i] ("action=" in any case, its ']' anywhere after it in the
+// whole text): its length up to the ']' (else -1)
+static int actionCodeAt(const char* text, int i)
+{
+	if (text[i] != '[' || strlen(text + i) <= 8 || strncasecmp(text + i + 1, "action=", 7))
+		return -1;
+	const char* end = strchr(text + i + 8, ']');
+	return end ? (int)(end - (text + i)) : -1;
+}
+
+// The letters text[from, to) as wide as GameFont.MeasureString counts them within the whole text: each one's spacing
+// after it but the text's last letter's
+static float runWidth(const GameFont* f, const char* text, int from, int to)
+{
+	if (to <= from)
+		return 0;
+	char buf[192];
+	bool more = text[to] != 0;
+	snprintf(buf, sizeof(buf), "%.*s%s", to - from, text + from, more ? "X" : "");
+	return fontMeasureWidth(f, buf) - (more ? fontMeasureWidth(f, "X") : 0);
+}
+
+// GameFont.MeasureString(text, start, end) with its codes: an [action=...] code's button as wide as its glyph (found in
+// the whole text, so counted whole once its '[' is in)
+static float richWidth(const Hud* h, const GameFont* f, const char* text, int start, int end)
+{
+	float w = 0;
+	int run = start;
+	for (int i = start; i < end; i++) {
+		int n = actionCodeAt(text, i);
+		if (n < 0)
+			continue;
+		w += runWidth(f, text, run, i);
+		int g = buttonGlyph(h, text + i);
+		w += h->glyphs[g].ok ? (float)h->glyphs[g].w : 0;
+		i += n;
+		run = i + 1;
+	}
+	return w + runWidth(f, text, run, end < run ? run : end);
 }
 
 // A button prompt ("[action=...]" alone in a text, or before it): the button's glyph, centered on the text's place
@@ -1705,7 +1774,7 @@ static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, floa
 			return;
 		}
 	}
-	char text[64];
+	char text[sizeof(c->text)];
 	snprintf(text, sizeof(text), "%s", rest);
 	if (e && e->textCase == 2)
 		for (char* p = text; *p; p++)
@@ -1726,6 +1795,7 @@ static void drawTextControl(const Hud* h, const CtlSet* s, int i, float ox, floa
 }
 
 static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy);
+static void drawDetailsDialog(const Hud* h, const CtlSet* s, int det, const char* text, float cx, float cy);
 
 static void drawChildren(const Hud* h, const CtlSet* s, int i, float ox, float oy)
 {
@@ -1751,7 +1821,7 @@ static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy
 		const MenuControlData* d = data(s, i);
 		const GameFont* f = fontOf(h, s, i);
 		if (f && c->text[0]) {
-			char title[64];
+			char title[sizeof(c->text)];
 			snprintf(title, sizeof(title), "%s", c->text);
 			for (char* p = title; *p; p++)
 				*p = (char)(*p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
@@ -1952,6 +2022,16 @@ void hudPreloadPowerLevelUp(Hud* h, const char* character, int palette)
 		h->env.preload(set, gForceClassicPalette ? 1 : palette);
 }
 
+bool hudPowerLevelUpShownAfter(const Hud* h, float dt)
+{
+	if (!h || !h->ok || h->plStripe < 0 || !h->hud.c[h->plStripe].visible)
+		return false;
+	if (!(h->plTimer > 0)) // (tickPowerLevelUp leaves it as it is)
+		return true;
+	float t = h->plTimer - dt;
+	return t > 0 || h->plQueued > 0;
+}
+
 static void tickPowerLevelUp(Hud* h, float dt)
 {
 	if (!(h->plTimer > 0) || h->plStripe < 0)
@@ -2017,10 +2097,20 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 	if (!h || !h->ok)
 		return;
 	const CtlSet* hs = &h->hud;
-	// Story mode's popups: the power level up's on the game screen, centered; the challenge's at the 3DS screen's
-	// bottom left (the game's is at its own)
-	if (h->plStripe >= 0)
-		drawControl(h, hs, h->plStripe, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
+	// Story mode's popups: the power level up's on the game screen, centered (its details a dialog's lines, drawn
+	// after it); the challenge's at the 3DS screen's bottom left (the game's is at its own)
+	if (h->plStripe >= 0) {
+		const float px = (float)(SCREEN_W - HUD_W) / 2, py = (float)(SCREEN_H - HUD_H) / 2;
+		HudCtl* det = h->plDetails >= 0 ? (HudCtl*)&hs->c[h->plDetails] : NULL;
+		bool detShown = det && det->visible;
+		if (det)
+			det->visible = false;
+		drawControl(h, hs, h->plStripe, px, py);
+		if (det)
+			det->visible = detShown;
+		if (detShown && hs->c[h->plStripe].visible)
+			drawDetailsDialog(h, hs, h->plDetails, det->text, px, py);
+	}
 	if (h->chGroup >= 0)
 		drawControl(h, hs, h->chGroup, 0, (float)(SCREEN_H - HUD_H));
 	// The panel: the screen's top left (the game's is there too)
@@ -2030,9 +2120,15 @@ void hudDraw(Hud* h, Scene* s, Player* pl)
 	for (int b = 0; b < 2; b++)
 		if (h->boss[b].name >= 0)
 			drawControl(h, hs, h->boss[b].name, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H));
+}
+
+void hudDrawTop(Hud* h)
+{
+	if (!h || !h->ok)
+		return;
 	// The balloon minigame's title and count down: the game screen's, centered
 	if (h->balloonTitle >= 0)
-		drawControl(h, hs, h->balloonTitle, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
+		drawControl(h, &h->hud, h->balloonTitle, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
 }
 
 void hudPanelStart(Hud* h, Player* pl)
@@ -2127,6 +2223,81 @@ static int wrapText(const GameFont* f, const char* text, int width, char lines[]
 	}
 	snprintf(lines[n++], WRAP_LINE_SIZE, "%s", text + (start < len ? start : len));
 	return n;
+}
+
+// The same with GameFont's [action=...] codes: the line so far as wide as MeasureString counts it within the whole text
+// (a code's button its glyph's width)
+static int wrapRichText(const Hud* h, const GameFont* f, const char* text, int width, char lines[][WRAP_LINE_SIZE],
+                        int maxLines)
+{
+	int n = 0, start = 0, lastSpace = 0, len = (int)strlen(text);
+	for (int i = 0; i < len && n < maxLines - 1; i++) {
+		char c = text[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			lastSpace = i;
+			continue;
+		}
+		if (richWidth(h, f, text, start, i + 1) > (float)width && lastSpace - start > 0) {
+			snprintf(lines[n++], WRAP_LINE_SIZE, "%.*s", lastSpace - start, text + start);
+			start = lastSpace + 1;
+		}
+	}
+	snprintf(lines[n++], WRAP_LINE_SIZE, "%s", text + (start < len ? start : len));
+	return n;
+}
+
+// GameFont.Render of a line with its codes, centered on x (its MeasureString width): the letters in the text's color
+// and outline, an [action=...] code's button in its place (drawButtonText: as the HUD's prompts draw it)
+static void drawRichLine(const Hud* h, const GameFont* f, const char* line, float x, float y, u32 color, u32 outline)
+{
+	int len = (int)strlen(line);
+	float left = x - ceilf(richWidth(h, f, line, 0, len) * 0.5f);
+	int run = 0;
+	for (int i = 0; i <= len; i++) {
+		int n = i < len ? actionCodeAt(line, i) : -1;
+		if (i < len && n < 0)
+			continue;
+		if (i > run) { // (the letters before it)
+			char buf[WRAP_LINE_SIZE];
+			snprintf(buf, sizeof(buf), "%.*s", i - run, line + run);
+			menuDrawTextAligned(f, buf, left, y, 0, 1, color, outline);
+			left += runWidth(f, line, run, i);
+		}
+		if (i == len)
+			break;
+		int g = buttonGlyph(h, line + i);
+		drawButtonText(h, f, g, left, y, 0, color);
+		left += h->glyphs[g].ok ? (float)h->glyphs[g].w : 0;
+		i += n;
+		run = i + 1;
+	}
+}
+
+// A popup's details (the power level up's, the survival perk's: a DialogControl, its text all shown, ResetText's
+// GoToEndOfBlock): its box 460 px of the original's 480 and so 380 of the 3DS's 400, its lines no wider, each centered
+// in it (CenterText), 16 px apart (LineOffset), upper case, an [action=...] code the port's button; on the game screen
+// at (cx, cy)
+static void drawDetailsDialog(const Hud* h, const CtlSet* s, int det, const char* text, float cx, float cy)
+{
+	const HudCtl* c = &s->c[det];
+	const GameFont* f = fontOf(h, s, det);
+	if (!f || !text[0])
+		return;
+	char upper[192];
+	snprintf(upper, sizeof(upper), "%s", text);
+	for (char* p = upper; *p; p++)
+		*p = (char)toupper((unsigned char)*p);
+	char lines[6][WRAP_LINE_SIZE];
+	int n = 0;
+	for (char* part = upper; part && n < 6;) {
+		char* nl = strchr(part, '\n');
+		if (nl)
+			*nl = 0;
+		n += wrapRichText(h, f, part, 380, lines + n, 6 - n);
+		part = nl ? nl + 1 : NULL;
+	}
+	for (int k = 0; k < n; k++)
+		drawRichLine(h, f, lines[k], cx + c->x + 230, cy + c->y + 16.0f * (float)k, c->color, c->outline);
 }
 
 void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
@@ -2544,7 +2715,7 @@ void hudSurvivalTick(Hud* h, Survival* sm, float dt)
 			snprintf(id, sizeof(id), "mnu%s", kSvModifierNames[sh->modifierShown - 1]);
 			svTextSet(h, h->svModName, svStr(id));
 			const GameFont* f = fontOf(h, s, h->svModName);
-			char upper[64];
+			char upper[sizeof(s->c[0].text)];
 			snprintf(upper, sizeof(upper), "%s", s->c[h->svModName].text);
 			for (char* q = upper; *q; q++)
 				*q = (char)toupper((unsigned char)*q);
@@ -2705,7 +2876,7 @@ static void svDrawTitle(Hud* h, int k, float cx, float cy)
 	const GameFont* f = fontOf(h, s, i);
 	if (!f || !s->c[i].text[0] || a <= 0)
 		return;
-	char title[64];
+	char title[sizeof(s->c[0].text)];
 	snprintf(title, sizeof(title), "%s", s->c[i].text);
 	for (char* p = title; *p; p++)
 		*p = (char)toupper((unsigned char)*p);
@@ -2762,27 +2933,8 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 		drawControl(h, s, h->svPerkStripe, cx, cy);
 		if (det)
 			det->visible = detShown;
-		const GameFont* f = det ? fontOf(h, s, h->svPerkDetails) : NULL;
-		if (detShown && f && h->svPerkDetailsText[0]) {
-			// (DialogControl: its box, 460 px of the original's 480 and so 380 of the 3DS's 400; centered lines 16 px
-			// apart, upper case)
-			char upper[192];
-			snprintf(upper, sizeof(upper), "%s", h->svPerkDetailsText);
-			for (char* p = upper; *p; p++)
-				*p = (char)toupper((unsigned char)*p);
-			char lines[6][WRAP_LINE_SIZE];
-			int n = 0;
-			for (char* part = upper; part && n < 6;) {
-				char* nl = strchr(part, '\n');
-				if (nl)
-					*nl = 0;
-				n += wrapText(f, part, 380, lines + n, 6 - n);
-				part = nl ? nl + 1 : NULL;
-			}
-			for (int k = 0; k < n; k++)
-				menuDrawTextAligned(f, lines[k], cx + det->x + 230, cy + det->y + 16.0f * (float)k, 1, 1, det->color,
-				                    det->outline);
-		}
+		if (detShown)
+			drawDetailsDialog(h, s, h->svPerkDetails, h->svPerkDetailsText, cx, cy);
 	}
 	// The dimension control panel's labels over its portals (the arena's place on the 3DS screen), each in a window
 	// as wide as its text
@@ -2792,7 +2944,7 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 		if (frame < 0 || text < 0 || !s->c[frame].visible)
 			continue;
 		const GameFont* f = fontOf(h, s, text);
-		char upper[64];
+		char upper[sizeof(s->c[0].text)];
 		snprintf(upper, sizeof(upper), "%s", s->c[text].text);
 		for (char* p = upper; *p; p++)
 			*p = (char)toupper((unsigned char)*p);

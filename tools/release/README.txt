@@ -8,7 +8,7 @@ What you need
 - A Nintendo 3DS, 2DS, New 3DS or New 2DS XL with custom firmware and FBI (to install the CIA).
 - Teenage Mutant Ninja Turtles: Shredder's Revenge installed on this PC through Steam. Survival mode also needs its
   Dimension Shellshock DLC.
-- About 2 GB of free space while building, and about 550 MB on the SD card.
+- About 2 GB of free space while building, and about 650 MB on the SD card.
 
 Steps
 1. Run "TMN3DS Data Builder\TMN3DS Data Builder.exe".

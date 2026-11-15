@@ -44,8 +44,9 @@ typedef struct Pickup {
 	bool             isPartyForm;
 	int              previousPlayerCount;
 	float            morphTimer;
-	// CrystalShardPickup: its bounces so far, its reward
-	int              bounceCount, reward;
+	// CrystalShardPickup: its bounces so far, its reward; its palette row (Reset's CurrentAnimationTextureID: the
+	// dimension's crystal palette then; drawing only)
+	int              bounceCount, reward, crystalPalette;
 	// Story mode's CameoPickup and SideMissionCollectible: their post-pickup and celebration message
 	bool             postPickupStarted;
 	bool             foreground;       // (OverrideRenderPriority "Foreground": a collected side mission item, drawing only)

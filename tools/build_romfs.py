@@ -97,7 +97,7 @@ MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "Tit
 # Survival's dimensions (SurvivalDimensionList's names: their title cards, their names' strings)
 SURVIVAL_DIMENSION_NAMES = ["Usagi", "Comics", "Future", "Gaming", "Aftermath", "Paradox"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
-MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait,TitleScreen", "CharacterSelect",
+MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,SurvivalGroup,Portrait,TitleScreen,VersionNumber", "CharacterSelect",
               "GameOver:MainMenuBackground,Shredder,Header,ContinueGroup,GameOverGroup",
               "HUD:Panel0,BossName1,BossName2,BalloonMiniGameTitle,ChallengeUpdateGroup,PowerLevelUpStripe,SurvivalGroup,SurvivalPerkStripe,SurvivalPortalCollapseGroup",
               "Pause=HUD:PauseMenu", "Popup", "CompletionHUD",

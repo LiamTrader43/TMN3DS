@@ -22,5 +22,8 @@ const char* palSummary(void);
 // of the sheets' own colors). Any other draw ends them (citro2d's draw functions are wrapped: the Makefile's --wrap).
 void palBegin(const uint8_t* palette, int colors, const C3D_Tex* tex);
 void palDone(void);
+// A palette whose colors were changed where they are: the next draw in it puts them in the LUTs again (a palette is
+// known by its address)
+void palForget(const uint8_t* palette);
 // Back to direct color draws (the wrappers call it; a draw outside citro2d's functions needs it first)
 void palEnd(void);

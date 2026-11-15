@@ -51,6 +51,13 @@ void animEndFlash(void);
 // brightest channel overlaid with the color (draw them untinted).
 void animBeginTrail(const uint8_t color[4]);
 void animEndTrail(void);
+// Between these, index sheets are drawn as the game's TintedFlash shader draws a sprite with a color (RGBA, as
+// Renderer.DrawTexture leaves it) in its Flash mode (flash: RGBA, its alpha the amount; 0 for none): the texel times
+// the color, the flash laid over that, premultiplied (blend them ONE, ONE_MINUS_SRC_ALPHA; draw them untinted).
+// animFrameIndexed: whether all of a frame's sheets are index sheets (a direct color one isn't drawn so).
+void animBeginColorFlash(const uint8_t color[4], const uint8_t flash[4]);
+void animEndColorFlash(void);
+bool animFrameIndexed(const AnimSet* set, int variant, uint32_t frame);
 // ...with a tint over it (NULL for none).
 void animDrawFrameTinted(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, bool flipX,
                          const C2D_ImageTint* tint);

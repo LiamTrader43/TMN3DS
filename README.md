@@ -14,7 +14,7 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 
 - A Nintendo 3DS, 2DS, New 3DS or New 2DS XL with custom firmware and FBI (to install the CIA).
 - Shredder's Revenge installed through Steam on a Windows PC. Survival mode also needs its Dimension Shellshock DLC.
-- About 2 GB of free space on the PC while building, and about 550 MB on the SD card.
+- About 2 GB of free space on the PC while building, and about 650 MB on the SD card.
 
 ### Installing
 

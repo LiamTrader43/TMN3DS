@@ -383,8 +383,9 @@ def main():
     for pl in level["pools"]:
         if pl["key"] in spawned_items and pl["objects"]:
             pass
-        elif pl["key"].startswith("SceneInstance:") and pl["objects"] and pl["objects"][0]["type"] in BREAKABLE_TYPES:
-            pass  # (a camera block's repeated wave: copies of its breakables, a survival arena's turrets)
+        elif pl["key"].startswith("SceneInstance:") and pl["objects"] and (pl["objects"][0]["type"] in BREAKABLE_TYPES or
+                                                                           pl["objects"][0]["type"] == "Boulder"):
+            pass  # (a camera block's repeated wave: copies of its breakables, a survival arena's turrets, its cars)
         elif not pl["objects"] or (pl["objects"][0]["type"] not in ENEMY_ATTACKS and pl["objects"][0]["type"] not in PROJECTILE_TYPES and
                                  pl["objects"][0]["type"] not in FX_TYPES and pl["objects"][0]["type"] != "AnimatedSpawner" and
                                  not (pl["objects"][0]["type"] == "Manhole" and "Boss" in pl["key"])):  # (Dirtbag's hole traps)
@@ -1026,9 +1027,8 @@ def main():
         settings_values["@challengePairCount"] = len(pairs)
         settings_values["@challengePairs"] = [{"kind": k, "a": a, "b": b} for k, a, b in pairs]
 
-        def ui(sid):  # (the port's buttons for the game's actions: X the super attack, L the taunt)
-            s = story["strings"].get(sid, "").strip()
-            return s.replace("[action=PlayerSpecialAttack]", "X").replace("[action=PlayerTaunt]", "L")
+        def ui(sid):  # (their [action=...] codes kept: the HUD draws the port's buttons there, X the super attack, L the taunt)
+            return story["strings"].get(sid, "").strip()
         for key, sid in (("HP", "mnuPowerLevelUpHPreward"), ("NP", "mnuPowerLevelUpNinjaPowerreward"),
                          ("Life", "mnuPowerLevelUpLifereward"), ("Air", "mnuPowerLevelUpAirSpecial"),
                          ("AirDesc", "mnuPowerLevelUpAirSpecialDesc"), ("Dodge", "mnuPowerLevelUpBackflipSpecial"),
@@ -1064,6 +1064,7 @@ def main():
         values["@superJumpFlash"] = info.get("SuperJumpFlash")
         values["@whirlwindFlash"] = info.get("WhirlwindFlash")
         values["@infiniteNinjaPowerFlash"] = info.get("InfiniteNinjaPowerFlash")
+        values["@ninjaPowerGainFlash"] = info.get("NinjaPowerGainFlash")
         for k, d in (("RadicalModeStartColor1", [64, 64, 225, 255]), ("RadicalModeStartColor2", [32, 32, 179, 255]),
                      ("RadicalModeStartColor3", [16, 16, 139, 255]), ("RadicalModeFlashBaseColor", [64, 64, 225, 255]),
                      ("RadicalModeTrailColor1", [64, 64, 225, 255]), ("RadicalModeTrailColor2", [32, 32, 179, 255]),

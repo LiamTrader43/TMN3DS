@@ -66,9 +66,11 @@ def build_cia(stage, version):
     cia = os.path.join(REPO, "TMN3DS_release.cia")
     if os.path.exists(cia):
         os.remove(cia)
+    # (the same version in the app, its title screen's corner, as on the CIA)
+    v = version if version[:1].isdigit() else "0.0.0"
     run([DEVKITPRO_BASH, "-lc", "export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM; cd '%s' && make "
-         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1 && VERSION='%s' sh tools/cia/build_cia.sh TMN3DS_release"
-         % (REPO.replace("\\", "/"), version if version[:1].isdigit() else "0.0.0")])
+         "BUILD=build_release TARGET=TMN3DS_release RELEASE=1 VERSION='%s' && VERSION='%s' sh tools/cia/build_cia.sh "
+         "TMN3DS_release" % (REPO.replace("\\", "/"), v, v)])
     shutil.copy2(cia, os.path.join(stage, "TMN3DS.cia"))
 
 

@@ -224,6 +224,12 @@ void palBegin(const uint8_t* palette, int colors, const C3D_Tex* tex)
 
 void palDone(void) { gArmed = false; }
 
+void palForget(const uint8_t* palette)
+{
+	if (gPalette == palette)
+		gPalette = NULL;
+}
+
 // ---- The measure ----
 
 #define CAL_W 256
