@@ -1056,6 +1056,7 @@ reload:;
 		howToPlaySetGroups(&groups);
 		gScenes[0].hudTick = htpHudTick;
 		gScenes[0].hudTickCtx = &gHtp;
+		gScenes[0].hudTickInFreezeFrame = true; // (HowToPlay.IgnoreFreezeFrame)
 		gScenes[0].plainCamera = true; // (its GameCamera2d)
 	}
 	AutoScroll* autoScrolls = calloc(lh->autoScrollCount + 1, sizeof(AutoScroll));

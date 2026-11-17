@@ -2971,6 +2971,7 @@ void survivalContextDoneLoading(SurvivalContextRun* r)
 		survivalMessage(gSurvival, 13, 0); // (ContextLoaded)
 	r->loadingState = SURV_CONTEXT_FADE_IN; // (StartContextFadeIn again)
 	r->next = -1;
+	gContextLoading = true; // (ContextManager.Loading in LoadingState.FadeIn: the animations' sounds off)
 }
 
 int survivalContextFrame(SurvivalContextRun* r, float dt)
@@ -2987,6 +2988,7 @@ int survivalContextFrame(SurvivalContextRun* r, float dt)
 			gContextFade.requestFadeOut = false;
 			if (r->loadingState == SURV_CONTEXT_FADE_IN) {
 				r->loadingState = SURV_CONTEXT_NONE;
+				gContextLoading = false; // (LoadingState.None: the sounds back)
 				return SURVIVAL_FRAME_SKIP;
 			}
 		}

@@ -37,6 +37,16 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out);
 // cancelled, -1 the app is closing
 int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out);
 
+// A context switch's last update (SwitchToContext's, faded out: the next context's load) finished once that context
+// has loaded: its AudioManager.Tick, after the music the load asked for. The front end's contexts do it at their start;
+// the game's contexts after a front end's switch call it.
+void frontendFinishSwitch(void);
+// The same the other way: a switch from the game's loop (a stage's) handed over in its last update, before that
+// update's audio tick and frame (frontendGameSwitched); the next context, once it's loaded (its music asked for),
+// finishes it (frontendFinishGameSwitch: the audio tick, a black frame).
+void frontendGameSwitched(void);
+void frontendFinishGameSwitch(C3D_RenderTarget* top);
+
 // The story intro frontendRun loaded with the menus (all its pictures in memory, NULL if there wasn't room for them
 // alongside the menus'): the caller plays and destroys it.
 Ending* frontendTakeIntro(void);

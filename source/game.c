@@ -2294,9 +2294,8 @@ static void completionShake(void* ctx, float x, float y, float duration)
 
 // MainHUD.CanShowCompletionHUD: the player is on the ground (or celebrating), and not down with lives left; and no
 // power level popup up (story mode). The engine checks after the frame's message 34 and TickPowerLevelUp, the game
-// before storyPowerLevelUps and hudTick: the frame's new popups, and the one showing as that tick leaves it (none in a
-// freeze frame: hudDt 0).
-static bool canShowCompletionHUD(const Player* pl, const Hud* mainHud, float hudDt)
+// before storyPowerLevelUps and hudTick: the frame's new popups, and the one showing as that tick leaves it.
+static bool canShowCompletionHUD(const Player* pl, const Hud* mainHud)
 {
 	const Character* c = &pl->c;
 	if (c->obj.active) {
@@ -2312,7 +2311,7 @@ static bool canShowCompletionHUD(const Player* pl, const Hud* mainHud, float hud
 			    bonus == POWER_BONUS_RADICAL_MODE)
 				return false;
 		}
-	return !hudPowerLevelUpShownAfter(mainHud, hudDt);
+	return !hudPowerLevelUpShownAfter(mainHud, FRAME_TIME);
 }
 
 // ---- MainHUD's go arrow (UpdateGoArrow) ----
@@ -2464,38 +2463,71 @@ static void goArrowDraw(const GoArrow* go, float ox, float oy)
 
 // FootMotorcycle.RenderHUD and Hazard.RenderHUD (WarningIcon.RenderHUD): its warning at the screen's edge on its side
 // (the 3DS screen's edges), at its height.
+static void drawEnemyWarning(const Scene* s, int i, float drawY)
+{
+	ObjectKind kind = sceneKindAt(s, i);
+	if (kind != OBJ_ENEMY && kind != OBJ_HAZARD)
+		return;
+	const SceneObject* o = s->objects[i];
+	const Animator* w = kind == OBJ_ENEMY ? &((const Enemy*)o)->warning : &((const Hazard*)o)->warning;
+	if (!o->active || !w->set || !w->visible)
+		return;
+	const AnimSet* set = sheetSet(w->set, 0);
+	const float cx = s->camera->x + CAMERA_FRAME_W / 2.0f;
+	if (set)
+		animDrawFrame(set, 0, animatorFrame(w), o->pos.x < cx ? 0.0f : 400.0f, o->pos.y - o->pos.z - drawY, 0.9f, false);
+}
+
 static void drawEnemyWarnings(const Scene* s, float drawX, float drawY)
 {
-	const float cx = s->camera->x + CAMERA_FRAME_W / 2.0f;
-	for (int i = 0; i < s->objectCount; i++) {
-		ObjectKind kind = sceneKindAt(s, i);
-		if (kind != OBJ_ENEMY && kind != OBJ_HAZARD)
-			continue;
-		const SceneObject* o = s->objects[i];
-		const Animator* w = kind == OBJ_ENEMY ? &((const Enemy*)o)->warning : &((const Hazard*)o)->warning;
-		if (!o->active || !w->set || !w->visible)
-			continue;
-		const AnimSet* set = sheetSet(w->set, 0);
-		if (set)
-			animDrawFrame(set, 0, animatorFrame(w), o->pos.x < cx ? 0.0f : 400.0f, o->pos.y - o->pos.z - drawY, 0.9f, false);
-	}
+	for (int i = 0; i < s->objectCount; i++)
+		drawEnemyWarning(s, i, drawY);
 	(void)drawX;
 }
 
 // Throwable.RenderHUD: a falling object's warning marker on the ground under where it warned from (where it was, at
 // its height, then down by how high above the ground it was placed)
+static void drawThrowableMarker(const Scene* s, int i, float drawX, float drawY)
+{
+	if (sceneKindAt(s, i) != OBJ_PROJECTILE)
+		return;
+	const Projectile* p = (const Projectile*)s->objects[i];
+	if (!p->c.obj.active || !p->warningMarkerVisible || !p->marker.set)
+		return;
+	const AnimSet* set = sheetSet(p->marker.set, 0);
+	if (set)
+		animDrawFrame(set, 0, animatorFrame(&p->marker), p->markerPos.x - drawX,
+		              p->markerPos.y - p->markerPos.z + p->markerOffsetY - drawY, 0.9f, false);
+}
+
 static void drawThrowableMarkers(const Scene* s, float drawX, float drawY)
 {
+	for (int i = 0; i < s->objectCount; i++)
+		drawThrowableMarker(s, i, drawX, drawY);
+}
+
+// GameCamera2d.RenderHUD: its HUD (none on a stage's camera), then its fader (ColorFadeFX.Render) over the screen. At
+// the HUD's depth: the HUD drawn after it shows over it, what's under it is covered.
+static void drawCameraFader(const Scene* s)
+{
+	if (s->faderState == FADER_FADED_IN || s->faderColor[3] == 0)
+		return;
+	const uint8_t* fc = s->faderColor;
+	int fa = (int)(sceneFaderIntensity(s) * (fc[3] / 255.0f) * 255.0f);
+	C2D_DrawRectSolid(0, 0, 0.9f, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
+}
+
+// MainHUD.Render's RenderGameObjectForHUD: every active object's RenderHUD in the scene's order. The camera is one of
+// them, so its fader is drawn a second time here (Scene2d.Render drew it once already, CurrentCamera.RenderHUD into the
+// HUD view): the game under it darkened twice, the warnings and markers after the camera in the list once, the
+// panels and the HUD menu (drawn after this) not at all.
+static void drawObjectHUDs(const Scene* s, float drawX, float drawY)
+{
 	for (int i = 0; i < s->objectCount; i++) {
-		if (sceneKindAt(s, i) != OBJ_PROJECTILE)
-			continue;
-		const Projectile* p = (const Projectile*)s->objects[i];
-		if (!p->c.obj.active || !p->warningMarkerVisible || !p->marker.set)
-			continue;
-		const AnimSet* set = sheetSet(p->marker.set, 0);
-		if (set)
-			animDrawFrame(set, 0, animatorFrame(&p->marker), p->markerPos.x - drawX,
-			              p->markerPos.y - p->markerPos.z + p->markerOffsetY - drawY, 0.9f, false);
+		if (sceneKindAt(s, i) == OBJ_CAMERA && s->objects[i]->active)
+			drawCameraFader(s);
+		drawEnemyWarning(s, i, drawY);
+		drawThrowableMarker(s, i, drawX, drawY);
 	}
 }
 
@@ -2532,8 +2564,10 @@ static void drawChromeDomeViews(const Scene* s, float drawX, float drawY)
 			continue;
 		uint8_t color[4], mode;
 		bool flashing = flashCurrent(&((const Character*)o)->flash, color, &mode) && color[3];
+		// (the color with its amount as the tint, as actorFlash makes it: AlphaBlend's lerp, or Flash mode's color
+		// through anim.c's flash stage, which takes it from the tint)
 		C2D_ImageTint tint;
-		bool tinted = flashing && mode == FLASH_MODE_ALPHA_BLEND;
+		bool tinted = flashing && (mode == FLASH_MODE_ALPHA_BLEND || mode == FLASH_MODE_FLASH);
 		if (tinted)
 			C2D_PlainImageTint(&tint, C2D_Color32(color[0], color[1], color[2], 255), color[3] / 255.0f);
 		const Animator* parts[3] = { v.punch, v.hud, v.hudOverlay };
@@ -2635,6 +2669,7 @@ static void drawRadicalModeGroup(const Player* p, float drawX, float drawY, floa
 #define END_STAGE_FADE 1.0f
 #define STORY_BANK "Story" // (the story intro's sounds, tools/pack_story_audio.py; the endings' are in their stage's bank)
 static float gEndStageFade;
+static bool  gContextSwitching, gContextSwitched; // (SwitchToContext from the stage: stageSwitchToContext)
 static Ending* gEnding;
 static HoldToSkip gSkip;
 static char gEndings[3][64]; // CutsceneContext.CutscenesToLoad
@@ -2715,6 +2750,9 @@ static Ending* nextEnding(void)
 	return e;
 }
 
+static void stageSwitchToContext(float duration);
+static void cutsceneContextDoneLoading(void);
+
 static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD* hud, int state, bool* postCreditStarted,
                         u32 down, u32 held, int stageIndex, char* const* stagePaths)
 {
@@ -2731,9 +2769,12 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 		audioPlayMusic(gSettings.completionMusic, "", false, false, 1); // (MainHUD on message 74)
 	}
 	// (MainHUD.Tick switches to the screen at its end, after its state machine has ticked: the screen's constructor
-	// now, its first tick the next frame)
+	// now, its first tick the next frame. None of MainHUD.Tick in a freeze frame: Scene2d.TickFreezeFrame returns
+	// before the HUD's tick, so neither the switch nor the screen's states 4 and 5.)
+	if (s->frozeThisFrame && (state == 0 || state == 4 || state == 5))
+		return state;
 	bool justShown = false;
-	if (s->levelCompletionRequested && canShowCompletionHUD(pl, mainHud, s->frozeThisFrame ? 0 : FRAME_TIME)) {
+	if (s->levelCompletionRequested && canShowCompletionHUD(pl, mainHud)) {
 		if (state != 4) {
 			state = 4;
 			completionShow(hud);
@@ -2762,14 +2803,14 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 		} else if (*postCreditStarted) {
 			SceneObject* o = s->postCreditCutscene ? sceneFindByName(s, s->postCreditCutscene) : NULL;
 			if (!o || !o->active || o->kind != OBJ_CUTSCENE || cutscenePlayerIsDone((CutscenePlayer*)o)) {
-				state = 6; // (message 75: the stage ends)
-				gEndStageFade = 0;
-				audioStopMusic(END_STAGE_FADE); // (CutsceneContext.SwitchTo: fadeOutMusic)
+				state = 6; // (message 75: GameInfo.OnEndStage: CutsceneContext.SwitchTo, 1 s black, the music faded)
+				stageSwitchToContext(END_STAGE_FADE);
 			}
 		}
 	} else if (state == 6) {
-		gEndStageFade += FRAME_TIME;
-		if (gEndStageFade >= END_STAGE_FADE) {
+		// (faded out, the switch: Stage.Uninit's StopMusic(1.5), the CutsceneContext's load, its first cutscene)
+		if (gContextSwitched) {
+			gContextSwitching = gContextSwitched = false;
 			audioStopMusic(1.5f);
 			readStageEnd(s->stageNumber, pl->pf->internalName);
 			// GameInfo.OnEndStage: the arcade's last level's achievements (ClassicCouch's needs more than one player),
@@ -2784,41 +2825,48 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 			saveAchievements();
 			gEnding = nextEnding();
 			holdToSkipReset(&gSkip);
-			state = 8;
-		}
-	} else if (state == 8) {
-		endingTick(gEnding, FRAME_TIME);
-		holdToSkipTick(&gSkip, held, FRAME_TIME);
-		if (holdToSkipTriggered(&gSkip)) { // (CutsceneContext.End: on to the next context at once)
-			for (int k = gEnding && gEndingNext > 0 ? gEndingNext - 1 : gEndingCount; k < gEndingCount; k++)
-				cinematicDone(gEndings[k]);
-			endingDestroy(gEnding);
-			gEnding = NULL;
-			audioStopMusic(END_STAGE_FADE);
-			gEndStageFade = 0;
-			state = 9;
-		} else if (endingIsDone(gEnding)) {
-			if (gEnding && gEndingNext > 0)
-				cinematicDone(gEndings[gEndingNext - 1]);
-			endingDestroy(gEnding);
-			gEnding = nextEnding();
-			if (!gEnding) {
-				// SwitchToContext(NextContext, 1 s black, fadeOutMusicEnd)
-				audioStopMusic(END_STAGE_FADE);
-				gEndStageFade = 0;
-				state = 9;
+			if (gEnding) {
+				cutsceneContextDoneLoading();
+				state = 8;
+			} else { // (no cutscene: OnEndStage switched to the next context straight away)
+				state = gLastLevel ? 11 : gStory ? 16 : gNextStage > 0 ? 10 : 7;
 			}
 		}
+	} else if (state == 8) {
+		// CutsceneContext.Tick: its player's (StateWaiting's tick starts it; its actions; StateFinished the tick after
+		// they're done), then the hold to skip; done, the next cutscene at once (Init, Reset: waiting), else End
+		endingTick(gEnding, FRAME_TIME);
+		holdToSkipTick(&gSkip, held, FRAME_TIME);
+		if (endingIsDone(gEnding)) {
+			if (gEnding && gEndingNext > 0)
+				cinematicDone(gEndings[gEndingNext - 1]);
+			if (gEndingNext < gEndingCount) {
+				endingDestroy(gEnding);
+				gEnding = nextEnding();
+			}
+			if (!gEnding || endingIsDone(gEnding)) { // (End: SwitchToContext(NextContext, 1 s black, fadeOutMusicEnd))
+				stageSwitchToContext(END_STAGE_FADE);
+				state = 9;
+			}
+		} else if (holdToSkipTriggered(&gSkip)) { // (CutsceneContext.End: the cutscenes left marked done)
+			for (int k = gEnding && gEndingNext > 0 ? gEndingNext - 1 : gEndingCount; k < gEndingCount; k++)
+				cinematicDone(gEndings[k]);
+			stageSwitchToContext(END_STAGE_FADE);
+			state = 9;
+		}
 	} else if (state == 9) {
-		gEndStageFade += FRAME_TIME;
-		if (gEndStageFade >= END_STAGE_FADE) {
+		// (the cutscene, no longer ticked, fading out over a second; faded out, the switch: the next context)
+		if (gContextSwitched) {
+			gContextSwitching = gContextSwitched = false;
+			endingDestroy(gEnding);
+			gEnding = NULL;
 			saveAchievements();
 			// (11: the CreditsMenu; 16: story mode's world map, GameInfo.OnEndStage's)
 			state = gLastLevel ? 11 : gStory ? 16 : gNextStage > 0 ? 10 : 7;
 		}
-	} else if (state == 14) { // (OnGameOver: SwitchToContext(GameOverMenu, 1 s black))
-		gEndStageFade += FRAME_TIME;
-		if (gEndStageFade >= END_STAGE_FADE) {
+	} else if (state == 14) { // (OnGameOver: SwitchToContext(GameOverMenu, 1 s black): faded out, the switch)
+		if (gContextSwitched) {
+			gContextSwitching = gContextSwitched = false;
 			saveAchievements();
 			state = 15;
 		}
@@ -2892,6 +2940,28 @@ static void stageContextDoneLoading(Scene* scene)
 	gContextSkips = 2;
 }
 
+// SwitchToContext from the stage (its game over's: the stage no longer ticked while it fades out over a second, the music
+// with it; LoadingState.FadeOut), and its last update (faded out: the next context's load)
+static const uint8_t kContextBlack[4] = { 0, 0, 0, 255 };
+
+static void stageSwitchToContext(float duration)
+{
+	contextFadeOut(duration, kContextBlack);
+	gContextFade.requestFadeOut = false;
+	audioStopMusic(duration); // (fadeOutMusic)
+	gContextSwitching = true;
+	gContextSwitched = false;
+}
+
+// The CutsceneContext's DoneLoading (the stage's endings): RequestFadeIn(0.3) from the switch's black, ContextManager
+// loading (the animations' sounds off) until it's in; that update and the next return before the context's tick
+static void cutsceneContextDoneLoading(void)
+{
+	contextFadeIn(0.3f);
+	gContextLoading = true;
+	gContextSkips = 2;
+}
+
 // ContextManager.Tick's part before the stage's: true when it returns first (the stage and its HUD not ticked, a START
 // press then lost): the load's last two updates, and the one after the fade-in's in (LoadingState.None from then on).
 // Otherwise its fade ticks on, paused or not.
@@ -2900,6 +2970,10 @@ static bool stageContextTick(void)
 	if (gContextSkips > 0) {
 		gContextSkips--;
 		return true;
+	}
+	if (gContextFade.changed && gContextFade.state == FADER_FADED_OUT && gContextSwitching && !gContextFade.requestFadeOut) {
+		gContextSwitched = true; // (SwitchToContext's switch: this update the next context's load)
+		return false;
 	}
 	if (gContextFade.changed && gContextFade.state == FADER_FADED_IN) {
 		gContextFade.requestFadeOut = false;
@@ -4563,63 +4637,99 @@ static void frameBegin2D(void)
 	gfxSet3D(false);
 }
 
+// A context's start in the game's own loops (the credits, a cutscene): after its load, the switch that led to it
+// finished (a front end's: its audio tick; the stage's: its audio tick and frame), then DoneLoading's fade in
+static void gameContextStart(C3D_RenderTarget* top)
+{
+	frontendFinishSwitch();
+	frontendFinishGameSwitch(top);
+	contextFadeReset();
+	contextFadeOut(0, kContextBlack);
+	gContextSwitching = gContextSwitched = false;
+	cutsceneContextDoneLoading();
+}
+
+// The context's end done (its switch's last update): what follows isn't one of these
+static void gameContextEnd(void)
+{
+	gContextSwitching = gContextSwitched = false;
+	gContextLoading = false;
+	gContextSkips = 0;
+}
+
+static void drawContextFade(void)
+{
+	if (gContextFade.state != FADER_FADED_IN) {
+		const uint8_t* cc = gContextFade.color;
+		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
+	}
+}
+
+// CreditsMenu, its own context: its music asked for as it loads (Reset), DoneLoading's fade in; at its end (stopped,
+// 2 s on) SwitchToContext(next, 1 s, black), the credits held under the fade
 static void playCredits(C3D_RenderTarget* top)
 {
 	Credits* c = creditsCreate();
-	while (c && !creditsIsDone(c) && aptMainLoop()) {
+	gameContextStart(top);
+	while (c && aptMainLoop()) {
 		hidScanInput();
-		creditsTick(c, FRAME_TIME, (hidKeysHeld() & KEY_A) != 0);
+		bool skipTick = stageContextTick();
+		if (!skipTick && !gContextSwitching) {
+			creditsTick(c, FRAME_TIME, (hidKeysHeld() & KEY_A) != 0);
+			if (creditsIsDone(c))
+				stageSwitchToContext(1);
+		}
 		audioTick(FRAME_TIME);
 		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		creditsDraw(c);
+		// (MenuBase's ButtonDisplay, CreditsMenu's Accept (holding it speeds the credits up): at the 3DS screen's bottom
+		// right, as the menus' and the completion screen's prompts)
+		drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
+		drawContextFade();
 		C3D_FrameEnd(0);
+		if (gContextSwitched)
+			break;
 	}
+	gameContextEnd();
 	creditsDestroy(c);
-	for (float t = 0; t < END_STAGE_FADE && aptMainLoop(); t += FRAME_TIME) {
-		audioTick(FRAME_TIME);
-		frameBegin2D();
-		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-		C2D_SceneBegin(top);
-		C3D_FrameEnd(0);
-	}
 }
 
-// A cutscene in the CutsceneContext (holding START a second skips it), then the switch to its next context
-// (SwitchToContext: a second's black, the music fading out).
+// A cutscene in the CutsceneContext (holding START a second skips it): DoneLoading's fade in, its player's ticks (its
+// first starts it), then End: SwitchToContext(next, 1 s, black, the music faded), the cutscene held under the fade.
 static void playCutscene(C3D_RenderTarget* top, Ending* e)
 {
 	HoldToSkip skip;
 	holdToSkipReset(&skip);
+	gameContextStart(top);
 	while (aptMainLoop()) {
 		hidScanInput();
 #ifdef SURVIVAL_TEST
 		testScreen("cutscene");
 #endif
 		u32 held = hidKeysHeld();
-		endingTick(e, FRAME_TIME);
-		holdToSkipTick(&skip, held, FRAME_TIME);
+		bool skipTick = stageContextTick();
+		if (!skipTick && !gContextSwitching) {
+			endingTick(e, FRAME_TIME);
+			holdToSkipTick(&skip, held, FRAME_TIME);
+			if (endingIsDone(e) || holdToSkipTriggered(&skip))
+				stageSwitchToContext(END_STAGE_FADE);
+		}
 		audioTick(FRAME_TIME);
-		bool end = endingIsDone(e) || holdToSkipTriggered(&skip);
 		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
 		endingDraw(e);
-		holdToSkipDraw(&skip, endingSkipPrompt(e));
+		if (!gContextLoading && !gContextSwitching) // (RenderOverDrapes: not while ContextManager's loading)
+			holdToSkipDraw(&skip, endingSkipPrompt(e));
+		drawContextFade();
 		C3D_FrameEnd(0);
-		if (end)
+		if (gContextSwitched)
 			break;
 	}
+	gameContextEnd();
 	endingDestroy(e);
-	audioStopMusic(END_STAGE_FADE);
-	for (float t = 0; t < END_STAGE_FADE && aptMainLoop(); t += FRAME_TIME) {
-		audioTick(FRAME_TIME);
-		frameBegin2D();
-		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-		C2D_SceneBegin(top);
-		C3D_FrameEnd(0);
-	}
 }
 
 // CharacterSelect.StartLevel: the story intro (its sounds' bank loaded for it), then the stage.
@@ -5003,11 +5113,24 @@ static TitleCard* titleCardIn(C3D_RenderTarget* top, TitleCard* tc)
 	return tc;
 }
 
+// _titleCardFade.StartFade(0.5)'s update: the card ticks and is still drawn whole (its fade's intensity 1 - Progress,
+// 0 as it starts); the fade out from the next update on.
+static void titleCardStartFade(C3D_RenderTarget* top, TitleCard* tc)
+{
+	if (!aptMainLoop())
+		return;
+	hidScanInput();
+	titleCardTick(tc, FRAME_TIME);
+	audioTick(FRAME_TIME);
+	drawTitleCardFrame(top, tc, 0);
+}
+
 // The stage loaded: the card fades out to black (then the stage shows), and goes.
 static void titleCardOut(C3D_RenderTarget* top, TitleCard* tc)
 {
 	if (!tc)
 		return;
+	titleCardStartFade(top, tc);
 	for (float t = TITLE_CARD_FADE; t > 0 && aptMainLoop();) {
 		hidScanInput();
 		t -= FRAME_TIME;
@@ -5093,6 +5216,45 @@ static PauseInfo pauseInfo(const Scene* scene, const Player* pl, const GameStory
 		info.powerLevel = pl->powerLevel;
 	}
 	return info;
+}
+
+// Scene2d.Tick's last part: the cameras (followed, their shake: the camera object's PostTick), then the spawner. A
+// frame's, after the objects and the HUD; a pause's resume's, held back from the frame that paused.
+static void stageCameraTick(Scene* scene, StageCamera* cam, Stage* st, Player* pl)
+{
+	if (!gPlayerIn)
+		cameraUpdateNoPlayer(cam); // (no one to follow yet: the camera holds)
+	else if (playerShouldCameraTarget(pl))
+		cameraUpdate(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight, FRAME_TIME);
+	else
+		cameraUpdateNoTarget(cam, FRAME_TIME);
+	stageUpdate(st, FRAME_TIME); // (the camera's shake: the camera object's PostTick)
+	sceneTickSpawner(scene, FRAME_TIME); // (the player in, once the spawner's on)
+}
+
+static bool gPauseResumePending; // (the frame that paused: its PostTick and cameras still to come, at the resume)
+
+// MainHUD.Paused = true: the pause menu open
+static bool openPause(const Scene* scene, const Player* pl, const GameStory* story,
+                      const GameFont* (*fonts)(const char* name), int* logWriteIn)
+{
+	PauseInfo info = pauseInfo(scene, pl, story);
+	// (without the preload, its sheets load as it opens: not late loads)
+	bool logging = animSetLateLogging(false);
+	const char* last;
+	int late = animLateLoads(&last);
+	char saved[96];
+	snprintf(saved, sizeof(saved), "%s", last);
+	bool open = pauseOpen(fonts, &info);
+	animSetLateLoads(late, saved);
+	animSetLateLogging(logging);
+	// (the log written out a few frames later, the menu already shown: an SD card write can take long)
+	*logWriteIn = PAUSE_LOG_WRITE_FRAMES;
+#ifdef INPUT_RECORDER
+	if (open) // (the recording's end)
+		recEndRecording(true);
+#endif
+	return open;
 }
 
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story)
@@ -5197,6 +5359,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	while (!quit && aptMainLoop()) {
 		if (needLoad) {
 			needLoad = false;
+			frontendFinishGameSwitch(top); // (the last stage's switch to this one: its last update's audio tick and frame)
 #ifdef INPUT_RECORDER
 			recLoadStart(&stageIndex, &character); // (a replay's: its stage, character and the rest as they were)
 #endif
@@ -5207,6 +5370,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			hudState = 0;
 			gCalledGameOver = false;
 			gDelayGameOver = 0;
+			gContextSwitching = gContextSwitched = false;
 			postCreditStarted = false;
 			gEndStageFade = 0;
 			endingDestroy(gEnding);
@@ -5302,7 +5466,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				}
 				stageRoomsReset(&gStageRooms);
 				contextFadeReset();
-				gContextLoading = false;
+				gContextLoading = true; // (ContextManager.Loading while the stage loads: the animations' sounds off)
 				gContextSkips = 0;
 				if (!stageLoaded) {
 					// (failed: the level, or the room's stage, that didn't load)
@@ -5485,6 +5649,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// (ContextManager.Tick: the stage start's updates that don't tick the stage, and its fade; not with the debug
 		// menu open, the port's own, which halts everything)
 		bool contextSkip = loaded && !menu.open && stageContextTick();
+		bool pausedAtStart = paused; // (MainHUD paused as the frame began: its resume's frame doesn't tick the objects)
 		if (menu.open) {
 			// The game is paused while the menu is open.
 			bool changed = true;
@@ -5646,26 +5811,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 			                    .difficulty = gDifficulty };
 			printPauseMenu(&menu, stagePaths, stageCount, &chars, overlay, stats);
-		} else if ((down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested && !contextSkip) {
-			// MainHUD.CanMenuPause (playing, the level not completed): Paused
-			PauseInfo info = pauseInfo(scene, pl, story);
-			// (without the preload, its sheets load as it opens: not late loads)
-			bool logging = animSetLateLogging(false);
-			const char* last;
-			int late = animLateLoads(&last);
-			char saved[96];
-			snprintf(saved, sizeof(saved), "%s", last);
-			paused = pauseOpen(fontNamed, &info);
-			animSetLateLoads(late, saved);
-			animSetLateLogging(logging);
-			// (the log written out a few frames later, the menu already shown: an SD card write can take long)
-			logWriteIn = PAUSE_LOG_WRITE_FRAMES;
-#ifdef INPUT_RECORDER
-			if (paused) // (the recording's end)
-				recEndRecording(true);
-#endif
 		}
-		if (paused || menu.open || quitFade >= 0 || contextSkip) {
+		if (paused || pausedAtStart || menu.open || quitFade >= 0 || contextSkip) {
 			audioTick(FRAME_TIME);
 #ifdef INPUT_RECORDER
 			if (!contextSkip) // (ContextManager's own skipped updates: the game has those too)
@@ -5696,7 +5843,21 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		}
 
 		// (From the stage's end on, the context switch's fade: ContextManager doesn't tick the stage any more.)
-		bool halted = menu.open || paused || quitFade >= 0;
+		bool halted = menu.open || paused || pausedAtStart || quitFade >= 0;
+		// (MainHUD's tick unpaused the scene: Scene2d.Tick's PostTick and cameras then, held back from the frame that
+		// paused, and Stage.Tick's time; the objects not ticked)
+		if (pausedAtStart && !paused && gPauseResumePending) {
+			gPauseResumePending = false;
+			scenePostTick(scene, FRAME_TIME);
+			if (!scene->frozeThisFrame)
+				stageCameraTick(scene, cam, st, pl);
+			scene->timeInStage += FRAME_TIME;
+			if (scene->timeInStage > 3599.99f)
+				scene->timeInStage = 3599.99f;
+		}
+		// MainHUD.CanMenuPause (playing, the level not completed): START pauses in this frame's HUD tick
+		bool pauseRequest = !halted && (down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested &&
+							!contextSkip;
 		if (!halted && contextSkip) {
 			// (ContextManager returned before the stage's tick: only the sounds' clock on, above)
 		} else if (!halted && hudState >= 6) {
@@ -5711,7 +5872,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 #endif
 			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
 			                        stageIndex, stagePaths);
-			audioTick(FRAME_TIME); // (AudioManager.Tick: after the context's tick)
+			// (AudioManager.Tick: after the context's tick; a switch's last update handed over to the next context, its
+			// audio tick and frame after that one's load)
+			if (hudState == 10 || hudState == 11 || hudState == 15 || hudState == 16)
+				frontendGameSwitched();
+			else
+				audioTick(FRAME_TIME);
 #ifdef INPUT_RECORDER
 			recFrameDone(scene, pl);
 #endif
@@ -5768,12 +5934,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					static const int kEnds[4] = { STORY_END_RETRY, STORY_END_MAP, STORY_END_SELECT_HERO,
 					                              STORY_END_MAIN_MENU };
 					int g = frontendStoryGameOver(top);
+					frontendFinishSwitch(); // (its switch's last update's audio tick: nothing asked for at the next's load)
 					story->ended = g >= 0 && g < 4 ? kEnds[g] : STORY_END_QUIT;
 					quit = true;
 					continue;
 				}
 				saveWriteLater(); // (Stage.Uninit's)
 				int r = frontendGameOver(top, &gContinuesLeft);
+				frontendFinishSwitch(); // (its switch's last update's audio tick: nothing asked for at the next's load)
 				if (r == 1) {
 					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
 					gArcadeInfo.carry = true;
@@ -5828,12 +5996,20 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// (the playfield's color overlays: first in its object list, freeze frames or not)
 			sceneTickColorOverlays(scene, FRAME_TIME);
 			stageRoomsTickBefore(&gStageRooms, scene, FRAME_TIME);
+			// (START: MainHUD's tick, after the objects' and their collisions', pauses the scene: Playfield.PostTick and
+			// the cameras then wait for the resume, and the stage's time stops; not in a freeze frame, whose HUD
+			// doesn't tick)
+			scene->skipPostTick = pauseRequest;
 			sceneTick(scene, FRAME_TIME);
+			scene->skipPostTick = false;
+			bool pausing = pauseRequest && !scene->frozeThisFrame;
 			puddlesTick(scene, FRAME_TIME); // (PuddleRendererObject.Tick: drawing only)
-			// Stage.Tick: the time in the stage (a level's time stops at an hour)
-			scene->timeInStage += FRAME_TIME;
-			if (scene->timeInStage > 3599.99f)
-				scene->timeInStage = 3599.99f;
+			// Stage.Tick: the time in the stage (a level's time stops at an hour), not once paused
+			if (!pausing) {
+				scene->timeInStage += FRAME_TIME;
+				if (scene->timeInStage > 3599.99f)
+					scene->timeInStage = 3599.99f;
+			}
 			// ...and the generic intro line, by a random player in control (retried every half second)
 			if (!gPlayedLevelIntroVO) {
 				gDelayLevelIntroVO -= FRAME_TIME;
@@ -5861,17 +6037,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			tickMs = tickMs * 0.9f + ms * 0.1f;
 			if (ms > tickMsMax)
 				tickMsMax = ms;
-			// (A freeze frame holds the cameras and everything else but its objects' freeze-frame ticks.)
-			if (!scene->frozeThisFrame) {
-				if (!gPlayerIn)
-					cameraUpdateNoPlayer(cam); // (no one to follow yet: the camera holds)
-				else if (playerShouldCameraTarget(pl))
-					cameraUpdate(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight, FRAME_TIME);
-				else
-					cameraUpdateNoTarget(cam, FRAME_TIME);
-				stageUpdate(st, FRAME_TIME); // (the camera's shake: the camera object's PostTick)
-				sceneTickSpawner(scene, FRAME_TIME); // (the player in, once the spawner's on)
-			}
+			// (A freeze frame holds the cameras and everything else but its objects' freeze-frame ticks; the frame MainHUD
+			// pauses, Scene2d.Tick's PostTick and cameras wait for the resume.)
+			if (!scene->frozeThisFrame && !pausing)
+				stageCameraTick(scene, cam, st, pl);
 			// Stage.Tick, after the scene's: faded out, on to the next room
 			const char* entrance = NULL;
 			int to = stageRoomsTickAfter(&gStageRooms, scene, FRAME_TIME, &entrance);
@@ -5937,29 +6106,36 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (pl->lifeCount < 3)
 				pl->lifeCount = 9;
 #endif
-			// MainHUD.ShouldGameOver (one player in arcade): KO with no lives left; 2 s on, OnGameOver
-			if (hudState == 0 && !gCalledGameOver && gPlayerIn && (pl->c.state == PLAYER_STATE_KO || pl->c.state == 63) &&
+			// MainHUD.ShouldGameOver (one player in arcade): KO with no lives left; 2 s on, OnGameOver (MainHUD.Tick's,
+			// like the GO arrow's: not in a freeze frame)
+			if (!scene->frozeThisFrame && hudState == 0 && !gCalledGameOver && gPlayerIn &&
+			    (pl->c.state == PLAYER_STATE_KO || pl->c.state == 63) &&
 			    pl->lifeCount <= 0) {
 				gCalledGameOver = true;
 				gDelayGameOver = 2;
 			}
-			if (gCalledGameOver && gDelayGameOver > 0) {
+			if (!scene->frozeThisFrame && gCalledGameOver && gDelayGameOver > 0) {
 				gDelayGameOver -= FRAME_TIME;
 				if (gDelayGameOver <= 0 && hudState == 0) {
-					hudState = 14;
+					hudState = 14; // (OnGameOver: SwitchToContext(GameOverMenu, 1 s, black))
 					playlogNote("game over");
 					playlogFlush();
-					gEndStageFade = 0;
-					audioStopMusic(END_STAGE_FADE); // (SwitchToContext: fadeOutMusic)
+					stageSwitchToContext(1);
 				}
 			}
-			goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested, FRAME_TIME);
+			if (!scene->frozeThisFrame && !pausing) // (MainHUD.Tick: UpdateGoArrow unless paused)
+				goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested,
+				              FRAME_TIME);
 			if (gStory) // (message 34's popups)
 				storyPowerLevelUps(pl, hud);
 			// MainHUD.Tick: not in a freeze frame (Scene2d.TickFreezeFrame returns before the HUD's tick)
 			if (!scene->frozeThisFrame) {
 				hudButtonsPressed(hud, (simDown & KEY_A) != 0, (simDown & KEY_X) != 0, (simDown & KEY_L) != 0);
 				hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+			}
+			if (pausing) { // (MainHUD.Paused: the pause menu; the frame's PostTick and cameras held for the resume)
+				paused = openPause(scene, pl, story, fontNamed, &logWriteIn);
+				gPauseResumePending = paused;
 			}
 			// AudioManager.Tick: after the context's whole tick in the game's frame (the scene's, the camera's, a room's
 			// switch and the HUD's), so the sounds those asked for again this frame play again in it
@@ -6006,17 +6182,24 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			memcpy(st->foregroundColor, scene->foregroundOverlay.output, 4);
 			stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 			drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
-			drawEnemyWarnings(scene, drawX, drawY);
-			drawThrowableMarkers(scene, drawX, drawY);
 			drawSpeechBubbles(scene, drawX, drawY);
 			drawPickupCelebrations(scene, cam->x, cam->y, drawX, drawY);
 			drawChromeDomeViews(scene, drawX, drawY);
-			// Player.RenderOverlay (the playfield's overlay), then MainHUD.Render: its RadicalModeHUD's, then its HUD
-			// menu (the RadicalMode group between its popups and the balloon minigame's title)
-			if (gPlayerIn) {
+			// Scene2d.Render's HUD view: Player.RenderOverlay (the playfield's overlay), then the camera's RenderHUD (its
+			// fader). Then MainHUD.Render: the objects' RenderHUD (the warnings, the markers, the camera's fader again),
+			// its RadicalModeHUD's, then its HUD menu (the RadicalMode group between its popups and the balloon
+			// minigame's title; the pause menu in it)
+			if (gPlayerIn)
 				hudDrawOverlay(hud, scene, pl, drawX, drawY);
+			drawCameraFader(scene);
+			drawObjectHUDs(scene, drawX, drawY);
+			if (gPlayerIn)
 				drawRadicalModeHUD(pl, drawX, drawY, 0.9f);
-			}
+			// The HUD menu's UnpausedGroup first (its go arrow; under the panels' and popups' groups and the RadicalMode
+			// group after it). The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on
+			// its own.
+			if (!paused)
+				goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
 			if (loaded) {
 				hudDraw(hud, scene, pl);
 				if (gPlayerIn)
@@ -6025,33 +6208,26 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			if (paused)
 				pauseDraw();
-			// The camera's fader (ColorFadeFX.Render: over the HUD, under what it draws over the drapes)
-			if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
-				const uint8_t* fc = scene->faderColor;
-				int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
-				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
-			}
-			// ContextManager's fade (over the game and its HUD; faded out, the game isn't drawn at all: all its color)
-			if (gContextFade.state != FADER_FADED_IN) {
-				const uint8_t* cc = gContextFade.color;
-				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
-			}
-			// The HUD is the screen's, not the stage's: the game's 480x270 screen centered on the top screen (wherever the
-			// 3DS view sits within the camera's frame).
-			// (The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on its own.)
-			if (!paused) // (UnpausedGroup)
-				goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
+			// MainHUD.Render's base.Render after its HUD menu: its state's (StateCompletionHUD: the completion screen),
+			// the game's 480x270 screen centered on the top screen (wherever the 3DS view sits within the camera's frame).
+			// Under ContextManager's fade, as all of MainHUD (only RenderOverFade's survival messages go over it).
 			completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
 			// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
 			if (completionIsIdle(&completionHUD))
 				drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
-			if (hudState >= 6 && !gEnding) {
-				float a = hudState == 6 || hudState == 14 ? gEndStageFade / END_STAGE_FADE : 1; // (black from then on)
-				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (a > 1 ? 1 : a))));
-			}
-			if (gEnding) {
+			// (the stage gone from the stage's end on, its switch's fade out done: black under the cutscenes)
+			if (hudState >= 7 && hudState != 14 && !gEnding)
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, 255));
+			if (gEnding) { // (the CutsceneContext's: its hold to skip not while ContextManager's loading)
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, 255));
 				endingDraw(gEnding);
-				holdToSkipDraw(&gSkip, endingSkipPrompt(gEnding));
+				if (!gContextLoading && !gContextSwitching)
+					holdToSkipDraw(&gSkip, endingSkipPrompt(gEnding));
+			}
+			// ContextManager's fade (over the context and its HUD; faded out, the game isn't drawn at all: all its color)
+			if (gContextFade.state != FADER_FADED_IN) {
+				const uint8_t* cc = gContextFade.color;
+				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
 			}
 			if (overlay)
 				drawCollision(st, drawX, drawY);
@@ -6375,6 +6551,9 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 		if (hc && hc->panelStarted)
 			hudDrawOverlay(hc->panel, scene, scene->players[i], drawX, drawY);
 	}
+	// (the HUD view's: the camera's RenderHUD, its fader, under the How To Play's HUD; HowToPlay.Render draws no
+	// objects' RenderHUD, so only this once)
+	drawCameraFader(scene);
 	// HowToPlay.Render: its menu over the game, the panels, its HUD menu (the RadicalMode group), the notes by the
 	// panels, radical mode's HUD, the action flashes
 	htpHudDraw(&gHtp, ox, oy);
@@ -6393,12 +6572,7 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	for (int i = 0; i < scene->playerCount; i++)
 		drawRadicalModeHUD(scene->players[i], drawX, drawY, HTP_HUD_DEPTH);
 	htpHudDrawFlashes(&gHtp, ox, oy);
-	// (the camera's fader, the context's fade, then Exit's black)
-	if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
-		const uint8_t* fc = scene->faderColor;
-		int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
-		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
-	}
+	// (the context's fade, then Exit's black)
 	if (gContextFade.state != FADER_FADED_IN) {
 		const uint8_t* cc = gContextFade.color;
 		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
@@ -6495,6 +6669,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 			howToPlaySetGroups(&gLevel.groups);
 			scene->hudTick = htpSceneHudTick;
 			scene->hudTickCtx = &gHtp;
+			scene->hudTickInFreezeFrame = true; // (HowToPlay.IgnoreFreezeFrame)
 			scene->plainCamera = true; // (its GameCamera2d: no camera collisions)
 			// The sounds: its bank and its characters'
 			audioFreeBanks();
@@ -6577,6 +6752,15 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	}
 	ScreenView view = { 0 };
 	viewUpdate(&view, cam, st, NULL, true);
+	if (loaded) {
+		// ContextManager.DoneLoading: StartContextFadeIn (nothing for it: its music came with Scene2d.Reset) and
+		// RequestFadeIn(0.3), loading (the animations' sounds off) until the fade's in; that update and
+		// _justDoneLoading's next return before its tick
+		frontendFinishSwitch(); // (the main menu's switch to it: its last update's audio tick, its music asked for)
+		contextFadeIn(0.3f);
+		gContextLoading = true;
+		gContextSkips = 2;
+	}
 	float exitFade = -1;
 	bool closing = false;
 	u64 lastFrameEnd = svcGetSystemTick();
@@ -6593,14 +6777,17 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 				break;
 		} else {
 			u64 tickStart = svcGetSystemTick();
+			// ContextManager.Tick: the updates that return first (the load's last two, the one after the fade in's
+			// in), else its fade, then the How To Play's tick
+			bool ticked = stageContextTick();
 			// (the local player's controller: the pages' LB and RB, the 3DS's L and R)
-			gHtp.flipBackPressed = (down & KEY_L) != 0;
-			gHtp.flipNextPressed = (down & KEY_R) != 0;
-			sceneTickColorOverlays(scene, FRAME_TIME);
-			contextFadeTick(FRAME_TIME);
-			sceneTick(scene, FRAME_TIME); // (its HUD's tick in it)
-			audioTick(FRAME_TIME);
-			if (!scene->frozeThisFrame) {
+			gHtp.flipBackPressed = ticked && (down & KEY_L) != 0;
+			gHtp.flipNextPressed = ticked && (down & KEY_R) != 0;
+			if (ticked)
+				sceneTickColorOverlays(scene, FRAME_TIME);
+			if (ticked)
+				sceneTick(scene, FRAME_TIME); // (its HUD's tick in it)
+			if (ticked && !scene->frozeThisFrame) {
 				// (its GameCamera2d's PostTick: following its players (the scene's), its first spending its reset, the
 				// scene then seen on screen)
 				float points[HTP_MAX_CHARS][2];
@@ -6615,7 +6802,10 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 				stageUpdate(st, FRAME_TIME);
 				sceneTickSpawner(scene, FRAME_TIME);
 			}
-			howToPlayControllersTick(&gHtp, FRAME_TIME); // (PlayerManager.Tick, after the scene's)
+			// (PlayerManager.Tick, after ContextManager's, every update: the scripted controllers' timers run on in the
+			// updates the context skips; then AudioManager.Tick)
+			howToPlayControllersTick(&gHtp, FRAME_TIME);
+			audioTick(FRAME_TIME);
 			if (gHtp.exited) {
 				exitFade = 0;
 				audioStopMusic(HTP_EXIT_FADE);
@@ -6632,6 +6822,8 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 		             first ? first->c.obj.pos.x : 0, first ? first->c.obj.pos.y : 0);
 	}
 	animSetLateLogging(false);
+	gContextLoading = false; // (the screens after it: not a context)
+	gContextSkips = 0;
 	if (loaded) {
 		playlogNote("left the How To Play");
 		playlogFlush();

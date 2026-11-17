@@ -236,7 +236,7 @@ static Vec2 getDirection(const Ctx* c)
 			v.x = 0;
 		return v;
 	}
-	if (!c->in || c->p->currentCutscene)
+	if (!c->in || c->p->currentCutscene || charIsDead(&p->c)) // (!IsKO: none while down at no health, a life left or not)
 		return (Vec2){ 0, 0 };
 	Vec2 d = { c->in->analogX + c->in->digitalX, c->in->analogY + c->in->digitalY };
 	if (d.x == 0 && d.y == 0)

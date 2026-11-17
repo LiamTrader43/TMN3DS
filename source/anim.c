@@ -317,6 +317,7 @@ static const uint8_t* trailPalette(const uint8_t* source)
 	static const float kDim[3] = { 0.2f, 0.02f, 0.2f };
 	float a = (float)gTrailColor[3] / 255.0f;
 	uint8_t* out = gTrailPalettes[slot].palette;
+	palForget(out); // (its colors change where they are)
 	for (int e = 0; e < 256; e++) {
 		const uint8_t* c = source + e * 4;
 		uint8_t* o = out + e * 4;

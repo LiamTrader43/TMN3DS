@@ -262,7 +262,7 @@ void stageUpdate(Stage* st, float dt)
 }
 
 typedef struct {
-	float    key;
+	double   key; // (sortKey's)
 	uint16_t kind; // 0 sprite, 1 anim, 2 actor, 3 its shadow, 4 color overlay, 5 its board, 6 its overlay animator
 	uint16_t priority; // (its layer: its depth in 3D)
 	uint32_t index;
@@ -293,9 +293,32 @@ static void sortDrawItems(DrawItem* items, DrawItem* scratch, uint32_t n)
 }
 
 // Back-to-front order: by priority layer, then (outside background layers) by Y like the game.
-static float sortKey(const Stage* st, int priority, float y)
+static double sortKey(const Stage* st, int priority, float y)
 {
-	return priority * 100000.0f + (st->priorities[priority].background ? 0.0f : y);
+	return priority * 100000.0 + (st->priorities[priority].background ? 0.0 : (double)y);
+}
+
+// A game object's place (GameObject2d.GetRenderPriority) as the game's depth buffer has it: its layer's value
+// (RenderPriorityManager: 1 - index / count) + (0.5 - GetRenderPositionRatio3D(Y) / 2) * PriorityStep (1 / count), the
+// ratio Y over the playfield's height clamped to [0, 1], in floats as the game computes it, then on the 24-bit depth
+// buffer (LessEqual: on a tie the one drawn later, the list's later object, shows). Given back as the layer's place
+// times 100000 plus a Y on that grid (about 0.002 px a step), so objects closer than a step tie, as in the game, and
+// farther ones keep their order (a float priority * 100000 + Y lost up to a quarter pixel on the higher layers). A
+// negative Y (a shadow's place before the layer's objects) as sortKey has it.
+static double objectSortKey(const Stage* st, int priority, float y)
+{
+	if (st->priorities[priority].background || y < 0)
+		return sortKey(st, priority, y);
+	int count = st->hdr->priorityCount;
+	float step = 1.0f / (float)count;
+	float value = 1.0f - (float)priority * step;
+	value = value < 0 ? 0 : value > 1 ? 1 : value;
+	float h = (float)st->hdr->playfieldH;
+	float ratio = y / h;
+	ratio = ratio > 1 ? 1 : ratio;
+	float pr = value + (0.5f - ratio / 2.0f) * step, p0 = value + 0.5f * step;
+	double d = floor((double)pr * 16777215.0 + 0.5), d0 = floor((double)p0 * 16777215.0 + 0.5);
+	return priority * 100000.0 + (d0 - d) * (2.0 * (double)h * (double)count / 16777215.0);
 }
 
 // A listOrder stage's (Stage.listOrder): by priority layer, then its group (0 the actors before the stage's own, 1 the
@@ -897,14 +920,14 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 		// Inside a pit: behind the ground over it (its PitObjects layer), from a layer in front of that
 		if (actors[i].inPit && pitPriority >= 0 && pitPriority < priority && !st->priorities[priority].background)
 			priority = pitPriority;
-		float key = st->listOrder ? listKey(priority, actors[i].beforeStageAnims ? 0 : 2, (uint32_t)i)
-		          : top           ? (float)h->priorityCount * 100000.0f + actors[i].y // (after the last layer, its overlay too)
-		                          : sortKey(st, priority, actors[i].y);
+		double key = st->listOrder ? listKey(priority, actors[i].beforeStageAnims ? 0 : 2, (uint32_t)i)
+		          : top           ? (double)h->priorityCount * 100000.0 + actors[i].y // (after the last layer, its overlay too)
+		                          : objectSortKey(st, priority, actors[i].y);
 		items[n++] = (DrawItem){ key, 2, (uint16_t)priority, i };
 		if (actors[i].charOverlaySet)
-			items[n++] = (DrawItem){ st->listOrder ? key + 0.5f : sortKey(st, priority, actors[i].y + overlayDY), 6,
+			items[n++] = (DrawItem){ st->listOrder ? key + 0.5f : objectSortKey(st, priority, actors[i].y + overlayDY), 6,
 			                         (uint16_t)priority, i };
-		float flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
+		double flatKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99999.0f : sortKey(st, actorPriority, -1);
 		uint16_t flatPriority = (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority);
 		if (actors[i].shadow)
 			items[n++] = (DrawItem){ flatKey, 3, flatPriority, i };
@@ -914,7 +937,7 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	}
 	// (the flat pass's hook, just under the shadows: the puddles' ripples)
 	if (gFlatHook && n < capacity) {
-		float hookKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99998.0f : sortKey(st, actorPriority, -2);
+		double hookKey = shadowPriority >= 0 ? shadowPriority * 100000.0f + 99998.0f : sortKey(st, actorPriority, -2);
 		items[n++] = (DrawItem){ hookKey, 7, (uint16_t)(shadowPriority >= 0 ? shadowPriority : actorPriority), 0 };
 	}
 	sortDrawItems(items, items + capacity, n);
@@ -970,12 +993,16 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 			// (its outline, before any flash's drawing mode: under it, which covers their part on its own pixels)
 			if (ac->outline && !ac->hidden && !ac->clipped)
 				drawOutline(ac->set, ac->frame, ac->x - viewX, ac->y - ac->z - viewY, ac->flipX, ac->outlineColor, false);
-			// Trail.Render: the afterimages, before (under) the character
+			// Trail.Render: the afterimages, before (under) the character. MotionTrail draws each at the sprite's own
+			// alpha (its filter's GetColor: white) through the TintedFlash shader in Trail mode with its color (the
+			// motion trail filters, indexed or not): anim.c animBeginTrail, its color's alpha dimming it.
 			for (int g = 0; g < ac->ghostCount; g++) {
-				C2D_ImageTint gt;
-				C2D_PlainImageTint(&gt, ac->ghosts[g].color, 1.0f);
+				u32 gc = ac->ghosts[g].color;
+				const uint8_t col[4] = { (uint8_t)gc, (uint8_t)(gc >> 8), (uint8_t)(gc >> 16), (uint8_t)(gc >> 24) };
+				animBeginTrail(col);
 				animDrawFrameTinted(ac->set, 0, ac->ghosts[g].frame, ac->ghosts[g].x - viewX, ac->ghosts[g].y - viewY, 0.5f,
-				                    ac->ghosts[g].flipX, &gt);
+				                    ac->ghosts[g].flipX, NULL);
+				animEndTrail();
 			}
 			if (ac->underlaySet && !ac->underlayOver)
 				animDrawFrame(ac->underlaySet, 0, ac->underlayFrame, ac->x - viewX, ac->y - ac->z - viewY, 0.5f,

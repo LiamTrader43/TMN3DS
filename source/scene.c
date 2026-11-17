@@ -839,7 +839,7 @@ void sceneTick(Scene* s, float dt)
 			if (o->active && o->vt->tickFreezeFrame)
 				o->vt->tickFreezeFrame(o, s, dt);
 		}
-		if (s->hudTick)
+		if (s->hudTick && s->hudTickInFreezeFrame) // (HUD.IgnoreFreezeFrame: the How To Play's; not MainHUD)
 			s->hudTick(s, dt, s->hudTickCtx);
 		return;
 	}
@@ -908,8 +908,11 @@ void sceneTick(Scene* s, float dt)
 	doAttackBoxCollision(s);
 	if (s->hudTick)
 		s->hudTick(s, dt, s->hudTickCtx);
-	playfieldPostTick(s, dt);
+	if (!s->skipPostTick) // (Scene2d.Tick: not once the HUD's tick has paused the scene)
+		playfieldPostTick(s, dt);
 }
+
+void scenePostTick(Scene* s, float dt) { playfieldPostTick(s, dt); }
 
 // Playfield.PostTick: GameObjectLayer.PostTick, then screen visibility and the held objects' links
 static void playfieldPostTick(Scene* s, float dt)

@@ -26,6 +26,7 @@
 #include "menu.h"
 #include "playlog.h"
 #include "saveicon.h"
+#include "scene.h" // (gContextFade: the contexts' fade)
 #include "settings.h"
 #include "video.h"
 
@@ -850,6 +851,142 @@ static void frameEnd(const Fade* f)
 	animNextFrame();
 }
 
+// ---- ContextManager, for the front end's contexts (the main menu, the character select, the game over...: each is
+// one, here its own loop) ----
+//
+// After a context's load, DoneLoading: StartContextFadeIn (LoadingState.FadeIn: ContextManager.Loading, the
+// animations' sounds off) and RequestFadeIn(0.3); that update and the next (_justDoneLoading's) return before the
+// context's tick, and so does the one after the fade in's in (LoadingState.None from then on). SwitchToContext(next,
+// d, black): faded out over d with the music (fadeOutMusic), the context no longer ticked (LoadingState.FadeOut); the
+// update after it's out loads the next context. The fade (FadeFX, gContextFade) ticks before the context and is drawn
+// over its frame. A context's own RequestFadeOut / RequestFadeIn (the main menu's sections) go on ticking it.
+
+static const uint8_t kCtxBlack[4] = { 0, 0, 0, 255 };
+static struct {
+	int  skips;     // (DoneLoading's update and _justDoneLoading's)
+	bool fadingIn;  // (LoadingState.FadeIn)
+	bool switching; // (LoadingState.FadeOut: a SwitchToContext's fade)
+	bool switched;  // (faded out: this update the next context's load, the loop's last)
+} gCtx;
+
+static bool gCtxAudioPending; // (the switch's update's AudioManager.Tick: after the next context's load)
+
+// A loop's AudioManager.Tick: on a switch's last update, left for after the next context's load (its music asked for
+// first, as the game's load does in that update)
+static void ctxAudioTick(void)
+{
+	if (gCtx.switched) {
+		gCtxAudioPending = true;
+		return;
+	}
+	audioTick(FRAME_TIME);
+}
+
+// The switch's update finished: its audio tick, once the next context has loaded
+void frontendFinishSwitch(void)
+{
+	if (gCtxAudioPending) {
+		gCtxAudioPending = false;
+		audioTick(FRAME_TIME);
+	}
+}
+
+// A context's start, after its load (the music it asks for at its Init / Reset asked for first)
+static void ctxStart(void)
+{
+	frontendFinishSwitch();
+	contextFadeReset();
+	contextFadeOut(0, kCtxBlack); // (black: the switch's fade, or the app's start)
+	contextFadeIn(0.3f);
+	gCtx.skips = 2;
+	gCtx.fadingIn = true;
+	gCtx.switching = gCtx.switched = false;
+	gContextLoading = true;
+}
+
+// A switch from the game's loop (a stage's, after its game over or its end): its last update (faded out, the next
+// context's load) left to the next context, which asks for its music first: then its audio tick and its frame, black
+static bool gGameSwitchPending;
+// (the last frame shown all black: a switch's fade out ended there. The menus' reload after the game then shows no
+// frame of its own: the switch's update loads the next context, the frame after it is that one's)
+static bool gScreenBlack;
+void frontendGameSwitched(void)
+{
+	gGameSwitchPending = true;
+	gScreenBlack = true;
+}
+
+static void frameEndCtx(void);
+void frontendFinishGameSwitch(C3D_RenderTarget* top)
+{
+	if (!gGameSwitchPending)
+		return;
+	gGameSwitchPending = false;
+	audioTick(FRAME_TIME);
+	frameBegin(top);
+	C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 255));
+	frameEndCtx();
+}
+
+// A context's start after a switch from the game's loop: that switch's last update still to finish
+static void ctxStartFromGame(C3D_RenderTarget* top)
+{
+	ctxStart();
+	frontendFinishGameSwitch(top);
+}
+
+// ContextManager.Tick up to the context's: whether the context ticks this update
+static bool ctxTick(void)
+{
+	if (gCtx.switched)
+		return false;
+	if (gCtx.skips > 0) {
+		gCtx.skips--;
+		return false;
+	}
+	if (gContextFade.changed) {
+		if (gContextFade.state == FADER_FADED_OUT && gCtx.switching && !gContextFade.requestFadeOut) {
+			gCtx.switched = true;
+			return false;
+		}
+		if (gContextFade.state == FADER_FADED_IN) {
+			gContextFade.requestFadeOut = false;
+			if (gCtx.fadingIn) {
+				gCtx.fadingIn = false;
+				gContextLoading = false;
+				return false;
+			}
+		}
+	}
+	contextFadeTick(FRAME_TIME);
+	return !gCtx.switching;
+}
+
+// SwitchToContext(next, duration, black[, fadeOutMusic])
+static void ctxSwitch(float duration, bool fadeOutMusic)
+{
+	contextFadeOut(duration, kCtxBlack);
+	gContextFade.requestFadeOut = false;
+	if (fadeOutMusic)
+		audioStopMusic(duration);
+	gCtx.switching = true;
+	gCtx.fadingIn = false;
+}
+
+// The front end's contexts left (to the game's own)
+static void ctxEnd(void) { gContextLoading = false; }
+
+static void frameEndCtx(void)
+{
+	float a = contextFadeIntensity();
+	if (a > 0)
+		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(gContextFade.color[0], gContextFade.color[1],
+		                                                               gContextFade.color[2], (u8)(255.0f * fminf(a, 1))));
+	C3D_FrameEnd(0);
+	animNextFrame();
+	gScreenBlack = a >= 1 && !gContextFade.color[0] && !gContextFade.color[1] && !gContextFade.color[2];
+}
+
 // ---- ButtonDisplay (MenuBase's button prompts: the button, then its icon) ----
 
 typedef struct {
@@ -1073,7 +1210,7 @@ enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
 
 // The title screen: TITLE_PRESSED (to the main menu), TITLE_IDLE (left alone 30 s: to the logo screen) or
 // TITLE_CLOSING (the app is closing)
-static int runTitle(C3D_RenderTarget* top)
+static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 {
 	achievementsSetEnabled(true);
 	achievementsUpdateCompleteCast();
@@ -1122,23 +1259,47 @@ static int runTitle(C3D_RenderTarget* top)
 			m->ctl[legal].dy = ((float)SCREEN_H - TITLE_LEGAL_MARGIN - 3) - last;
 		}
 	}
-	Fade fade = { 1, 0, 2 }; // (the fade in: 0.5 s)
 	int result = TITLE_CLOSING;
-	bool pressed = false, playedVO = false, idle = false;
+	bool playedVO = false;
 	float timer = 0, leaveTimer = 0;
 	int titleVO = audioFind("VO\\TitleScreen");
-	audioStopMusic(0);
+	// MainMenu's states here: StateFadeToSection coming in from the main menu (its fade in, the title shown, its prompt
+	// as the blink left it: hidden) or going to it (the prompt blinking out as it fades out); StateTitleScreen
+	enum { TS_FADE_IN, TS_TITLE, TS_FADE_OUT } state = TS_TITLE;
+	if (fromMenu) {
+		state = TS_FADE_IN;
+		if (label >= 0)
+			m->ctl[label].visible = false;
+		if (banner >= 0)
+			m->ctl[banner].visible = false;
+	} else { // (the context's start: MainMenu.Reset's SetState(TitleScreen), its constructor's StopMusic())
+		audioStopMusic(0.2f);
+		ctxStart();
+	}
+	bool continuing = fromMenu; // (the main menu's update going on here: the title's parts' tick, the frame)
 	while (aptMainLoop()) {
-		hidScanInput();
-		testScreen("title");
-		u32 down = hidKeysDown();
-		if (idle) {
-			// (SwitchToContext(the logo screen, 1 s, black): the screen held, not ticked, as it fades)
-			if (fade.level >= 1) {
-				result = TITLE_IDLE;
-				break;
-			}
-		} else if (!pressed) {
+		bool ticked = true;
+		u32 down = 0;
+		if (!continuing) {
+			hidScanInput();
+			testScreen("title");
+			ticked = ctxTick();
+			down = ticked ? hidKeysDown() : 0;
+		}
+		continuing = false;
+		bool toMenu = false;
+		if (ticked && state == TS_FADE_IN && gContextFade.state == FADER_FADED_IN) {
+			// (StateFadeToSection, faded in: ChangeState(TitleScreen), its constructor: the prompt shown, the music
+			// stopped (StopMusic(): 0.2 s), its line to come)
+			state = TS_TITLE;
+			if (label >= 0)
+				m->ctl[label].visible = true;
+			if (banner >= 0)
+				m->ctl[banner].visible = true;
+			timer = 0;
+			audioStopMusic(0.2f);
+			playedVO = false;
+		} else if (ticked && state == TS_TITLE) {
 			// (StateTitleScreen.Tick)
 			if (!playedVO) {
 				if (titleVO >= 0)
@@ -1154,7 +1315,7 @@ static int runTitle(C3D_RenderTarget* top)
 			if (banner >= 0)
 				m->ctl[banner].color = withAlpha(C2D_Color32(255, 255, 255, 255), a2);
 			timer += FRAME_TIME;
-			if ((down & ANY_BUTTON) && fade.level <= 0) {
+			if (down & ANY_BUTTON) { // (any time it ticks: the context's fade in too)
 				if (label >= 0) {
 					m->ctl[label].textColor |= 0xFF000000;
 					m->ctl[label].outlineColor |= 0xFF000000;
@@ -1165,34 +1326,43 @@ static int runTitle(C3D_RenderTarget* top)
 				if (titleVO >= 0)
 					audioStop(titleVO, true); // (cut off at once, not left to finish its line)
 				playSound("VO\\TitlePressStart");
-				pressed = true;
-				fadeTo(&fade, 1, 0.5f); // (StateFadeToSection: RequestFadeOut(0.5))
-			} else if (timer >= 30) { // (to the logo screen)
-				idle = true;
-				fadeTo(&fade, 1, 1.0f);
+				state = TS_FADE_OUT;
+				contextFadeOut(0.5f, kCtxBlack); // (StateFadeToSection: RequestFadeOut(0.5), the music left on)
+				leaveTimer = 0;
+			} else if (timer >= 30) { // (SwitchToContext(the logo screen, 1 s, black))
+				ctxSwitch(1, true);
 			}
-		} else {
-			// (StateFadeToSection: the prompt blinking out while the screen fades)
+		} else if (ticked && state == TS_FADE_OUT) {
+			// (StateFadeToSection: the prompt blinking out while the screen fades; faded out, the main menu's parts shown
+			// instead, RequestFadeIn(0.5): runMainMenu's from here)
 			leaveTimer += FRAME_TIME;
 			bool vis = fmod((double)leaveTimer, 0.048) < 0.024000000208616257 && leaveTimer < 0.24f;
 			if (label >= 0)
 				m->ctl[label].visible = vis;
 			if (banner >= 0)
 				m->ctl[banner].visible = vis;
-			if (fade.level >= 1) {
-				result = TITLE_PRESSED;
-				break;
+			if (gContextFade.state == FADER_FADED_OUT) {
+				contextFadeIn(0.5f);
+				toMenu = true;
 			}
 		}
-		fadeTick(&fade, FRAME_TIME);
-		if (!idle)
+		if (toMenu) { // (this update goes on in runMainMenu: its parts' tick, the frame)
+			result = TITLE_PRESSED;
+			break;
+		}
+		if (ticked)
 			menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
+		ctxAudioTick();
 		frameBegin(top);
 		if (title >= 0)
 			menuDraw(m, ox, oy);
-		frameEnd(&fade);
+		frameEndCtx();
+		if (gCtx.switched) {
+			result = TITLE_IDLE;
+			break;
+		}
 	}
+	ctxEnd();
 	gMenus[0] = NULL;
 	menuClose(m);
 	freeUnusedSets();
@@ -1210,7 +1380,8 @@ static const char* const kDifficultyIds[3] = { "mnuEasy", "mnuNormal", "mnuHard"
 // MainMenuStates the port has: the main menu, the difficulty select (Arcade's Start Game's) and the options; survival's
 // list (SurvivalGame) and its crystal collection (CrystalCollection)
 enum { MAIN_MENU_MAIN, MAIN_MENU_DIFFICULTY, MAIN_MENU_OPTIONS, MAIN_MENU_START_GAME, MAIN_MENU_RESET_GAME,
-       MAIN_MENU_ACHIEVEMENTS, MAIN_MENU_SURVIVAL, MAIN_MENU_CRYSTALS };
+       MAIN_MENU_ACHIEVEMENTS, MAIN_MENU_SURVIVAL, MAIN_MENU_CRYSTALS,
+       MAIN_MENU_TITLE }; // (StateFadeToSection's to the title: runTitle's)
 
 static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool fromTitle);
 static void mainMenuReset(void);
@@ -1222,6 +1393,7 @@ static void crystalsClose(void);
 static void crystalsPreload(void);
 static void crystalsFreePreload(void);
 static int  runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level);
+static bool survDimensionSkipOpen(const FeChar* ch);
 static bool gMainMenuStoryNew; // (story mode picked: a new story, else Continue)
 static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected);
 
@@ -1667,15 +1839,23 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 
 	int intro = INTRO_NOT_STARTED, heroStep = 0, result = -1;
 	float timer = 0;
-	Fade fade = { 1, 0, 1 }; // (SwitchToContext: a second's fade in)
-	bool leaving = false;
 	int leaveResult = 0;
+	bool toDimensionSkip = false;
+	ctxStart();
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("charselect");
-		u32 down = leaving ? 0 : hidKeysDown();
+		bool ticked = ctxTick();
+		u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+		// (StateFadeToSection, faded out: the dimension skip's parts shown, RequestFadeIn(0.5): runDimensionSkip's from
+		// here, this update's rest too)
+		if (ticked && toDimensionSkip && gContextFade.state == FADER_FADED_OUT) {
+			contextFadeIn(0.5f);
+			result = 2;
+			break;
+		}
 		// CharacterSelect.UpdateIntro (StateIntro)
-		switch (intro) {
+		switch (ticked ? intro : -1) {
 		case INTRO_NOT_STARTED:
 			intro++;
 			timer = 0.06f;
@@ -1730,24 +1910,32 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 			}
 			break;
 		}
-		bool inputEnabled = intro == INTRO_DONE && !leaving && fade.level <= 0;
-		// MenuBase: the menu's accept and cancel first (CharacterSelect.Accept / Cancel), then the panels
-		if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: LaunchGame)
-			leaving = true;
-			leaveResult = 1;
-			fadeTo(&fade, 1, 1);
-			audioStopMusic(1);
+		// (MenuBase.Tick: the state's tick (the intro, above), the menu's, then its accept and cancel (CharacterSelect.Accept /
+		// Cancel); then CharacterSelect's panels)
+		if (ticked)
+			menuTick(m, FRAME_TIME);
+		bool inputEnabled = ticked && intro == INTRO_DONE && !gCtx.switching && !toDimensionSkip;
+		if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: Accept)
+			if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
+				// (the hero's crystals open the dimension skip: Show (the Turtle Lair's music, at once), then
+				// StateFadeToSection: RequestFadeOut(0.5), the music left on, the panels' input off)
+				audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
+				// (StateVisible's constructor: SkipToLevel 1, UpdateLevel: from none, MenuSounds.Select)
+				playSound("Menus\\MainMenu_Move");
+				leaveResult = 2;
+				toDimensionSkip = true;
+				contextFadeOut(0.5f, kCtxBlack);
+			} else { // (LaunchGame)
+				leaveResult = 1;
+				ctxSwitch(1, true);
+			}
 		} else if (inputEnabled && (down & KEY_B) && p->state == PANEL_SELECT_CHARACTER) { // (back to the main menu)
-			leaving = true;
 			leaveResult = 0;
-			fadeTo(&fade, 1, 1);
-			audioStopMusic(1);
-		} else {
+			ctxSwitch(1, true);
+		} else if (ticked) {
 			panelTick(m, p, down, inputEnabled);
 		}
-		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
+		ctxAudioTick();
 		float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 		frameBegin(top);
 		menuDraw(m, ox, oy);
@@ -1755,13 +1943,14 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 			drawButtonPrompts(true);
 		if (intro == INTRO_FLASH_WHITE) // (CharacterSelect.Render: the white flash)
 			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(255, 255, 255, 255));
-		frameEnd(&fade);
-		if (leaving && fade.level >= 1) {
+		frameEndCtx();
+		if (gCtx.switched) {
 			result = leaveResult;
 			break;
 		}
 	}
-	if (result == 1) {
+	ctxEnd();
+	if (result == 1 || result == 2) {
 		const FeChar* ch = charAt(p->selected);
 		snprintf(out->animProject, sizeof(out->animProject), "%s", ch->animProject);
 		out->palette = p->currentPalette;
@@ -1797,9 +1986,11 @@ static void preloadSet(const char* path, int row)
 // intro's pictures, with room enough for them; then the crystal collection's (crystalsPreload).
 static void preloadAll(C3D_RenderTarget* top)
 {
-	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-	C3D_FrameEnd(0);
+	if (!gScreenBlack) { // (the app's start; back from a viewer)
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C3D_FrameEnd(0);
+	}
 	static const char* const kMenus[][2] = {
 		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,VersionNumber" }, // (runTitle's and runMainMenu's)
 		{ "CharacterSelect", NULL },
@@ -1932,6 +2123,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		out->story = out->storyNew = out->survival = false;
 	}
 	mainMenuReset();
+	bool titleFromMenu = false; // (the main menu's back to it: StateFadeToSection's fade in, the same context)
 	for (bool title = !resume && !toMenu;;) {
 		if (boot) {
 			boot = false;
@@ -1939,7 +2131,8 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 				break;
 		}
 		if (title) {
-			int t = runTitle(top);
+			int t = runTitle(top, titleFromMenu);
+			titleFromMenu = false;
 			if (t == TITLE_IDLE) { // (the logo screen, then the opening video, then the title again)
 				videoPreload();
 				if (!logosRun(top) || !videoPlayIntro(top))
@@ -1965,8 +2158,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			break;
 		}
 		title = r == 0;
-		if (title)
+		if (title) {
+			titleFromMenu = true;
 			continue;
+		}
 		if (r == 5 || (resume && out->survival)) { // (survival's Start Game: its character select, then maybe the
 			                                       // dimension skip)
 			out->survival = true;
@@ -1979,17 +2174,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			gSelectSurvival = false;
 			if (r < 0)
 				break;
-			if (r == 1) {
-				// (CharacterSelect.Accept: the dimension skip with the hero's crystals at its power level's)
-				int total = 0;
-				for (int i = 0; i < gCharCount; i++)
-					if (!strcmp(gChars[i].animProject, out->animProject))
-						total = saveHeroCrystalTotal(saveGet(), gChars[i].internalName);
-				int need = -1;
-				for (int i = 0; i < gSurvPowerCount && need < 0; i++)
-					if (gSurvPower[i].type == SURV_UNLOCK_DIMENSION_SKIP)
-						need = gSurvPower[i].crystals;
-				if (need >= 0 && total >= need) {
+			if (r == 1 || r == 2) {
+				// (CharacterSelect.Accept: the dimension skip, the hero's crystals at its power level's: shown in the
+				// character select's context, fading to it already)
+				if (r == 2) {
 					int highest = saveGet()->highestSurvivalLevel;
 					int level = 1;
 					if (runDimensionSkip(top, highest > 1 ? highest : 1, &level) < 0)
@@ -2046,6 +2234,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	menuKeptFree();
 	freeAllSets();
 	freeFrontendData();
+	gScreenBlack = false; // (the game's frames from here: black again only at a switch's end)
 	return ok;
 }
 
@@ -2163,58 +2352,55 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 			c[gameOverGroup].visible = state == GAME_OVER_GAME_OVER;
 		bool playedContinueTrack = false, playedGameOver = false;
 		float delayGameOverSound = state == GAME_OVER_GAME_OVER ? 0.5f : 0;
-		Fade fade = { 1, 0, 1 }; // (SwitchToContext: a second's fade in)
-		bool leaving = false;
 		int leaveResult = 0;
+		ctxStartFromGame(top);
 		while (aptMainLoop()) {
 			hidScanInput();
-			u32 down = leaving || fade.level > 0 ? 0 : hidKeysDown();
-			if (state == GAME_OVER_CONTINUE) {
-				// StateContinue.Tick: its music once
-				if (!playedContinueTrack) {
+			testScreen("gameover");
+			bool ticked = ctxTick();
+			u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+			if (ticked) {
+				// MenuBase.Tick: the state's tick (StateContinue's: its music once), the menu's (its selection moved:
+				// MoveUp / MoveDown, wrapping, no sound), then Accept (input from the context's fade in on)
+				if (state == GAME_OVER_CONTINUE && !playedContinueTrack) {
 					audioPlayMusic("MISC_Continue", "", false, false, 1);
 					playedContinueTrack = true;
 				}
-				if (down & KEY_UP) // (MoveUp / MoveDown: wrapping, no sound)
-					gContinueList.selection = (gContinueList.selection + 1) % 2;
-				else if (down & KEY_DOWN)
-					gContinueList.selection = (gContinueList.selection + 1) % 2;
-				else if (down & KEY_A) {
-					if (gContinueList.selection == 0) { // (a continue less, the stage again: SwitchToStage)
-						(*continuesLeft)--;
-						leaving = true;
-						leaveResult = 1;
-						fadeTo(&fade, 1, 1);
-						audioStopMusic(1);
-					} else { // (Submitting, here at once Game Over)
-						state = GAME_OVER_GAME_OVER;
-						delayGameOverSound = 0.5f;
-						if (continueGroup >= 0)
-							c[continueGroup].visible = false;
-						if (gameOverGroup >= 0)
-							c[gameOverGroup].visible = true;
+				menuTick(m, FRAME_TIME);
+				if (state == GAME_OVER_CONTINUE) {
+					if (down & (KEY_UP | KEY_DOWN))
+						gContinueList.selection = (gContinueList.selection + 1) % 2;
+					else if (down & KEY_A) {
+						if (gContinueList.selection == 0) { // (a continue less, the stage again: SwitchToStage)
+							(*continuesLeft)--;
+							leaveResult = 1;
+							ctxSwitch(1, true);
+						} else { // (Submitting, here at once Game Over)
+							state = GAME_OVER_GAME_OVER;
+							delayGameOverSound = 0.5f;
+							if (continueGroup >= 0)
+								c[continueGroup].visible = false;
+							if (gameOverGroup >= 0)
+								c[gameOverGroup].visible = true;
+						}
+					}
+				} else if (down & KEY_A) { // (ExitToArcadeResults: SwitchToContext(the leaderboard, 1 s), here the title)
+					leaveResult = 0;
+					ctxSwitch(1, true);
+				}
+				// GameOverMenu.Tick, after its base's: half a second into Game Over, its music and a random hero's line
+				if (delayGameOverSound > 0 && !playedGameOver) {
+					delayGameOverSound -= FRAME_TIME;
+					if (delayGameOverSound <= 0) {
+						playedGameOver = true;
+						audioPlayMusic("MISC_Game_Over", "", false, false, 1);
+						static const char* const kLines[] = { "VO\\Leo\\GameOver", "VO\\Michelangelo\\GameOver",
+						                                       "VO\\Raphael\\GameOver", "VO\\Donatello\\GameOver" };
+						playSound(kLines[rand() % 4]);
 					}
 				}
-			} else if (down & KEY_A) { // (ExitToArcadeResults: the leaderboard, here the title)
-				leaving = true;
-				leaveResult = 0;
-				fadeTo(&fade, 1, 1);
-				audioStopMusic(1);
 			}
-			// GameOverMenu.Tick: half a second into Game Over, its music and a random hero's line
-			if (delayGameOverSound > 0 && !playedGameOver) {
-				delayGameOverSound -= FRAME_TIME;
-				if (delayGameOverSound <= 0) {
-					playedGameOver = true;
-					audioPlayMusic("MISC_Game_Over", "", false, false, 1);
-					static const char* const kLines[] = { "VO\\Leo\\GameOver", "VO\\Michelangelo\\GameOver",
-					                                       "VO\\Raphael\\GameOver", "VO\\Donatello\\GameOver" };
-					playSound(kLines[rand() % 4]);
-				}
-			}
-			fadeTick(&fade, FRAME_TIME);
-			menuTick(m, FRAME_TIME);
-			audioTick(FRAME_TIME);
+			ctxAudioTick();
 			frameBegin(top);
 			menuDraw(m, ox, oy);
 			if (remaining >= 0 && shown(m, remaining)) { // (FloatTextControl: its format with the value, upper case)
@@ -2234,12 +2420,13 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 					                    c[remaining].outlineColor);
 			}
 			drawButtonPrompts(false); // (ActiveButtons: Accept)
-			frameEnd(&fade);
-			if (leaving && fade.level >= 1) {
+			frameEndCtx();
+			if (gCtx.switched) {
 				result = leaveResult;
 				break;
 			}
 		}
+		ctxEnd();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -2331,43 +2518,46 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 			c[gameOverGroup].visible = true;
 		bool playedGameOver = false;
 		float delayGameOverSound = 0.5f;
-		Fade fade = { 1, 0, 1 }; // (SwitchToContext: a second's fade in)
-		bool leaving = false;
+		ctxStartFromGame(top);
 		while (aptMainLoop()) {
 			hidScanInput();
-			u32 down = leaving || fade.level > 0 ? 0 : hidKeysDown();
-			if (down & KEY_UP) { // (MoveUp / MoveDown: wrapping)
-				gStoryGameOver.selection = (gStoryGameOver.selection + 3) % 4;
-			} else if (down & KEY_DOWN) {
-				gStoryGameOver.selection = (gStoryGameOver.selection + 1) % 4;
-			} else if (down & KEY_A) { // (AcceptGameOverSelection: its context, 1 s black)
-				leaving = true;
-				fadeTo(&fade, 1, 1);
-				audioStopMusic(1);
-			}
-			// GameOverMenu.Tick: half a second into Game Over, its music and a random hero's line
-			if (delayGameOverSound > 0 && !playedGameOver) {
-				delayGameOverSound -= FRAME_TIME;
-				if (delayGameOverSound <= 0) {
-					playedGameOver = true;
-					audioPlayMusic("MISC_Game_Over", "", false, false, 1);
-					static const char* const kLines[] = { "VO\\Leo\\GameOver", "VO\\Michelangelo\\GameOver",
-					                                       "VO\\Raphael\\GameOver", "VO\\Donatello\\GameOver" };
-					playSound(kLines[rand() % 4]);
+			testScreen("gameover");
+			bool ticked = ctxTick();
+			u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+			if (ticked) {
+				// MenuBase.Tick: the menu's (its selection moved: MoveUp / MoveDown, wrapping), then Accept
+				// (AcceptGameOverSelection: its context, 1 s black); input from the context's fade in on
+				menuTick(m, FRAME_TIME);
+				if (down & KEY_UP) {
+					gStoryGameOver.selection = (gStoryGameOver.selection + 3) % 4;
+				} else if (down & KEY_DOWN) {
+					gStoryGameOver.selection = (gStoryGameOver.selection + 1) % 4;
+				} else if (down & KEY_A) {
+					ctxSwitch(1, true);
+				}
+				// GameOverMenu.Tick, after its base's: half a second into Game Over, its music and a random hero's line
+				if (delayGameOverSound > 0 && !playedGameOver) {
+					delayGameOverSound -= FRAME_TIME;
+					if (delayGameOverSound <= 0) {
+						playedGameOver = true;
+						audioPlayMusic("MISC_Game_Over", "", false, false, 1);
+						static const char* const kLines[] = { "VO\\Leo\\GameOver", "VO\\Michelangelo\\GameOver",
+						                                       "VO\\Raphael\\GameOver", "VO\\Donatello\\GameOver" };
+						playSound(kLines[rand() % 4]);
+					}
 				}
 			}
-			fadeTick(&fade, FRAME_TIME);
-			menuTick(m, FRAME_TIME);
-			audioTick(FRAME_TIME);
+			ctxAudioTick();
 			frameBegin(top);
 			menuDraw(m, ox, oy);
 			drawButtonPrompts(false); // (ActiveButtons: Accept)
-			frameEnd(&fade);
-			if (leaving && fade.level >= 1) {
+			frameEndCtx();
+			if (gCtx.switched) {
 				result = gStoryGameOver.selection;
 				break;
 			}
 		}
+		ctxEnd();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -3811,48 +4001,78 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	mainMenuChangeState(m, state);
 	// (the menu's Popup, OkBack: opened as it's asked for)
 	MainPopup popup = { .dialog = -1, .box = -1, .titleSection = -1, .titleText = -1, .forWhat = -1 };
-	Fade fade = { 1, 0, fromTitle ? 2.0f : 1.0f };
-	bool music = false, leaving = false;
-	int result = -1, leaveResult = 0, section = -1; // (section: StateFadeToSection's next one, -1 none)
-	if (!fromTitle) {
+	// StateFadeToSection: its next section, fading out to it (its parts switched in, RequestFadeIn(0.5), once faded
+	// out) then in (ChangeState(it) once faded in); from the title, coming in already (the title's update going on
+	// here: its parts' tick, its frame)
+	enum { SECTION_NONE, SECTION_OUT, SECTION_IN } sectionPhase = fromTitle ? SECTION_IN : SECTION_NONE;
+	int section = fromTitle ? state : -1;
+	bool continuing = fromTitle, exiting = false;
+	int result = -1, leaveResult = 0;
+	if (!fromTitle) { // (the context's start: MainMenu.Reset, MainMenuSaveState's state, the menu's music)
 		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-		music = true;
+		ctxStart();
 	}
 	while (aptMainLoop()) {
-		hidScanInput();
-		testScreen("mainmenu");
-		u32 down = leaving ? 0 : hidKeysDown();
-		if (!music && fade.level <= 0) { // (StateMainMenu: the menu's music)
-			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-			music = true;
+		bool ticked = true;
+		u32 down = 0;
+		if (!continuing) {
+			hidScanInput();
+			testScreen("mainmenu");
+			ticked = ctxTick();
+			down = ticked && !exiting ? hidKeysDown() : 0;
 		}
-		if (section >= 0 && fade.level >= 1) { // (StateFadeToSection, faded out: the section switched, the fade in)
-			if (section == MAIN_MENU_ACHIEVEMENTS && lairOpen(NULL, true)) {
+		continuing = false;
+		bool toTitle = false;
+		if (ticked && sectionPhase == SECTION_OUT && gContextFade.state == FADER_FADED_OUT) {
+			// (StateFadeToSection, faded out: the next section's parts shown, the others hidden; the main menu's
+			// portraits sliding in again; RequestFadeIn(0.5))
+			if (section == MAIN_MENU_TITLE) {
+				toTitle = true;
+			} else if (section == MAIN_MENU_ACHIEVEMENTS && lairOpen(NULL, true)) {
 				lairShow();
+				mainMenuChangeState(m, section);
+			} else if (section == MAIN_MENU_CRYSTALS) {
+				mainMenuChangeState(m, section);
 			} else {
 				lairClose();
-				section = MAIN_MENU_MAIN; // (the main menu's portraits sliding in again)
+				crystalsClose();
+				section = MAIN_MENU_MAIN;
 				slideCount = portraitSlides(m, slides, 8);
+				mainMenuChangeState(m, section);
 			}
-			mainMenuChangeState(m, section);
+			contextFadeIn(0.5f);
+			sectionPhase = SECTION_IN;
+		} else if (ticked && sectionPhase == SECTION_IN && gContextFade.state == FADER_FADED_IN) {
+			// (faded in: ChangeState(the section); StateMainMenu's constructor: the menu's music unless it's on)
+			sectionPhase = SECTION_NONE;
+			if (section == MAIN_MENU_MAIN && strcmp(audioCurrentMusic(), "MISC_Menu_Loop") != 0)
+				audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
 			section = -1;
-			fadeTo(&fade, 0, 0.5f);
 		}
-		if (gMainMenu.state == MAIN_MENU_CRYSTALS && fade.level <= 0 && crystalsTick(FRAME_TIME, down)) {
-			crystalsClose(); // (Cancel: the music stopped, hidden; StateCrystalCollection's exit: the survival list)
-			audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-			mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
+		if (toTitle) { // (this update goes on in runTitle: the title's parts' tick, its frame)
+			result = 0;
+			break;
+		}
+		bool input = ticked && sectionPhase == SECTION_NONE && !gCtx.switching && !exiting;
+		if (input && gMainMenu.state == MAIN_MENU_CRYSTALS && crystalsTick(FRAME_TIME, down)) {
+			// (Cancel: the music stopped, hidden; StateCrystalCollection: StateFadeToSection to the main menu, its
+			// constructor's music once it's faded in)
+			section = MAIN_MENU_MAIN;
+			sectionPhase = SECTION_OUT;
+			contextFadeOut(0.5f, kCtxBlack);
+			input = false;
 			down = 0;
 		}
-		if (gMainMenu.state == MAIN_MENU_ACHIEVEMENTS && section < 0 && fade.level <= 0 && lairTick(FRAME_TIME, down)) {
+		if (input && gMainMenu.state == MAIN_MENU_ACHIEVEMENTS && lairTick(FRAME_TIME, down)) {
 			section = MAIN_MENU_MAIN; // (StateAchievements: hidden, the main menu next)
-			music = false;
-			fadeTo(&fade, 1, 0.5f);
+			sectionPhase = SECTION_OUT;
+			contextFadeOut(0.5f, kCtxBlack);
+			input = false;
 		}
-		if (!leaving && fade.level <= 0 && popup.forWhat >= 0) {
+		if (input && popup.forWhat >= 0) {
 			int what = popup.forWhat;
 			if (down & KEY_A) {
-				playSound("Menus\\MainMenu_Confirm");
+				// (Popup.Accept: its ConfirmSound, none set; the button used up: the menu behind doesn't see it)
 				if (what == POPUP_FOR_ARCADE) { // (ConfirmArcadeTutorial: GameMode Arcade, its menu: Normal selected)
 					gMainMenu.story = false;
 					gMainMenu.difficultySelection = 1;
@@ -3879,7 +4099,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 				}
 				popup.forWhat = -1;
 			} else if (down & KEY_B) { // (Back: the popup gone; the reset's, back to its list's first item)
-				playSound("Menus\\MainMenu_Back");
+				// (Popup.Cancel: its CancelSound, none set)
 				if (what == POPUP_FOR_RESET_STORY || what == POPUP_FOR_RESET_HEROES)
 					gMainMenu.resetSelection = 0;
 				popup.forWhat = -1;
@@ -3889,8 +4109,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			// it, saved on leaving the options as usual)
 			down = 0;
 		}
-		if (!leaving && fade.level <= 0 && section < 0 && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&
-		    gMainMenu.state != MAIN_MENU_CRYSTALS) {
+		if (input && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS && gMainMenu.state != MAIN_MENU_CRYSTALS) {
 			// (SelectionMenuControl.MoveUp / MoveDown: wrapping, its MoveSound; Accept: its ConfirmSound; Cancel: the
 			// menu's CancelSound)
 			int optionList[OPTION_COUNT];
@@ -3937,21 +4156,20 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 						mainMenuChangeState(m, MAIN_MENU_SURVIVAL);
 					} else if (item == MAIN_ITEM_HOW_TO_PLAY) {
 						// (HowToPlay.ReturnToMainMenu, GameMode Story: SwitchToContext(HowToPlay, 1 s, black))
-						leaving = true;
 						leaveResult = 4;
-						fadeTo(&fade, 1, 1);
-						audioStopMusic(1);
+						ctxSwitch(1, true);
 					} else if (item == MAIN_ITEM_ACHIEVEMENTS) {
 						// (TurtleLair.Show: its music at once; StateFadeToSection, the music not faded)
 						audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
 						section = MAIN_MENU_ACHIEVEMENTS;
-						fadeTo(&fade, 1, 0.5f);
+						sectionPhase = SECTION_OUT;
+						contextFadeOut(0.5f, kCtxBlack);
 					} else if (item == MAIN_ITEM_OPTIONS) {
 						mainMenuChangeState(m, MAIN_MENU_OPTIONS);
-					} else { // (ContextManager.Exit(1 s, black))
-						leaving = true;
+					} else { // (ContextManager.Exit(1 s, black): RequestFadeOut, the music with it)
+						exiting = true;
 						leaveResult = 2;
-						fadeTo(&fade, 1, 1);
+						contextFadeOut(1, kCtxBlack);
 						audioStopMusic(1);
 					}
 				} else if (gMainMenu.state == MAIN_MENU_SURVIVAL) {
@@ -3959,12 +4177,12 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 						// (Start Game: ResetSurvival, not kids mode, DifficultySetting Normal, SwitchToContext(CharacterSelect,
 						// 1 s, black))
 						*difficulty = 1;
-						leaving = true;
 						leaveResult = 5;
-						fadeTo(&fade, 1, 1);
-						audioStopMusic(1);
-					} else if (crystalsOpen()) { // (Crystal Collection: Reset, Show)
-						mainMenuChangeState(m, MAIN_MENU_CRYSTALS);
+						ctxSwitch(1, true);
+					} else if (crystalsOpen()) { // (Crystal Collection: Reset, Show, StateFadeToSection to it)
+						section = MAIN_MENU_CRYSTALS;
+						sectionPhase = SECTION_OUT;
+						contextFadeOut(0.5f, kCtxBlack);
 					}
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY) { // (DifficultySetting, SwitchToContext(CharacterSelect, 1 s))
 					*difficulty = gMainMenu.difficultySelection;
@@ -3972,19 +4190,15 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 						saveGet()->storyDifficulty = gMainMenu.difficultySelection;
 						gMainMenuStoryNew = true;
 					}
-					leaving = true;
 					leaveResult = gMainMenu.story ? 3 : 1;
-					fadeTo(&fade, 1, 1);
-					audioStopMusic(1);
+					ctxSwitch(1, true);
 				} else if (gMainMenu.state == MAIN_MENU_START_GAME) {
 					bool cont = gMainMenu.continueEnabled && gMainMenu.startSelection == 0;
 					if (cont) { // (Continue: the save's difficulty, the character select)
 						*difficulty = saveGet()->storyDifficulty;
 						gMainMenuStoryNew = false;
-						leaving = true;
 						leaveResult = 3;
-						fadeTo(&fade, 1, 1);
-						audioStopMusic(1);
+						ctxSwitch(1, true);
 					} else if (saveGet()->levelCount == 0) { // (New Game, nothing saved: the difficulty)
 						gMainMenu.difficultySelection = 1;
 						mainMenuChangeState(m, MAIN_MENU_DIFFICULTY);
@@ -4002,11 +4216,12 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 				}
 			} else if (down & KEY_B) {
 				playSound("Menus\\MainMenu_Back");
-				if (gMainMenu.state == MAIN_MENU_MAIN) { // (to the title, StateFadeToSection)
-					leaving = true;
-					leaveResult = 0;
-					fadeTo(&fade, 1, 0.5f);
-					audioStopMusic(0.5f);
+				if (gMainMenu.state == MAIN_MENU_MAIN) {
+					// (to the title: ToggleMenuActions(false), StateFadeToSection: RequestFadeOut(0.5), the music left on:
+					// the title's StopMusic stops it)
+					section = MAIN_MENU_TITLE;
+					sectionPhase = SECTION_OUT;
+					contextFadeOut(0.5f, kCtxBlack);
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY && gMainMenu.story) { // (story's: StartGame)
 					mainMenuChangeState(m, MAIN_MENU_START_GAME);
 				} else if (gMainMenu.state == MAIN_MENU_RESET_GAME) {
@@ -4016,20 +4231,21 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 				}
 			}
 		}
-		// (MainMenu.Tick: the portraits sliding in, Easing.EaseOut(-300, 0, Back))
-		for (int k = 0; k < slideCount; k++) {
-			if (slides[k].delay > 0) {
-				slides[k].delay -= FRAME_TIME;
-				continue;
+		if (ticked) {
+			// (MainMenu.Tick: the portraits sliding in, Easing.EaseOut(-300, 0, Back))
+			for (int k = 0; k < slideCount; k++) {
+				if (slides[k].delay > 0) {
+					slides[k].delay -= FRAME_TIME;
+					continue;
+				}
+				slides[k].timer = fmaxf(slides[k].timer - FRAME_TIME, 0);
+				float num = 1.0f - slides[k].timer / 0.2f;
+				float px = (float)(-300.0 + 300.0 * (double)easeOutBack(num));
+				c[slides[k].ctl].dx = px - m->menu.controls[slides[k].ctl].x;
 			}
-			slides[k].timer = fmaxf(slides[k].timer - FRAME_TIME, 0);
-			float num = 1.0f - slides[k].timer / 0.2f;
-			float px = (float)(-300.0 + 300.0 * (double)easeOutBack(num));
-			c[slides[k].ctl].dx = px - m->menu.controls[slides[k].ctl].x;
+			menuTick(m, FRAME_TIME);
 		}
-		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
+		ctxAudioTick();
 		frameBegin(top);
 		menuDraw(m, ox, oy);
 		if (gMainMenu.state == MAIN_MENU_ACHIEVEMENTS) // (its section's Render: the lair, under the menu's prompts)
@@ -4037,15 +4253,21 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		if (gMainMenu.state == MAIN_MENU_CRYSTALS) // (the crystal collection over the main menu, its own prompts)
 			crystalsDraw();
 		mainPopupDraw(&popup, ox, oy);
-		if (gMainMenu.state != MAIN_MENU_CRYSTALS)
-			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset(), true); // (ToggleMenuActions; the
-			// options: Cancel only, Accept too on an item with a SelectCallback: Reset to defaults)
-		frameEnd(&fade);
-		if (leaving && fade.level >= 1) {
+		// (ToggleMenuActions; ButtonDisplay drawn unless DisableInput: StateFadeToSection's; the options: Cancel only,
+		// Accept too on an item with a SelectCallback: Reset to defaults)
+		if (gMainMenu.state != MAIN_MENU_CRYSTALS && sectionPhase == SECTION_NONE)
+			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset(), true);
+		frameEndCtx();
+		if (gCtx.switched) {
+			result = leaveResult;
+			break;
+		}
+		if (exiting && gContextFade.state == FADER_FADED_OUT) { // (Exit: the app closes once it's faded out)
 			result = leaveResult;
 			break;
 		}
 	}
+	ctxEnd();
 	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
 	lairClose();
 	crystalsClose();

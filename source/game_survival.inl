@@ -428,6 +428,7 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 	scene->hudTickCtx = &gSurv;
 	contextFadeOut(0, (const uint8_t[4]){ 0, 0, 0, 255 });
 	gContextFade.requestFadeOut = false;
+	frontendFinishSwitch(); // (the character select's switch to it: its last update's audio tick, after the load)
 	survivalContextDoneLoading(&gSurvRun);
 	// The drawing: the stage's pieces with their objects, the foreground's fade, the portals' icons, the player's
 	// sheets (it isn't in until it's spawned), its HUD's
@@ -511,6 +512,7 @@ static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
 	if (!tc)
 		return;
 	audioStopMusic(0);
+	titleCardStartFade(top, tc);
 	for (float t = TITLE_CARD_FADE; t > 0 && aptMainLoop();) {
 		hidScanInput();
 #ifdef SURVIVAL_TEST
@@ -535,6 +537,8 @@ static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, const char** f
 	freeRooms();
 	if (gLevel.blob)
 		levelFree(&gLevel);
+	// (ContextManager.Loading from the switch on: the animations' sounds off while the dimension loads)
+	gContextLoading = true;
 	TitleCard* card = survCardIn(top, d->name);
 	bool hadCard = card != NULL;
 	if (!survLoadDimension(hud, first, failed)) {
@@ -553,6 +557,23 @@ static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, const char** f
 }
 
 // What the survival pause menu shows (MainHUD in survival: Quit Run; the session's time)
+// SurvivalContext.Tick after the scene's objects and HUD: the scene's cameras (their shake) and spawner, then the
+// manager and the session's time (in an arena). A frame's; a pause's resume's, held back from the frame that paused.
+static void survAfterSceneTick(Scene* scene)
+{
+	if (!scene->frozeThisFrame) {
+		stageUpdate(&gStages[0], FRAME_TIME);
+		sceneTickSpawner(scene, FRAME_TIME);
+	}
+	survivalTick(&gSurv, FRAME_TIME);
+	// (SurvivalContext.Tick: the session's time, in an arena)
+	if (survivalIsInArena(&gSurv)) {
+		gSurvInfo.sessionTime += FRAME_TIME;
+		if (gSurvInfo.sessionTime > 3599.99f)
+			gSurvInfo.sessionTime = 3599.99f;
+	}
+}
+
 static PauseInfo survPauseInfo(void)
 {
 	PauseInfo info = { gSurvInfo.sessionTime, SURV_DIFFICULTY, false };
@@ -584,14 +605,15 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	stageDraw(st, drawX, drawY, cam->x + CAMERA_FRAME_W / 2.0f, cam->y + CAMERA_FRAME_H / 2.0f, gActors, actorCount);
 	drawSurvivalPortalTexts(scene, drawX, drawY);
 	drawCutsceneOverlays(scene, cam->x, cam->y, drawX, drawY);
-	drawEnemyWarnings(scene, drawX, drawY);
-	drawThrowableMarkers(scene, drawX, drawY);
 	drawSpeechBubbles(scene, drawX, drawY);
-	// Player.RenderOverlay, then MainHUD.Render: its RadicalModeHUD's, then its HUD menu
-	if (gSurvPlayerAdded) {
+	// Player.RenderOverlay and the camera's fader (the HUD view), then MainHUD.Render: the objects' RenderHUD (the
+	// warnings, the markers, the camera's fader again: game.c drawObjectHUDs), its RadicalModeHUD's, then its HUD menu
+	if (gSurvPlayerAdded)
 		hudDrawOverlay(hud, scene, &gPlayer, drawX, drawY);
+	drawCameraFader(scene);
+	drawObjectHUDs(scene, drawX, drawY);
+	if (gSurvPlayerAdded)
 		drawRadicalModeHUD(&gPlayer, drawX, drawY, 0.9f);
-	}
 	// MainHUD: the survival HUD (its parts kept to the 3DS screen's edges; what's over the arena where the camera's
 	// frame has it), the panel, the boss bars, the RadicalMode group, the balloon title (none here)
 	hudSurvivalDraw(hud, &gSurv, cam->x - view->x, cam->y - view->y);
@@ -604,11 +626,6 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	hudSurvivalDrawCollapse(hud, &gSurv); // (the HUD menu's last: over all of it)
 	if (paused)
 		pauseDraw();
-	if (scene->faderState != FADER_FADED_IN && scene->faderColor[3] != 0) {
-		const uint8_t* fc = scene->faderColor;
-		int fa = (int)(sceneFaderIntensity(scene) * (fc[3] / 255.0f) * 255.0f);
-		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(fc[0], fc[1], fc[2], (u8)fa));
-	}
 	if (gContextFade.state != FADER_FADED_IN) {
 		const uint8_t* cc = gContextFade.color;
 		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
@@ -770,6 +787,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	if (loaded)
 		viewUpdate(&view, &gCams[0], &gStages[0], NULL, true);
 	bool paused = false, closing = false;
+	bool survResumePending = false; // (the frame that paused: its scene's PostTick and the rest still to come)
 	float quitFade = -1;
 	int leave = -1; // (SURVIVAL_LEAVE_*: where the context's switch went)
 	float oldStickX = 0, oldStickY = 0;
@@ -814,6 +832,13 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			if (r == PAUSE_RESUME) {
 				pauseClose();
 				paused = false;
+				// (MainHUD's tick unpaused the scene: Scene2d.Tick's PostTick and cameras then, then SurvivalContext's
+				// manager and the session's time, held back from the frame that paused)
+				if (survResumePending) {
+					survResumePending = false;
+					scenePostTick(scene, FRAME_TIME);
+					survAfterSceneTick(scene);
+				}
 			} else if (r == PAUSE_QUIT) {
 				pauseClose();
 				paused = false;
@@ -821,20 +846,10 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				audioStopMusic(SURV_QUIT_FADE);
 			}
 			audioTick(FRAME_TIME);
-		} else if ((down & KEY_START) && survivalCanPause(&gSurv)) {
-			// MainHUD.CanMenuPause (not in the survival fades, not in its game over, the level not completed)
-			PauseInfo info = survPauseInfo();
-			bool logging = animSetLateLogging(false);
-			const char* last;
-			int late = animLateLoads(&last);
-			char saved[96];
-			snprintf(saved, sizeof(saved), "%s", last);
-			paused = pauseOpen(fontNamed, &info);
-			animSetLateLoads(late, saved);
-			animSetLateLogging(logging);
-			logWriteIn = PAUSE_LOG_WRITE_FRAMES;
-			audioTick(FRAME_TIME);
 		} else {
+			// MainHUD.CanMenuPause (not in the survival fades, not in its game over, the level not completed): START
+			// pauses in this frame's HUD tick, after the scene's objects
+			bool pauseRequest = (down & KEY_START) && survivalCanPause(&gSurv);
 			u64 tickStart = svcGetSystemTick();
 			float sx, sy;
 			readStick(&sx, &sy);
@@ -849,6 +864,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			int fr = survivalContextFrame(&gSurvRun, FRAME_TIME);
 			if (fr == SURVIVAL_FRAME_SWITCH) {
 				if (gSurvRun.next != SURVIVAL_LEAVE_DIMENSION) {
+					// (its last update, the next context's load: its audio tick and frame that one's, once loaded)
+					frontendGameSwitched();
 					leave = gSurvRun.next;
 					continue;
 				}
@@ -885,9 +902,13 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				contextFadeTick(FRAME_TIME);
 				fr = gSurvRun.loadingState != SURV_CONTEXT_FADE_OUT ? SURVIVAL_FRAME_TICK : SURVIVAL_FRAME_FADE_OUT;
 			}
+			bool pausing = false;
 			if (fr == SURVIVAL_FRAME_TICK) {
 				sceneTickColorOverlays(scene, FRAME_TIME);
+				scene->skipPostTick = pauseRequest;
 				sceneTick(scene, FRAME_TIME);
+				scene->skipPostTick = false;
+				pausing = pauseRequest && !scene->frozeThisFrame;
 				// (the player, a pooled object: out of the scene's list once inactive (the arena's cleanup); its
 				// PlayerInfo keeps HP, lives, score for its next spawn)
 				if (gSurvPlayerAdded && gPlayer.c.obj.disposed) {
@@ -897,17 +918,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					gSurvPlayerAdded = false;
 					gPlayerIn = false;
 				}
-				if (!scene->frozeThisFrame) {
-					stageUpdate(&gStages[0], FRAME_TIME);
-					sceneTickSpawner(scene, FRAME_TIME);
-				}
-				survivalTick(&gSurv, FRAME_TIME);
-				// (SurvivalContext.Tick: the session's time, in an arena)
-				if (survivalIsInArena(&gSurv)) {
-					gSurvInfo.sessionTime += FRAME_TIME;
-					if (gSurvInfo.sessionTime > 3599.99f)
-						gSurvInfo.sessionTime = 3599.99f;
-				}
+				if (!pausing) // (paused: the rest at the resume)
+					survAfterSceneTick(scene);
 			}
 			survivalInfoTick(&gSurvInfo, &gSurv, FRAME_TIME);
 #ifdef SURVIVAL_TEST
@@ -933,6 +945,19 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				hudTick(hud, scene, &gPlayer, &gCams[0], false, FRAME_TIME);
 			}
 			hudSurvivalTick(hud, &gSurv, FRAME_TIME);
+			if (pausing) { // (MainHUD.Paused: the pause menu)
+				PauseInfo info = survPauseInfo();
+				bool logging = animSetLateLogging(false);
+				const char* last;
+				int late = animLateLoads(&last);
+				char saved[96];
+				snprintf(saved, sizeof(saved), "%s", last);
+				paused = pauseOpen(fontNamed, &info);
+				animSetLateLoads(late, saved);
+				animSetLateLogging(logging);
+				logWriteIn = PAUSE_LOG_WRITE_FRAMES;
+				survResumePending = paused;
+			}
 			tickMs = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 		}
 		survDraw(top, hud, &view, paused, quitFade);
@@ -972,6 +997,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	freeSpeechBubbles();
 	if (!loaded && !closing)
 		waitForStart();
+	gContextLoading = false; // (the screens after it: not this context's)
 	// Where the run went: ReturnHome's story ending, or the game over's ending after the final boss, then the results
 	// (SurvivalResultsMenu: Try Again, the character select; Abandon, the main menu); the pause menu's Quit Run, the
 	// main menu

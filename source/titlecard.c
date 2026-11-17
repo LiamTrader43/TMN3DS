@@ -274,7 +274,10 @@ void titleCardDraw(const TitleCard* tc, float fade)
 	drawText(tc, tc->episodeNumber, tc->numberText, ox, oy);
 	if (tc->episodeTitle >= 0) {
 		const MenuControlData* d = &tc->menu.controls[tc->episodeTitle];
-		menuDrawTitle(tc->font(d->font), tc->titleText, ox + d->x, oy + d->y, d->alignment, d->scale > 0 ? d->scale : 1,
+		char title[sizeof(tc->titleText)]; // (a MenuTitleHeader: DisplayedTitle, upper case)
+		snprintf(title, sizeof(title), "%s", tc->titleText);
+		upper(title);
+		menuDrawTitle(tc->font(d->font), title, ox + d->x, oy + d->y, d->alignment, d->scale > 0 ? d->scale : 1,
 		              menuColor(d->textColor), menuColor(d->textColor2), menuColor(d->innerOutlineColor),
 		              menuColor(d->outerOutlineColor));
 	}

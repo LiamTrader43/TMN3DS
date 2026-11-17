@@ -8,14 +8,15 @@
 
 typedef struct Ending Ending;
 
-// Loads it and starts it (Cutscene.Start); NULL if it isn't there.
+// Loads it (CutscenePlayer.Reset: waiting, started at its first tick); NULL if it isn't there.
 Ending* endingCreate(const char* name);
 void endingDestroy(Ending* e);
 // Loads every sheet of its pictures now (else each loads when first drawn); false if one didn't.
 bool endingPreload(Ending* e);
-// Cutscene.Tick, with its player's screen fade.
+// CutscenePlayer.Tick: the first starts it (Cutscene.Start: its first actions); then Cutscene.Tick, with its player's
+// screen fade.
 void endingTick(Ending* e, float dt);
-// Cutscene.IsDone: every action has run.
+// CutscenePlayer.IsDone: the tick after every action has run (StatePlaying's Cutscene.IsDone: StateFinished).
 bool endingIsDone(const Ending* e);
 void endingDraw(const Ending* e);
 // The CutsceneContext's skip prompt (English, with its button's code)

@@ -225,16 +225,18 @@ struct Scene {
 	float               whipDelayTimers[SCENE_MAX_PLAYERS];
 	int                 whipDelayCount;
 	bool                frozeThisFrame;      // this frame was a freeze frame (the camera and decorations hold too)
+	bool                skipPostTick;        // (the frame MainHUD's tick pauses: Playfield.PostTick waits for the resume)
 	uint8_t             backgroundAmbient[4], foregroundAmbient[4]; // Scene2d's ambient colors (specials, cutscene fades)
 	ColorOverlay        backgroundOverlay, foregroundOverlay;        // (drawing only)
 	// Scene2d.SpawnPlayer, for cutscenes that bring the players in (the game sets it up): true if it did.
 	bool              (*spawnPlayer)(Scene* s, int playerId, Vec3 pos, bool forced, void* ctx);
 	void*               spawnPlayerCtx;
-	// The scene's own HUD ticking with it (Scene2d.Tick's HUD.Tick: after the objects and the collisions; in a freeze
-	// frame, after the objects' freeze-frame tick, the HUD ignoring them): the How To Play's. NULL: none (a stage's
-	// MainHUD ticks outside).
+	// The scene's own HUD ticking with it (Scene2d.Tick's HUD.Tick: after the objects and the collisions): the How To
+	// Play's, survival's MainHUD parts. NULL: none (a stage's MainHUD ticks outside). In a freeze frame, only a HUD with
+	// IgnoreFreezeFrame (the How To Play's: hudTickInFreezeFrame) ticks, after the objects' freeze-frame tick.
 	void              (*hudTick)(Scene* s, float dt, void* ctx);
 	void*               hudTickCtx;
+	bool                hudTickInFreezeFrame;
 	// Scene2d.CurrentCamera is a plain GameCamera2d (the How To Play's), not a stage's BeatEmUpCamera: players' camera
 	// collisions are left as they are
 	bool                plainCamera;
@@ -321,6 +323,8 @@ bool sceneWhipAttackCanStart(const Scene* s, const struct Player* p);
 void sceneWhipAttackStart(Scene* s, struct Player* p);
 // One frame (Scene2d.Tick).
 void sceneTick(Scene* s, float dt);
+// Playfield.PostTick alone: a pause's resume, its frame's PostTick held back as it paused (Scene.skipPostTick)
+void scenePostTick(Scene* s, float dt);
 // GameObjectPoolManager.SpawnObject: the pool's first free object joins the scene (at the end of its list)
 // at a position, reset; NULL if every one is in use.
 SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos);

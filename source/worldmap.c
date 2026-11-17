@@ -7,6 +7,7 @@
 //
 // Not the port's: the blimp zones (the map has none), online play.
 #include "worldmap.h"
+#include "frontend.h"
 
 #include <3ds.h>
 #include <math.h>
@@ -21,9 +22,12 @@
 #include "data.h"
 #include "playlog.h"
 #include "save.h"
+#include "scene.h"
 #include "stage.h"
 
+#ifndef FRAME_TIME
 #define FRAME_TIME  (1.0f / 60.0f)
+#endif
 #define MAX_WP      32
 #define MAX_PIECES  48
 #define MAX_REVEALS 32
@@ -1739,8 +1743,9 @@ static void updateCameraLimits(void)
 // ---- The HUD's state machine (WorldMap's States) ----
 
 static struct {
-	int   state, next;   // next: a change asked for (-1: none)
+	int   state, next;   // next: FSM.NextState, the state being changed to (-1: none)
 	int   previous;
+	bool  changed;       // FSM.HasChanged: a change since its last tick began (PreTick)
 	float timer, lerpTimer, lerpX0, lerpY0, lerpX1, lerpY1;
 	int   autoDest;      // _vehicleAutoDrivingDestination
 	int   transitionDest; // _destinationAfterTransition
@@ -1751,9 +1756,12 @@ static struct {
 	bool  reveal, revealPrompt; // _sideMissionReveal shown; ButtonDisplay's Accept with it
 	u32   down;          // this frame's buttons pressed (the menu controller's IsJustTriggered)
 	float panX, panY;
-	float fade, fadeTarget, fadeSpeed; // ContextManager's fade (0 clear, 1 black)
+	// ContextManager (its fade: gContextFade): the updates still to come that return before the map's tick (DoneLoading's,
+	// _justDoneLoading's); LoadingState.FadeIn (the fade in after the load: one more return once it's in)
+	int   contextSkips;
+	bool  contextFadingIn;
 	int   result, stage;
-	bool  leaving;
+	bool  leaving; // LoadingState.FadeOut: SwitchToContext's fade out to the next one (the map not ticked any more)
 	bool  music;
 } H;
 
@@ -1765,16 +1773,65 @@ static void playMusic(void)
 		audioPlayMusic(song, NULL, true, true, 1);
 }
 
+static const uint8_t kFadeBlack[4] = { 0, 0, 0, 255 };
+
+// ContextManager.RequestFadeOut (to black) / RequestFadeIn
 static void fadeTo(float target, float duration)
 {
-	H.fadeTarget = target;
-	H.fadeSpeed = duration > 0 ? 1.0f / duration : 1000;
+	if (target > 0)
+		contextFadeOut(duration, kFadeBlack);
+	else
+		contextFadeIn(duration);
 }
 
-static bool fadedIn(void) { return H.fade <= 0 && H.fadeTarget <= 0; }
-static bool fadedOut(void) { return H.fade >= 1 && H.fadeTarget >= 1; }
+static bool fadedIn(void) { return gContextFade.state == FADER_FADED_IN; }
+static bool fadedOut(void) { return gContextFade.state == FADER_FADED_OUT; }
 
-static void change(int state) { H.next = state; }
+// ContextManager.SwitchToContext(the stage's or the character select's, 1, black): its fade out (and the music's), the
+// map not ticked from then on
+static void leaveMap(int result)
+{
+	H.result = result;
+	H.leaving = true;
+	contextFadeOut(1, kFadeBlack);
+	gContextFade.requestFadeOut = false;
+	audioStopMusic(1);
+}
+
+// ContextManager.Tick's part before the map's: false when it returns first (the load's last two updates, and the one
+// after the fade in's in: LoadingState.None from then on, the animations' sounds back); otherwise its fade ticks
+static bool contextTick(void)
+{
+	if (H.contextSkips > 0) {
+		H.contextSkips--;
+		return false;
+	}
+	if (gContextFade.changed && gContextFade.state == FADER_FADED_IN) {
+		gContextFade.requestFadeOut = false;
+		if (H.contextFadingIn) {
+			H.contextFadingIn = false;
+			gContextLoading = false;
+			return false;
+		}
+	}
+	contextFadeTick(FRAME_TIME);
+	return true;
+}
+
+static void stateStep(int state, int step, float dt);
+enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_DESTRUCTOR };
+
+// FSM.ChangeState: at once, the state's destructor then the new one's constructor (NextState the new one meanwhile)
+static void change(int state)
+{
+	H.next = state;
+	stateStep(H.state, STEP_DESTRUCTOR, 0);
+	H.previous = H.state;
+	H.state = state;
+	stateStep(H.state, STEP_CONSTRUCTOR, 0);
+	H.changed = true;
+	H.next = -1;
+}
 
 // WorldMap.UpdateLevelOverview
 static void updateLevelOverview(void)
@@ -1929,11 +1986,8 @@ static void interact(void)
 		SaveGame* s = saveGet(); // (SaveWaypoint)
 		memcpy(s->lastVisitedWaypoint.b, w->id, 16);
 		saveWrite();
-		H.result = WORLDMAP_STAGE;
 		H.stage = atoi(stageNumber(w));
-		H.leaving = true;
-		fadeTo(1, 1);
-		audioStopMusic(1);
+		leaveMap(WORLDMAP_STAGE); // (StageList.SwitchToStage)
 	} else if (w->kind == WP_SECTOR && w->dest >= 0 && M.wp[w->dest].dimX != w->dimX) {
 		H.transitionDest = w->dest; // (GoToDimensionX / GoToCity)
 		change(ST_TELEPORT);
@@ -2025,9 +2079,6 @@ static void showReveal(int wi, bool ready)
 	const Waypoint* w = &M.wp[wi];
 	mapHudReveal(npcName(w), ready, w->revealSet);
 }
-
-static void stateStep(int state, int step, float dt);
-enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_DESTRUCTOR };
 
 static void revealCamera(int ri)
 {
@@ -2377,49 +2428,49 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 		interact();
 }
 
+// The exit popup (ContextManager's, ticked before the map): A leaves (ConfirmedExitPopup: the level the vehicle's at
+// saved as the last played), B goes back to StateVehicle
+static void popupTick(u32 down)
+{
+	if (H.state != ST_WAIT_FOR_POPUP)
+		return;
+	if (down & KEY_A) {
+		if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
+			SaveGame* s = saveGet();
+			snprintf(s->lastStagePlayed, sizeof(s->lastStagePlayed), "%s", M.wp[V.current].stage);
+			saveWrite();
+		}
+		mapHudPopup(false);
+		leaveMap(WORLDMAP_LEAVE); // (to the character select)
+	} else if (down & KEY_B) {
+		mapHudPopup(false);
+		change(ST_VEHICLE);
+	}
+}
+
+// WorldMap.Tick (after its menu's tick)
 static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 {
 	H.down = down;
-	if (H.next >= 0) {
-		int next = H.next;
-		H.next = -1;
-		stateStep(H.state, STEP_DESTRUCTOR, dt);
-		H.previous = H.state;
-		H.state = next;
-		stateStep(H.state, STEP_CONSTRUCTOR, dt);
-	}
-	if (H.state == ST_VEHICLE)
-		vehicleStateTick(dt, down, held, ix, iy);
-	else if (H.state == ST_WAIT_FOR_POPUP) {
-		if (down & KEY_A) { // (ConfirmedExitPopup: the level the vehicle's at saved as the last played)
-			if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
-				SaveGame* s = saveGet();
-				snprintf(s->lastStagePlayed, sizeof(s->lastStagePlayed), "%s", M.wp[V.current].stage);
-				saveWrite();
-			}
-			mapHudPopup(false);
-			H.result = WORLDMAP_LEAVE;
-			H.leaving = true;
-			fadeTo(1, 1);
-			audioStopMusic(1);
-		} else if (down & KEY_B) {
-			mapHudPopup(false);
-			change(ST_VEHICLE);
-		}
-	} else {
-		stateStep(H.state, STEP_TICK, dt);
-	}
-	// The accept button over the vehicle; the buttons; leaving (B where it can be left)
-	H.accept = H.state == ST_VEHICLE && !(held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]) && !H.leaving;
+	// The buttons; the accept button over the vehicle (in StateVehicle, R not held, the vehicle at a waypoint it can
+	// interact with)
 	H.buttons = H.state != ST_WAIT_FOR_POPUP;
-	// (the side mission reveals can be left: their states not among the game's CanLeave exceptions)
+	H.accept = H.state == ST_VEHICLE && !(held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]);
+	// Leaving: B where it can be left, the state not changed since the last tick began (the side mission reveals can be
+	// left: their states not among CanLeave's exceptions)
 	bool canLeave = H.state != ST_TELEPORT && H.state != ST_TELEPORT_FADE && H.state != ST_REVEAL_WAYPOINT &&
 	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP &&
 	                H.state != ST_FADE_TO_STATE && H.state != ST_SIDE_MISSION && H.state != ST_TURTLE_LAIR;
-	if (canLeave && H.next < 0 && !H.leaving && (down & KEY_B)) {
+	if (!H.changed && canLeave && (down & KEY_B)) {
 		mapHudPopup(true);
 		change(ST_WAIT_FOR_POPUP);
 	}
+	// GameHUD.Tick: FSM.PreTick, then the state's tick
+	H.changed = false;
+	if (H.state == ST_VEHICLE)
+		vehicleStateTick(dt, down, held, ix, iy);
+	else if (H.state != ST_WAIT_FOR_POPUP)
+		stateStep(H.state, STEP_TICK, dt);
 }
 
 // ---- Drawing ----
@@ -2486,15 +2537,16 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 	mapHudDraw(&v);
 	// (the side mission menu or the Turtle Lair over it: in its state, and in StateFadeToState's fade into it or out of
 	// it)
-	bool fadingIn = H.fadeTarget <= 0;
+	bool fadingIn = gContextFade.state == FADER_FADED_IN || gContextFade.state == FADER_FADING_IN;
 	if (H.state == ST_SIDE_MISSION || (H.state == ST_FADE_TO_STATE &&
 	                                   ((fadingIn && H.afterFade == ST_SIDE_MISSION) || (!fadingIn && H.previous == ST_SIDE_MISSION))))
 		sideMenuDraw();
 	if (H.state == ST_TURTLE_LAIR || (H.state == ST_FADE_TO_STATE &&
 	                                  ((fadingIn && H.afterFade == ST_TURTLE_LAIR) || (!fadingIn && H.previous == ST_TURTLE_LAIR))))
 		lairDraw();
-	if (H.fade > 0)
-		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(H.fade, 1))));
+	float fade = contextFadeIntensity();
+	if (fade > 0)
+		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(fade * 255.0f)));
 	C3D_FrameEnd(0);
 	animNextFrame();
 }
@@ -2716,15 +2768,25 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	if (S.totalPaths > 0)
 		stackState(ST_REVEAL_PATHS);
 	lairReset(); // (WorldMap.Init / Reset's)
-	H.state = ST_VEHICLE;
+	H.state = ST_VEHICLE; // (FSM.SetState)
 	stateStep(ST_VEHICLE, STEP_CONSTRUCTOR, 0);
-	C.followX = kCameraOffsetX;
-	C.followY = kCameraOffsetY;
+	H.changed = true;
+	// (the camera's Reset: no follow offset until a state sets one (StateVehicle's tick, a reveal's); PostReset's
+	// ForceReset: the first tick's UpdatePosition puts it in place. Placed now too for the frames the black hides.)
+	C.followX = C.followY = 0;
 	C.forceReset = true;
 	camUpdate(0);
-	// (the context's fade in, its music)
-	H.fade = 1;
-	fadeTo(0, 0.5f);
+	C.forceReset = true;
+	// (the stage's switch to it: its last update's audio tick and frame, the map loaded)
+	frontendFinishSwitch(); // (a front end's: its audio tick)
+	frontendFinishGameSwitch(top);
+	// ContextManager.DoneLoading: StartContextFadeIn (WorldMap.ContextFadeIn: its music) and RequestFadeIn(0.3), from the
+	// black the last context faded out to; loading (the animations' sounds off) until the fade's in
+	contextFadeReset();
+	contextFadeIn(0.3f);
+	H.contextSkips = 2;
+	H.contextFadingIn = true;
+	gContextLoading = true;
 	playMusic();
 	consoleClear();
 	H.result = WORLDMAP_QUIT;
@@ -2746,28 +2808,29 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 			ix *= 0.70710678f;
 			iy *= 0.70710678f;
 		}
-		if (H.leaving || H.fade > 0.99f)
-			down = held = 0, ix = iy = 0;
-		// The scene's objects, the camera, the HUD
-		for (int k = 0; k < M.wpCount; k++)
-			tickWaypoint(&M.wp[k], FRAME_TIME);
-		vehicleTick(FRAME_TIME);
-		for (int i = 0; i < M.revealCount; i++)
-			if (M.reveals[i].active)
-				animatorTick(&M.reveals[i].anim, FRAME_TIME);
-		stageUpdate(&st, FRAME_TIME);
-		camUpdate(FRAME_TIME);
-		hudTick(FRAME_TIME, down, held, ix, iy);
-		mapHudTick(FRAME_TIME);
+		// ContextManager.Tick: its fade, its popup, then the map (not while it fades out to the next context). Scene2d.Tick:
+		// the scene's objects, the HUD (WorldMap.Tick: its menu's tick first), then the camera's UpdatePosition
+		if (contextTick()) {
+			popupTick(down);
+			if (!H.leaving) {
+				for (int k = 0; k < M.wpCount; k++)
+					tickWaypoint(&M.wp[k], FRAME_TIME);
+				vehicleTick(FRAME_TIME);
+				for (int i = 0; i < M.revealCount; i++)
+					if (M.reveals[i].active)
+						animatorTick(&M.reveals[i].anim, FRAME_TIME);
+				stageUpdate(&st, FRAME_TIME);
+				mapHudTick(FRAME_TIME);
+				hudTick(FRAME_TIME, down, held, ix, iy);
+				camUpdate(FRAME_TIME);
+			}
+		}
 		audioTick(FRAME_TIME);
-		if (H.fade < H.fadeTarget)
-			H.fade = fminf(H.fadeTarget, H.fade + H.fadeSpeed * FRAME_TIME);
-		else if (H.fade > H.fadeTarget)
-			H.fade = fmaxf(H.fadeTarget, H.fade - H.fadeSpeed * FRAME_TIME);
 		draw(top, &st);
-		if (H.leaving && H.fade >= 1)
+		if (H.leaving && fadedOut())
 			break;
 	}
+	gContextLoading = false; // (the screens after it: not a context)
 	if (H.result == WORLDMAP_STAGE)
 		*stage = H.stage;
 	audioStopMusic(0);

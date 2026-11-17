@@ -81,6 +81,8 @@ struct Ending {
 	int        actionCount;
 	int        current;  // the action the cutscene waits on (its enumerator's)
 	bool       running;
+	bool       waiting;  // CutscenePlayer's StateWaiting: the cutscene starts at its first tick
+	bool       done;     // CutscenePlayer's done (StateFinished): the tick after its last action ended
 	int        fadeState;
 	float      fadeTimer, fadeDuration;
 	float      renderOffsetX, renderOffsetY; // Cutscene.RenderOffset (a shake's)
@@ -351,11 +353,10 @@ Ending* endingCreate(const char* name)
 				animLoadAnimSheets(&e->sets[c->set].view, k);
 		}
 	}
-	// Cutscene.Start (its player's fade: faded in)
+	// (CutscenePlayer.Reset, StartOnReset off: waiting; its fade faded in)
 	e->fadeState = FADED_IN;
-	e->running = true;
+	e->waiting = true;
 	e->current = -1;
-	startNextActions(e);
 	return e;
 }
 
@@ -516,8 +517,17 @@ void endingTick(Ending* e, float dt)
 		if (e->fadeTimer <= 0)
 			e->fadeState = e->fadeState == FADING_IN ? FADED_IN : FADED_OUT;
 	}
-	if (!e->running)
+	if (e->waiting) { // (StateWaiting's tick: Start; StatePlaying's constructor: Cutscene.Start, its first actions)
+		e->waiting = false;
+		e->running = true;
+		e->current = -1;
+		startNextActions(e);
 		return;
+	}
+	if (!e->running) { // (StatePlaying's tick: Cutscene.IsDone, StateFinished)
+		e->done = true;
+		return;
+	}
 	// Cutscene.Tick: the casts, the started actions (each ending once done), the casts following others
 	for (int i = 0; i < e->castCount; i++) {
 		Cast* c = &e->casts[i];
@@ -569,7 +579,7 @@ void endingTick(Ending* e, float dt)
 		startNextActions(e);
 }
 
-bool endingIsDone(const Ending* e) { return !e || !e->running; }
+bool endingIsDone(const Ending* e) { return !e || e->done; }
 
 const char* endingSkipPrompt(const Ending* e) { return e ? e->skipPrompt : ""; }
 

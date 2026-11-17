@@ -732,9 +732,8 @@ static bool crystalsTick(float dt, u32 down)
 		gCrystalsLastTick = now;
 	}
 #endif
-	if (down & KEY_B) {
-		playSound("Menus\\MainMenu_Back");
-		audioStopMusic(0);
+	if (down & KEY_B) { // (Cancel: StopMusic(), Hidden; its base's Cancel false: no sound)
+		audioStopMusic(0.2f);
 		return true;
 	}
 	int prev = gCrystals.selection;
@@ -829,6 +828,21 @@ static void crystalsClose(void)
 // ---- DimensionSkipMenu (after the character select: the level to start the run at, 1 to the highest reached) ----
 
 // 0 picked (*level), -1 the app is closing
+// The hero's crystals open the dimension skip (CharacterSelect.Accept: its power level's requirement)
+static bool survDimensionSkipOpen(const FeChar* ch)
+{
+	if (!ch)
+		return false;
+	int total = saveHeroCrystalTotal(saveGet(), ch->internalName);
+	for (int i = 0; i < gSurvPowerCount; i++)
+		if (gSurvPower[i].type == SURV_UNLOCK_DIMENSION_SKIP)
+			return total >= gSurvPower[i].crystals;
+	return false;
+}
+
+// DimensionSkipMenu in the character select's context: the character select's StateFadeToSection fading in to it
+// (rendered, not ticked), then its state (CharacterSelect.StateDimensionSkip: ticked); Accept: StopMusic(), Hidden:
+// LaunchGame, SwitchToContext(1 s, black). The update the fade out ended in goes on here (its parts' frame).
 static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 {
 	FeMenu* m = menuOpen("DimensionSkip", NULL);
@@ -848,21 +862,29 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 		if (i >= 0)
 			svPlace(m, i, m->menu.controls[i].x - (float)(SCREEN_W - HUD_W) / 2, m->menu.controls[i].y);
 	}
-	// (Show: the Turtle Lair's music; StateVisible: SkipToLevel 1)
-	audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
+	// (Show: the Turtle Lair's music, asked for at the character select's Accept; StateVisible: SkipToLevel 1)
 	int skipMax = gSurvSkipLevelMax; // (GameSettings.SurvivalDimensionSkipLevelMax)
 	int prev = 1;
 	bool first = true;
 	if (overlay >= 0)
 		m->ctl[overlay].visible = false; // (Stop)
-	Fade fade = { 1, 0, 1 };
-	bool leaving = false;
 	int result = -1;
+	bool continuing = true, fadingIn = true;
 	while (aptMainLoop()) {
-		hidScanInput();
-		testScreen("dimskip");
-		u32 down = leaving ? 0 : hidKeysDown();
-		if (fade.level <= 0 && !leaving) {
+		bool ticked = true;
+		u32 down = 0;
+		if (!continuing) {
+			hidScanInput();
+			testScreen("dimskip");
+			ticked = ctxTick();
+			down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+		}
+		// (StateFadeToSection: faded in, its state; until then rendered only)
+		if (!continuing && ticked && fadingIn && gContextFade.state == FADER_FADED_IN)
+			fadingIn = false;
+		bool active = ticked && !continuing && !fadingIn && !gCtx.switching;
+		continuing = false;
+		if (active) {
 			prev = *level;
 			if (down & KEY_UP) { // (PressedUp)
 				if (++*level > maxLevel)
@@ -870,11 +892,10 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 			} else if (down & KEY_DOWN) {
 				if (--*level < 1)
 					*level = 1;
-			} else if (down & KEY_A) { // (Accept: the music stopped, hidden: LaunchGame)
+			} else if (down & KEY_A) { // (Accept: the music stopped, hidden: LaunchGame, SwitchToContext(1 s, black))
 				playSound("Menus\\MainMenu_Confirm");
-				audioStopMusic(0);
-				leaving = true;
-				fadeTo(&fade, 1, 1);
+				audioStopMusic(0.2f);
+				ctxSwitch(1, true);
 			}
 		}
 		// UpdateLevel: the level ("<max>+" at the dimension skip's highest), the portal shifting color as it changes
@@ -893,7 +914,7 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 			prev = *level;
 		}
 		// (StateVisible's tick: the color shift's end sets the portal's palette (its tier) and overlay)
-		if (portal >= 0 && m->ctl[portal].set >= 0 && m->ctl[portal].anim.finished) {
+		if (active && portal >= 0 && m->ctl[portal].set >= 0 && m->ctl[portal].anim.finished) {
 			const char* cur = animatorName(&m->ctl[portal].anim);
 			if (!strcasecmp(cur, "Colorshift1")) {
 				int tier = *level <= 2 ? 1 : *level <= 4 ? 2 : 3;
@@ -910,18 +931,20 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 				ctlPlay(&m->ctl[portal], "Idle");
 			}
 		}
-		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
+		if (active)
+			menuTick(m, FRAME_TIME);
+		ctxAudioTick();
 		frameBegin(top);
 		menuDraw(m, (float)(SCREEN_W - HUD_W) / 2, (float)(SCREEN_H - HUD_H) / 2);
-		drawPrompts(true, false); // (ActiveButtons: Accept)
-		frameEnd(&fade);
-		if (leaving && fade.level >= 1) {
+		if (!fadingIn) // (its ButtonDisplay, Accept: once it ticks, its state's)
+			drawPrompts(true, false);
+		frameEndCtx();
+		if (gCtx.switched) {
 			result = 0;
 			break;
 		}
 	}
+	ctxEnd();
 	gMenus[0] = NULL;
 	menuClose(m);
 	svScreenClose();
@@ -1117,26 +1140,27 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	enum { LU_NONE, LU_WHITE, LU_VFX, LU_DONE } luDesired = LU_NONE, luCurrent = LU_NONE;
 	int pendingGains = 0;
 	float timer = 0, luTimer = 0;
-	Fade fade = { 1, 0, 1 };
-	bool leaving = false;
 	int leaveResult = 1;
 	bool paletteChecked = false;
+	ctxStartFromGame(top); // (its music asked for at its Reset, above)
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("results");
-		u32 down = leaving ? 0 : hidKeysDown();
-		bool fadedIn = fade.level <= 0 && !leaving;
-		// Accept / Cancel: while animating, skip to its end (Skip); then Try Again or Abandon
+		bool ticked = ctxTick();
+		u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+		// (StateAnimating's progress, and its skip, once ContextManager's fade is in)
+		bool fadedIn = ticked && !gCtx.switching && gContextFade.state == FADER_FADED_IN;
+		// Accept / Cancel: while animating, skip to its end (Skip, faded in); then Try Again or Abandon (StopMusic(),
+		// SwitchToContext(1 s, black))
 		bool skip = false;
-		if (fadedIn && (down & (KEY_A | KEY_B))) {
+		if (ticked && !gCtx.switching && (down & (KEY_A | KEY_B))) {
 			if (state == RES_ANIMATING) {
-				skip = true;
+				skip = fadedIn;
 			} else {
-				playSound((down & KEY_A) ? "Menus\\MainMenu_Confirm" : "Menus\\MainMenu_Back");
+				// (TryAgain / Abandon: no sound of their own, Accept/Cancel return false)
 				leaveResult = (down & KEY_A) ? 0 : 1;
-				leaving = true;
-				fadeTo(&fade, 1, 1);
-				audioStopMusic(1);
+				audioStopMusic(0.2f);
+				ctxSwitch(1, true);
 			}
 		}
 		if (state == RES_ANIMATING && fadedIn) {
@@ -1276,16 +1300,16 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 			}
 		}
 		// The unlock banners (UnlockBanner: in from 8 px down, faded in, shown a while, faded out; the ones under a
-		// gone one moving up 23 px at 170 px/s; a queued one in the first free place)
-		bool shifted = false;
-		for (int k = 1; k < SV_BANNERS; k++)
+		// gone one moving up 23 px at 170 px/s; a queued one in the first free place): with the context's ticks
+		bool shifted = !ticked;
+		for (int k = 1; k < SV_BANNERS && ticked; k++)
 			if (gSvBanners.shown[k].shown && !gSvBanners.shown[k - 1].shown) {
 				gSvBanners.shown[k].shiftUp += 23;
 				gSvBanners.shown[k - 1] = gSvBanners.shown[k];
 				memset(&gSvBanners.shown[k], 0, sizeof(SvBanner));
 				shifted = true;
 			}
-		for (int k = 0; k < SV_BANNERS; k++) {
+		for (int k = 0; k < SV_BANNERS && ticked; k++) {
 			SvBanner* b = &gSvBanners.shown[k];
 			if (!b->shown)
 				continue;
@@ -1311,9 +1335,9 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 					b->y = m->menu.controls[bannerGroup].y + c[bannerGroup].dy + (float)(k * 23);
 					break;
 				}
-		fadeTick(&fade, FRAME_TIME);
-		menuTick(m, FRAME_TIME);
-		audioTick(FRAME_TIME);
+		if (ticked)
+			menuTick(m, FRAME_TIME);
+		ctxAudioTick();
 		frameBegin(top);
 		menuDraw(m, ox, oy);
 		// (the banners, drawn by hand from UnlockBannerGroup's parts)
@@ -1392,12 +1416,13 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 		// (ButtonDisplay: Try Again and Abandon)
 		Prompt p[2] = { { &gButtonA, NULL, str("mnuTryAgain") }, { &gButtonB, NULL, str("mnuContinueAbandon") } };
 		drawPromptRow(p, 2, "NutshellNewsOutline", C2D_Color32(0, 80, 208, 255));
-		frameEnd(&fade);
-		if (leaving && fade.level >= 1) {
+		frameEndCtx();
+		if (gCtx.switched) {
 			result = leaveResult;
 			break;
 		}
 	}
+	ctxEnd();
 	gMenus[0] = NULL;
 	menuClose(m);
 	svScreenClose();
