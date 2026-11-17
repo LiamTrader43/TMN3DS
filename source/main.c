@@ -90,7 +90,7 @@ static bool play(C3D_RenderTarget* top)
 				break;
 			if (run.ended == SURVIVAL_END_TRY_AGAIN)
 				choice.characterSelect = true;
-			else
+			else if (run.ended != SURVIVAL_END_TITLE) // (Quit Run: the title)
 				choice.mainMenu = true;
 			continue;
 		}

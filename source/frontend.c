@@ -814,25 +814,6 @@ static void playSound(const char* name)
 		audioPlay(id, -1);
 }
 
-// ContextManager's fade (black): 0 clear, 1 black
-typedef struct {
-	float level, target, speed;
-} Fade;
-
-static void fadeTo(Fade* f, float target, float duration)
-{
-	f->target = target;
-	f->speed = duration > 0 ? 1.0f / duration : 1000;
-}
-
-static void fadeTick(Fade* f, float dt)
-{
-	if (f->level < f->target)
-		f->level = fminf(f->target, f->level + f->speed * dt);
-	else if (f->level > f->target)
-		f->level = fmaxf(f->target, f->level - f->speed * dt);
-}
-
 static void frameBegin(C3D_RenderTarget* top)
 {
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -842,14 +823,6 @@ static void frameBegin(C3D_RenderTarget* top)
 	C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 255));
 }
 
-
-static void frameEnd(const Fade* f)
-{
-	if (f->level > 0)
-		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, (u8)(255.0f * fminf(f->level, 1))));
-	C3D_FrameEnd(0);
-	animNextFrame();
-}
 
 // ---- ContextManager, for the front end's contexts (the main menu, the character select, the game over...: each is
 // one, here its own loop) ----
@@ -914,6 +887,20 @@ void frontendGameSwitched(void)
 {
 	gGameSwitchPending = true;
 	gScreenBlack = true;
+}
+
+void frontendSwitchDrawn(void) { gCtxAudioPending = true; } // (its audio tick left for after the next one's load)
+
+// How the last switch's last update (the next context's load) stands, for that context: 2 owed (a game loop handed it
+// over undrawn: the next context's first frame is it), 1 drawn by the context that switched (a front end's audio tick
+// still to do: frontendFinishSwitch), 0 none (the app's start)
+int frontendTakeSwitch(void)
+{
+	if (gGameSwitchPending) {
+		gGameSwitchPending = false;
+		return 2;
+	}
+	return gCtxAudioPending ? 1 : 0;
 }
 
 static void frameEndCtx(void);
@@ -1274,7 +1261,7 @@ static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 			m->ctl[banner].visible = false;
 	} else { // (the context's start: MainMenu.Reset's SetState(TitleScreen), its constructor's StopMusic())
 		audioStopMusic(0.2f);
-		ctxStart();
+		ctxStartFromGame(top); // (from the game's loop (its pause menu's quit): that switch's last update to finish)
 	}
 	bool continuing = fromMenu; // (the main menu's update going on here: the title's parts' tick, the frame)
 	while (aptMainLoop()) {
@@ -1841,7 +1828,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	float timer = 0;
 	int leaveResult = 0;
 	bool toDimensionSkip = false;
-	ctxStart();
+	ctxStartFromGame(top); // (from the world map: its switch's last update still to finish)
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("charselect");
@@ -2597,29 +2584,32 @@ int frontendCharacterUnlock(C3D_RenderTarget* top)
 			if (m->ctl[i].set >= 0)
 				animLoadAnimSheets(&gSets[m->ctl[i].set].view, m->ctl[i].anim.anim);
 		playSound("VO\\LevelComplete");
-		Fade fade = { 1, 0, 1 }; // (SwitchToContext: a second's fade in)
-		bool leaving = false;
 		result = -1;
+		// (CharacterUnlockMenu, its own context: DoneLoading's fade in, input from its first tick; Accept (no sound of
+		// its own): saved, SwitchToContext(main menu, 1 s, black, the music faded))
+		ctxStartFromGame(top);
 		while (aptMainLoop()) {
 			hidScanInput();
-			u32 down = leaving || fade.level > 0 ? 0 : hidKeysDown();
-			if (down & KEY_A) { // (Accept: saved, the main menu)
+			testScreen("unlock");
+			bool ticked = ctxTick();
+			u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+			if (down & KEY_A) {
 				saveWrite();
-				leaving = true;
-				fadeTo(&fade, 1, 1);
+				ctxSwitch(1, true);
 			}
-			fadeTick(&fade, FRAME_TIME);
-			menuTick(m, FRAME_TIME);
-			audioTick(FRAME_TIME);
+			if (ticked)
+				menuTick(m, FRAME_TIME);
+			ctxAudioTick();
 			frameBegin(top);
 			menuDraw(m, ox, oy);
 			drawButtonPrompts(false); // (ActiveButtons: Accept)
-			frameEnd(&fade);
-			if (leaving && fade.level >= 1) {
+			frameEndCtx();
+			if (gCtx.switched) {
 				result = 0;
 				break;
 			}
 		}
+		ctxEnd();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -2717,12 +2707,17 @@ static const char* const kMoves[] = {
 // from the screen's left edge to 228; the challenges' window at (232, 30), 240x208; the power level under the list.
 // Here: the window at the top right below the timer, 20 px narrower (its texts' boxes and its values' column with it)
 // and 16 px shorter at the bottom (clear of the button prompts); the list centered on what's left of the screen, its
-// bars ending 4 px before the window as the game's do; the power level centered under it at the screen's bottom.
+// bars ending 4 px before the window as the game's do, 3 px above the screen's middle (its first bar just under the
+// header's stripe still); the power level centered under it, its icon and band as far from the screen's bottom as the
+// game's (above the HUD's challenge popup, which is at the bottom as the game's is, not on it), its title 3 px nearer
+// the icon than the game's (2 px clear of the list's last item and of the icon).
 #define STORY_WINDOW_X        176.0f
 #define STORY_WINDOW_Y        24.0f
 #define STORY_WINDOW_NARROWER 20.0f
 #define STORY_WINDOW_SHORTER  16.0f
 #define STORY_LIST_X          88.0f
+#define STORY_LIST_UP         3.0f
+#define STORY_POWER_TITLE_DY  3.0f
 #define MAX_INLINE      20
 #define SETTINGS_PATH   "sdmc:/3ds/TMN3DS/settings.cfg"
 
@@ -2752,6 +2747,7 @@ static struct {
 	struct { char name[24]; ButtonGlyph g; } inl[MAX_INLINE]; // (the move list's buttons and icons)
 	PauseInfo   info;
 	bool        open;
+	bool        popupAccepted; // (the popup's Accept: it's gone, MainHUD still in StateWaitForPopup under the switch's fade)
 	bool        kept;      // (pausePreload's: the menus, their graphics and the frontend data stay loaded until pauseFree)
 	bool        keptStory; // (story mode's layout loaded)
 } gPause;
@@ -2995,6 +2991,19 @@ static void drawRichText(const GameFont* f, const char* text, float x, float y, 
 
 // TextSelectionItem.Render (upper case, outlined black: BigAppleEmboss in TextSelected when selected, else
 // BigAppleOutline in TextDeselected)
+static void drawMenuItemFonts(const char* text, float x, float y, int alignment, bool selected, const char* selectedFont,
+                              const char* unselectedFont)
+{
+	const GameFont* f = font(selected ? selectedFont : unselectedFont);
+	if (!f)
+		return;
+	char buf[96];
+	snprintf(buf, sizeof(buf), "%s", text);
+	upper(buf);
+	menuDrawTextAligned(f, buf, x, y, alignment, 1, selected ? MENU_TEXT_SELECTED : MENU_TEXT_DESELECTED,
+	                    C2D_Color32(0, 0, 0, 255));
+}
+
 static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected)
 {
 	const GameFont* f = font(selected ? "BigAppleEmboss" : "BigAppleOutline");
@@ -3185,6 +3194,7 @@ static void pauseChangeState(int state)
 		saveSettings();
 	gOptionsChanged = false;
 	gPause.state = state;
+	gPause.popupAccepted = false;
 	bool paused = state == PAUSE_STATE_PAUSED, popup = state == PAUSE_STATE_POPUP;
 	showControl(gPause.pauseTitle, paused || popup);
 	showControl(gPause.pauseList, paused || popup);
@@ -3397,7 +3407,8 @@ static void storyPauseSetup(FeMenu* m, const PauseInfo* info)
 	gPause.powerLevelValue = gPause.powerLevel >= 0 ? find(m, "PowerLevelValue", gPause.powerLevel) : -1;
 	if (gPause.powerLevelTitle >= 0) {
 		float tx = m->menu.controls[gPause.powerLevelTitle].x;
-		pauseMove(m, gPause.powerLevelBar, STORY_LIST_X - (ox + tx), -oy);
+		pauseMove(m, gPause.powerLevelBar, STORY_LIST_X - (ox + tx), (float)(SCREEN_H - HUD_H) - oy);
+		c[gPause.powerLevelTitle].dy += STORY_POWER_TITLE_DY;
 		for (int k = 1; k < 6; k++) {
 			char name[16];
 			snprintf(name, sizeof(name), "PowerLevel%d", k);
@@ -3521,7 +3532,8 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 	if (gPause.pauseList >= 0) {
 		int items[PAUSE_ITEM_COUNT], count = pauseItems(info->story, items);
 		float first = oy + (float)m->menu.controls[gPause.pauseList].y - 6;
-		c[gPause.pauseList].dy = (float)SCREEN_H / 2 - (first + 12.0f * (float)(count - 1));
+		c[gPause.pauseList].dy = (float)SCREEN_H / 2 - (first + 12.0f * (float)(count - 1)) -
+		                         (info->story ? STORY_LIST_UP : 0);
 	}
 	if (gPause.difficulty >= 0 && gPause.difficultyValue >= 0) {
 		int dv = info->difficulty < 0 ? 0 : info->difficulty > 2 ? 2 : info->difficulty;
@@ -3616,9 +3628,13 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 	if (!gPause.m || !gPause.open)
 		return PAUSE_RESUME;
 	gPause.info = *info;
-	if (gPause.state == PAUSE_STATE_POPUP) { // (Popup, OkBack)
-		if (down & KEY_A)
+	if (gPause.state == PAUSE_STATE_POPUP && gPause.popupAccepted) { // (left: the switch's fade on)
+		return PAUSE_OPEN;
+	} else if (gPause.state == PAUSE_STATE_POPUP) { // (Popup, OkBack)
+		if (down & KEY_A) { // (Popup.Accept: hidden; ConfirmedReturnToMainMenu)
+			gPause.popupAccepted = true;
 			return PAUSE_QUIT;
+		}
 		if (down & KEY_B)
 			pauseChangeState(PAUSE_STATE_PAUSED);
 	} else if (down & KEY_START) { // (MenuPause: unpaused, from any of them)
@@ -3704,12 +3720,14 @@ void pauseDraw(void)
 			p->ctl[d].dy = wy + 8 - p->menu.controls[d].y;
 		}
 		// (MainHUD.StateWaitForPopup's Render: (0, 0, 0, 128) over the whole screen, the pause menu too, under the
-		// popup's own overlay)
+		// popup's own overlay; the popup accepted, it's gone, the state's overlay still there)
 		C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 128));
-		if (gPause.popupBox >= 0)
-			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(p->menu.controls[gPause.popupBox].boxColor));
-		drawWindow(ox + wx, oy + wy, w, h);
-		menuDraw(p, ox, oy);
+		if (!gPause.popupAccepted) {
+			if (gPause.popupBox >= 0)
+				C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, menuColor(p->menu.controls[gPause.popupBox].boxColor));
+			drawWindow(ox + wx, oy + wy, w, h);
+			menuDraw(p, ox, oy);
+		}
 	}
 	// ButtonDisplay: Accept and Cancel (the move list: Cancel)
 	drawPrompts(gPause.state != PAUSE_STATE_MOVE_LIST, true);
@@ -3744,6 +3762,7 @@ static struct {
 	int         cursorSet, stripesSet, cursorLeftSet, stripesLeftSet;
 	uint32_t    cursorFrame, stripesFrame, cursorLeft, stripesLeft;
 	ButtonGlyph arrowLeft, arrowRight;
+	bool        listLeft; // (StateFadeToSection from the main or the survival list: that state's destructor hid it)
 } gMainMenu;
 
 // MainMenu.Init: a new context, its main menu's selection on the first item
@@ -3756,12 +3775,13 @@ static int loadListAnim(const char* path, uint32_t* frame) { return loadListAnim
 // CursorOffset (192, -6) from the selected one and drawn first, the stripes OffCursorOffset (192, -7) from each other
 // one, under its text), its items TextSelectionItems (upper case, outlined black: BigAppleEmboss in TextSelected when
 // selected, else BigAppleOutline in TextDeselected)
-static void drawRightList(float x, float y, const char* const* ids, int count, int selection)
+static void drawRightList(float x, float y, const char* const* ids, int count, int selection, bool resetFonts)
 {
 	// (the 3DS's screen is the game's less 40 px each side: a list whose longest item would run off its right edge is
 	// moved left as a whole (cursor, stripes and items), that item a margin in from the edge: survival's "Crystal
-	// Collection", story mode's reset list)
-	const GameFont* f = font("BigAppleOutline");
+	// Collection". resetFonts: the reset list's items, NutshellNewsEmboss / NutshellNewsOutline (MainMenu's RESET_*
+	// fonts) instead of the menus' BigApple ones)
+	const GameFont* f = font(resetFonts ? "NutshellNewsOutline" : "BigAppleOutline");
 	float widest = 0;
 	for (int k = 0; f && k < count; k++) {
 		char buf[96];
@@ -3782,24 +3802,29 @@ static void drawRightList(float x, float y, const char* const* ids, int count, i
 		if (!selected && gMainMenu.stripesSet >= 0)
 			animDrawFrame(&gSets[gMainMenu.stripesSet].view, 0, gMainMenu.stripesFrame, floorf(x + 192), floorf(iy - 7),
 			              DEPTH, false);
-		drawMenuItem(str(ids[k]), x, iy, 0, selected);
+		if (resetFonts)
+			drawMenuItemFonts(str(ids[k]), x, iy, 0, selected, "NutshellNewsEmboss", "NutshellNewsOutline");
+		else
+			drawMenuItem(str(ids[k]), x, iy, 0, selected);
 	}
 }
 
 static void drawMainMenuSelection(FeMenu* m, int i, float x, float y)
 {
 	(void)m;
+	if (gMainMenu.listLeft && (i == gMainMenu.mainList || i == gMainMenu.survivalList))
+		return;
 	if (i == gMainMenu.mainList)
-		drawRightList(x, y, gMainMenu.itemIds, gMainMenu.itemCount, gMainMenu.mainSelection);
+		drawRightList(x, y, gMainMenu.itemIds, gMainMenu.itemCount, gMainMenu.mainSelection, false);
 	else if (i == gMainMenu.startList) // (Continue disabled without a story saved: TextDisabled, here skipped over)
 		drawRightList(x, y, kStartGameIds + (gMainMenu.continueEnabled ? 0 : 1), gMainMenu.continueEnabled ? 2 : 1,
-		              gMainMenu.startSelection);
+		              gMainMenu.startSelection, false);
 	else if (i == gMainMenu.resetList)
-		drawRightList(x, y, kResetGameIds, 2, gMainMenu.resetSelection);
+		drawRightList(x, y, kResetGameIds, 2, gMainMenu.resetSelection, true);
 	else if (i == gMainMenu.difficultyList)
-		drawRightList(x, y, kDifficultyIds, 3, gMainMenu.difficultySelection);
+		drawRightList(x, y, kDifficultyIds, 3, gMainMenu.difficultySelection, false);
 	else if (i == gMainMenu.survivalList)
-		drawRightList(x, y, kSurvivalItemIds, 2, gMainMenu.survivalSelection);
+		drawRightList(x, y, kSurvivalItemIds, 2, gMainMenu.survivalSelection, false);
 	else if (i == gMainMenu.optionsList)
 		drawOptionsRows(x, y, true, gMainMenu.optionSelection, gMainMenu.optionBase, gMainMenu.cursorLeftSet,
 		                gMainMenu.cursorLeft, gMainMenu.stripesLeftSet, gMainMenu.stripesLeft, &gMainMenu.arrowLeft,
@@ -4008,9 +4033,10 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	int section = fromTitle ? state : -1;
 	bool continuing = fromTitle, exiting = false;
 	int result = -1, leaveResult = 0;
+	gMainMenu.listLeft = false;
 	if (!fromTitle) { // (the context's start: MainMenu.Reset, MainMenuSaveState's state, the menu's music)
 		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
-		ctxStart();
+		ctxStartFromGame(top); // (from the game's loop: that switch's last update to finish)
 	}
 	while (aptMainLoop()) {
 		bool ticked = true;
@@ -4026,6 +4052,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		if (ticked && sectionPhase == SECTION_OUT && gContextFade.state == FADER_FADED_OUT) {
 			// (StateFadeToSection, faded out: the next section's parts shown, the others hidden; the main menu's
 			// portraits sliding in again; RequestFadeIn(0.5))
+			gMainMenu.listLeft = false;
 			if (section == MAIN_MENU_TITLE) {
 				toTitle = true;
 			} else if (section == MAIN_MENU_ACHIEVEMENTS && lairOpen(NULL, true)) {
@@ -4163,6 +4190,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 						audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
 						section = MAIN_MENU_ACHIEVEMENTS;
 						sectionPhase = SECTION_OUT;
+						gMainMenu.listLeft = true; // (StateMainMenu's destructor)
 						contextFadeOut(0.5f, kCtxBlack);
 					} else if (item == MAIN_ITEM_OPTIONS) {
 						mainMenuChangeState(m, MAIN_MENU_OPTIONS);
@@ -4182,6 +4210,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					} else if (crystalsOpen()) { // (Crystal Collection: Reset, Show, StateFadeToSection to it)
 						section = MAIN_MENU_CRYSTALS;
 						sectionPhase = SECTION_OUT;
+						gMainMenu.listLeft = true; // (StateSurvivalGame's destructor)
 						contextFadeOut(0.5f, kCtxBlack);
 					}
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY) { // (DifficultySetting, SwitchToContext(CharacterSelect, 1 s))
@@ -4221,6 +4250,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 					// the title's StopMusic stops it)
 					section = MAIN_MENU_TITLE;
 					sectionPhase = SECTION_OUT;
+					gMainMenu.listLeft = true; // (StateMainMenu's destructor)
 					contextFadeOut(0.5f, kCtxBlack);
 				} else if (gMainMenu.state == MAIN_MENU_DIFFICULTY && gMainMenu.story) { // (story's: StartGame)
 					mainMenuChangeState(m, MAIN_MENU_START_GAME);
@@ -4255,8 +4285,10 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		mainPopupDraw(&popup, ox, oy);
 		// (ToggleMenuActions; ButtonDisplay drawn unless DisableInput: StateFadeToSection's; the options: Cancel only,
 		// Accept too on an item with a SelectCallback: Reset to defaults)
+		// (TurtleLair.Show: Cancel only, in the main menu locked in its dojo: no LB / RB)
 		if (gMainMenu.state != MAIN_MENU_CRYSTALS && sectionPhase == SECTION_NONE)
-			drawPrompts(gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset(), true);
+			drawPrompts(gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&
+			            (gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset()), true);
 		frameEndCtx();
 		if (gCtx.switched) {
 			result = leaveResult;

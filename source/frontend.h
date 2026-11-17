@@ -46,6 +46,13 @@ void frontendFinishSwitch(void);
 // finishes it (frontendFinishGameSwitch: the audio tick, a black frame).
 void frontendGameSwitched(void);
 void frontendFinishGameSwitch(C3D_RenderTarget* top);
+// A game-side context's loop (a cutscene, the credits) drew its switch's last update itself, its audio tick left for
+// after the next context's load (frontendFinishSwitch), as the front end's loops leave theirs
+void frontendSwitchDrawn(void);
+// For a context that draws its own first frames (a stage's title card): how the last switch's last update stands, the
+// flag taken: 2 owed (its first frame is that update's), 1 drawn already (a front end's audio tick still to do:
+// frontendFinishSwitch), 0 none (the app's start)
+int frontendTakeSwitch(void);
 
 // The story intro frontendRun loaded with the menus (all its pictures in memory, NULL if there wasn't room for them
 // alongside the menus'): the caller plays and destroys it.

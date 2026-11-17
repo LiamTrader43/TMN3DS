@@ -148,6 +148,13 @@ bool videoPlayIntro(C3D_RenderTarget* top)
 			start = h->frameCount;
 		while (V.loaded < start && !V.done && running && (running = aptMainLoop()))
 			svcSleepThread(2000000);
+		// (the logos' switch's last update (this context's load), DoneLoading's and _justDoneLoading's: ContextManager
+		// returns before its tick, its fade from the logos' white not ticking; StateIdle's first tick starts the video)
+		for (int k = 0; k < 3 && running && (running = aptMainLoop()); k++) {
+			C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+			C2D_TargetClear(top, C2D_Color32(255, 255, 255, 255));
+			C3D_FrameEnd(0);
+		}
 		audioInit();
 		audioPlayMusic(INTRO_MUSIC, NULL, false, false, 1.0f);
 		u64 begin = osGetTime();

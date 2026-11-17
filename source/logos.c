@@ -204,16 +204,27 @@ bool logosRun(C3D_RenderTarget* top)
 	loadNextLogo(&l);
 	fadeIn(&fade, 0.3f);
 	bool leaving = false, running;
+	int skips = 2;             // (DoneLoading's update and _justDoneLoading's: ContextManager returns before the screen)
+	bool loadingFadeIn = true; // (LoadingState.FadeIn: the update after that fade's in returns too)
 	while ((running = aptMainLoop())) {
 		hidScanInput();
 		u32 down = hidKeysDown();
-		// ContextManager.Tick: the switch to the video once faded out, the fade, then the screen (not while it's
-		// switching)
-		if (fade.changed && fade.state == FADED_OUT && leaving)
+		// ContextManager.Tick: its returns before the screen's tick (the load's two updates, the one after its fade in's
+		// in), the switch to the video once faded out, the fade, then the screen (not while it's switching)
+		bool ticked = true;
+		if (skips > 0) {
+			skips--;
+			ticked = false;
+		} else if (fade.changed && fade.state == FADED_OUT && leaving) {
 			break;
-		fadeTick(&fade, FRAME_TIME);
+		} else if (fade.changed && fade.state == FADED_IN && loadingFadeIn) {
+			loadingFadeIn = false;
+			ticked = false;
+		} else {
+			fadeTick(&fade, FRAME_TIME);
+		}
 		int current = l.current;
-		if (!leaving && current >= 0) {
+		if (ticked && !leaving && current >= 0) {
 			// LogoScreen.Tick
 			if (fade.state == FADED_IN) {
 				if (!l.startedSound && kLogos[current].sound) {

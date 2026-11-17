@@ -478,7 +478,7 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 // picture and crystal, "Travelling to...", "Dimension:" and its name), faded in from the black over 0.5 s, then the
 // title card jingle (no song timer, no voice line: it goes as soon as the loading's done). Its pictures are loaded
 // before the dimension's and go with it. NULL if the data hasn't it.
-static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension)
+static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension, bool ticked)
 {
 	if (!top)
 		return NULL;
@@ -488,7 +488,14 @@ static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension)
 	titleCardShowOnBottom(tc); // (its grey picture on the bottom screen for the dimension)
 	if (!tc)
 		return NULL;
-	for (float fade = TITLE_CARD_FADE; fade > 0 && aptMainLoop();) {
+	// (ticked: the switch's last update, the load's (GameContextManager's first tick of the card), drawn already, black,
+	// by the context before)
+	float start = TITLE_CARD_FADE;
+	if (ticked) {
+		start -= FRAME_TIME;
+		titleCardTick(tc, FRAME_TIME);
+	}
+	for (float fade = start; fade > 0 && aptMainLoop();) {
 		hidScanInput();
 #ifdef SURVIVAL_TEST
 		testScreen("titlecard");
@@ -529,7 +536,7 @@ static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
 // SurvivalManager.LoadDimension (TravelToDimension's context switch): the last dimension's scene gone, the next one's
 // title card in, the dimension loaded behind it (the card's last frame on screen meanwhile), the card out, then
 // StartContextFadeIn's music. False (*failed: what) if it couldn't load.
-static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, const char** failed)
+static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, bool ticked, const char** failed)
 {
 	const LvlSurvivalDimension* d = &gSurvInfo.dims[gSurvInfo.currentDimension];
 	gSurvActive = false;
@@ -539,7 +546,7 @@ static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, const char** f
 		levelFree(&gLevel);
 	// (ContextManager.Loading from the switch on: the animations' sounds off while the dimension loads)
 	gContextLoading = true;
-	TitleCard* card = survCardIn(top, d->name);
+	TitleCard* card = survCardIn(top, d->name, ticked);
 	bool hadCard = card != NULL;
 	if (!survLoadDimension(hud, first, failed)) {
 		titleCardDestroy(card);
@@ -747,12 +754,19 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	if (loaded) {
 		consoleClear();
 		printf("Loading...\n");
-		frameBegin2D(); // (black while it loads)
-		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-		C2D_SceneBegin(top);
-		C3D_FrameEnd(0);
+		// (the switch to it: its last update (the load) drawn already, black, by a front end or the intro cutscene: the
+		// card's first tick that one's; owed: the card's first frame is it; none: black while it loads)
+		int switchFrame = frontendTakeSwitch();
+		if (switchFrame == 1)
+			frontendFinishSwitch();
+		if (switchFrame == 0) {
+			frameBegin2D();
+			C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+			C2D_SceneBegin(top);
+			C3D_FrameEnd(0);
+		}
 		gSurvPlayerSet = dataSet(gSurvChr->animSet);
-		loaded = gSurvPlayerSet && survLoad(top, hud, true, &failed);
+		loaded = gSurvPlayerSet && survLoad(top, hud, true, switchFrame == 1, &failed);
 		if (!gSurvPlayerSet)
 			failed = gSurvChr->animSet;
 	}
@@ -789,6 +803,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	bool paused = false, closing = false;
 	bool survResumePending = false; // (the frame that paused: its scene's PostTick and the rest still to come)
 	float quitFade = -1;
+	bool quitRun = false; // (the pause menu's Quit Run: the main menu's context starts on its title)
 	int leave = -1; // (SURVIVAL_LEAVE_*: where the context's switch went)
 	float oldStickX = 0, oldStickY = 0;
 	int logWriteIn = 0;
@@ -815,11 +830,17 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		Scene* scene = &gScenes[0];
 		float tickMs = 0;
 		if (quitFade >= 0) {
-			// (the pause menu's Quit Run: a second's black, the music fading with it, then the main menu)
-			quitFade += FRAME_TIME;
-			audioTick(FRAME_TIME);
-			if (quitFade >= SURV_QUIT_FADE)
+			// (the pause menu's Quit Run: SwitchToContext(main menu, 1 s, black, the music fading with it), the run no
+			// longer ticked, the pause menu under the fade; faded out, the switch: the next context's load, its audio
+			// tick and frame that context's)
+			if (survivalContextFrame(&gSurvRun, FRAME_TIME) == SURVIVAL_FRAME_SWITCH) {
+				frontendGameSwitched();
+				pauseClose();
+				paused = false;
 				leave = SURVIVAL_LEAVE_MAIN_MENU;
+				continue;
+			}
+			audioTick(FRAME_TIME);
 		} else if (paused) {
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush();
@@ -839,11 +860,10 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					scenePostTick(scene, FRAME_TIME);
 					survAfterSceneTick(scene);
 				}
-			} else if (r == PAUSE_QUIT) {
-				pauseClose();
-				paused = false;
+			} else if (r == PAUSE_QUIT) { // (ConfirmedReturnToMainMenu: the main menu's context, on its title)
 				quitFade = 0;
-				audioStopMusic(SURV_QUIT_FADE);
+				quitRun = true;
+				survivalContextSwitch(&gSurvRun, SURVIVAL_LEAVE_MAIN_MENU, SURV_QUIT_FADE);
 			}
 			audioTick(FRAME_TIME);
 		} else {
@@ -882,7 +902,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				playlogFlush();
 				consoleClear(); // (the bottom screen: the loading line, as the first dimension's)
 				printf("Loading...\n");
-				if (!survLoad(top, hud, false, &failed)) {
+				if (!survLoad(top, hud, false, false, &failed)) { // (the switch's last update owed: the card's)
 					consoleClear();
 					printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the dimension");
 					printf("Graphics memory free: %.1f MB\nSTART to go on.\n", linearSpaceFree() / 1048576.0f);
@@ -960,7 +980,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			}
 			tickMs = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 		}
-		survDraw(top, hud, &view, paused, quitFade);
+		survDraw(top, hud, &view, paused, -1); // (Quit Run's fade: ContextManager's, drawn with it)
 		u64 now = svcGetSystemTick();
 		float frameMs = (now - lastFrameEnd) / (float)CPU_TICKS_PER_MSEC;
 		lastFrameEnd = now;
@@ -1010,7 +1030,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		run->ended = r == 0 ? SURVIVAL_END_TRY_AGAIN : r == 1 ? SURVIVAL_END_MAIN_MENU : SURVIVAL_END_QUIT;
 		closing = r < 0;
 	} else if (!closing) {
-		run->ended = SURVIVAL_END_MAIN_MENU;
+		run->ended = quitRun ? SURVIVAL_END_TITLE : SURVIVAL_END_MAIN_MENU;
 	}
 	gPlaySoundHook = NULL;
 	gAudioHooks = NULL;

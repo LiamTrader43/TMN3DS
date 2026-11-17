@@ -35,9 +35,10 @@ bool gameHowToPlay(C3D_RenderTarget* top, int difficulty, bool story);
 // other until the run's over: then its ending, if it has one, and its results (SurvivalResultsMenu). False if the app is
 // closing; run->ended says where to go next.
 enum {
-	SURVIVAL_END_MAIN_MENU, // the results' Abandon, or the pause menu's Quit Run
+	SURVIVAL_END_MAIN_MENU, // the results' Abandon (the leaderboard's place: the main menu)
 	SURVIVAL_END_TRY_AGAIN, // the results' Try Again: the character select (survival's)
 	SURVIVAL_END_QUIT,      // the app is closing
+	SURVIVAL_END_TITLE,     // the pause menu's Quit Run (ConfirmedReturnToMainMenu: the main menu's context, its title)
 };
 typedef struct {
 	int skipToLevel; // SurvivalInfo.SkipToLevel (DimensionSkipMenu's level; 0 none)

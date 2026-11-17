@@ -4652,6 +4652,8 @@ static void gameContextStart(C3D_RenderTarget* top)
 // The context's end done (its switch's last update): what follows isn't one of these
 static void gameContextEnd(void)
 {
+	if (gContextSwitched) // (its loop drew its switch's last update)
+		frontendSwitchDrawn();
 	gContextSwitching = gContextSwitched = false;
 	gContextLoading = false;
 	gContextSkips = 0;
@@ -4679,7 +4681,8 @@ static void playCredits(C3D_RenderTarget* top)
 			if (creditsIsDone(c))
 				stageSwitchToContext(1);
 		}
-		audioTick(FRAME_TIME);
+		if (!gContextSwitched) // (the switch's last update: its audio tick after the next context's load)
+			audioTick(FRAME_TIME);
 		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
@@ -4716,7 +4719,8 @@ static void playCutscene(C3D_RenderTarget* top, Ending* e)
 			if (endingIsDone(e) || holdToSkipTriggered(&skip))
 				stageSwitchToContext(END_STAGE_FADE);
 		}
-		audioTick(FRAME_TIME);
+		if (!gContextSwitched) // (the switch's last update: its audio tick after the next context's load)
+			audioTick(FRAME_TIME);
 		frameBegin2D();
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C2D_SceneBegin(top);
@@ -5076,13 +5080,18 @@ static void drawTitleCardFrame(C3D_RenderTarget* top, const TitleCard* tc, float
 // SwitchToContext to a stage and the card's ticks: the card fades in from black; once in, the title card jingle
 // plays, its voice line a second later, and it stays until its song's 6 seconds are up. (The game loads the stage
 // meanwhile. Here all of it is loaded first, the card's pictures before the stage's (they'd find no room after:
-// its corners take 12 MB), then the card plays, and titleCardOut fades it out.) The card back (NULL: none).
-static TitleCard* titleCardIn(C3D_RenderTarget* top, TitleCard* tc)
+// its corners take 12 MB), then the card plays, and titleCardOut fades it out.) The card back (NULL: none). ticked: the
+// switch's last update (the load's, the card's first tick) drawn already, black, by the context before.
+static TitleCard* titleCardIn(C3D_RenderTarget* top, TitleCard* tc, bool ticked)
 {
 	if (!tc)
 		return NULL;
 	float fade = TITLE_CARD_FADE, song = TITLE_CARD_SONG, delayVO = 1;
 	bool fadedIn = false, playedJingle = false;
+	if (ticked) {
+		fade -= FRAME_TIME;
+		titleCardTick(tc, FRAME_TIME);
+	}
 	while (aptMainLoop()) {
 		hidScanInput();
 		if (!fadedIn) {
@@ -5359,7 +5368,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	while (!quit && aptMainLoop()) {
 		if (needLoad) {
 			needLoad = false;
-			frontendFinishGameSwitch(top); // (the last stage's switch to this one: its last update's audio tick and frame)
+			// (the switch to this stage's last update: its load. GameContextManager ticks the title card in it, so an owed
+			// one (a game loop's) is the card's first frame; one drawn already (black: a front end's, a cutscene's) had
+			// the card's first tick, a front end's audio tick still to do; none (the app's start, a replay's reload): a
+			// black frame while it loads)
+			int switchFrame = frontendTakeSwitch();
+			if (switchFrame == 1)
+				frontendFinishSwitch();
 #ifdef INPUT_RECORDER
 			recLoadStart(&stageIndex, &character); // (a replay's: its stage, character and the rest as they were)
 #endif
@@ -5407,11 +5422,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				printf("\x1b[31mNo stages found.\x1b[0m START for the menu.\n");
 			} else {
 				const TchrCharacter* chr = &chars.chars[character];
-				// (black while it loads: the title card comes after)
-				frameBegin2D();
-				C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-				C2D_SceneBegin(top);
-				C3D_FrameEnd(0);
+				// (black while it loads: the title card comes after. After a switch the screen's black already)
+				if (switchFrame == 0) {
+					frameBegin2D();
+					C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+					C2D_SceneBegin(top);
+					C3D_FrameEnd(0);
+				}
 				printf("Loading %s...\n", stagePaths[stageIndex]);
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				loadLevelBanks(levelPath, chr->animSet);
@@ -5587,7 +5604,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					            linearSpaceFree() / 1048576.0f);
 				if (loaded) {
 					// The stage's title card, then its music
-					titleCardOut(top, titleCardIn(top, card));
+					titleCardOut(top, titleCardIn(top, card, switchFrame == 1));
 					// (the preload's sheets that didn't fit beside the card's, loaded now it's gone: behind the
 					// black, not as the stage plays)
 					int retried = 0;
@@ -5766,9 +5783,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				continue;
 			}
 		} else if (quitFade >= 0) {
-			// SwitchToContext(main menu, 1 s, black): the music fading with it, then the title
-			quitFade += FRAME_TIME;
-			if (quitFade >= 1) {
+			// SwitchToContext(main menu or world map, 1 s, black): faded out, the switch (Stage.Uninit's StopMusic(1.5),
+			// the next context's load: its audio tick and frame that context's)
+			if (gContextSwitched) {
+				gContextSwitching = gContextSwitched = false;
+				audioStopMusic(1.5f);
+				frontendGameSwitched();
 				quitFade = -1;
 				quit = true;
 				toTitle = true;
@@ -5799,9 +5819,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				pauseClose();
 				paused = false;
 			} else if (r == PAUSE_QUIT || r == PAUSE_MAP) {
+				// (SwitchToContext(the main menu or the world map, 1 s, black, the music faded): the stage no longer
+				// ticked, the pause menu under the fade)
 				quitFade = 0;
 				quitToMap = r == PAUSE_MAP;
-				audioStopMusic(1);
+				stageSwitchToContext(1);
 			} else if (r == PAUSE_DEBUG) {
 				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 				                    .difficulty = gDifficulty };
@@ -5933,15 +5955,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					saveWrite();
 					static const int kEnds[4] = { STORY_END_RETRY, STORY_END_MAP, STORY_END_SELECT_HERO,
 					                              STORY_END_MAIN_MENU };
-					int g = frontendStoryGameOver(top);
-					frontendFinishSwitch(); // (its switch's last update's audio tick: nothing asked for at the next's load)
+					int g = frontendStoryGameOver(top); // (its switch's last update: the next context's to finish)
 					story->ended = g >= 0 && g < 4 ? kEnds[g] : STORY_END_QUIT;
 					quit = true;
 					continue;
 				}
 				saveWriteLater(); // (Stage.Uninit's)
-				int r = frontendGameOver(top, &gContinuesLeft);
-				frontendFinishSwitch(); // (its switch's last update's audio tick: nothing asked for at the next's load)
+				int r = frontendGameOver(top, &gContinuesLeft); // (its switch's last update: the next context's to finish)
 				if (r == 1) {
 					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
 					gArcadeInfo.carry = true;
@@ -6231,8 +6251,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			if (overlay)
 				drawCollision(st, drawX, drawY);
-			if (quitFade >= 0)
-				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (quitFade > 1 ? 1 : quitFade))));
 		}
 		stageSetStereo(0);
 		C3D_FrameEnd(0);
@@ -6598,10 +6616,14 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 {
 	consoleClear();
 	printf("Loading...\n");
-	frameBegin2D(); // (black while it loads)
-	C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-	C2D_SceneBegin(top);
-	C3D_FrameEnd(0);
+	// (black while it loads: none of its own after a front end's switch, whose last update's frame (black) it drew;
+	// an owed one's (a game loop's switch) is this one)
+	if (frontendTakeSwitch() != 1) {
+		frameBegin2D();
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		C3D_FrameEnd(0);
+	}
 	Characters chars;
 	void* attackBlob = NULL;
 	AttackList attacks;
@@ -6761,6 +6783,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 		gContextLoading = true;
 		gContextSkips = 2;
 	}
+	gContextSwitching = gContextSwitched = false;
 	float exitFade = -1;
 	bool closing = false;
 	u64 lastFrameEnd = svcGetSystemTick();
@@ -6770,16 +6793,21 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 		gHtpHeld = hidKeysHeld();
 		float tickMs = 0; // (this frame's update time, for the playtest log)
 		if (exitFade >= 0) {
-			// (Exit's SwitchToContext: the How To Play no longer ticked, a second's black, the music fading with it)
-			exitFade += FRAME_TIME;
-			audioTick(FRAME_TIME);
-			if (exitFade >= HTP_EXIT_FADE)
+			// (Exit's SwitchToContext: the How To Play no longer ticked, a second's black, the music fading with it;
+			// faded out, the switch: the next context's load, its audio tick and frame that context's)
+			stageContextTick();
+			if (gContextSwitched) {
+				gContextSwitching = gContextSwitched = false;
+				frontendGameSwitched();
 				break;
+			}
+			howToPlayControllersTick(&gHtp, FRAME_TIME); // (PlayerManager.Tick: every update)
+			audioTick(FRAME_TIME);
 		} else {
 			u64 tickStart = svcGetSystemTick();
 			// ContextManager.Tick: the updates that return first (the load's last two, the one after the fade in's
 			// in), else its fade, then the How To Play's tick
-			bool ticked = stageContextTick();
+			bool ticked = !stageContextTick(); // (stageContextTick: true when ContextManager returns first)
 			// (the local player's controller: the pages' LB and RB, the 3DS's L and R)
 			gHtp.flipBackPressed = ticked && (down & KEY_L) != 0;
 			gHtp.flipNextPressed = ticked && (down & KEY_R) != 0;
@@ -6808,11 +6836,11 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 			audioTick(FRAME_TIME);
 			if (gHtp.exited) {
 				exitFade = 0;
-				audioStopMusic(HTP_EXIT_FADE);
+				stageSwitchToContext(HTP_EXIT_FADE);
 			}
 			tickMs = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 		}
-		htpDraw(top, st, scene, cam, &view, exitFade);
+		htpDraw(top, st, scene, cam, &view, -1); // (Exit's fade: ContextManager's, drawn with it)
 		// (the playtest log: this frame, if it was slow, at its first player)
 		u64 now = svcGetSystemTick();
 		float frameMs = (now - lastFrameEnd) / (float)CPU_TICKS_PER_MSEC;

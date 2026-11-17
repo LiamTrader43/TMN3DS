@@ -6,6 +6,7 @@ static ButtonGlyph gSvWindow;  // Menu/Window/WindowNinePatch (the screens' Nine
 static bool        gSvWindowKept; // (...loaded with the menus: kept by svScreenClose)
 static float*      gSvRatio;   // (the screen's AnimatedGaugeBars: each control's ratio)
 static float*      gSvBoxW;    // (a NinePatchControl's width when not its Size's: > 0)
+static float*      gSvBoxH;    // (...and its height)
 static int*        gSvBarRow;  // (...its bar's palette row; 0: its own)
 static FeMenu*     gSvMenu;    // (the screen they're for)
 
@@ -99,7 +100,8 @@ static void svNinePatch(FeMenu* m, int i, float x, float y)
 {
 	const MenuControlData* d = &m->menu.controls[i];
 	float w = gSvBoxW && gSvBoxW[i] > 0 ? gSvBoxW[i] : (float)d->box[2];
-	drawNinePatch(&gSvWindow, 8, x, y, w, (float)d->box[3]);
+	float h = gSvBoxH && gSvBoxH[i] > 0 ? gSvBoxH[i] : (float)d->box[3];
+	drawNinePatch(&gSvWindow, 8, x, y, w, h);
 }
 
 static bool svDrawControl(FeMenu* m, int i, float x, float y)
@@ -128,6 +130,7 @@ static void svScreenOpen(FeMenu* m)
 	gSvRatio = calloc((size_t)m->count, sizeof(float));
 	gSvBarRow = calloc((size_t)m->count, sizeof(int));
 	gSvBoxW = calloc((size_t)m->count, sizeof(float));
+	gSvBoxH = calloc((size_t)m->count, sizeof(float));
 	for (int i = 0; gSvRatio && i < m->count; i++)
 		gSvRatio[i] = 1;
 	if (!gSvWindow.ok)
@@ -142,9 +145,11 @@ static void svScreenClose(void)
 	free(gSvRatio);
 	free(gSvBarRow);
 	free(gSvBoxW);
+	free(gSvBoxH);
 	gSvRatio = NULL;
 	gSvBarRow = NULL;
 	gSvBoxW = NULL;
+	gSvBoxH = NULL;
 	gSvMenu = NULL;
 	if (!gSvWindowKept)
 		freeGlyph(&gSvWindow);
@@ -956,6 +961,11 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 // score and time; then Try Again or Abandon ----
 
 #define SV_BANNERS 4
+// (the 3DS's results layout: the progression panel's height cut to its one row and the banners up as much; the banners'
+// contents moved left, their yellow band less)
+#define SV_PANEL_CUT 45
+#define SV_BANNER_DX (-53)
+#define SV_BAND_DX   37
 typedef struct {
 	bool  shown;
 	float showTimer, animateTimer, shiftUp, y; // (y: its InitialPosition's)
@@ -1122,7 +1132,10 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	memset(&gSvBanners, 0, sizeof(gSvBanners));
 	gSvBanners.showDuration = gSurvBannerShowDuration > 0 ? gSurvBannerShowDuration : 3;
 	// (the 3DS's screen: the game screen's left 400 px, the title centered on it; the progression panel narrowed to its
-	// one player's row (the game's 273 px hold two), its title centered over that)
+	// one player's row (the game's 273 x 85 px hold six), its title centered over that; the unlock banners up under it,
+	// their four rows clear of the prompts, and their contents 53 px left (the widest, the third crystal set's reward
+	// with its palette's square, ending at x 396, not 449), their yellow band 37 px right of that (starting at x 177,
+	// where the left panels end: fading in behind the hero's face, running off the screen's edge))
 	float ox = 0, oy = (float)(SCREEN_H - HUD_H) / 2;
 	int title = find(m, "Title", -1);
 	if (title >= 0)
@@ -1131,15 +1144,20 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	if (rightPanel >= 0 && gSvBoxW) {
 		const MenuControlData* d = &m->menu.controls[rightPanel];
 		gSvBoxW[rightPanel] = 141;
+		gSvBoxH[rightPanel] = (float)d->box[3] - SV_PANEL_CUT;
 		int t = find(m, "CrystalProgressionTitle", rightPanel);
 		if (t >= 0)
 			c[t].dx = (float)d->x + 141.0f / 2 - (float)d->x - (float)d->box[2] / 2;
+	}
+	if (bannerGroup >= 0) {
+		c[bannerGroup].dx = SV_BANNER_DX;
+		c[bannerGroup].dy = -SV_PANEL_CUT;
 	}
 	audioPlayMusic("Survival_Result", "Survival_Result_Intro", true, true, 1);
 	enum { RES_ANIMATING, RES_IDLE } state = RES_ANIMATING;
 	enum { LU_NONE, LU_WHITE, LU_VFX, LU_DONE } luDesired = LU_NONE, luCurrent = LU_NONE;
 	int pendingGains = 0;
-	float timer = 0, luTimer = 0;
+	float timer = 0; // (StateAnimating's _timer: the crystal count's and the level up's white fade's, shared)
 	int leaveResult = 1;
 	bool paletteChecked = false;
 	ctxStartFromGame(top); // (its music asked for at its Reset, above)
@@ -1170,6 +1188,12 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 				if (pendingGains > 0 && !skip) {
 					// UpdateLevelUp: the white icon and bar fading in over the level's, its sparkle, the level gained
 					if (luDesired != LU_NONE) {
+						if (luCurrent == LU_WHITE) { // (leaving the white fade: its icon and bar hidden, the sparkle over the level's own)
+							if (lvIcon >= 0)
+								c[lvIcon].visible = false;
+							if (lvBar >= 0)
+								c[lvBar].visible = false;
+						}
 						luCurrent = luDesired;
 						luDesired = LU_NONE;
 						if (luCurrent == LU_WHITE) {
@@ -1184,7 +1208,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 								svPlace(m, lvBar, m->menu.controls[gauge0].x + c[gauge0].dx, m->menu.controls[gauge0].y + c[gauge0].dy);
 								c[lvBar].color = C2D_Color32(255, 255, 255, 0);
 							}
-							luTimer = 0;
+							timer = 0; // (the progress's own timer: what's left of the fade delays the next crystal)
 						} else if (luCurrent == LU_VFX) {
 							if (lvVfx >= 0 && levelIcon0 >= 0) {
 								c[lvVfx].visible = true;
@@ -1203,16 +1227,11 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 								if (gauge0 >= 0)
 									gSvRatio[gauge0] = 1;
 							}
-						} else if (luCurrent == LU_DONE) {
-							if (lvIcon >= 0)
-								c[lvIcon].visible = false;
-							if (lvBar >= 0)
-								c[lvBar].visible = false;
 						}
 					}
 					if (luCurrent == LU_WHITE) {
-						luTimer += FRAME_TIME;
-						float a = luTimer / 0.12f;
+						timer += FRAME_TIME;
+						float a = timer / 0.12f;
 						a = a > 1 ? 1 : a;
 						if (lvIcon >= 0)
 							c[lvIcon].color = C2D_Color32(255, 255, 255, (u8)(255 * a));
@@ -1356,7 +1375,8 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 			for (int p = 0; p < 2; p++)
 				if (parts[p] >= 0 && c[parts[p]].set >= 0)
 					animDrawFrameColored(&gSets[c[parts[p]].set].view, 0, animatorFrame(&c[parts[p]].anim),
-					                     floorf(ox + bx + m->menu.controls[parts[p]].x), floorf(oy + by + m->menu.controls[parts[p]].y),
+					                     floorf(ox + bx + (p == 0 ? SV_BAND_DX : 0) + m->menu.controls[parts[p]].x),
+					                     floorf(oy + by + m->menu.controls[parts[p]].y),
 					                     DEPTH, false, -1, p == 1 ? withAlpha(ch->menuColor, a) : white);
 			int face = find(m, "UnlockPlayerIcon", bannerGroup);
 			int fs = loadSet(path, r->palette), ff = svFirstFrame(fs, anim);

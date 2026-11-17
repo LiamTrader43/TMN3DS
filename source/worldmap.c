@@ -2831,6 +2831,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 			break;
 	}
 	gContextLoading = false; // (the screens after it: not a context)
+	if (H.leaving) // (its last frame the faded out one: the switch's last update, the next's load, left to that context)
+		frontendGameSwitched();
 	if (H.result == WORLDMAP_STAGE)
 		*stage = H.stage;
 	audioStopMusic(0);
