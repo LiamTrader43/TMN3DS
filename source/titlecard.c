@@ -296,24 +296,44 @@ void titleCardDraw(const TitleCard* tc, float fade)
 static bool     gBottomShown;
 static uint8_t* gBottomGrey;  // the picture held back for the card's fade in (titleCardBottomFade), or NULL
 static float    gBottomShade = -1; // (the shade last written: -1 none)
+// The fade out at the stage's end (titleCardBottomFadeOut): the picture read back off the screen, the shade last
+// written, and where it's at (0 not begun, 1 fading, 2 done: black)
+static uint8_t* gBottomOutGrey;
+static float    gBottomOutShade;
+static int      gBottomOut;
 
 bool titleCardBottomShown(void) { return gBottomShown; }
 
-// The held picture on the screen at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it,
-// the top screen's u8 alpha), from its grey (the green's 6 bits; red and blue its top 5, as the 3DS's own RGB565 of a
-// grey has them)
-static void bottomWrite(float shown)
+// A picture on the screen at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it, or of
+// the context's fade to black, the top screen's u8 alpha), from its grey (the green's 6 bits; red and blue its top 5,
+// as the 3DS's own RGB565 of a grey has them)
+static void bottomWrite(const uint8_t* grey, float shown)
 {
 	u16 fbW, fbH;
 	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
-	if (!fb || !gBottomGrey)
+	if (!fb || !grey)
 		return;
 	u32 count = (u32)fbW * fbH, k = 255u - (u8)(255.0f * (1.0f - (shown < 0 ? 0 : shown > 1 ? 1 : shown)));
 	for (u32 i = 0; i < count; i++) {
-		u32 g = ((u32)gBottomGrey[i] * k + 127) / 255;
+		u32 g = ((u32)grey[i] * k + 127) / 255;
 		fb[i] = (u16)(((g >> 1) << 11) | (g << 5) | (g >> 1));
 	}
 	GSPGPU_FlushDataCache(fb, count * 2);
+}
+
+// The bottom screen's grey, a byte a pixel (NULL: another format, no room, or a pixel that isn't grey)
+static uint8_t* bottomGrey(const u16* px, u32 count)
+{
+	uint8_t* grey = malloc(count);
+	for (u32 i = 0; grey && i < count; i++) {
+		u32 g = (px[i] >> 5) & 63;
+		if ((u32)(px[i] >> 11) != g >> 1 || (u32)(px[i] & 31) != g >> 1) {
+			free(grey);
+			return NULL;
+		}
+		grey[i] = (uint8_t)g;
+	}
+	return grey;
 }
 
 void titleCardBottomFade(float shown)
@@ -327,24 +347,57 @@ void titleCardBottomFade(float shown)
 	if (gBottomShade < 0)
 		consoleClear();
 	if (shown >= 1) { // (in: the picture as drawn, its copy gone)
-		bottomWrite(1);
+		bottomWrite(gBottomGrey, 1);
 		free(gBottomGrey);
 		gBottomGrey = NULL;
 		gBottomShade = -1;
 		return;
 	}
 	if (shown != gBottomShade) {
-		bottomWrite(shown);
+		bottomWrite(gBottomGrey, shown);
 		gBottomShade = shown;
+	}
+}
+
+void titleCardBottomFadeOut(float shown)
+{
+	if (!gBottomShown || gBottomOut == 2)
+		return;
+	if (gBottomOut == 0) {
+		titleCardBottomFade(1); // (its fade in, if not done: in full first)
+		u16 fbW, fbH;
+		const u16* px = (const u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+		gBottomOutGrey = px && gfxGetScreenFormat(GFX_BOTTOM) == GSP_RGB565_OES ? bottomGrey(px, (u32)fbW * fbH) : NULL;
+		if (!gBottomOutGrey) { // (not the picture alone, say text printed over it: black at once)
+			consoleClear();
+			gBottomOut = 2;
+			return;
+		}
+		gBottomOut = 1;
+		gBottomOutShade = 1;
+	}
+	if (shown < 0)
+		shown = 0;
+	if (shown != gBottomOutShade) {
+		bottomWrite(gBottomOutGrey, shown);
+		gBottomOutShade = shown;
+	}
+	if (shown <= 0) { // (out: black, its copy gone)
+		free(gBottomOutGrey);
+		gBottomOutGrey = NULL;
+		gBottomOut = 2;
 	}
 }
 
 bool titleCardShowOnBottom(const TitleCard* tc)
 {
-	// (a picture still held: done with, this one's in its place)
+	// (a picture still held: done with, this one's in its place; one fading out the same)
 	free(gBottomGrey);
 	gBottomGrey = NULL;
 	gBottomShade = -1;
+	free(gBottomOutGrey);
+	gBottomOutGrey = NULL;
+	gBottomOut = 0;
 	gBottomShown = false;
 	if (!tc || !tc->background.hasView || tc->background.ctl < 0) {
 		consoleClear();
@@ -389,23 +442,13 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 	// pixels kept a byte each (the cards' pictures are all grey; one that isn't, or another screen format, is just
 	// shown now)
 	if (kept) {
-		u32 count = (u32)fbW * fbH;
-		const u16* px = (const u16*)fb;
-		uint8_t* grey = malloc(count);
-		bool isGrey = grey != NULL;
-		for (u32 i = 0; isGrey && i < count; i++) {
-			u32 g = (px[i] >> 5) & 63;
-			isGrey = (u32)(px[i] >> 11) == g >> 1 && (u32)(px[i] & 31) == g >> 1;
-			if (isGrey)
-				grey[i] = (uint8_t)g;
-		}
-		if (isGrey) {
+		uint8_t* grey = bottomGrey((const u16*)fb, (u32)fbW * fbH);
+		if (grey) {
 			gBottomGrey = grey;
 			gBottomShade = -1;
 			memcpy(fb, kept, fbBytes);
 			GSPGPU_FlushDataCache(fb, fbBytes);
 		} else { // (shown now: the console's cursor home, the picture back over the clear)
-			free(grey);
 			memcpy(kept, fb, fbBytes);
 			consoleClear();
 			memcpy(fb, kept, fbBytes);

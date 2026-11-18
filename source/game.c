@@ -5431,7 +5431,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					C2D_SceneBegin(top);
 					C3D_FrameEnd(0);
 				}
-				printf("Loading %s...\n", stagePaths[stageIndex]);
+				printf("Loading...\n");
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				loadLevelBanks(levelPath, chr->animSet);
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
@@ -6251,6 +6251,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				const uint8_t* cc = gContextFade.color;
 				C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(cc[0], cc[1], cc[2], (u8)(contextFadeIntensity() * 255.0f)));
 			}
+			// (the bottom screen's picture with it at the stage's end, its switch's fade to black; black once that's out,
+			// as the top is from then on)
+			if (hudState == 6)
+				titleCardBottomFadeOut(1 - contextFadeIntensity());
+			else if (hudState >= 7 && hudState != 14)
+				titleCardBottomFadeOut(0);
 			if (overlay)
 				drawCollision(st, drawX, drawY);
 		}
