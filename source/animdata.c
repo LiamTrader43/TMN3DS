@@ -5,6 +5,75 @@
 #include <string.h>
 
 #define DELAY_EPSILON 1e-05f
+#define NAME_INDEX_EMPTY 0xFFFF
+
+// (FNV-1a of the name in lower case: names equal ignoring case hash the same)
+static uint32_t nameHash(const char* s)
+{
+	uint32_t h = 2166136261u;
+	for (; *s; s++)
+		h = (h ^ (uint32_t)tolower((unsigned char)*s)) * 16777619u;
+	return h;
+}
+
+// animFind's table. The animations go in in order, so of the names equal ignoring case (one probe sequence) the first
+// is met first: the one the search in order finds. (Speed only: a set without one is searched in order.)
+static void buildNameIndex(AnimSet* set)
+{
+	int n = set->hdr->animCount;
+	if (n < 8 || n >= NAME_INDEX_EMPTY)
+		return;
+	uint32_t size = 16;
+	while (size < (uint32_t)n * 2)
+		size <<= 1;
+	uint16_t* t = malloc(size * sizeof(uint16_t));
+	if (!t)
+		return;
+	memset(t, 0xFF, size * sizeof(uint16_t));
+	for (int i = 0; i < n; i++) {
+		uint32_t k = nameHash(set->strings + set->anims[i].name) & (size - 1);
+		while (t[k] != NAME_INDEX_EMPTY)
+			k = (k + 1) & (size - 1);
+		t[k] = (uint16_t)i;
+	}
+	set->nameIndex = t;
+	set->nameIndexMask = size - 1;
+}
+
+// Each animation's attack reach (AnimatedObject2d.GetAttackBoxReach: the union of its frames' attack boxes named "", in
+// order; empty if none), as character.c's animAttackReach works it out, once. (Speed only: an enemy's Reset asks for its
+// attacks' reach; a stampede spawns rats by the dozen.)
+static void buildAttackReach(AnimSet* set)
+{
+	const TanmHeader* h = set->hdr;
+	if (!h->boxCount || !h->animCount)
+		return;
+	int32_t* out = malloc((size_t)h->animCount * 4 * sizeof(int32_t));
+	if (!out)
+		return;
+	for (int a = 0; a < h->animCount; a++) {
+		const TanmAnim* an = &set->anims[a];
+		int x = 0, y = 0, w = 0, ht = 0;
+		for (int f = 0; f < an->frameCount; f++) {
+			const TanmFrame* fr = &set->frames[an->firstFrame + f];
+			for (int i = 0; i < fr->attackCount; i++) {
+				const TanmBox* b = &set->boxes[fr->boxFirst + i];
+				if (set->strings[b->name] != 0)
+					continue;
+				int bx = b->x, by = b->y, bw = b->w, bh = b->h;
+				if (w == 0 && ht == 0 && x == 0 && y == 0) { // (rectIsEmpty: the box itself; else rectUnion)
+					x = bx, y = by, w = bw, ht = bh;
+				} else {
+					int ux = x < bx ? x : bx, uy = y < by ? y : by;
+					int r = x + w > bx + bw ? x + w : bx + bw, bt = y + ht > by + bh ? y + ht : by + bh;
+					x = ux, y = uy, w = r - ux, ht = bt - uy;
+				}
+			}
+		}
+		out[a * 4] = x, out[a * 4 + 1] = y, out[a * 4 + 2] = w, out[a * 4 + 3] = ht;
+	}
+	set->attackReach = out;
+}
 
 bool animDataParse(AnimSet* set, void* blob, size_t size)
 {
@@ -34,6 +103,8 @@ bool animDataParse(AnimSet* set, void* blob, size_t size)
 		animDataFree(set);
 		return false;
 	}
+	buildNameIndex(set);
+	buildAttackReach(set);
 	return true;
 }
 
@@ -53,6 +124,8 @@ const AnimSet* animEmptySet(void)
 void animDataFree(AnimSet* set)
 {
 	free(set->blob);
+	free(set->nameIndex);
+	free(set->attackReach);
 	memset(set, 0, sizeof(*set));
 }
 
@@ -71,6 +144,13 @@ static bool equalsIgnoreCase(const char* a, const char* b)
 
 int animFind(const AnimSet* set, const char* name)
 {
+	if (set->nameIndex) {
+		uint32_t m = set->nameIndexMask;
+		for (uint32_t k = nameHash(name) & m; set->nameIndex[k] != NAME_INDEX_EMPTY; k = (k + 1) & m)
+			if (equalsIgnoreCase(animString(set, set->anims[set->nameIndex[k]].name), name))
+				return set->nameIndex[k];
+		return -1;
+	}
 	for (int i = 0; i < set->hdr->animCount; i++)
 		if (equalsIgnoreCase(animString(set, set->anims[i].name), name))
 			return i;

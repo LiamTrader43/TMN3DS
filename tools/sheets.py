@@ -342,18 +342,33 @@ class Atlas:
         self.sheet_groups = []
         self.palettes = []
         self._keys = {}    # content hash -> its color keys and their set (palettize)
+        self._pclass = {}  # content hash -> its palette class (add's pclass; 0 unless given)
 
-    def add(self, img, off_x, off_y, group=0, cell=0):
+    def add(self, img, off_x, off_y, group=0, cell=0, pclass=0):
         """Add an image drawn with its top-left at (off_x, off_y). Returns a list of (key, x, y) pieces.
         Images of the same group are packed next to each other (an image already added keeps its group).
-        cell > 0 cuts the image into the rectangles of cover(img, cell) (drawn as separate pieces)."""
-        t = trim(img)
-        if t is None:
-            return []
-        img, dx, dy = t
-        parts = [(img, 0, 0)]
-        if cell:
-            parts = [(img[y:y + h, x:x + w], x, y) for x, y, w, h in cover(img, cell)]
+        cell > 0 cuts the image into the rectangles of cover(img, cell) (drawn as separate pieces); cell < 0 cuts it on
+        a fixed grid of -cell pixels from its top left corner, untrimmed (each tile then trimmed): frames much alike
+        share their tiles that are the same.
+        pclass: palettized, images of each class get palettes (and so sheets) of their own: a few colors apart from a
+        colorful rest go on L4 sheets (an image already added keeps its class)."""
+        if cell < 0:
+            n = -cell
+            parts = []
+            for y in range(0, img.shape[0], n):
+                for x in range(0, img.shape[1], n):
+                    t = trim(img[y:y + n, x:x + n])
+                    if t is not None:
+                        parts.append((t[0], x + t[1], y + t[2]))
+            dx = dy = 0
+        else:
+            t = trim(img)
+            if t is None:
+                return []
+            img, dx, dy = t
+            parts = [(img, 0, 0)]
+            if cell:
+                parts = [(img[y:y + h, x:x + w], x, y) for x, y, w, h in cover(img, cell)]
         tiles = [tile for part, x, y in parts for tile in split(part, off_x + dx + x, off_y + dy + y)]
         pieces = []
         for tile, px, py in tiles:
@@ -368,6 +383,8 @@ class Atlas:
                 key = hashlib.sha1(part.tobytes() + struct.pack("<2i", *part.shape[:2]) +
                                    (b"" if len(parts) == 1 else bytes([translucent]))).digest()
                 self.unique.setdefault(key, (part, translucent, group))
+                if pclass:
+                    self._pclass.setdefault(key, pclass)
                 pieces.append((key, px + qx, py + qy))
         return pieces
 
@@ -413,6 +430,13 @@ class Atlas:
             return []
         if not self.palettize:
             return [(None, items)]
+        classes = sorted(set(self._pclass.get(it[0], 0) for it in items))
+        if len(classes) > 1:  # (each class's palettes its own)
+            return [p for c in classes for p in self._class_parts([it for it in items if self._pclass.get(it[0], 0) == c])]
+        return self._class_parts(items)
+
+    def _class_parts(self, items):
+        """_parts for images of one palette class"""
         every = set()
         for it in items:
             every |= self._keys_of(it[0])[1]

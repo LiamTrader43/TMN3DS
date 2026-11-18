@@ -54,6 +54,19 @@ TANM_ANIM_APART = 4
 
 SHEET_PER_ANIM = {"2d/Animations/FX/Attack/Attack", "2d/Animations/Cutscene/BossBanners/BossBanners"}
 
+# Animations cut their own way, per set: (its animations, lowercase; their cell (Atlas.add's: > 0 smaller cells than
+# the rest, < 0 a fixed grid); a palette of their own). Survival backdrops, the most memory of their dimensions:
+# - the winter bridge's snow: four quarters of the screen, 273 frames each, 3 colors, ~2% of its pixels visible: 16.7 M
+#   sheet pixels in 16-pixel cells (L8, with the bridge's colors), 4.4 M in 8-pixel ones, on L4 sheets of their own
+#   (the set 18.2 MB -> 2.8 MB of graphics memory; its pieces about 1 MB more of the heap, ~86 a frame instead of ~30);
+# - the elevator's wall: 146 frames of 273 x 294, much alike: 32-pixel tiles, the same ones kept once (the set 16 MB
+#   -> about 5 MB; ~90 pieces a frame).
+SPARSE_ANIMS = {
+    "anim/BG/Survival/Edo/BridgeWinter/BridgeWinter.anm": (
+        {"snowtopleft", "snowtopright", "snowbottomleft", "snowbottomright"}, 8, True),
+    "anim/BG/Survival/SciFi/Elevator/Elevator.anm": ({"scroll"}, -32, False),
+}
+
 
 def effect_subset_path(set_path):
     """The romfs path of a set's effects-only subset (None if it has none). set_path: the game's AnimationSet."""
@@ -113,6 +126,8 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False, kee
     rare = [rare_anim[i] for i, anim in enumerate(doc["animations"]) for _ in anim["frames"]]
     # (the others' frames added first: a piece they share stays on the others' sheets)
     order = sorted(range(len(frames)), key=lambda fi: rare[fi])
+    sparse_names, sparse_cell, sparse_palette = SPARSE_ANIMS.get(out_rel, (set(), 0, False))
+    sparse = [anim["name"].lower() in sparse_names for anim in doc["animations"] for _ in anim["frames"]]
 
     def layout(cell):
         atlas = Atlas(indexed=palette is not None, sheet_per_group=own_sheets, apart=(-1,), palettize=True)
@@ -126,7 +141,8 @@ def pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache, effects=False, kee
                 pieces = []
                 if w > 0 and h > 0 and tex is not None:
                     pieces = atlas.add(tex[y:y + h, x:x + w], round(fr["pos"][0]), round(fr["pos"][1]),
-                                       -1 if rare[fi] else frame_group[fi] if by_anim else 0, cell)
+                                       -1 if rare[fi] else frame_group[fi] if by_anim else 0,
+                                       sparse_cell if sparse[fi] else cell, 1 if sparse[fi] and sparse_palette else 0)
                 frame_pieces[v * len(frames) + fi] = pieces
         return atlas, frame_pieces
 

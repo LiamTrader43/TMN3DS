@@ -2576,57 +2576,19 @@ int worldMapStageSecrets(const char* stage)
 	return secrets;
 }
 
-void worldMapCollectibleFound(const uint8_t id[16])
-{
-	size_t size;
-	char* raw = dataReadFile("worldmap.txt", &size);
-	char* t = raw ? realloc(raw, size + 1) : NULL;
-	if (!t) {
-		free(raw);
-		return;
-	}
-	t[size] = 0;
-	// (the collectibles' types, the side missions asking for each type: just these of the file, the collectibles' into
-	// the map's table: the map isn't running)
-	enum { MAX_SIDE = 8 };
-	struct { uint8_t id[16]; char type[16]; } side[MAX_SIDE];
-	int sideCount = 0;
-	char type[16] = "";
-	M.collectibleCount = 0;
-	char* save = NULL;
-	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-		char* f[24];
-		int n = fields(line, f, 24);
-		if (f[0][0] == 'K' && n >= 3 && M.collectibleCount < MAX_COLLECTIBLES) {
-			parseGuid(f[1], M.collectibles[M.collectibleCount].id);
-			snprintf(M.collectibles[M.collectibleCount].type, sizeof(type), "%s", f[2]);
-			if (!memcmp(M.collectibles[M.collectibleCount].id, id, 16))
-				snprintf(type, sizeof(type), "%s", f[2]);
-			M.collectibleCount++;
-		} else if (f[0][0] == 'W' && f[1][0] == 'M' && n >= 16 && sideCount < MAX_SIDE) {
-			parseGuid(f[3], side[sideCount].id);
-			snprintf(side[sideCount++].type, sizeof(type), "%s", f[15]);
-		}
-	}
-	free(t);
-	int total = collectiblesOfType(type, false);
-	if (type[0] && total > 0 && collectiblesOfType(type, true) >= total) {
-		SaveGame* s = saveGet(); // (OnSideMissionRedeemable: GameSettings.GetSideMissionID, the type's side mission)
-		for (int i = 0; i < sideCount; i++)
-			if (!strcmp(side[i].type, type))
-				saveAddGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)side[i].id);
-	}
-}
-
-// The cameos' and collectibles' ids and types (worldmap.txt's C and K lines), read once: what a pickup during play
-// counts by, without an SD card read then
+// The cameos' and collectibles' ids and types (worldmap.txt's C and K lines) and the side missions' types (its WM
+// lines), read once as a story stage loads (worldMapReadPickups): what a pickup during play counts by, without an SD
+// card read then (an Old 3DS's open and read of the file took the update to ~29 ms)
 #define PICKUP_LIST_MAX 96
+#define PICKUP_SIDE_MAX 8
 static struct {
 	uint8_t id[16];
 	char    type[16];
 	bool    cameo;
 } gPickupList[PICKUP_LIST_MAX];
 static int  gPickupListCount;
+static struct { uint8_t id[16]; char type[16]; } gPickupSide[PICKUP_SIDE_MAX];
+static int  gPickupSideCount;
 static bool gPickupListRead;
 
 static void readPickupList(void)
@@ -2644,6 +2606,13 @@ static void readPickupList(void)
 	for (char* line = strtok_r(t, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
 		char* f[24];
 		int n = fields(line, f, 24);
+		if (f[0][0] == 'W' && n >= 16 && f[1][0] == 'M') {
+			if (gPickupSideCount < PICKUP_SIDE_MAX) {
+				parseGuid(f[3], gPickupSide[gPickupSideCount].id);
+				snprintf(gPickupSide[gPickupSideCount++].type, sizeof(gPickupSide[0].type), "%s", f[15]);
+			}
+			continue;
+		}
 		if ((f[0][0] != 'C' && f[0][0] != 'K') || n < 3 || gPickupListCount >= PICKUP_LIST_MAX)
 			continue;
 		parseGuid(f[1], gPickupList[gPickupListCount].id);
@@ -2653,10 +2622,40 @@ static void readPickupList(void)
 	free(t);
 }
 
-void worldMapUpdatePickupStat(bool cameo)
+void worldMapReadPickups(void)
 {
 	if (!gPickupListRead)
 		readPickupList();
+}
+
+void worldMapCollectibleFound(const uint8_t id[16])
+{
+	worldMapReadPickups();
+	// (the collectibles' types, the side missions asking for each type, the collectibles' into the map's table: the
+	// map isn't running)
+	char type[16] = "";
+	M.collectibleCount = 0;
+	for (int i = 0; i < gPickupListCount && M.collectibleCount < MAX_COLLECTIBLES; i++) {
+		if (gPickupList[i].cameo)
+			continue;
+		memcpy(M.collectibles[M.collectibleCount].id, gPickupList[i].id, 16);
+		snprintf(M.collectibles[M.collectibleCount].type, sizeof(type), "%s", gPickupList[i].type);
+		if (!memcmp(gPickupList[i].id, id, 16))
+			snprintf(type, sizeof(type), "%s", gPickupList[i].type);
+		M.collectibleCount++;
+	}
+	int total = collectiblesOfType(type, false);
+	if (type[0] && total > 0 && collectiblesOfType(type, true) >= total) {
+		SaveGame* s = saveGet(); // (OnSideMissionRedeemable: GameSettings.GetSideMissionID, the type's side mission)
+		for (int i = 0; i < gPickupSideCount; i++)
+			if (!strcmp(gPickupSide[i].type, type))
+				saveAddGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)gPickupSide[i].id);
+	}
+}
+
+void worldMapUpdatePickupStat(bool cameo)
+{
+	worldMapReadPickups();
 	enum { MAX_TYPES = 32 };
 	const char* types[MAX_TYPES];
 	int typeCount = 0;

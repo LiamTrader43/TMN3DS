@@ -5273,6 +5273,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		story->ended = STORY_END_QUIT;
 	gPickupStoryFound = story ? storyPickupFound : NULL; // (the save's cameos and collectibles)
 	gPickupStoryFind = story ? storyPickupFind : NULL;
+	if (story)
+		worldMapReadPickups(); // (now, not at the first pickup: no SD card read during play)
 	consoleClear();
 	if (STEREO_3D_ON) // (else none: never in 3D)
 		gTopRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);

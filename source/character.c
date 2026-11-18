@@ -2194,6 +2194,9 @@ static Rect animAttackReach(const AnimSet* set, const char* animName)
 	Rect r = { 0, 0, 0, 0 };
 	if (ai < 0)
 		return r;
+	if (set->attackReach) // (worked out with the set: animdata.c's buildAttackReach, the loop below)
+		return (Rect){ set->attackReach[ai * 4], set->attackReach[ai * 4 + 1], set->attackReach[ai * 4 + 2],
+		               set->attackReach[ai * 4 + 3] };
 	const TanmAnim* an = &set->anims[ai];
 	for (int f = 0; f < an->frameCount; f++) {
 		const TanmFrame* fr = &set->frames[an->firstFrame + f];
@@ -2248,12 +2251,22 @@ static const Animator* ownBoxAnim(const Character* c)
 static bool ownBoxOverridden(const Character* c) { return ownBoxAnim(c) != &c->anim; }
 static const TanmFrame* curFrame(const Character* c) { const Animator* a = ownBoxAnim(c); return &a->set->frames[animatorFrame(a)]; }
 
-// AnimatedObject2d.TransformBox at the animator's position (the object's, plus its animation offset).
-// ParisMath.PivotPoint: the rectangle grown to take in a scaled corner (rounded half to even)
-static Rect pivotPoint(float x, float y, Rect r, float scale)
+// (float)rint((double)v), half to even: under 2^22 the sum with 1.5 * 2^23 is a float with no fraction bits left, so the
+// addition rounds v to a whole number (the default rounding) and the subtraction is exact (every float checked; the
+// only difference, a zero's sign, compares and converts the same). A stampede's scaled rats' boxes, cheaply.
+static inline float rintFloat(float v)
 {
-	x = (float)rint((double)(x * scale));
-	y = (float)rint((double)(y * scale));
+	if (fabsf(v) < 4194304.0f) {
+		float t = v + 12582912.0f;
+		return t - 12582912.0f;
+	}
+	return (float)rint((double)v);
+}
+
+// AnimatedObject2d.TransformBox at the animator's position (the object's, plus its animation offset).
+// ParisMath.PivotPoint: the rectangle grown to take in a scaled corner (rounded half to even; x, y rounded already)
+static Rect pivotPoint(float x, float y, Rect r)
+{
 	if (x < (float)r.x) {
 		r.w += (int)((float)r.x - x);
 		r.x = (int)x;
@@ -2274,11 +2287,14 @@ static Rect scaleBox(const Character* c, Rect r)
 {
 	if (r.w <= 0 || c->scale == 0 || c->scale == 1)
 		return r;
+	// (each corner's two coordinates, rounded once each)
+	float x0 = rintFloat((float)r.x * c->scale), x1 = rintFloat((float)(r.x + r.w) * c->scale);
+	float y0 = rintFloat((float)r.y * c->scale), y1 = rintFloat((float)(r.y + r.h) * c->scale);
 	Rect e = { 0, 0, 0, 0 };
-	e = pivotPoint((float)r.x, (float)r.y, e, c->scale);
-	e = pivotPoint((float)(r.x + r.w), (float)r.y, e, c->scale);
-	e = pivotPoint((float)r.x, (float)(r.y + r.h), e, c->scale);
-	e = pivotPoint((float)(r.x + r.w), (float)(r.y + r.h), e, c->scale);
+	e = pivotPoint(x0, y0, e);
+	e = pivotPoint(x1, y0, e);
+	e = pivotPoint(x0, y1, e);
+	e = pivotPoint(x1, y1, e);
 	return e;
 }
 
@@ -2620,13 +2636,14 @@ Range charAttackBoxDepth(const Character* c, int i)
 
 static Range attackBoxDepthBase(const Character* c, int i)
 {
-	if (!strcmp(charAttackBoxName(c, i), "BodyAttackBox")) {
+	const char* name = charAttackBoxName(c, i); // (looked up once)
+	if (!strcmp(name, "BodyAttackBox")) {
 		if (c->currentBodyAttackDamage.valid)
 			return rangeOffset(c->currentBodyAttackDamage.depth, c->obj.pos.y);
 		return (Range){ 0, 0 };
 	}
-	if (!strcmp(charAttackBoxName(c, i), "PokeTriggerBox") || !strcmp(charAttackBoxName(c, i), "PokeAttackBox")) {
-		const DamageInfo* d = charAttackBoxName(c, i)[4] == 'T' ? &c->currentPokeTriggerDamage : &c->currentPokeAttackDamage;
+	if (!strcmp(name, "PokeTriggerBox") || !strcmp(name, "PokeAttackBox")) {
+		const DamageInfo* d = name[4] == 'T' ? &c->currentPokeTriggerDamage : &c->currentPokeAttackDamage;
 		if (d->valid)
 			return rangeOffset(d->depth, c->obj.pos.y);
 		return (Range){ 0, 0 };

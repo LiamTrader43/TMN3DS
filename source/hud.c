@@ -1835,8 +1835,20 @@ static void drawControl(const Hud* h, const CtlSet* s, int i, float ox, float oy
 		gaugeDraw(h, &h->gauges[c->gauge], s, ox + c->x + c->renderOffsetX, oy + c->y);
 	} else if (!strcmp(type, "TiledAnimatedObject")) {
 		const MenuControlExt* e = ext(s, i);
-		for (int t = 0; (float)t < c->repeatX; t++)
-			drawAnimated(h, c, ox + c->x + (float)t * (e ? e->tileOffset[0] : 0), oy + c->y);
+		const AnimSet* sheet = c->set && e && e->tileOffset[0] == 1 && !c->flipped ? h->env.sheetSet(c->set, c->palette) : NULL;
+		// (copies a pixel apart, the boss name's and the survival banners' strips: drawn together, where each copy's
+		// place is the first's and t pixels)
+		int n = 0;
+		float first = floorf(ox + c->x);
+		for (; sheet && (float)n < c->repeatX; n++)
+			if (floorf(ox + c->x + (float)n) != first + (float)n)
+				sheet = NULL;
+		if (sheet) {
+			animDrawFrameStrip(sheet, 0, animatorFrame(&c->anim), first, floorf(oy + c->y), DEPTH, n, c->animColor);
+		} else {
+			for (int t = 0; (float)t < c->repeatX; t++)
+				drawAnimated(h, c, ox + c->x + (float)t * (e ? e->tileOffset[0] : 0), oy + c->y);
+		}
 	} else if (c->set) {
 		drawAnimated(h, c, ox + c->x + c->renderOffsetX, oy + c->y);
 	}

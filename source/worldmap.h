@@ -18,8 +18,10 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 int worldMapStageSecrets(const char* stage);
 // SaveGame.OnSideMissionCollectiblePickUp's side mission part, in a stage (the collectible already in the save, which
 // the caller writes): its type's collectibles all found, the side mission asking for them redeemable (its "ready"
-// reveal on the world map next time). Reads worldmap.txt.
+// reveal on the world map next time). Uses worldMapReadPickups' table.
 void worldMapCollectibleFound(const uint8_t id[16]);
+// worldmap.txt's pickups and side missions read (once), for the two calls around this one to use during play
+void worldMapReadPickups(void);
 // BiggestFanAchievementInfo.UpdateBiggestFanAchievement (cameo) / AntiqueStoreAchievementInfo.
 // UpdateAntiqueStoreAchievement: their stat raised to the number of types with one found (the map needn't be running)
 void worldMapUpdatePickupStat(bool cameo);

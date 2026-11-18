@@ -30,6 +30,13 @@ typedef struct {
 	// Views of one set in several palette rows share one copy of its index sheets (each drawn through its own row:
 	// animLoadSheetsShared)
 	bool                  sharesSheets; // (another view owns the sheets)
+	// animFind's table: the animations' indices by their lower case names' hash (open addressing, 0xFFFF empty), made
+	// with the data and freed with it like the blob (a view shares its data's); NULL: searched in order
+	uint16_t*             nameIndex;
+	uint32_t              nameIndexMask;
+	// Each animation's attack reach (its frames' attack boxes named "", their union: x, y, w, h; character.c's
+	// animAttackReach), made with the data like nameIndex; NULL: a set without boxes, or worked out each time
+	int32_t*              attackReach;
 } AnimSet;
 
 // Parses an .anm file already in memory; takes ownership of `blob` (freed by animDataFree).

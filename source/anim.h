@@ -72,6 +72,9 @@ void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float
 // repeated middle).
 void animDrawFrameRow(const AnimSet* set, int variant, uint32_t frame, const float* xs, int n, float y, float depth,
                       u32 color);
+// animDrawFrameColored (unflipped, unclipped) at x, x + 1, ..., x + n - 1 (x whole): a frame one pixel wide drawn as a
+// single quad n pixels wide (the same pixels: each copy is its texel column), any other copy by copy (a tiled HUD strip).
+void animDrawFrameStrip(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, int n, u32 color);
 // ...unflipped, only its part within [clipL, clipR) x [clipT, clipB) (screen pixels).
 void animDrawFrameRect(const AnimSet* set, uint32_t frame, float x, float y, float depth, float clipL, float clipT,
                        float clipR, float clipB);

@@ -584,9 +584,60 @@ static bool intersectHitboxes(Rect a, float ya, Range da, Rect b, float yb, Rang
 	return false;
 }
 
+// The victims' vulnerability boxes as the attack box pass worked them out (charVulnBoxCount, charVulnBox, its depth),
+// kept for the next attacker's boxes: the same until a hit lands (charApplyAttack and all it sets off are what changes a
+// character in the pass) or Chrome Dome's box puts him at his fist's depth (attackBoxBase). Speed only: a stampede's
+// rats test the player's boxes, each one in turn.
+#define VULN_CACHE       4
+#define VULN_CACHE_BOXES 16
+typedef struct {
+	const Character* victim;
+	uint32_t         serial;
+	int              count;
+	uint16_t         known; // (bit j: box j worked out)
+	Rect             box[VULN_CACHE_BOXES];
+	Range            depth[VULN_CACHE_BOXES];
+} VulnCache;
+static VulnCache gVulnCache[VULN_CACHE];
+static uint32_t  gVulnSerial; // (a new one: every box kept before stale)
+static int       gVulnNext;
+
+static VulnCache* vulnCacheFor(const Character* v)
+{
+	for (int i = 0; i < VULN_CACHE; i++)
+		if (gVulnCache[i].victim == v && gVulnCache[i].serial == gVulnSerial)
+			return &gVulnCache[i];
+	VulnCache* e = &gVulnCache[gVulnNext];
+	gVulnNext = (gVulnNext + 1) % VULN_CACHE;
+	e->victim = v;
+	e->serial = gVulnSerial;
+	e->count = charVulnBoxCount(v);
+	e->known = 0;
+	return e;
+}
+
+static bool vulnBoxCached(VulnCache* e, int j, Rect* box, Range* depth)
+{
+	if (j >= VULN_CACHE_BOXES) {
+		*box = charVulnBox(e->victim, j, true);
+		*depth = charVulnBoxDepthAt(e->victim, j);
+		return !rectIsEmpty(*box);
+	}
+	if (!(e->known & (1u << j))) {
+		e->box[j] = charVulnBox(e->victim, j, true);
+		e->depth[j] = rectIsEmpty(e->box[j]) ? (Range){ 0, 0 } : charVulnBoxDepthAt(e->victim, j);
+		e->known |= (uint16_t)(1u << j);
+	}
+	*box = e->box[j];
+	*depth = e->depth[j];
+	return !rectIsEmpty(*box);
+}
+
 static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 {
 	Rect box = charAttackBox(attacker, boxIndex);
+	if (attacker->boxAnimFirstPerson) // (his box set his depth: his own boxes kept are stale)
+		gVulnSerial++;
 	if (rectIsEmpty(box))
 		return;
 	const DamageInfo* dmgRef = charAttackBoxDamage(attacker, boxIndex);
@@ -608,6 +659,8 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 	}
 	int qx = box.x >> 8, qy = box.y >> 8; // Rectangle.Origin: the top-left corner
 	int nx = (box.w >> 8) + 1, ny = (box.h >> 8) + 1;
+	Range attDepth = { 0, 0 };
+	uint32_t attDepthSerial = gVulnSerial - 1;
 	for (int i = 0; i < *count; i++) {
 		SceneObject* vo = list[i];
 		if (!isCharacter(vo))
@@ -616,20 +669,25 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 		int vx = (int)vo->pos.x >> 8, vy = (int)vo->pos.y >> 8;
 		if ((vx > qx ? vx - qx : qx - vx) > nx || (vy > qy ? vy - qy : qy - vy) > ny)
 			continue;
+		// (what doesn't change from one of its boxes to the next, before them: none of them can hit)
+		if (vo == &attacker->obj || !attacker->obj.active || type == 0 ||
+		    (attacker->obj.kind == OBJ_PROJECTILE && projectileIgnored(attacker) == vo))
+			continue;
+		uint16_t vt = vulnerabilityType(vo);
+		if (!vo->active || vt == 0 || !(vt & type))
+			continue;
 		int hits[16], nhits = 0;
-		int vc = charVulnBoxCount(victim);
-		for (int j = 0; j < vc && nhits < 16; j++) {
-			if (vo == &attacker->obj || !attacker->obj.active || type == 0 ||
-			    (attacker->obj.kind == OBJ_PROJECTILE && projectileIgnored(attacker) == vo))
+		VulnCache* vcache = vulnCacheFor(victim);
+		if (attDepthSerial != gVulnSerial) { // (the attacker's depth: again after a hit)
+			attDepth = charAttackBoxDepth(attacker, boxIndex);
+			attDepthSerial = gVulnSerial;
+		}
+		for (int j = 0; j < vcache->count && nhits < 16; j++) {
+			Rect vb;
+			Range vd;
+			if (!vulnBoxCached(vcache, j, &vb, &vd))
 				continue;
-			uint16_t vt = vulnerabilityType(vo);
-			if (!vo->active || vt == 0 || !(vt & type))
-				continue;
-			Rect vb = charVulnBox(victim, j, true);
-			if (rectIsEmpty(vb))
-				continue;
-			if (intersectHitboxes(box, attacker->obj.pos.y, charAttackBoxDepth(attacker, boxIndex), vb, vo->pos.y,
-			                      charVulnBoxDepthAt(victim, j)))
+			if (intersectHitboxes(box, attacker->obj.pos.y, attDepth, vb, vo->pos.y, vd))
 				hits[nhits++] = j;
 		}
 		if (nhits == 0)
@@ -637,6 +695,7 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 		// ProcessAttackBoxCollisionsDetected (JumperGrabber's: its bite only touches its target)
 		if (attacker->obj.kind == OBJ_ENEMY && enemyMeleeOnlyHitsTarget((const Enemy*)attacker, victim))
 			continue;
+		gVulnSerial++; // (the hits change what they hit, and more)
 		DamageInfo dmg = *dmgRef;
 		charFilterVulnerabilityHits(victim, &dmg, hits, nhits);
 		for (int k = 0; k < nhits; k++) {
@@ -666,6 +725,7 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 // CollisionManager.DoAttackBoxCollision
 static void doAttackBoxCollision(Scene* s)
 {
+	gVulnSerial++; // (since the last pass, everything moved)
 	updateAttackCache(s);
 	for (int i = 0; i < s->attackerCount; i++) {
 		SceneObject* o = s->attackerCache[i];

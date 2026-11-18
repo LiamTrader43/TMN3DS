@@ -429,6 +429,7 @@ typedef struct {
 	float     clipRight;
 	bool      clipRect;        // PLACE_PIXEL: only what's within [clipL, clipR) x [clipT, clipB) (unflipped frames)
 	float     clipL, clipT, clipR, clipB;
+	int       stretchX;        // PLACE_PIXEL, pieces one pixel wide (animDrawFrameStrip): that many columns of it
 } Placement;
 
 // The screen the frames are drawn to (the top screen): pieces wholly outside it are skipped.
@@ -472,6 +473,17 @@ static bool drawPlaced(const Placement* p, C3D_Tex* tex, const TanmPiece* pc, co
 		// Flipped frames mirror around the origin: the piece's right edge lands at x - offX.
 		float left = floorf(p->flipX ? p->x - pc->offX - pc->w : p->x + pc->offX);
 		float top = floorf(p->flipY ? p->y - pc->offY - pc->h : p->y + pc->offY);
+		if (p->stretchX > 1) { // (its one column n times over: one quad, sampling the middle of its texel column)
+			if (offScreen(left, top, (float)p->stretchX, pc->h))
+				return false;
+			Tex3DS_SubTexture sub = pieceSub(tex, pc, false);
+			float mid = (sub.left + sub.right) * 0.5f, quarter = (sub.right - sub.left) * 0.25f;
+			sub.left = mid - quarter;
+			sub.right = mid + quarter;
+			C2D_Image img = { tex, &sub };
+			C2D_DrawImageAt(img, left, top, p->depth, tint, (float)p->stretchX, 1.0f);
+			return true;
+		}
 		if (offScreen(left, top, pc->w, pc->h))
 			return false;
 		// Mirror horizontally by swapping texture coordinates, vertically with a negative scale from the
@@ -684,6 +696,31 @@ void animDrawFrameColored(const AnimSet* set, int variant, uint32_t frame, float
 	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .flipX = flipX, .clip = clipWidth >= 0,
 	                .clipRight = floorf(x + set->frames[frame].rectX) + clipWidth };
 	drawFrame(set, frameImage(set, variant, frame), white ? NULL : &tint, &p);
+	if (!white)
+		C2D_SetTintMode(C2D_TintSolid);
+}
+
+void animDrawFrameStrip(const AnimSet* set, int variant, uint32_t frame, float x, float y, float depth, int n, u32 color)
+{
+	if (n <= 0)
+		return;
+	const TanmFrameImage* fi = frameImage(set, variant, frame);
+	bool narrow = fi->pieceFirst != TANM_NONE && fi->pieceCount > 0;
+	for (int i = 0; narrow && i < fi->pieceCount; i++)
+		if (set->pieces[fi->pieceFirst + i].w != 1)
+			narrow = false;
+	if (!narrow || n == 1) { // (copy by copy)
+		for (int t = 0; t < n; t++)
+			animDrawFrameColored(set, variant, frame, x + (float)t, y, depth, false, -1, color);
+		return;
+	}
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, color, 1.0f);
+	bool white = color == 0xFFFFFFFF;
+	if (!white)
+		C2D_SetTintMode(C2D_TintMult);
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .x = x, .y = y, .stretchX = n };
+	drawFrame(set, fi, white ? NULL : &tint, &p);
 	if (!white)
 		C2D_SetTintMode(C2D_TintSolid);
 }
