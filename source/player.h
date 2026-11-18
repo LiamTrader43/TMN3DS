@@ -544,6 +544,9 @@ typedef struct {
 	bool  keepsPushback;
 	float pushbackSpeedFactor;
 	bool  isDoingQuickStand; // (the same object's: Player.Reset leaves _isDoingQuickStand as it was)
+	// (GamePlayerInfo.MaxNPStacks, and the PowerLevel it reads from the save's hero in story mode: the next room's player
+	// starts with the level the last one had reached, its unlocks Player.LoadPlayerInfo's)
+	int   maxNPStacks, powerLevel;
 } PlayerCarry;
 PlayerCarry playerSaveCarry(const Player* p);
 void playerApplyCarry(Player* p, const PlayerCarry* k);

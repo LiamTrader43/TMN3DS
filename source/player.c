@@ -147,11 +147,27 @@ PlayerCarry playerSaveCarry(const Player* p)
 	                      p->score, p->comboPoints, p->totalHitCount, p->longestStreak, p->enemiesDefeated,
 	                      p->comboPointsExpirationTimer, p->timeInAir, p->timeSprinting, p->loadedMutationIndex,
 	                      p->activeMutationIndex, m ? p->c.hp : p->mutationHP, m ? p->c.maxHP : p->mutationMaxHP,
-	                      false, p->c.pbSpeedFactor, p->isDoingQuickStand };
+	                      false, p->c.pbSpeedFactor, p->isDoingQuickStand, p->maxNPStacks, p->powerLevel };
+}
+
+// Player.LoadPlayerInfo in story mode: the unlocks of the power levels the hero has (else its arcade ones)
+static void loadPowerLevelUnlocks(Player* p)
+{
+	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = false;
+	for (int i = 1; i <= p->powerLevel && i <= gSettings.powerLevelCount; i++)
+		switch (gSettings.powerLevels[i - 1].bonusType) {
+		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
+		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
+		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
+		}
 }
 
 void playerApplyCarry(Player* p, const PlayerCarry* k)
 {
+	p->maxNPStacks = k->maxNPStacks;
+	p->powerLevel = k->powerLevel;
+	if (S(p)->story)
+		loadPowerLevelUnlocks(p);
 	p->c.hp = k->hp;
 	p->c.maxHP = k->maxHP;
 	p->loadedMutationIndex = k->loadedMutationIndex;
@@ -9488,14 +9504,7 @@ void playerSetStoryProgress(Player* p, int powerLevel, int score)
 {
 	p->powerLevel = powerLevel;
 	p->score = score;
-	// (Player.LoadPlayerInfo: the unlocks of the power levels it has)
-	p->unlockedSpecialAir = p->unlockedSpecialDodge = p->unlockedRadicalMode = false;
-	for (int i = 1; i <= powerLevel && i <= gSettings.powerLevelCount; i++)
-		switch (gSettings.powerLevels[i - 1].bonusType) {
-		case POWER_BONUS_SPECIAL_ATTACK_AIR:   p->unlockedSpecialAir = true; break;
-		case POWER_BONUS_SPECIAL_ATTACK_DODGE: p->unlockedSpecialDodge = true; break;
-		case POWER_BONUS_RADICAL_MODE:         p->unlockedRadicalMode = true; break;
-		}
+	loadPowerLevelUnlocks(p); // (Player.LoadPlayerInfo: the unlocks of the power levels it has)
 	applyStoryStats(p);
 	p->c.hp = p->c.maxHP; // (StartLevel)
 }

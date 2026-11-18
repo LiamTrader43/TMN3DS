@@ -1048,7 +1048,8 @@ static struct {
 } gNextSong;
 
 // The reader: the song file it's asked to open (its header read too: the card's open and first read take 20-30 ms on
-// an Old 3DS), the buffers it's asked to read, in order, and the one it's reading (-1: none)
+// an Old 3DS) and the buffers it's asked to read, in order. Each open and read is the song's of its time (gSongGen):
+// one that ends after its song's been let go (musicFree) lands nowhere.
 #define MUSIC_HEAD (16 + 64 + 8)
 enum { OPEN_NONE, OPEN_WANTED, OPEN_OPENING, OPEN_DONE, OPEN_FAILED };
 static Thread        gReader;
@@ -1058,8 +1059,19 @@ static char          gOpenPath[256];
 static uint8_t       gOpenHead[MUSIC_HEAD];
 static volatile int  gOpenState; // OPEN_*
 static int           gReads[MUSIC_BUFS], gReadFirst, gReadCount;
-static volatile int  gReading = -1;
 static volatile bool gReaderQuit;
+static uint32_t      gSongGen;
+
+// Songs read from the card let go of (musicFree): their files closed by the reader, after any read of theirs it's in
+// the middle of (the card can take its time over a close or a read: the game doesn't wait for it); their buffers freed
+// by the game once the reader's done with them (musicReap: the linear heap isn't the reader's to touch)
+#define RETIRED_MAX 4
+static struct {
+	FILE*    f;
+	uint8_t* buf[MUSIC_BUFS];
+	bool     done; // (the reader's past any read of it: its buffers can go)
+} gRetired[RETIRED_MAX];
+static int gRetiredFirst, gRetiredCount;
 
 static void readerMain(void* arg)
 {
@@ -1068,19 +1080,46 @@ static void readerMain(void* arg)
 		LightEvent_Wait(&gReaderWake);
 		for (;;) {
 			LightLock_Lock(&gReaderLock);
+			// (a song let go of: its file closed; the reader's done with it, here, so its buffers can go)
+			FILE* retire = NULL;
+			for (int k = 0; k < gRetiredCount && !retire; k++) {
+				int r = (gRetiredFirst + k) % RETIRED_MAX;
+				if (!gRetired[r].done) {
+					retire = gRetired[r].f;
+					gRetired[r].f = NULL;
+					gRetired[r].done = true;
+				}
+			}
+			if (retire) {
+				LightLock_Unlock(&gReaderLock);
+				fclose(retire);
+				continue;
+			}
 			if (!gReaderQuit && gOpenState == OPEN_WANTED) {
 				gOpenState = OPEN_OPENING;
+				uint32_t gen = gSongGen;
+				char path[sizeof(gOpenPath)];
+				memcpy(path, gOpenPath, sizeof(path));
 				LightLock_Unlock(&gReaderLock);
-				FILE* f = fopen(gOpenPath, "rb");
-				bool ok = f && fread(gOpenHead, 1, MUSIC_HEAD, f) == MUSIC_HEAD && !memcmp(gOpenHead, "TMUS", 4);
+				uint8_t head[MUSIC_HEAD];
+				FILE* f = fopen(path, "rb");
+				bool ok = f && fread(head, 1, MUSIC_HEAD, f) == MUSIC_HEAD && !memcmp(head, "TMUS", 4);
 				if (!ok && f) {
 					fclose(f);
 					f = NULL;
 				}
 				LightLock_Lock(&gReaderLock);
-				gSong.f = f;
-				gOpenState = ok ? OPEN_DONE : OPEN_FAILED;
+				if (gen == gSongGen) {
+					memcpy(gOpenHead, head, sizeof(head));
+					gSong.f = f;
+					gOpenState = ok ? OPEN_DONE : OPEN_FAILED;
+					f = NULL;
+				} else if (gOpenState == OPEN_OPENING) { // (let go of meanwhile: not wanted; a newer one asked for is)
+					gOpenState = OPEN_NONE;
+				}
 				LightLock_Unlock(&gReaderLock);
+				if (f)
+					fclose(f);
 				continue;
 			}
 			if (gReaderQuit || !gReadCount) {
@@ -1090,13 +1129,16 @@ static void readerMain(void* arg)
 			int i = gReads[gReadFirst];
 			gReadFirst = (gReadFirst + 1) % MUSIC_BUFS;
 			gReadCount--;
-			gReading = i;
-			LightLock_Unlock(&gReaderLock);
+			uint32_t gen = gSongGen;
+			FILE* f = gSong.f;
+			long at = gSong.at[i];
+			uint8_t* buf = gSong.buf[i];
 			size_t size = (size_t)gSong.blockFrames * 16;
-			bool ok = fseek(gSong.f, gSong.at[i], SEEK_SET) == 0 && fread(gSong.buf[i], 1, size, gSong.f) == size;
+			LightLock_Unlock(&gReaderLock);
+			bool ok = fseek(f, at, SEEK_SET) == 0 && fread(buf, 1, size, f) == size;
 			LightLock_Lock(&gReaderLock);
-			gSong.state[i] = ok ? BUF_READY : BUF_FAILED;
-			gReading = -1;
+			if (gen == gSongGen)
+				gSong.state[i] = ok ? BUF_READY : BUF_FAILED;
 			LightLock_Unlock(&gReaderLock);
 		}
 	}
@@ -1116,20 +1158,35 @@ static void readerStart(void)
 	gReader = threadCreate(readerMain, NULL, 16 * 1024, prio > 0x18 ? prio - 1 : prio, -2, false);
 }
 
-// The reader done with the song: what it hasn't started dropped, what it's opening or reading finished (a file it
-// opened is the song's, gSong.f)
-static void readerIdle(void)
+// The let-go songs the reader's done with: their buffers freed (all of them: once the reader's gone)
+static void musicReap(bool all)
 {
-	if (!gReader)
+	if (!gReader && !all)
 		return;
-	LightLock_Lock(&gReaderLock);
-	gReadCount = 0;
-	if (gOpenState == OPEN_WANTED)
-		gOpenState = OPEN_NONE;
-	LightLock_Unlock(&gReaderLock);
-	while (gReading >= 0 || gOpenState == OPEN_OPENING)
-		svcSleepThread(1000000);
-	gOpenState = OPEN_NONE;
+	for (;;) {
+		if (gReader)
+			LightLock_Lock(&gReaderLock);
+		bool any = gRetiredCount > 0 && (all || gRetired[gRetiredFirst].done);
+		FILE* f = NULL;
+		uint8_t* buf[MUSIC_BUFS];
+		if (any) {
+			int r = gRetiredFirst;
+			f = gRetired[r].f; // (the reader gone before it was closed: closed here)
+			memcpy(buf, gRetired[r].buf, sizeof(buf));
+			memset(&gRetired[r], 0, sizeof(gRetired[r]));
+			gRetiredFirst = (gRetiredFirst + 1) % RETIRED_MAX;
+			gRetiredCount--;
+		}
+		if (gReader)
+			LightLock_Unlock(&gReaderLock);
+		if (!any)
+			return;
+		if (f)
+			fclose(f);
+		for (int i = 0; i < MUSIC_BUFS; i++)
+			if (buf[i])
+				linearFree(buf[i]);
+	}
 }
 
 static void readerStop(void)
@@ -1141,20 +1198,48 @@ static void readerStop(void)
 	threadJoin(gReader, U64_MAX);
 	threadFree(gReader);
 	gReader = NULL;
+	musicReap(true);
 }
 
+// The song let go of. One read from the card by the reader goes to it (its reads not begun dropped, one it's opening
+// or reading left to land nowhere): its file closed there, its buffers freed once that's done (musicReap), so the game
+// never waits for the card here. (The reader with RETIRED_MAX of them still to see to: waited for, as it's quick.)
 static void musicFree(void)
 {
-	readerIdle();
 	if (A.dsp) {
 		ndspChnWaveBufClear(MUSIC_CH_L);
 		ndspChnWaveBufClear(MUSIC_CH_R);
 	}
-	if (gSong.f)
-		fclose(gSong.f);
-	for (int i = 0; i < MUSIC_BUFS; i++)
-		if (gSong.buf[i])
-			linearFree(gSong.buf[i]);
+	bool handed = false;
+	if (gReader) {
+		musicReap(false);
+		while (gRetiredCount >= RETIRED_MAX) { // (the card that slow: the old way, a wait)
+			svcSleepThread(1000000);
+			musicReap(false);
+		}
+		LightLock_Lock(&gReaderLock);
+		gReadCount = 0;
+		if (gOpenState != OPEN_OPENING) // (one being opened: the reader's to drop)
+			gOpenState = OPEN_NONE;
+		gSongGen++;
+		if (gSong.f) {
+			int r = (gRetiredFirst + gRetiredCount++) % RETIRED_MAX;
+			gRetired[r].f = gSong.f;
+			memcpy(gRetired[r].buf, gSong.buf, sizeof(gRetired[r].buf));
+			gRetired[r].done = false;
+			handed = true;
+		}
+		LightLock_Unlock(&gReaderLock);
+		if (handed)
+			LightEvent_Signal(&gReaderWake);
+	}
+	if (!handed) { // (no reader, or no file: a preloaded song's, or one still being opened)
+		if (gSong.f)
+			fclose(gSong.f);
+		for (int i = 0; i < MUSIC_BUFS; i++)
+			if (gSong.buf[i])
+				linearFree(gSong.buf[i]);
+	}
 	memset(&gSong, 0, sizeof(gSong));
 }
 
@@ -1461,6 +1546,7 @@ const char* audioCurrentMusic(void) { return gSong.playing && !gSong.stopping ? 
 
 static void musicTick(float dt)
 {
+	musicReap(false); // (let-go songs' buffers the reader's done with)
 	// (a song the reader's been opening: set up once it's in, gone if it couldn't be)
 	if (gSong.opening) {
 		LightLock_Lock(&gReaderLock);

@@ -475,10 +475,9 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 }
 
 // GameContextManager.SwitchToContext to a SurvivalContext: the dimension's title card (its SurvivalDimension<name>
-// picture and crystal, "Travelling to...", "Dimension:" and its name), faded in from the black over 0.5 s, then the
-// title card jingle (no song timer, no voice line: it goes as soon as the loading's done). Its pictures are loaded
-// before the dimension's and go with it. NULL if the data hasn't it.
-static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension, bool ticked)
+// picture and crystal, "Travelling to...", "Dimension:" and its name). Its pictures are loaded before the dimension's
+// (and go with it), its bottom screen picture held back meanwhile. NULL if the data hasn't it.
+static TitleCard* survCardMake(C3D_RenderTarget* top, const char* dimension)
 {
 	if (!top)
 		return NULL;
@@ -486,39 +485,56 @@ static TitleCard* survCardIn(C3D_RenderTarget* top, const char* dimension, bool 
 	TitleCard* tc = titleCardCreateSurvival(dimension, fontNamed);
 	dataUseVideoMemory(true); // (the dimension's, from here on)
 	titleCardShowOnBottom(tc); // (its grey picture on the bottom screen for the dimension)
+	return tc;
+}
+
+// The dimension loaded, its card played as a stage's is (titleCardIn): faded in from the black over 0.5 s, the title
+// card jingle once it's in, the card kept up for the song's 6 seconds. (The game's survival card has no song timer and
+// no voice line: it shows while the dimension loads and goes as soon as that's done. Here the loading comes first,
+// behind the black and the bottom screen's "Loading...", as for the stages.) ticked: the switch's last update (the
+// load's, the card's first tick) drawn already, black, by the context before.
+static void survCardIn(C3D_RenderTarget* top, TitleCard* tc, bool ticked)
+{
 	if (!tc)
-		return NULL;
-	// (ticked: the switch's last update, the load's (GameContextManager's first tick of the card), drawn already, black,
-	// by the context before)
-	float start = TITLE_CARD_FADE;
+		return;
+	float fade = TITLE_CARD_FADE, song = TITLE_CARD_SONG;
+	bool fadedIn = false, playedJingle = false;
 	if (ticked) {
-		start -= FRAME_TIME;
+		fade -= FRAME_TIME;
 		titleCardTick(tc, FRAME_TIME);
 	}
-	for (float fade = start; fade > 0 && aptMainLoop();) {
+	while (aptMainLoop()) {
 		hidScanInput();
 #ifdef SURVIVAL_TEST
 		testScreen("titlecard");
 #endif
-		fade -= FRAME_TIME;
+		if (!fadedIn) {
+			fade -= FRAME_TIME;
+			if (fade <= 0)
+				fadedIn = true;
+		}
 		titleCardTick(tc, FRAME_TIME);
+		if (fadedIn) {
+			if (!playedJingle) {
+				playedJingle = true;
+				audioPlayMusic("MISC_Title_Card", "", false, false, 1);
+			}
+			if (song > 0)
+				song -= FRAME_TIME;
+		}
 		audioTick(FRAME_TIME);
-		titleCardBottomFade(fade > 0 ? 1 - fade / TITLE_CARD_FADE : 1); // (the bottom screen's picture with it)
-		drawTitleCardFrame(top, tc, fade > 0 ? fade / TITLE_CARD_FADE : 0);
+		titleCardBottomFade(fadedIn ? 1 : 1 - fade / TITLE_CARD_FADE); // (the bottom screen's picture with it)
+		drawTitleCardFrame(top, tc, fadedIn ? 0 : fade / TITLE_CARD_FADE);
+		if (fadedIn && song <= 0)
+			break;
 	}
-	titleCardBottomFade(1);
-	audioPlayMusic("MISC_Title_Card", "", false, false, 1);
-	audioTick(FRAME_TIME);
-	return tc;
 }
 
-// The loading done: the card fades out to black (_titleCardFade.StartFade(0.5)) and goes. (The jingle, starved while
-// the dimension loaded (nothing feeds its stream then), stopped first rather than picked up again mid-way.)
+// The card fades out to black (_titleCardFade.StartFade(0.5)) and goes (titleCardOut's, its screens for the test)
 static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
 {
 	if (!tc)
 		return;
-	audioStopMusic(0);
 	titleCardStartFade(top, tc);
 	for (float t = TITLE_CARD_FADE; t > 0 && aptMainLoop();) {
 		hidScanInput();
@@ -534,8 +550,8 @@ static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
 }
 
 // SurvivalManager.LoadDimension (TravelToDimension's context switch): the last dimension's scene gone, the next one's
-// title card in, the dimension loaded behind it (the card's last frame on screen meanwhile), the card out, then
-// StartContextFadeIn's music. False (*failed: what) if it couldn't load.
+// title card made, the dimension loaded (behind the black), the card played and out, then StartContextFadeIn's music.
+// False (*failed: what) if it couldn't load.
 static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, bool ticked, const char** failed)
 {
 	const LvlSurvivalDimension* d = &gSurvInfo.dims[gSurvInfo.currentDimension];
@@ -546,12 +562,13 @@ static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, bool ticked, c
 		levelFree(&gLevel);
 	// (ContextManager.Loading from the switch on: the animations' sounds off while the dimension loads)
 	gContextLoading = true;
-	TitleCard* card = survCardIn(top, d->name, ticked);
+	TitleCard* card = survCardMake(top, d->name);
 	bool hadCard = card != NULL;
 	if (!survLoadDimension(hud, first, failed)) {
 		titleCardDestroy(card);
 		return false;
 	}
+	survCardIn(top, card, ticked);
 	survCardOut(top, card);
 	// (the preload's sheets that didn't fit beside the card's, loaded now it's gone: behind the black)
 	for (int i = 0; hadCard && i < gSheetSetCount; i++)
