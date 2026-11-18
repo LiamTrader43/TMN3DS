@@ -320,6 +320,12 @@ void titleCardBottomFade(float shown)
 {
 	if (!gBottomGrey)
 		return;
+	if (shown < 0)
+		shown = 0;
+	// (the fade's first write: the loading line kept on the screen till now gone, the console's cursor home, so its
+	// own every-so-often clear, for when something's been printed, leaves the picture be)
+	if (gBottomShade < 0)
+		consoleClear();
 	if (shown >= 1) { // (in: the picture as drawn, its copy gone)
 		bottomWrite(1);
 		free(gBottomGrey);
@@ -335,13 +341,15 @@ void titleCardBottomFade(float shown)
 
 bool titleCardShowOnBottom(const TitleCard* tc)
 {
-	titleCardBottomFade(1); // (a picture still held: done with)
-	// (the loading line gone, and the console's cursor home: its own every-so-often clear, for when something's been
-	// printed, leaves the picture be)
-	consoleClear();
+	// (a picture still held: done with, this one's in its place)
+	free(gBottomGrey);
+	gBottomGrey = NULL;
+	gBottomShade = -1;
 	gBottomShown = false;
-	if (!tc || !tc->background.hasView || tc->background.ctl < 0)
+	if (!tc || !tc->background.hasView || tc->background.ctl < 0) {
+		consoleClear();
 		return false;
+	}
 	u16 fbW, fbH;
 	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
 	GSPGPU_FramebufferFormat format = gfxGetScreenFormat(GFX_BOTTOM);
@@ -351,8 +359,16 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 	if (!fb || !t) {
 		if (t)
 			C3D_RenderTargetDelete(t);
+		consoleClear();
 		return false;
 	}
+	// (the screen as it is, the loading line on it: back on it once the picture's read, kept there while the stage
+	// loads; without the room for it, the line's gone now)
+	u8* kept = format == GSP_RGB565_OES ? malloc(fbBytes) : NULL;
+	if (kept)
+		memcpy(kept, fb, fbBytes);
+	else
+		consoleClear();
 	C3D_RenderTargetSetOutput(t, GFX_BOTTOM, GFX_LEFT,
 	                          GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
 	                          GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(format) |
@@ -369,9 +385,10 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 	C3D_RenderTargetDelete(t);
 	GSPGPU_InvalidateDataCache(fb, fbBytes); // (and none of the screen's old pixels left in the CPU's cache)
 	gBottomShown = true;
-	// Held back until the card fades in (titleCardBottomFade), the screen black meanwhile: its pixels kept a byte each
-	// (the cards' pictures are all grey; one that isn't, or another screen format, is just shown now)
-	if (format == GSP_RGB565_OES) {
+	// Held back until the card fades in (titleCardBottomFade), the screen as it was meanwhile (the loading line): its
+	// pixels kept a byte each (the cards' pictures are all grey; one that isn't, or another screen format, is just
+	// shown now)
+	if (kept) {
 		u32 count = (u32)fbW * fbH;
 		const u16* px = (const u16*)fb;
 		uint8_t* grey = malloc(count);
@@ -385,11 +402,16 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 		if (isGrey) {
 			gBottomGrey = grey;
 			gBottomShade = -1;
-			bottomWrite(0);
-			gBottomShade = 0;
-		} else {
+			memcpy(fb, kept, fbBytes);
+			GSPGPU_FlushDataCache(fb, fbBytes);
+		} else { // (shown now: the console's cursor home, the picture back over the clear)
 			free(grey);
+			memcpy(kept, fb, fbBytes);
+			consoleClear();
+			memcpy(fb, kept, fbBytes);
+			GSPGPU_FlushDataCache(fb, fbBytes);
 		}
+		free(kept);
 	}
 	return true;
 }
