@@ -247,6 +247,7 @@ typedef struct Survival {
 	bool                generatedPortals, generatedPortalsFromCutscene;
 	// _dimensionGameObjects: the level's objects (not pooled), in its order; those whose ids are _activeWaveMembers
 	SceneObject*        dimensionObjects[SURVIVAL_MAX_OBJECTS];
+	uint16_t            dimensionOrder[SURVIVAL_MAX_OBJECTS]; // (their indices by address: dimensionIndex's search)
 	bool                untagged[SURVIVAL_MAX_OBJECTS]; // (Scene2d.UntaggedObjects: in no group)
 	bool                activeMember[SURVIVAL_MAX_OBJECTS];
 	int                 dimensionObjectCount;

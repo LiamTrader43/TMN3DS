@@ -29,5 +29,12 @@ void* dataReadFileLinear(const char* rel, size_t* size);
 // Loads a .t3x (path relative to TMN_DATA_ROOT) with nearest filtering for pixel-perfect drawing.
 bool dataLoadTexture(const char* rel, C3D_Tex* tex);
 // ...and *top: an L8 sheet's highest texel value, the last of a palette's colors it draws through (255 for another
-// format, or one it couldn't see)
+// format, or one it couldn't see). Between dataDecodeBegin and dataDecodeEnd, *top and the texture's data may only be
+// there once the decoding's done: every frame's end and texture's deletion waits for that (dataDecodeFinish).
 bool dataLoadTextureTop(const char* rel, C3D_Tex* tex, uint8_t* top);
+
+// A load's textures decoded on a second thread while the next files are read (dataDecodeBegin .. dataDecodeEnd, which
+// waits for the last of them); dataDecodeFinish waits for all those queued so far
+void dataDecodeBegin(void);
+void dataDecodeEnd(void);
+void dataDecodeFinish(void);

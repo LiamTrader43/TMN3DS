@@ -32,6 +32,9 @@ void sceneFree(Scene* s)
 	for (int i = 0; i < 256; i++)
 		free(s->links[i]);
 	memset(s->links, 0, sizeof(s->links));
+	free(s->unlinkPending);
+	s->unlinkPending = NULL;
+	s->unlinkPendingCount = s->unlinkPendingCap = 0;
 }
 
 // The passes of sceneTick an object takes part in (Scene.objectInfo, above its kind)
@@ -428,6 +431,8 @@ float sceneRandomFloat(Scene* s, const char* site, float start, float end)
 
 void sceneLink(Scene* s, int message, SceneObject* o)
 {
+	if (s->unlinkPendingCount)
+		sceneUnlinkFlush(s);
 	if (message < 0 || message >= 256)
 		return;
 	if (s->linkCount[message] == s->linkCap[message]) {
@@ -441,8 +446,58 @@ void sceneLink(Scene* s, int message, SceneObject* o)
 	s->links[message][s->linkCount[message]++] = o;
 }
 
+static int byPointer(const void* a, const void* b)
+{
+	uintptr_t x = (uintptr_t) * (SceneObject* const*)a, y = (uintptr_t) * (SceneObject* const*)b;
+	return x < y ? -1 : x > y;
+}
+
+void sceneUnlinkFlush(Scene* s)
+{
+	int n = s->unlinkPendingCount;
+	if (!n)
+		return;
+	s->unlinkPendingCount = 0;
+	SceneObject** gone = s->unlinkPending;
+	qsort(gone, (size_t)n, sizeof(gone[0]), byPointer);
+	for (int m = 0; m < 256; m++) {
+		int kept = 0;
+		for (int i = 0; i < s->linkCount[m]; i++) {
+			SceneObject* o = s->links[m][i];
+			int lo = 0, hi = n;
+			while (lo < hi) {
+				int mid = (lo + hi) / 2;
+				if ((uintptr_t)gone[mid] < (uintptr_t)o)
+					lo = mid + 1;
+				else
+					hi = mid;
+			}
+			if (lo == n || gone[lo] != o)
+				s->links[m][kept++] = o;
+		}
+		s->linkCount[m] = kept;
+	}
+}
+
+void sceneUnlinkLater(Scene* s, SceneObject* o)
+{
+	if (s->unlinkPendingCount == s->unlinkPendingCap) {
+		int cap = s->unlinkPendingCap ? s->unlinkPendingCap * 2 : 256;
+		SceneObject** p = realloc(s->unlinkPending, (size_t)cap * sizeof(SceneObject*));
+		if (!p) {
+			sceneUnlinkAll(s, o); // (now, the ones before it first)
+			return;
+		}
+		s->unlinkPending = p;
+		s->unlinkPendingCap = cap;
+	}
+	s->unlinkPending[s->unlinkPendingCount++] = o;
+}
+
 void sceneUnlinkAll(Scene* s, SceneObject* o)
 {
+	if (s->unlinkPendingCount)
+		sceneUnlinkFlush(s);
 	for (int m = 0; m < 256; m++) {
 		int n = 0;
 		for (int i = 0; i < s->linkCount[m]; i++)
@@ -466,6 +521,8 @@ void sceneSendTo(Scene* s, SceneObject* sender, SceneObject* recipient, int mess
 
 void sceneBroadcast(Scene* s, SceneObject* sender, int message, const void* param)
 {
+	if (s->unlinkPendingCount)
+		sceneUnlinkFlush(s);
 	if (message < 0 || message >= 256)
 		return;
 	if (message == MSG_CUTSCENE_LOCK || message == MSG_CUTSCENE_UNLOCK) // (MainHUD's: linked to both)

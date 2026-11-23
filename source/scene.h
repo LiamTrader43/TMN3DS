@@ -283,6 +283,9 @@ struct Scene {
 	// Message links, in registration order (MessageSystem.Link); broadcasts go to them last first.
 	SceneObject**       links[256];
 	int                 linkCount[256], linkCap[256];
+	// (objects out of every list whose lists aren't cut yet: sceneUnlinkLater's, cut before the lists are next used)
+	SceneObject**       unlinkPending;
+	int                 unlinkPendingCount, unlinkPendingCap;
 	// CollisionManager's attack caches (ListOfUnique), and the objects invalidated since the last update.
 	SceneObject*        attackerCache[SCENE_MAX_OBJECTS];
 	int                 attackerCount;
@@ -345,6 +348,11 @@ void sceneBroadcast(Scene* s, SceneObject* sender, int message, const void* para
 // MessageSystem.UnlinkAll (ParisObject.Uninit), and the object's AddMessageLinks again (its Init: at the lists' ends)
 void sceneUnlinkAll(Scene* s, SceneObject* o);
 void sceneRelink(Scene* s, SceneObject* o);
+// MessageSystem.UnlinkAll for many objects in a row (survival's arena cleanup), each list cut once for all of them:
+// every one is out of every list, as sceneUnlinkAll leaves it, before the lists are next used (a broadcast, a link,
+// an unlink) or at sceneUnlinkFlush
+void sceneUnlinkLater(Scene* s, SceneObject* o);
+void sceneUnlinkFlush(Scene* s);
 
 // CollisionManager.InvalidateGameObject: the object's attack/defense eligibility is rechecked before the
 // next attack collisions.

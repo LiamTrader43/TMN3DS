@@ -20,14 +20,11 @@ static bool allocSheetTops(AnimSet* set, int n)
 	return set->sheetTop != NULL;
 }
 
+// (its highest index straight into its place: during a load's decoding beside the reading, it's only worked out as
+// the sheet's decoded, maybe after this returns. A sheet that fails isn't drawn, so its place's 255 then is harmless)
 static bool loadSheet(const AnimSet* set, int i, C3D_Tex* t)
 {
-	uint8_t top = 255;
-	if (!dataLoadTextureTop(animString(set, set->sheetNames[i]), t, set->sheetTop ? &top : NULL))
-		return false;
-	if (set->sheetTop)
-		set->sheetTop[i] = top;
-	return true;
+	return dataLoadTextureTop(animString(set, set->sheetNames[i]), t, set->sheetTop ? &set->sheetTop[i] : NULL);
 }
 
 bool animSetPalette(AnimSet* set, int paletteRow)

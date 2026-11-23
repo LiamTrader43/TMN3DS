@@ -304,9 +304,18 @@ static int      gBottomOut;
 
 bool titleCardBottomShown(void) { return gBottomShown; }
 
+// The 64 greys at `k` (255: themselves) as the 3DS's own RGB565 of a grey has them: the green all 6 bits, red and blue
+// its top 5
+static void bottomShades(u16 out[64], u32 k)
+{
+	for (u32 g = 0; g < 64; g++) {
+		u32 v = (g * k + 127) / 255;
+		out[g] = (u16)(((v >> 1) << 11) | (v << 5) | (v >> 1));
+	}
+}
+
 // A picture on the screen at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it, or of
-// the context's fade to black, the top screen's u8 alpha), from its grey (the green's 6 bits; red and blue its top 5,
-// as the 3DS's own RGB565 of a grey has them)
+// the context's fade to black, the top screen's u8 alpha), from its grey (the green's 6 bits)
 static void bottomWrite(const uint8_t* grey, float shown)
 {
 	u16 fbW, fbH;
@@ -314,20 +323,47 @@ static void bottomWrite(const uint8_t* grey, float shown)
 	if (!fb || !grey)
 		return;
 	u32 count = (u32)fbW * fbH, k = 255u - (u8)(255.0f * (1.0f - (shown < 0 ? 0 : shown > 1 ? 1 : shown)));
-	for (u32 i = 0; i < count; i++) {
-		u32 g = ((u32)grey[i] * k + 127) / 255;
-		fb[i] = (u16)(((g >> 1) << 11) | (g << 5) | (g >> 1));
+	// (each pixel from the 64 shades, four greys a read: a sum for each pixel took 5.8 ms a frame of the fade on Azahar's
+	// Old 3DS, this 2.4; the console dropped a frame or two as the stage's end began)
+	u16 shade[64];
+	bottomShades(shade, k);
+	u32 i = 0;
+	for (; i + 4 <= count; i += 4) {
+		u32 w;
+		memcpy(&w, grey + i, 4);
+		u32 lo = shade[w & 63] | (u32)shade[(w >> 8) & 63] << 16;
+		u32 hi = shade[(w >> 16) & 63] | (u32)shade[(w >> 24) & 63] << 16;
+		memcpy(fb + i, &lo, 4);
+		memcpy(fb + i + 2, &hi, 4);
 	}
+	for (; i < count; i++)
+		fb[i] = shade[grey[i] & 63];
 	GSPGPU_FlushDataCache(fb, count * 2);
 }
 
-// The bottom screen's grey, a byte a pixel (NULL: another format, no room, or a pixel that isn't grey)
+// The bottom screen's grey, a byte a pixel (NULL: another format, no room, or a pixel that isn't grey: not the grey
+// its green says, as bottomShades has it)
 static uint8_t* bottomGrey(const u16* px, u32 count)
 {
 	uint8_t* grey = malloc(count);
-	for (u32 i = 0; grey && i < count; i++) {
+	if (!grey)
+		return NULL;
+	u16 itself[64];
+	bottomShades(itself, 255);
+	u32 i = 0;
+	for (; i + 4 <= count; i += 4) { // (four pixels at once, as two words)
+		u32 a, b;
+		memcpy(&a, px + i, 4);
+		memcpy(&b, px + i + 2, 4);
+		u32 g0 = (a >> 5) & 63, g1 = (a >> 21) & 63, g2 = (b >> 5) & 63, g3 = (b >> 21) & 63;
+		if (a != (itself[g0] | (u32)itself[g1] << 16) || b != (itself[g2] | (u32)itself[g3] << 16))
+			break;
+		u32 w = g0 | g1 << 8 | g2 << 16 | g3 << 24;
+		memcpy(grey + i, &w, 4);
+	}
+	for (; i < count; i++) {
 		u32 g = (px[i] >> 5) & 63;
-		if ((u32)(px[i] >> 11) != g >> 1 || (u32)(px[i] & 31) != g >> 1) {
+		if (px[i] != itself[g]) {
 			free(grey);
 			return NULL;
 		}

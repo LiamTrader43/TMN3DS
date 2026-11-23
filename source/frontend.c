@@ -1957,9 +1957,24 @@ static Ending* gIntro;
 #define INTRO_BANK        "Story"    // (its sounds' bank: game.c's STORY_BANK)
 #define INTRO_MIN_FREE_MB 64 // (its pictures take about 46 MB of graphics memory: that and room to spare)
 
+// The app to close during the menus' load (preloadAll): the rest of it given up
+static bool gPreloadClosing;
+
+// The system's events answered between the menus' loads, as each frame's aptMainLoop does: the HOME button, the power
+// button, the lid closed (the load at the app's start takes seconds on an Old 3DS, the console waiting on an answer
+// all that time); false once the app's to close
+static bool preloadAnswer(void)
+{
+	if (!gPreloadClosing && !aptMainLoop())
+		gPreloadClosing = true;
+	return !gPreloadClosing;
+}
+
 // A set and all its sheets now, kept until the menus are done
 static void preloadSet(const char* path, int row)
 {
+	if (!preloadAnswer())
+		return;
 	int s = loadSet(path, row);
 	if (s < 0)
 		return;
@@ -1970,19 +1985,17 @@ static void preloadSet(const char* path, int row)
 // Everything the menus show, loaded behind the black before the title (so nothing loads while they're on screen):
 // the title's, the main menu's and the character select's sets with all their sheets, each character's portrait in
 // each palette row it can be picked in, the lists' cursor and stripes, the prompts' icons, the fonts; then the story
-// intro's pictures, with room enough for them; then the crystal collection's (crystalsPreload).
-static void preloadAll(C3D_RenderTarget* top)
+// intro's pictures, with room enough for them; then the crystal collection's (crystalsPreload). Given up once the app's
+// to close (gPreloadClosing).
+static void preloadMenus(void)
 {
-	if (!gScreenBlack) { // (the app's start; back from a viewer)
-		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
-		C3D_FrameEnd(0);
-	}
 	static const char* const kMenus[][2] = {
 		{ "MainMenu", "TitleScreen,Background,Header,MainMenuGroup,DifficultyGroup,OptionsGroup,StartGameGroup,ResetGameGroup,Portrait,VersionNumber" }, // (runTitle's and runMainMenu's)
 		{ "CharacterSelect", NULL },
 	};
 	for (unsigned k = 0; k < sizeof(kMenus) / sizeof(kMenus[0]); k++) {
+		if (!preloadAnswer())
+			return;
 		FeMenu* m = menuOpen(kMenus[k][0], kMenus[k][1]);
 		if (!m)
 			continue;
@@ -1994,6 +2007,8 @@ static void preloadAll(C3D_RenderTarget* top)
 		menuClose(m);
 	}
 	for (int i = 0; i < gCharCount; i++) {
+		if (!preloadAnswer())
+			return;
 		char path[96];
 		snprintf(path, sizeof(path), "anim/Menu/CharacterSelect/%s/%s.anm", gChars[i].internalName, gChars[i].internalName);
 		int s = loadSet(path, 1);
@@ -2008,14 +2023,24 @@ static void preloadAll(C3D_RenderTarget* top)
 	preloadSet("anim/Menu/Common/Icons/Icons.anm", 1);
 	static const char* const kFonts[] = { "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline", "NutshellNewsEmboss",
 	                                      "NutshellNewsOutline", "AverageJoe" };
-	for (unsigned k = 0; k < sizeof(kFonts) / sizeof(kFonts[0]); k++)
+	for (unsigned k = 0; k < sizeof(kFonts) / sizeof(kFonts[0]); k++) {
+		if (!preloadAnswer())
+			return;
 		font(kFonts[k]);
+	}
 	// The menus' music (the main menu's, with its intro, and the character select's) and the story intro's sounds and
 	// music (cutscene/StoryIntro.txt's song): all in memory, played from there
-	audioPreloadMusic("MISC_Menu_Loop");
-	audioPreloadMusic("MISC_Character_Select_Loop");
-	audioPreloadMusic(INTRO_SONG);
+	static const char* const kSongs[] = { "MISC_Menu_Loop", "MISC_Character_Select_Loop", INTRO_SONG };
+	for (unsigned k = 0; k < sizeof(kSongs) / sizeof(kSongs[0]); k++) {
+		if (!preloadAnswer())
+			return;
+		audioPreloadMusic(kSongs[k]);
+	}
+	if (!preloadAnswer())
+		return;
 	audioLoadBank(INTRO_BANK);
+	if (!preloadAnswer())
+		return;
 #ifdef SURVIVAL_TEST
 	u32 freeAtIntro = linearSpaceFree();
 #endif
@@ -2030,6 +2055,8 @@ static void preloadAll(C3D_RenderTarget* top)
 	size_t heapBefore = mallinfo().uordblks;
 #endif
 	// The crystal collection's (with survival in the data), after the intro's check: what's left after it
+	if (!preloadAnswer())
+		return;
 	crystalsPreload();
 #ifdef SURVIVAL_TEST
 	int used = 0;
@@ -2043,6 +2070,21 @@ static void preloadAll(C3D_RenderTarget* top)
 	            ((double)mi.uordblks - (double)heapBefore) / 1048576.0);
 	playlogFlush();
 #endif
+}
+
+// The menus' load (preloadMenus) behind the black, its textures decoded as the next ones are read; false: the app's to
+// close (the load given up)
+static bool preloadAll(C3D_RenderTarget* top)
+{
+	if (!gScreenBlack) { // (the app's start; back from a viewer)
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C3D_FrameEnd(0);
+	}
+	dataDecodeBegin();
+	preloadMenus();
+	dataDecodeEnd();
+	return !gPreloadClosing;
 }
 
 int frontendSelectHero(C3D_RenderTarget* top, FrontendChoice* out)
@@ -2090,15 +2132,17 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	gPlaySoundHook = audioPlayName; // (AnimatedObject2d.ProcessAnimationMessages: the menus' animations' sounds too)
 	loadGlyph(&gButtonA, "ButtonA");
 	loadGlyph(&gButtonB, "ButtonB");
-	preloadAll(top);
+	bool alive = preloadAll(top); // (false: the app's to close, nothing more done but the cleanup)
 	// (the app's start: the logos and the opening video before the title, their graphics in with the menus', the video
 	// read in behind the logos as far as there's room)
 	static bool booted;
 	bool boot = !booted;
 	booted = true;
-	logosLoad();
-	if (boot)
-		videoPreload();
+	if (alive) {
+		logosLoad();
+		if (boot)
+			videoPreload();
+	}
 	consoleClear();
 	bool ok = false;
 	bool resume = out->characterSelect; // (back from the How To Play: its character select, the mode as picked)
@@ -2111,7 +2155,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	}
 	mainMenuReset();
 	bool titleFromMenu = false; // (the main menu's back to it: StateFadeToSection's fade in, the same context)
-	for (bool title = !resume && !toMenu;;) {
+	for (bool title = !resume && !toMenu; alive;) {
 		if (boot) {
 			boot = false;
 			if (!logosRun(top) || !videoPlayIntro(top))

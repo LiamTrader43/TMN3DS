@@ -171,6 +171,27 @@ static void survShowBackgroundSprites(const Stage* st)
 // background group's pieces loaded; the other waves' enemies and backgrounds let go of (a set this arena uses kept).
 // The dimension's pools' enemies stay loaded (levelLoad's preload).
 #define SURV_ARENA_SETS 96
+#define SURV_LISTED_SETS 128 // (survArenaStarted's lists of different sets)
+
+static bool survSetListed(const AnimSet* const* list, int count, const AnimSet* set)
+{
+	for (int i = 0; i < count; i++)
+		if (list[i] == set)
+			return true;
+	return false;
+}
+
+// (set put on the list if it isn't on it: false if there's no room left for it)
+static bool survListSet(const AnimSet** list, int* count, const AnimSet* set)
+{
+	if (!set || survSetListed(list, *count, set))
+		return true;
+	if (*count >= SURV_LISTED_SETS)
+		return false;
+	list[(*count)++] = set;
+	return true;
+}
+
 static void survArenaStarted(void* ctx)
 {
 	(void)ctx;
@@ -219,33 +240,56 @@ static void survArenaStarted(void* ctx)
 		for (int j = 0; j < pools[p].count; j++)
 			if (objs[pools[p].firstObject + j].kind == LVL_OBJ_ENEMY && (uint32_t)objs[pools[p].firstObject + j].data < lh->enemyCount)
 				pooled[objs[pools[p].firstObject + j].data] = true;
+	// (the sets kept noted once: this arena's, and those of the pools' enemies (anim or equipment); then each other
+	// enemy's set looked at once, in the order the enemies first use them, as dropping a set again does nothing more.
+	// Past the lists' room: every set looked at the long way)
+	const AnimSet* kept[SURV_LISTED_SETS];
+	const AnimSet* seen[SURV_LISTED_SETS];
+	int keptCount = 0, seenCount = 0;
+	bool keptAll = true;
+	for (int j = 0; j < n; j++)
+		keptAll &= survListSet(kept, &keptCount, need[j].set);
+	for (uint32_t q = 0; pooled && q < lh->enemyCount; q++)
+		if (pooled[q]) {
+			const Character* c = &gLevel.enemies[q].c;
+			keptAll &= survListSet(kept, &keptCount, c->anim.set);
+			if (c->hasEquip)
+				keptAll &= survListSet(kept, &keptCount, c->equip.set);
+		}
 	for (uint32_t i = 0; pooled && i < lh->enemyCount; i++) {
 		const Character* c = &gLevel.enemies[i].c;
 		if (pooled[i])
 			continue;
 		const AnimSet* sets[2] = { c->anim.set, c->hasEquip ? c->equip.set : NULL };
 		for (int k = 0; k < 2; k++) {
-			bool needed = !sets[k];
-			for (int j = 0; j < n && !needed; j++)
+			if (!sets[k] || survSetListed(seen, seenCount, sets[k]))
+				continue;
+			survListSet(seen, &seenCount, sets[k]);
+			bool needed = keptAll && survSetListed(kept, keptCount, sets[k]);
+			for (int j = 0; !keptAll && j < n && !needed; j++)
 				needed = need[j].set == sets[k];
 			// (a pool's enemy or a pooled object using the same set: kept)
-			for (uint32_t q = 0; !needed && q < lh->enemyCount; q++)
+			for (uint32_t q = 0; !keptAll && !needed && q < lh->enemyCount; q++)
 				needed = pooled[q] && (gLevel.enemies[q].c.anim.set == sets[k] ||
 				                       (gLevel.enemies[q].c.hasEquip && gLevel.enemies[q].c.equip.set == sets[k]));
 			if (!needed)
 				survDropSheets(sets[k]);
 		}
 	}
+	seenCount = 0; // (each background's set looked at once too)
 	for (uint32_t b = 0; b < lh->basicAnimCount; b++) {
 		const BasicAnim* ba = &gLevel.basicAnims[b];
-		if (!ba->data || !ba->data->isSurvivalBackground || !ba->anim.set)
+		if (!ba->data || !ba->data->isSurvivalBackground || !ba->anim.set || survSetListed(seen, seenCount, ba->anim.set))
 			continue;
+		survListSet(seen, &seenCount, ba->anim.set);
 		bool needed = false;
 		for (int j = 0; j < n && !needed; j++)
 			needed = need[j].set == ba->anim.set;
 		if (!needed)
 			survDropSheets(ba->anim.set);
 	}
+	// (the loads from here decoded beside the reading: data.c)
+	dataDecodeBegin();
 	// The boss transformations (drawn as the player while it has one: PlayerMutation.Render): the player's, or the one it
 	// spawns in with, loaded now whole; the others let go of
 	{
@@ -292,6 +336,7 @@ static void survArenaStarted(void* ctx)
 			if (ends[k][0])
 				preloadSheets(need[j].set, need[j].row, &ends[k], 1);
 	}
+	dataDecodeEnd();
 	playlogNote("arena: wave %d, background group %d, %d sets; graphics memory free %.1f MB", sm->currentWave, g, n,
 	            linearSpaceFree() / 1048576.0f);
 #ifdef SURVIVAL_TEST
@@ -564,7 +609,10 @@ static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, bool ticked, c
 	gContextLoading = true;
 	TitleCard* card = survCardMake(top, d->name);
 	bool hadCard = card != NULL;
-	if (!survLoadDimension(hud, first, failed)) {
+	dataDecodeBegin(); // (its textures decoded as the next ones are read; all done before the card's in)
+	bool loaded = survLoadDimension(hud, first, failed);
+	dataDecodeEnd();
+	if (!loaded) {
 		titleCardDestroy(card);
 		return false;
 	}

@@ -4,6 +4,8 @@
 #include <citro3d.h>
 
 #include "anim.h"
+#include "data.h"
+#include "font.h"
 #include "save.h"
 
 // ContextManager.Tick: the icon's menu ticks every frame; the display timer counts down, and is 3 s again for as long
@@ -39,9 +41,11 @@ void saveIconNotify(void) { gNotified = true; }
 
 void __real_C3D_FrameEnd(u8 flags);
 
-// (every frame's end: the icon's tick, then its draw over the frame)
+// (every frame's end: the textures still decoding finished first, for the GPU; then the icon's tick and its draw over
+// the frame)
 void __wrap_C3D_FrameEnd(u8 flags)
 {
+	dataDecodeFinish();
 	if (gReady) {
 		animatorTick(&gAnim, FRAME_TIME);
 		if (gTimer > 0)
@@ -56,4 +60,5 @@ void __wrap_C3D_FrameEnd(u8 flags)
 		}
 	}
 	__real_C3D_FrameEnd(flags);
+	fontFrameEnd(); // (count textures let go of this frame)
 }

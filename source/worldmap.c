@@ -2692,6 +2692,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	printf("Loading...\n");
 	M.justCompleted = justCompleted;
 	stageSetAnimSetLender(NULL); // (the map's decorations: its own sets)
+	dataDecodeBegin(); // (its textures decoded as the next ones are read)
 	Stage st;
 	bool stageOk = stageLoad(&st, "stage/WorldMap.stg");
 	if (stageOk) { // (the decorations' sets in now: the city's map is one frame bigger than the screen)
@@ -2700,6 +2701,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	}
 	bool hudOk = mapHudOpen(choice->animProject, choice->palette);
 	bool dataOk = loadData();
+	dataDecodeEnd();
 	if (!stageOk || !hudOk || !dataOk) {
 		consoleClear();
 		printf("\x1b[31mThe world map's data is missing (rebuild\nthe data):%s%s%s\x1b[0m\n\nPress B.\n",

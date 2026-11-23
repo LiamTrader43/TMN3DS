@@ -2743,8 +2743,10 @@ static Ending* nextEnding(void)
 	char saved[96];
 	snprintf(saved, sizeof(saved), "%s", last);
 	Ending* e = NULL;
+	dataDecodeBegin(); // (its pictures decoded as the next are read)
 	while (!e && gEndingNext < gEndingCount)
 		e = endingCreate(gEndings[gEndingNext++]);
+	dataDecodeEnd();
 	animSetLateLoads(late, saved);
 	animSetLateLogging(logging);
 	return e;
@@ -5432,6 +5434,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					C3D_FrameEnd(0);
 				}
 				printf("Loading...\n");
+				dataDecodeBegin(); // (its textures decoded as the next ones are read; all done before the card's in)
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				loadLevelBanks(levelPath, chr->animSet);
 				// The stage's title card's pictures first (StageData.Index: the stage's number), played once it's all in
@@ -5601,6 +5604,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				}
 				if (blob && gLevel.blob != blob)
 					linearFree(blob);
+				dataDecodeEnd();
 				if (!loaded) // (the playtest log too)
 					playlogNote("failed to load %s: graphics memory free %.1f MB", failed ? failed : "the stage",
 					            linearSpaceFree() / 1048576.0f);
@@ -6077,9 +6081,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				scene = &gScenes[to];
 				cam = &gCams[to];
 				st = &gStages[to];
+				dataDecodeBegin(); // (its textures decoded as the next ones are read)
 				if (!stageLoadGraphics(st))
 					printf("\x1b[31mCan't load the next room's stage graphics.\x1b[0m\n");
 				stageLoadAnimSets(st);
+				dataDecodeEnd();
 				scene->timeInStage = from->timeInStage; // (Stage.Tick's time: the stage's, not the room's)
 				// Its player (the pool's next one), set up as the first one was, out of the scene until it's spawned
 				const TchrCharacter* chr = &chars.chars[character];
@@ -6189,6 +6195,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// The port's stereoscopic 3D (the slider up): the picture an eye at a time, the stage's layers at their depths
 		float slider = osGet3DSliderState();
 		bool stereo = slider > 0 && gTopRight;
+		float bottomOut = -1; // (the bottom screen's picture at the stage's end: its shade, written after the frame)
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		gfxSet3D(stereo);
 		for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
@@ -6254,14 +6261,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// (the bottom screen's picture with it at the stage's end, its switch's fade to black; black once that's out,
 			// as the top is from then on)
 			if (hudState == 6)
-				titleCardBottomFadeOut(1 - contextFadeIntensity());
+				bottomOut = 1 - contextFadeIntensity();
 			else if (hudState >= 7 && hudState != 14)
-				titleCardBottomFadeOut(0);
+				bottomOut = 0;
 			if (overlay)
 				drawCollision(st, drawX, drawY);
 		}
 		stageSetStereo(0);
 		C3D_FrameEnd(0);
+		// (written while the GPU draws the frame, not before it can start: the CPU's pixels beside its)
+		if (bottomOut >= 0)
+			titleCardBottomFadeOut(bottomOut);
 		(void)t0;
 		// citro3d's measures of the last frame: CPU time building it, GPU time drawing it. Maxima start after
 		// the first seconds (when sheets are still loading).
@@ -6662,6 +6672,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	const char* failed = NULL;
 	bool loaded = false;
 	dataUseVideoMemory(true);
+	dataDecodeBegin(); // (its textures decoded as the next ones are read)
 	void* blob = readLevel(HTP_LEVEL, NULL);
 	if (!blob)
 		failed = HTP_LEVEL;
@@ -6762,6 +6773,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	}
 	if (blob && gLevel.blob != blob)
 		linearFree(blob);
+	dataDecodeEnd();
 	consoleClear();
 	if (!loaded) {
 		printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the How To Play");

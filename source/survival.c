@@ -360,12 +360,35 @@ static void updateForegroundFadeIn(Survival* sm, float dt)
 }
 
 // (an object's place in the dimension's objects, for its flags)
+// The first of the dimension's objects that is o (-1: none), by a search of their addresses' order
 static int dimensionIndex(const Survival* sm, const SceneObject* o)
 {
+	int lo = 0, hi = sm->dimensionObjectCount;
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+		if ((uintptr_t)sm->dimensionObjects[sm->dimensionOrder[mid]] < (uintptr_t)o)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo < sm->dimensionObjectCount && sm->dimensionObjects[sm->dimensionOrder[lo]] == o ? sm->dimensionOrder[lo] : -1;
+}
+
+// (the order dimensionIndex searches: by address, then by index)
+static const Survival* gOrdering;
+static int byAddress(const void* a, const void* b)
+{
+	uint16_t i = *(const uint16_t*)a, j = *(const uint16_t*)b;
+	uintptr_t x = (uintptr_t)gOrdering->dimensionObjects[i], y = (uintptr_t)gOrdering->dimensionObjects[j];
+	return x != y ? (x < y ? -1 : 1) : (int)i - (int)j;
+}
+
+static void orderDimensionObjects(Survival* sm)
+{
 	for (int i = 0; i < sm->dimensionObjectCount; i++)
-		if (sm->dimensionObjects[i] == o)
-			return i;
-	return -1;
+		sm->dimensionOrder[i] = (uint16_t)i;
+	gOrdering = sm;
+	qsort(sm->dimensionOrder, (size_t)sm->dimensionObjectCount, sizeof(sm->dimensionOrder[0]), byAddress);
 }
 
 static void groupForEach(Survival* sm, int group, void (*fn)(Survival*, int levelIndex, void*), void* ctx)
@@ -380,12 +403,6 @@ static void groupForEach(Survival* sm, int group, void (*fn)(Survival*, int leve
 	}
 }
 
-// GameObject2d.Uninit for a dimension object leaving the scene's list: its messages unlinked, no longer initialized
-static void objectUninit(Survival* sm, SceneObject* o)
-{
-	sceneUnlinkAll(sm->s, o);
-	o->initialized = false;
-}
 
 // GameObject2d.Init (then Reset) for one joining it again: its message links (AddMessageLinks) and its reset
 static void objectReinit(Survival* sm, SceneObject* o)
@@ -413,11 +430,15 @@ static void cleanupBeforeArena(Survival* sm)
 		else {
 			int d = dimensionIndex(sm, o);
 			if (d >= 0 && !sm->untagged[d]) {
-				objectUninit(sm, o);
+				// GameObject2d.Uninit: its messages unlinked (the lists cut once for them all, before they're next used), no
+				// longer initialized
+				sceneUnlinkLater(s, o);
+				o->initialized = false;
 				sceneRemoveObject(s, o);
 			}
 		}
 	}
+	sceneUnlinkFlush(s);
 }
 
 // CleanupAfterArena: hazards reset (not those left on outside the arena), engaged enemies and turrets killed
@@ -1605,6 +1626,7 @@ static void onDimensionLoaded(Survival* sm)
 	for (int i = 0; i < s->objectCount && sm->dimensionObjectCount < SURVIVAL_MAX_OBJECTS; i++)
 		if (!s->objects[i]->pooled)
 			sm->dimensionObjects[sm->dimensionObjectCount++] = s->objects[i];
+	orderDimensionObjects(sm);
 	// (Scene2d.UntaggedObjects: in no group, as SwitchToScene's RepopulateGroupInfo found them)
 	for (int i = 0; i < sm->dimensionObjectCount; i++)
 		sm->untagged[i] = true;

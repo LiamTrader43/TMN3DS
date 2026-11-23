@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "data.h"
+#include "pal.h"
 
 bool fontLoad(GameFont* f, const char* name)
 {
@@ -225,27 +226,85 @@ void fontDrawGradient(const GameFont* f, const char* text, float x, float y, flo
 // quads, clear corners and all, also set the depth over each glyph widened by 3 px: clear rectangles set it the same.
 // A text's rectangles (from its position on the baseline) are made once and kept for the last few texts drawn so,
 // until their font is freed.
+//
+// In a fade (the colors translucent, MenuTitleHeader's alpha on both) a stamp doesn't paint flat: each one blends its
+// color over what's there, so a pixel under n of a pass's stamps is blended n times. A texture of the text's counts
+// (how many of the outer stamps cover each pixel, and how many of the inner) draws that pass as one quad per count n:
+// the alpha test passes where at least n stamps cover, and the blend takes the pass's alpha as its constant (the
+// texture's alpha only feeds the test), so each pixel gets its color blended at that alpha exactly as many times as
+// the stamps blend it, in the same order of passes: the stamps' pixels, ~50 quads in place of ~1000 glyphs.
 
 typedef struct {
 	int16_t x, y, w, h;
 } OutlineRect;
+
+#define OUTLINE_MAX_COUNT 63 // (the most stamps of a pass over a pixel a count texture holds: 4 alpha steps each)
+
+typedef struct {
+	C3D_Tex     tex;             // A8: the outer stamps over each pixel (times step) in its top h rows, the inner's below
+	int         x0, y0, w, h;    // the counted area from the text's position (its glyphs widened by 3 px all round)
+	int         step;            // (a count's alpha)
+	int         most[2];         // the most stamps over a pixel: the outer's, the inner's
+	OutlineRect box[2][OUTLINE_MAX_COUNT]; // where n or more of a pass's stamps cover: box[pass][n - 1], from (x0, y0)
+} OutlineCounts;
 
 typedef struct {
 	const GameFont* font;
 	char            text[96];
 	unsigned        lastUse;
 	int             outerCount, innerCount, depthCount; // (outerCount -1: can't be drawn so)
-	OutlineRect     rects[];                            // (the outer shape's, the inner's, then the depth's)
+	OutlineCounts*  counts;     // (made at the text's first draw in a fade; NULL till then)
+	bool            noCounts;   // (they can't be made: a fade drawn by stamps)
+	unsigned        drawnFrame; // (gFontFrames at its last fade draw: its texture freed only once that frame's done)
+	OutlineRect     rects[];    // (the outer shape's, the inner's, then the depth's)
 } OutlinePlan;
 
-#define OUTLINE_PLANS 4
+#define OUTLINE_PLANS 8
 static OutlinePlan* gOutlinePlans[OUTLINE_PLANS];
 static unsigned     gOutlineUses;
+// Frames ended (fontFrameEnd), and the count textures let go of in the frame their text was drawn in a fade: the GPU
+// reads a frame's textures after the frame's end, so those are freed at the next frame's end
+static unsigned       gFontFrames;
+static OutlineCounts* gDeadCounts[OUTLINE_PLANS];
+
+static void freeCounts(OutlineCounts* c)
+{
+	if (c) {
+		C3D_TexDelete(&c->tex);
+		free(c);
+	}
+}
+
+// (a plan let go of while its font stays: its count texture kept till its frame's done if it was drawn in this one)
+static void dropPlan(OutlinePlan* p)
+{
+	if (p && p->counts && p->drawnFrame == gFontFrames) {
+		int i = 0;
+		while (i < OUTLINE_PLANS - 1 && gDeadCounts[i])
+			i++;
+		freeCounts(gDeadCounts[i]); // (all of them taken in one frame: never, with as many places as plans)
+		gDeadCounts[i] = p->counts;
+		p->counts = NULL;
+	}
+	if (p)
+		freeCounts(p->counts);
+	free(p);
+}
+
+void fontFrameEnd(void)
+{
+	gFontFrames++;
+	for (int i = 0; i < OUTLINE_PLANS; i++) {
+		freeCounts(gDeadCounts[i]);
+		gDeadCounts[i] = NULL;
+	}
+}
 
 static void freeOutlinePlans(const GameFont* f)
 {
 	for (int i = 0; i < OUTLINE_PLANS; i++)
 		if (gOutlinePlans[i] && gOutlinePlans[i]->font == f) {
+			freeCounts(gOutlinePlans[i]->counts); // (with its font, as the font's own sheet is)
 			free(gOutlinePlans[i]);
 			gOutlinePlans[i] = NULL;
 		}
@@ -296,6 +355,7 @@ static uint32_t* whiteMask(const GameFont* f, const char* text, int margin, int*
 {
 	if (!f->ok || f->tex.fmt != GPU_RGBA4)
 		return NULL;
+	dataDecodeFinish(); // (its texels read here: a font loaded during a load's decoding, decoded by now)
 	int left = 0, right = 0, top = 0, bottom = 0, px = 0, gx;
 	bool any = false;
 	const FontGlyph* g;
@@ -415,7 +475,7 @@ static int maskRects(const uint32_t* m, int w, int h, int x0, int y0, OutlineRec
 
 // The text's rectangles, made if they aren't kept (in the place of the one used longest ago); NULL when it can't be
 // drawn so.
-static const OutlinePlan* outlinePlan(const GameFont* f, const char* text)
+static OutlinePlan* outlinePlan(const GameFont* f, const char* text)
 {
 	for (int i = 0; i < OUTLINE_PLANS; i++) {
 		OutlinePlan* p = gOutlinePlans[i];
@@ -449,7 +509,7 @@ static const OutlinePlan* outlinePlan(const GameFont* f, const char* text)
 	}
 	OutlinePlan* p = malloc(sizeof(OutlinePlan) + sizeof(OutlineRect) * (size_t)(runs ? outer + inner + glyphs : 0));
 	if (p) {
-		free(gOutlinePlans[slot]);
+		dropPlan(gOutlinePlans[slot]);
 		gOutlinePlans[slot] = p;
 		p->font = f;
 		snprintf(p->text, sizeof(p->text), "%s", text);
@@ -457,6 +517,9 @@ static const OutlinePlan* outlinePlan(const GameFont* f, const char* text)
 		p->outerCount = runs ? outer : -1;
 		p->innerCount = inner;
 		p->depthCount = runs ? glyphs : 0;
+		p->counts = NULL;
+		p->noCounts = false;
+		p->drawnFrame = 0;
 		if (runs) {
 			maskRects(shapes + size, w, h, mx, my, p->rects, runs);
 			maskRects(shapes + 2 * size, w, h, mx, my, p->rects + outer, runs);
@@ -473,18 +536,239 @@ static const OutlinePlan* outlinePlan(const GameFont* f, const char* text)
 	return p && p->outerCount >= 0 ? p : NULL;
 }
 
+// The text's stamp counts (the outline's in a fade), made the first time; NULL when they can't be: a glyph's texel
+// neither white nor clear, too many stamps over a pixel, the area too big for a texture, or no memory.
+static OutlineCounts* makeCounts(const GameFont* f, const char* text)
+{
+	static const uint8_t kX[8] = { 0, 1, 4, 5, 16, 17, 20, 21 }, kY[8] = { 0, 2, 8, 10, 32, 34, 40, 42 };
+	if (!f->ok || f->tex.fmt != GPU_RGBA4)
+		return NULL;
+	dataDecodeFinish(); // (its texels read here)
+	int left = 0, right = 0, top = 0, bottom = 0, px = 0, gx;
+	bool any = false;
+	const FontGlyph* g;
+	for (const char* s = text; (g = nextGlyph(f, &s, &px, &gx));) {
+		left = !any || gx < left ? gx : left;
+		right = !any || gx + g->w > right ? gx + g->w : right;
+		top = !any || g->offsetY < top ? g->offsetY : top;
+		bottom = !any || g->offsetY + g->h > bottom ? g->offsetY + g->h : bottom;
+		any = true;
+	}
+	int w = right - left + 6, h = bottom - top + 6;
+	if (!any || w > 1024 || 2 * h > 1024)
+		return NULL;
+	int wp = (w + 7) & ~7; // (whole tiles: the columns past w are clear, 3 px from any glyph, so their counts are 0)
+	// The glyphs' white texels over each pixel at the text's own place (more than one where glyphs overlap: a stamp
+	// blends each of its glyphs); then (see below) the rows' sums, the columns' running sums and a row's running sum
+	uint8_t* cover = calloc((size_t)wp * h * 3 + 2 * (size_t)wp, 1);
+	uint16_t* run = malloc(sizeof(uint16_t) * ((size_t)wp + 9));
+	OutlineCounts* c = calloc(1, sizeof(OutlineCounts));
+	bool ok = cover && run && c;
+	int most = 0; // (the most glyphs over a pixel)
+	const uint16_t* sheet = f->tex.data;
+	px = 0;
+	for (const char* s = text; ok && (g = nextGlyph(f, &s, &px, &gx));)
+		for (int r = 0; ok && r < g->h; r++) {
+			int sy = g->y + r;
+			const uint16_t* srow = sheet + (((sy >> 3) * (f->tex.width >> 3)) << 6) + kY[sy & 7]; // (texelRGBA4's)
+			uint8_t* q = &cover[(size_t)(g->offsetY - top + 3 + r) * wp + (gx - left + 3)];
+			for (int k = 0; k < g->w; k++, q++) {
+				int sx = g->x + k;
+				unsigned v = srow[((sx >> 3) << 6) + kX[sx & 7]], a = v & 15;
+				if (a == 0)
+					continue;
+				if (a != 15 || v >> 4 != 0xFFF) {
+					ok = false;
+					break;
+				}
+				*q = (uint8_t)(*q + 1);
+				most = *q > most ? *q : most;
+			}
+		}
+	// (a count's alpha: room for the most a pixel could have, 25 inner stamps over each of its glyphs)
+	int step = most ? 255 / (25 * most) : 0;
+	int tw = 8, th = 8;
+	while (tw < wp)
+		tw *= 2;
+	while (th < 2 * h)
+		th *= 2;
+	if (!ok || !most || 25 * most > OUTLINE_MAX_COUNT || !C3D_TexInit(&c->tex, (u16)tw, (u16)th, GPU_A8)) {
+		free(c);
+		free(run);
+		free(cover);
+		return NULL;
+	}
+	uint8_t* d = c->tex.data;
+	memset(d, 0, c->tex.size);
+	uint8_t alpha[OUTLINE_MAX_COUNT + 1];
+	for (int v = 0; v <= OUTLINE_MAX_COUNT; v++)
+		alpha[v] = (uint8_t)(v * step);
+	// A pixel's stamps: the text's covers within 2 px of it every way (the inner's 5x5 offsets), and within 3 px but not
+	// 2 (the outer's 24). Each row's 5 and 7 wide sums (by its running sum, from 4 clear pixels before the row: the
+	// glyphs are 3 px in from the area's sides, so no sum needs its ends cut), then down the rows the sums of 5 and 7 of
+	// those (kept going: the row coming in added, the one going out taken off).
+	uint8_t *r5 = cover + (size_t)wp * h, *r7 = r5 + (size_t)wp * h, *s5 = r7 + (size_t)wp * h, *s7 = s5 + wp;
+	for (int y = 0; y < h; y++) {
+		const uint8_t* cv = cover + (size_t)y * wp;
+		for (int i = 0; i <= 4; i++)
+			run[i] = 0;
+		for (int x = 0; x < wp; x++)
+			run[x + 5] = (uint16_t)(run[x + 4] + cv[x]);
+		for (int i = wp + 5; i < wp + 9; i++)
+			run[i] = run[wp + 4];
+		uint8_t *o5 = r5 + (size_t)y * wp, *o7 = r7 + (size_t)y * wp;
+		for (int x = 0; x < wp; x++) {
+			o5[x] = (uint8_t)(run[x + 7] - run[x + 2]);
+			o7[x] = (uint8_t)(run[x + 8] - run[x + 1]);
+		}
+	}
+	for (int k = 0; k < 4 && k < h; k++)
+		for (int x = 0; x < wp; x++) {
+			s5[x] = (uint8_t)(s5[x] + (k < 3 ? r5[(size_t)k * wp + x] : 0));
+			s7[x] = (uint8_t)(s7[x] + r7[(size_t)k * wp + x]);
+		}
+	// (each level's rows: those whose most is the level or more; its columns are the whole area's)
+	uint8_t rowMost[2][512];
+	for (int y = 0; y < h; y++) {
+		if (y > 0) {
+			const uint8_t *in5 = y + 2 < h ? r5 + (size_t)(y + 2) * wp : NULL, *out5 = y >= 3 ? r5 + (size_t)(y - 3) * wp : NULL;
+			const uint8_t *in7 = y + 3 < h ? r7 + (size_t)(y + 3) * wp : NULL, *out7 = y >= 4 ? r7 + (size_t)(y - 4) * wp : NULL;
+			for (int x = 0; in5 && x < wp; x++)
+				s5[x] = (uint8_t)(s5[x] + in5[x]);
+			for (int x = 0; out5 && x < wp; x++)
+				s5[x] = (uint8_t)(s5[x] - out5[x]);
+			for (int x = 0; in7 && x < wp; x++)
+				s7[x] = (uint8_t)(s7[x] + in7[x]);
+			for (int x = 0; out7 && x < wp; x++)
+				s7[x] = (uint8_t)(s7[x] - out7[x]);
+		}
+		// (the texture's rows: the outer's count at y, the inner's at h + y; a tile's 8 texels of a row at kX)
+		uint8_t* to = d + ((((y >> 3) * (tw >> 3)) << 6) + kY[y & 7]);
+		uint8_t* ti = d + (((((h + y) >> 3) * (tw >> 3)) << 6) + kY[(h + y) & 7]);
+		unsigned ro = 0, ri = 0;
+		for (int xt = 0; xt < wp; xt += 8, to += 64, ti += 64) {
+			const uint8_t *a5 = s5 + xt, *a7 = s7 + xt;
+#define COUNTS_TEXEL(k)                                    \
+	{                                                      \
+		unsigned vi = a5[k], vo = (unsigned)a7[k] - vi;    \
+		to[kX[k]] = alpha[vo];                             \
+		ti[kX[k]] = alpha[vi];                             \
+		ro = vo > ro ? vo : ro;                            \
+		ri = vi > ri ? vi : ri;                            \
+	}
+			COUNTS_TEXEL(0) COUNTS_TEXEL(1) COUNTS_TEXEL(2) COUNTS_TEXEL(3)
+			COUNTS_TEXEL(4) COUNTS_TEXEL(5) COUNTS_TEXEL(6) COUNTS_TEXEL(7)
+#undef COUNTS_TEXEL
+		}
+		rowMost[0][y] = (uint8_t)ro;
+		rowMost[1][y] = (uint8_t)ri;
+	}
+	for (int pass = 0; pass < 2; pass++) {
+		int levels = 0;
+		for (int y = 0; y < h; y++)
+			levels = rowMost[pass][y] > levels ? rowMost[pass][y] : levels;
+		c->most[pass] = levels;
+		for (int v = 1; v <= levels; v++) {
+			int ya = 0, yb = h - 1;
+			while (rowMost[pass][ya] < v)
+				ya++;
+			while (rowMost[pass][yb] < v)
+				yb--;
+			c->box[pass][v - 1] = (OutlineRect){ 0, (int16_t)ya, (int16_t)w, (int16_t)(yb - ya + 1) };
+		}
+	}
+	c->x0 = left - 3;
+	c->y0 = top - 3;
+	c->w = w;
+	c->h = h;
+	c->step = step;
+	C3D_TexFlush(&c->tex);
+	C3D_TexSetFilter(&c->tex, GPU_NEAREST, GPU_NEAREST);
+	free(run);
+	free(cover);
+	return c;
+}
+
+// The outline's two passes from the counts: level n of a pass where n or more of its stamps cover, in its color at its
+// alpha (the blend's constant), for every n; then citro2d's own state back. A level's quad carries its threshold
+// (between n - 1 and n counts) as its vertex alpha: the stage after citro2d's takes it from the texture's count, and
+// the alpha test passes what's left over, so a pass's levels go to the GPU as one draw.
+static void drawCounts(const OutlineCounts* c, float x, float y, u32 inner, u32 outer, float depth)
+{
+	palEnd();
+	C2D_Flush();
+	C3D_TexEnv* e = C3D_GetTexEnv(4); // (after citro2d's stages: the pass's color; the count over the level's threshold)
+	C3D_TexEnvInit(e);
+	C3D_TexEnvSrc(e, C3D_RGB, GPU_CONSTANT, 0, 0);
+	C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, 0, 0);
+	C3D_TexEnvFunc(e, C3D_RGB, GPU_REPLACE);
+	C3D_TexEnvSrc(e, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+	C3D_TexEnvOpAlpha(e, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA, 0);
+	C3D_TexEnvFunc(e, C3D_Alpha, GPU_SUBTRACT);
+	C3D_AlphaTest(true, GPU_GREATER, 0);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_CONSTANT_ALPHA, GPU_ONE_MINUS_CONSTANT_ALPHA, GPU_CONSTANT_ALPHA,
+	               GPU_ONE_MINUS_CONSTANT_ALPHA);
+	const u32 colors[2] = { outer, inner };
+	for (int pass = 0; pass < 2; pass++) {
+		if (!(colors[pass] >> 24)) // (stamps at alpha 0 leave every pixel as it is)
+			continue;
+		e = C3D_GetTexEnv(4); // (marked changed: citro3d sends a stage again only when it's got)
+		C3D_TexEnvColor(e, colors[pass]);
+		C3D_BlendingColor(colors[pass] & 0xFF000000u);
+		for (int n = 1; n <= c->most[pass]; n++) {
+			const OutlineRect* b = &c->box[pass][n - 1];
+			int ty = pass * c->h + b->y;
+			Tex3DS_SubTexture sub = {
+				.width = (u16)b->w, .height = (u16)b->h,
+				.left = (float)b->x / c->tex.width, .right = (float)(b->x + b->w) / c->tex.width,
+				.top = 1.0f - (float)ty / c->tex.height, .bottom = 1.0f - (float)(ty + b->h) / c->tex.height,
+			};
+			C2D_Image img = { (C3D_Tex*)&c->tex, &sub };
+			C2D_ImageTint tint;
+			C2D_PlainImageTint(&tint, (u32)(c->step * (n - 1) + c->step / 2) << 24, 0);
+			C2D_DrawImageAt(img, x + (float)(c->x0 + b->x), y + (float)(c->y0 + b->y), depth, &tint, 1, 1);
+		}
+		C2D_Flush();
+	}
+	C3D_AlphaTest(false, GPU_ALWAYS, 0);
+	C3D_TexEnvInit(C3D_GetTexEnv(4));
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+	               GPU_ONE_MINUS_SRC_ALPHA);
+}
+
+void fontPrepareTitleOutline(const GameFont* f, const char* text)
+{
+	OutlinePlan* p = f && text && text[0] ? outlinePlan(f, text) : NULL;
+	if (p && !p->counts && !p->noCounts) {
+		p->counts = makeCounts(f, text);
+		p->noCounts = !p->counts;
+	}
+}
+
 bool fontDrawTitleOutline(const GameFont* f, const char* text, float x, float y, u32 inner, u32 outer, float depth)
 {
-	if (inner >> 24 != 0xFF || outer >> 24 != 0xFF || x != floorf(x) || y != floorf(y))
+	if (x != floorf(x) || y != floorf(y))
 		return false;
-	const OutlinePlan* p = outlinePlan(f, text);
+	bool opaque = inner >> 24 == 0xFF && outer >> 24 == 0xFF;
+	OutlinePlan* p = outlinePlan(f, text);
 	if (!p)
 		return false;
+	if (!opaque) {
+		if (!p->counts && !p->noCounts) {
+			p->counts = makeCounts(f, text);
+			p->noCounts = !p->counts;
+		}
+		if (!p->counts)
+			return false;
+		p->drawnFrame = gFontFrames;
+		drawCounts(p->counts, x, y, inner, outer, depth);
+	}
 	const OutlineRect* r = p->rects;
-	for (int i = 0; i < p->outerCount; i++, r++)
+	for (int i = 0; opaque && i < p->outerCount; i++, r++)
 		C2D_DrawRectSolid(x + (float)r->x, y + (float)r->y, depth, (float)r->w, (float)r->h, outer);
-	for (int i = 0; i < p->innerCount; i++, r++)
+	for (int i = 0; opaque && i < p->innerCount; i++, r++)
 		C2D_DrawRectSolid(x + (float)r->x, y + (float)r->y, depth, (float)r->w, (float)r->h, inner);
+	r = p->rects + p->outerCount + p->innerCount;
 	for (int i = 0; i < p->depthCount; i++, r++)
 		C2D_DrawRectSolid(x + (float)r->x, y + (float)r->y, depth, (float)r->w, (float)r->h, 0);
 	return true;

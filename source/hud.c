@@ -2496,11 +2496,26 @@ static void svTextSet(Hud* h, int ctl, const char* text)
 		snprintf(h->hud.c[ctl].text, sizeof(h->hud.c[0].text), "%s", text);
 }
 
+// A survival message's outline made ready for its fades (its text as svDrawTitle draws it: in capitals; text NULL: the
+// control's own), when it's drawn at scale 1 (the outline's quick way)
+static void svPrepareTitle(Hud* h, int i, const char* text)
+{
+	const CtlSet* s = &h->hud;
+	if (i < 0 || s->c[i].scale != 1)
+		return;
+	const GameFont* f = fontOf(h, s, i);
+	char title[sizeof(s->c[0].text)];
+	snprintf(title, sizeof(title), "%s", text ? text : s->c[i].text);
+	for (char* p = title; *p; p++)
+		*p = (char)toupper((unsigned char)*p);
+	if (f && title[0])
+		fontPrepareTitleOutline(f, title);
+}
+
 void hudSurvivalStart(Hud* h, Survival* sm)
 {
 	if (!h || !h->ok || !h->env.survival || h->svGroup < 0)
 		return;
-	(void)sm;
 	if (!h->svStrings)
 		svLoadStrings(h);
 	if (!h->svWindow.ok) { // (Menu\Window\WindowNinePatch: tools/pack_buttons.py's)
@@ -2589,6 +2604,14 @@ void hudSurvivalStart(Hud* h, Survival* sm)
 	if (sg && sg->set)
 		for (int r = 0; r < (sg->set->hdr->paletteRows > 0 ? sg->set->hdr->paletteRows : 1); r++)
 			h->env.preload(sg->set, r);
+	// (the messages that fade, their outlines made now, behind the load: the dimension's name, crystal acquired,
+	// challenge level increased)
+	char id[48];
+	snprintf(id, sizeof(id), "mnuDimension%s",
+	         sm && sm->info && sm->info->currentDimension >= 0 ? sm->info->dims[sm->info->currentDimension].name : "");
+	svPrepareTitle(h, h->svDimension, svStr(id));
+	svPrepareTitle(h, h->svCrystal, NULL);
+	svPrepareTitle(h, h->svLevel, NULL);
 }
 
 // A palette row: AnimationTextureIDMax for -1

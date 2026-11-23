@@ -35,6 +35,12 @@ void fontDraw(const GameFont* f, const char* text, float x, float y, float scale
 void fontDrawGradient(const GameFont* f, const char* text, float x, float y, float scale, u32 color, u32 color2, float depth);
 // MenuTitleHeader's outline at scale 1, the text at (x, y) on its baseline: the same pixels and depth as the text
 // stamped in the outer color at every offset 3 px out, then in the inner color at every offset within 2 px, drawn as
-// rectangles (font.c says when that holds). False, nothing drawn, when it doesn't: the colors not opaque, (x, y) not
-// whole pixels, or the font's glyphs not white wherever they aren't clear.
+// rectangles, or in a fade (the colors translucent) from a texture of the stamps' counts (font.c says how). False,
+// nothing drawn, when it can't be: (x, y) not whole pixels, the font's glyphs not white wherever they aren't clear, or
+// (in a fade) no memory for the counts.
 bool fontDrawTitleOutline(const GameFont* f, const char* text, float x, float y, u32 inner, u32 outer, float depth);
+// The text's outline made ready to draw in a fade (its rectangles and stamp counts), so its first fade frame doesn't
+// make them: for a fading title known at a load (kept with the last few texts drawn, until their font is freed)
+void fontPrepareTitleOutline(const GameFont* f, const char* text);
+// After each frame's end (saveicon.c's C3D_FrameEnd wrap): count textures let go of during the frame freed now
+void fontFrameEnd(void);
