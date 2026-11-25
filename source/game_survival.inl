@@ -16,6 +16,7 @@ static bool                 gSurvPlayerAdded; // (the pooled player in the scene
 static bool                 gSurvCarrying;    // (its PlayerInfo kept from an earlier spawn: HP, lives, score)
 static PlayerCarry          gSurvCarry;
 static bool                 gSurvSeenIntro;   // GameInfo.HasSeenSurvivalIntro (the session's)
+static int                  gSurvCardDimension = -1; // (the last dimension whose card was shown: the endings' picture)
 static bool                 gSurvTracked;     // SurvivalInfo.SetupCrystalTracker: the hero's crystals at its first one
 static uint8_t              gSurvStartCrystals[SAVE_SURVIVAL_DIMENSIONS];
 static float                gSurvForegroundAlpha = 1; // (SetForegroundAlpha's, as the stage draws it; gSurvActive:
@@ -600,6 +601,7 @@ static void survCardOut(C3D_RenderTarget* top, TitleCard* tc)
 static bool survLoad(C3D_RenderTarget* top, Hud* hud, bool first, bool ticked, const char** failed)
 {
 	const LvlSurvivalDimension* d = &gSurvInfo.dims[gSurvInfo.currentDimension];
+	gSurvCardDimension = gSurvInfo.currentDimension;
 	gSurvActive = false;
 	gSurvival = NULL;
 	freeRooms();
@@ -719,6 +721,11 @@ static void survCutscene(C3D_RenderTarget* top, const char* name)
 		return;
 	audioLoadBank("SurvivalCutscenes"); // (tools/pack_story_audio.py's: the three cutscenes' sounds)
 	endingPreload(e);
+	// (the bottom screen: the dimension's card's picture, the run's first's for its intro, its last's for its endings:
+	// the run's dimension is cleared by then (GameInfo.OnGameOver, ReturnHome), so the last card shown's)
+	int dim = gSurvInfo.currentDimension >= 0 ? gSurvInfo.currentDimension : gSurvCardDimension;
+	if (dim >= 0 && dim < gSurvInfo.dimCount)
+		bottomPictureCard(0, gSurvInfo.dims[dim].name);
 	playCutscene(top, e);
 }
 
@@ -802,6 +809,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		const LvlHeader* lh = any;
 		if (any && lh->survivalOffset) {
 			memset(&gSurvInfo, 0, sizeof(gSurvInfo));
+			gSurvCardDimension = -1;
 			survivalInfoStart(&gSurvInfo, (const LvlSurvival*)((const uint8_t*)any + lh->survivalOffset),
 			                  (int)(osGetTime() & 0x7FFFFFFF), -1, run->skipToLevel);
 			loaded = true;

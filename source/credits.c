@@ -414,16 +414,23 @@ void creditsTick(Credits* c, float dt, bool fast)
 
 bool creditsIsDone(const Credits* c) { return !c || c->done; }
 
+void creditsDrawSky(const Credits* c, float ox, float oy)
+{
+	if (!c)
+		return;
+	for (int i = 0; i < c->animCount; i++) {
+		const CreditsAnim* a = &c->anims[i];
+		animDrawFrame(&c->sets[a->set].view, 0, animatorFrame(&a->anim), floorf(ox + a->x), floorf(oy + a->y), 1, false);
+	}
+}
+
 void creditsDraw(const Credits* c)
 {
 	if (!c)
 		return;
 	float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 	C2D_DrawRectSolid(0, 0, 1, SCREEN_W, SCREEN_H, C2D_Color32(0, 0, 0, 255));
-	for (int i = 0; i < c->animCount; i++) {
-		const CreditsAnim* a = &c->anims[i];
-		animDrawFrame(&c->sets[a->set].view, 0, animatorFrame(&a->anim), floorf(ox + a->x), floorf(oy + a->y), 1, false);
-	}
+	creditsDrawSky(c, ox, oy);
 	// The credit group's text (Renderer.DrawTextAligned, centered on its widest line; the lines under each other)
 	u32 black = C2D_Color32(0, 0, 0, 255);
 	for (int i = 0; i < c->lineCount; i++) {

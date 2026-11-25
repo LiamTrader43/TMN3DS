@@ -28,6 +28,7 @@
 #include "saveicon.h"
 #include "scene.h" // (gContextFade: the contexts' fade)
 #include "settings.h"
+#include "titlecard.h"
 #include "video.h"
 
 // The options' gameplay settings (SettingsSaveGame's statics), kept by the game's code (player.c, hud.c)
@@ -37,6 +38,8 @@ extern int  gSprintOnAnalogFlickOverride;
 #define FRAME_TIME (1.0f / 60.0f)
 #define HUD_W      480
 #define HUD_H      270
+#define BOTTOM_W   320 // (the bottom screen's)
+#define BOTTOM_H   240
 #define SCREEN_W   400
 #define SCREEN_H   240
 #define DEPTH      0.9f // (everything here at one depth: drawn in order, as the menus are)
@@ -972,6 +975,51 @@ static void frameEndCtx(void)
 	C3D_FrameEnd(0);
 	animNextFrame();
 	gScreenBlack = a >= 1 && !gContextFade.color[0] && !gContextFade.color[1] && !gContextFade.color[2];
+	bottomPictureFade(frontendBottomShown()); // (the bottom screen's picture, if the context has one, with the fade)
+}
+
+float frontendBottomShown(void)
+{
+	const uint8_t* c = gContextFade.color; // (a fade to black: the picture with it; to another colour, left be)
+	return c[0] || c[1] || c[2] ? 1 : 1 - contextFadeIntensity();
+}
+
+// The context's picture on the bottom screen (the port's own: the game has none): a control of its menu alone (and
+// the controls in it, with `inside`; the groups it's in kept shown, so drawn as they draw: a control in a group whose
+// own picture shows would bring it too), the game's screen's middle on the bottom screen's middle, made grey; drawn
+// now, the screen black (bottomPictureShow), brought in by the context's fade (frameEndCtx)
+typedef struct {
+	FeMenu* m;
+	int     root;
+	bool    inside;
+} MenuPart;
+
+static void menuPartDraw(const void* ctx)
+{
+	const MenuPart* p = ctx;
+	FeMenu* m = p->m;
+	bool* was = malloc((size_t)m->count);
+	if (!was)
+		return;
+	for (int i = 0; i < m->count; i++) { // (the others hidden while it's drawn; the groups it's in left be)
+		was[i] = m->ctl[i].visible;
+		if (i != p->root && !(p->inside && menuIsInside(&m->menu, i, p->root)) && !menuIsInside(&m->menu, p->root, i))
+			m->ctl[i].visible = false;
+	}
+	// (its own placement on the 3DS's top screen, if it has one (the lair's: its 400x240's middle), undone: the game
+	// screen's middle on the bottom screen's)
+	const FeCtl* r = &m->ctl[p->root];
+	menuDraw(m, -(float)(HUD_W - BOTTOM_W) / 2 - r->dx, -(float)(HUD_H - BOTTOM_H) / 2 - r->dy);
+	for (int i = 0; i < m->count; i++)
+		m->ctl[i].visible = was[i];
+	free(was);
+}
+
+static void menuBottomPicture(FeMenu* m, const char* name, bool inside)
+{
+	MenuPart p = { m, m ? find(m, name, -1) : -1, inside };
+	if (p.root < 0 || !bottomPictureShow(C2D_Color32(0, 0, 0, 255), menuPartDraw, &p))
+		playlogNote("bottom screen: no picture for %s", name);
 }
 
 // ---- ButtonDisplay (MenuBase's button prompts: the button, then its icon) ----
@@ -1199,6 +1247,7 @@ enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
 // TITLE_CLOSING (the app is closing)
 static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 {
+	bottomPictureDone(); // (the screen before's picture gone: the title's own drawn once its menu's in)
 	achievementsSetEnabled(true);
 	achievementsUpdateCompleteCast();
 	FeMenu* m = menuOpen("MainMenu", "TitleScreen,VersionNumber"); // (the title covers the main menu's other parts)
@@ -1262,6 +1311,20 @@ static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 	} else { // (the context's start: MainMenu.Reset's SetState(TitleScreen), its constructor's StopMusic())
 		audioStopMusic(0.2f);
 		ctxStartFromGame(top); // (from the game's loop (its pause menu's quit): that switch's last update to finish)
+	}
+	{ // (the bottom screen: the title's picture, grey, the screen black now: not its logo, its prompt or the legal
+	  // lines)
+		int hide[4] = { logo, banner, label, legal };
+		bool was[4] = { false, false, false, false };
+		for (int i = 0; i < 4; i++)
+			if (hide[i] >= 0) {
+				was[i] = m->ctl[hide[i]].visible;
+				m->ctl[hide[i]].visible = false;
+			}
+		menuBottomPicture(m, "TitleScreen", true);
+		for (int i = 0; i < 4; i++)
+			if (hide[i] >= 0)
+				m->ctl[hide[i]].visible = was[i];
 	}
 	bool continuing = fromMenu; // (the main menu's update going on here: the title's parts' tick, the frame)
 	while (aptMainLoop()) {
@@ -1350,6 +1413,7 @@ static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 		}
 	}
 	ctxEnd();
+	bottomPictureDone(); // (black again: the main menu's own next, or the logos and the video)
 	gMenus[0] = NULL;
 	menuClose(m);
 	freeUnusedSets();
@@ -1377,6 +1441,7 @@ static bool crystalsOpen(void);
 static bool crystalsTick(float dt, u32 down);
 static void crystalsDraw(void);
 static void crystalsClose(void);
+static void crystalsBottomPicture(void);
 static void crystalsPreload(void);
 static void crystalsFreePreload(void);
 static int  runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level);
@@ -1829,6 +1894,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	int leaveResult = 0;
 	bool toDimensionSkip = false;
 	ctxStartFromGame(top); // (from the world map: its switch's last update still to finish)
+	menuBottomPicture(m, "Background", false); // (its backdrop alone: not the intro's panels or title in it)
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("charselect");
@@ -1937,6 +2003,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		}
 	}
 	ctxEnd();
+	bottomPictureDone();
 	if (result == 1 || result == 2) {
 		const FeChar* ch = charAt(p->selected);
 		snprintf(out->animProject, sizeof(out->animProject), "%s", ch->animProject);
@@ -2385,6 +2452,7 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 		float delayGameOverSound = state == GAME_OVER_GAME_OVER ? 0.5f : 0;
 		int leaveResult = 0;
 		ctxStartFromGame(top);
+		menuBottomPicture(m, "MainMenuBackground", false); // (the bottom screen: its background, grey)
 		while (aptMainLoop()) {
 			hidScanInput();
 			testScreen("gameover");
@@ -2458,6 +2526,7 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 			}
 		}
 		ctxEnd();
+		bottomPictureDone();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -2550,6 +2619,7 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 		bool playedGameOver = false;
 		float delayGameOverSound = 0.5f;
 		ctxStartFromGame(top);
+		menuBottomPicture(m, "MainMenuBackground", false); // (the bottom screen: its background, grey)
 		while (aptMainLoop()) {
 			hidScanInput();
 			testScreen("gameover");
@@ -2589,6 +2659,7 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 			}
 		}
 		ctxEnd();
+		bottomPictureDone();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -2632,6 +2703,7 @@ int frontendCharacterUnlock(C3D_RenderTarget* top)
 		// (CharacterUnlockMenu, its own context: DoneLoading's fade in, input from its first tick; Accept (no sound of
 		// its own): saved, SwitchToContext(main menu, 1 s, black, the music faded))
 		ctxStartFromGame(top);
+		menuBottomPicture(m, "Background", false); // (the bottom screen: its background, grey)
 		while (aptMainLoop()) {
 			hidScanInput();
 			testScreen("unlock");
@@ -2654,6 +2726,7 @@ int frontendCharacterUnlock(C3D_RenderTarget* top)
 			}
 		}
 		ctxEnd();
+		bottomPictureDone();
 	}
 	gMenus[0] = NULL;
 	menuClose(m);
@@ -4082,6 +4155,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, true, 1);
 		ctxStartFromGame(top); // (from the game's loop: that switch's last update to finish)
 	}
+	menuBottomPicture(m, "Background", true); // (the city: its sky, buildings, statue, birds and clouds)
 	while (aptMainLoop()) {
 		bool ticked = true;
 		u32 down = 0;
@@ -4102,14 +4176,19 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			} else if (section == MAIN_MENU_ACHIEVEMENTS && lairOpen(NULL, true)) {
 				lairShow();
 				mainMenuChangeState(m, section);
+				lairBottomPicture(); // (the bottom screen: the lair's, while it's black)
 			} else if (section == MAIN_MENU_CRYSTALS) {
 				mainMenuChangeState(m, section);
+				crystalsBottomPicture();
 			} else {
+				bool own = gMainMenu.state == MAIN_MENU_ACHIEVEMENTS || gMainMenu.state == MAIN_MENU_CRYSTALS;
 				lairClose();
 				crystalsClose();
 				section = MAIN_MENU_MAIN;
 				slideCount = portraitSlides(m, slides, 8);
 				mainMenuChangeState(m, section);
+				if (own) // (from the lair or the crystal collection: the city's picture again)
+					menuBottomPicture(m, "Background", true);
 			}
 			contextFadeIn(0.5f);
 			sectionPhase = SECTION_IN;
@@ -4344,6 +4423,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		}
 	}
 	ctxEnd();
+	bottomPictureDone();
 	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
 	lairClose();
 	crystalsClose();
@@ -5831,6 +5911,8 @@ bool lairOpen(const LairInfo* info, bool lockDojo)
 	return true;
 }
 
+void lairBottomPicture(void) { menuBottomPicture(gLair.m, "Background", false); } // (its room: every room's own)
+
 void lairShow(void)
 {
 	if (!gLair.m)
@@ -6174,6 +6256,8 @@ bool htpHudLoad(const GameFont* (*fontSource)(const char* name), bool story)
 	}
 	return true;
 }
+
+void htpHudBottomPicture(void) { menuBottomPicture(gHowTo.bg, "Background", false); }
 
 static void htpShow(int i, bool visible)
 {

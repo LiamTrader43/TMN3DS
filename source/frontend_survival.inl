@@ -813,6 +813,8 @@ static void crystalsDraw(void)
 	drawPromptRowAt(&back, 1, NULL, 0, true);
 }
 
+static void crystalsBottomPicture(void) { menuBottomPicture(gCrystals.m, "Background", false); }
+
 static void crystalsClose(void)
 {
 	if (!gCrystals.m)
@@ -873,6 +875,7 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 	bool first = true;
 	if (overlay >= 0)
 		m->ctl[overlay].visible = false; // (Stop)
+	menuBottomPicture(m, "Background", false); // (the bottom screen: its background, grey; black now)
 	int result = -1;
 	bool continuing = true, fadingIn = true;
 	while (aptMainLoop()) {
@@ -950,6 +953,7 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 		}
 	}
 	ctxEnd();
+	bottomPictureDone();
 	gMenus[0] = NULL;
 	menuClose(m);
 	svScreenClose();
@@ -1161,6 +1165,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	int leaveResult = 1;
 	bool paletteChecked = false;
 	ctxStartFromGame(top); // (its music asked for at its Reset, above)
+	menuBottomPicture(m, "Wall", false); // (the bottom screen: its lair wall, grey: not its title or heroes)
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("results");
@@ -1443,6 +1448,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 		}
 	}
 	ctxEnd();
+	bottomPictureDone();
 	gMenus[0] = NULL;
 	menuClose(m);
 	svScreenClose();

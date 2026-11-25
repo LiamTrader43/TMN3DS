@@ -24,6 +24,7 @@
 #include "save.h"
 #include "scene.h"
 #include "stage.h"
+#include "titlecard.h"
 
 #ifndef FRAME_TIME
 #define FRAME_TIME  (1.0f / 60.0f)
@@ -1819,6 +1820,7 @@ static bool contextTick(void)
 }
 
 static void stateStep(int state, int step, float dt);
+static void mapBottomPicture(void);
 enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_DESTRUCTOR };
 
 // FSM.ChangeState: at once, the state's destructor then the new one's constructor (NextState the new one meanwhile)
@@ -2342,6 +2344,10 @@ static void stateStep(int state, int step, float dt)
 					sideMenuClose();
 				else if (H.previous == ST_TURTLE_LAIR)
 					lairClose();
+				if (H.afterFade == ST_TURTLE_LAIR) // (the bottom screen: the lair's picture, drawn in the black)
+					lairBottomPicture();
+				else if (H.previous == ST_TURTLE_LAIR) // (back from it: the map's again)
+					mapBottomPicture();
 				fadeTo(0, 0.5f);
 			} else if (fadedIn()) {
 				if (H.afterFade == ST_VEHICLE && !audioCurrentMusic()[0])
@@ -2549,6 +2555,29 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(fade * 255.0f)));
 	C3D_FrameEnd(0);
 	animNextFrame();
+	bottomPictureFade(frontendBottomShown()); // (the bottom screen's picture with the fade)
+}
+
+// The bottom screen's picture (the port's own: the game has none): the map's own art alone (no waypoints, markers,
+// paths or vehicle) where the camera is (its start), the game screen's middle 320x240 there, made grey
+// (bottomPictureShow)
+static void bottomMapDraw(const void* ctx)
+{
+	Stage* st = (Stage*)ctx;
+	stageDraw(st, floorf(C.x + (CAMERA_FRAME_W - 320) / 2), floorf(C.y + (CAMERA_FRAME_H - 240) / 2),
+	          C.x + CAMERA_FRAME_W / 2.0f, C.y + CAMERA_FRAME_H / 2.0f, gActors, 0);
+}
+
+static Stage* gMapStage; // (the map's stage, while it runs)
+
+// (drawn the screen black, or all but: the map's first tick's, back from the Turtle Lair's)
+static void mapBottomPicture(void)
+{
+	if (!gMapStage)
+		return;
+	const uint8_t* bg = gMapStage->hdr->bgColor;
+	if (!bottomPictureShow(C2D_Color32(bg[0], bg[1], bg[2], 255), bottomMapDraw, gMapStage))
+		playlogNote("bottom screen: no picture for the world map");
 }
 
 // ---- The run ----
@@ -2789,8 +2818,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	H.contextFadingIn = true;
 	gContextLoading = true;
 	playMusic();
-	consoleClear();
 	H.result = WORLDMAP_QUIT;
+	bool pictured = false; // (the bottom screen's picture: drawn once the map's first tick has put the camera in place)
 	while (aptMainLoop()) {
 		hidScanInput();
 		u32 down = hidKeysDown(), held = hidKeysHeld();
@@ -2824,6 +2853,11 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 				mapHudTick(FRAME_TIME);
 				hudTick(FRAME_TIME, down, held, ix, iy);
 				camUpdate(FRAME_TIME);
+				if (!pictured) { // (the screen still all but black: the fade's first tick; the loading line kept till now)
+					pictured = true;
+					gMapStage = &st;
+					mapBottomPicture();
+				}
 			}
 		}
 		audioTick(FRAME_TIME);
@@ -2837,6 +2871,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	if (H.result == WORLDMAP_STAGE)
 		*stage = H.stage;
 	audioStopMusic(0);
+	bottomPictureDone();
+	gMapStage = NULL;
 	freeAll(&st, true);
 	audioExit();
 	return H.result;

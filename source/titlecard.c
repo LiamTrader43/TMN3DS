@@ -301,8 +301,27 @@ static float    gBottomShade = -1; // (the shade last written: -1 none)
 static uint8_t* gBottomOutGrey;
 static float    gBottomOutShade;
 static int      gBottomOut;
+// A screen's own picture (bottomPictureShow: a menu's, the How To Play's, the world map's), its grey, and the shade
+// last written (bottomShade's; -1 none yet: the screen as it was kept)
+static uint8_t* gPictureGrey;
+static int      gPictureShade = -1;
 
 bool titleCardBottomShown(void) { return gBottomShown; }
+
+// (whatever picture's held, a card's or a screen's: done with, the next one in its place)
+static void bottomForget(void)
+{
+	free(gBottomGrey);
+	gBottomGrey = NULL;
+	gBottomShade = -1;
+	free(gBottomOutGrey);
+	gBottomOutGrey = NULL;
+	gBottomOut = 0;
+	gBottomShown = false;
+	free(gPictureGrey);
+	gPictureGrey = NULL;
+	gPictureShade = -1;
+}
 
 // The 64 greys at `k` (255: themselves) as the 3DS's own RGB565 of a grey has them: the green all 6 bits, red and blue
 // its top 5
@@ -314,15 +333,21 @@ static void bottomShades(u16 out[64], u32 k)
 	}
 }
 
-// A picture on the screen at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it, or of
-// the context's fade to black, the top screen's u8 alpha), from its grey (the green's 6 bits)
+// The shade of a picture at `shown` (0 black, 1 itself: what's left of the card's ColorFadeFX black over it, or of
+// the context's fade to black, the top screen's u8 alpha): 0 .. 255
+static u32 bottomShade(float shown)
+{
+	return 255u - (u8)(255.0f * (1.0f - (shown < 0 ? 0 : shown > 1 ? 1 : shown)));
+}
+
+// A picture on the screen at `shown` (bottomShade's), from its grey (the green's 6 bits)
 static void bottomWrite(const uint8_t* grey, float shown)
 {
 	u16 fbW, fbH;
 	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
 	if (!fb || !grey)
 		return;
-	u32 count = (u32)fbW * fbH, k = 255u - (u8)(255.0f * (1.0f - (shown < 0 ? 0 : shown > 1 ? 1 : shown)));
+	u32 count = (u32)fbW * fbH, k = bottomShade(shown);
 	// (each pixel from the 64 shades, four greys a read: a sum for each pixel took 5.8 ms a frame of the fade on Azahar's
 	// Old 3DS, this 2.4; the console dropped a frame or two as the stage's end began)
 	u16 shade[64];
@@ -372,6 +397,85 @@ static uint8_t* bottomGrey(const u16* px, u32 count)
 	return grey;
 }
 
+// The title cards' greys: all 22 cards' pictures, as the bottom screen shows them, have only these (of the 64), dark;
+// each's share of all their pixels, summed up to it, out of 65536 (measured off the screen in Azahar)
+static const uint8_t  kCardGreys[9] = { 4, 6, 8, 10, 12, 14, 16, 18, 20 };
+static const uint32_t kCardShares[9] = { 8102, 16547, 25509, 35133, 46355, 56182, 62731, 65097, 65536 };
+
+// A picture in colour off the screen made grey as the title cards' are, a byte a pixel: its pixels ranked by their
+// luma (Rec. 601's), then given the cards' greys in the cards' shares, the darkest first (so every picture as dark as
+// they are, whatever its own colours); NULL: no room
+static uint8_t* bottomLuma(const u16* px, u32 count)
+{
+	uint8_t* grey = malloc(count);
+	if (!grey || !count)
+		return grey;
+	u32 hist[256] = { 0 };
+	for (u32 i = 0; i < count; i++) {
+		u32 p = px[i], r = p >> 11, g = (p >> 5) & 63, b = p & 31;
+		r = r << 3 | r >> 2;
+		g = g << 2 | g >> 4;
+		b = b << 3 | b >> 2;
+		u32 y = (77 * r + 150 * g + 29 * b + 128) >> 8;
+		grey[i] = (uint8_t)y;
+		hist[y]++;
+	}
+	uint8_t card[256]; // (each luma's grey: the first of the cards' whose share reaches the pixels up to it)
+	u32 below = 0, k = 0;
+	for (u32 y = 0; y < 256; y++) {
+		below += hist[y];
+		u32 share = (u32)(((u64)below * 65536 + count / 2) / count);
+		while (k < 8 && kCardShares[k] < share)
+			k++;
+		card[y] = kCardGreys[k];
+	}
+	for (u32 i = 0; i < count; i++)
+		grey[i] = card[grey[i]];
+	return grey;
+}
+
+// A picture drawn onto the bottom screen in a frame of its own: `draw` in a 320x240 target cleared to `clear`, for
+// this alone and gone once it's drawn (none kept in the graphics memory meanwhile). `kept`: the screen as it was
+// before, its pixels (RGB565 only; NULL: another format, or no room for it, cleared then). False: not drawn (no screen,
+// no room for the target), the screen cleared.
+static bool bottomDraw(u32 clear, void (*draw)(const void* ctx), const void* ctx, uint8_t** kept)
+{
+	*kept = NULL;
+	u16 fbW, fbH;
+	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	GSPGPU_FramebufferFormat format = gfxGetScreenFormat(GFX_BOTTOM);
+	u32 fbBytes = (u32)fbW * fbH * gspGetBytesPerPixel(format);
+	C3D_RenderTarget* t = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, GSP_SCREEN_HEIGHT_BOTTOM, GPU_RB_RGBA8, -1);
+	if (!fb || !t) {
+		if (t)
+			C3D_RenderTargetDelete(t);
+		consoleClear();
+		return false;
+	}
+	uint8_t* copy = format == GSP_RGB565_OES ? malloc(fbBytes) : NULL;
+	if (copy)
+		memcpy(copy, fb, fbBytes);
+	else
+		consoleClear();
+	C3D_RenderTargetSetOutput(t, GFX_BOTTOM, GFX_LEFT,
+	                          GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+	                          GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(format) |
+	                          GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+	// (the clear's writes out of the CPU's cache first, so none of them lands over the picture later)
+	GSPGPU_FlushDataCache(fb, fbBytes);
+	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	animNextFrame();
+	C2D_TargetClear(t, clear);
+	C2D_SceneBegin(t);
+	draw(ctx);
+	C3D_FrameEnd(0);
+	C3D_FrameSync(); // (the frame and its transfer to the screen done: the target can go)
+	C3D_RenderTargetDelete(t);
+	GSPGPU_InvalidateDataCache(fb, fbBytes); // (and none of the screen's old pixels left in the CPU's cache)
+	*kept = copy;
+	return true;
+}
+
 void titleCardBottomFade(float shown)
 {
 	if (!gBottomGrey)
@@ -418,61 +522,36 @@ void titleCardBottomFadeOut(float shown)
 		bottomWrite(gBottomOutGrey, shown);
 		gBottomOutShade = shown;
 	}
-	if (shown <= 0) { // (out: black, its copy gone)
-		free(gBottomOutGrey);
+	if (shown <= 0) { // (out: black, its copy kept as the screen's picture, the stage's cutscenes' (bottomPictureFade))
+		free(gPictureGrey);
+		gPictureGrey = gBottomOutGrey;
+		gPictureShade = 0;
 		gBottomOutGrey = NULL;
 		gBottomOut = 2;
 	}
 }
 
+static void cardBackgroundDraw(const void* ctx)
+{
+	const TitleCard* tc = ctx;
+	drawAnim(tc, &tc->background, -(float)((HUD_W - BOTTOM_W) / 2), -(float)((HUD_H - BOTTOM_H) / 2));
+}
+
 bool titleCardShowOnBottom(const TitleCard* tc)
 {
-	// (a picture still held: done with, this one's in its place; one fading out the same)
-	free(gBottomGrey);
-	gBottomGrey = NULL;
-	gBottomShade = -1;
-	free(gBottomOutGrey);
-	gBottomOutGrey = NULL;
-	gBottomOut = 0;
-	gBottomShown = false;
+	bottomForget(); // (a picture still held: done with, this one's in its place; one fading out the same)
 	if (!tc || !tc->background.hasView || tc->background.ctl < 0) {
-		consoleClear();
-		return false;
-	}
-	u16 fbW, fbH;
-	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
-	GSPGPU_FramebufferFormat format = gfxGetScreenFormat(GFX_BOTTOM);
-	u32 fbBytes = (u32)fbW * fbH * gspGetBytesPerPixel(format);
-	// A target for this alone, gone once it's drawn (none kept in the graphics memory as the stage plays)
-	C3D_RenderTarget* t = C3D_RenderTargetCreate(GSP_SCREEN_WIDTH, GSP_SCREEN_HEIGHT_BOTTOM, GPU_RB_RGBA8, -1);
-	if (!fb || !t) {
-		if (t)
-			C3D_RenderTargetDelete(t);
 		consoleClear();
 		return false;
 	}
 	// (the screen as it is, the loading line on it: back on it once the picture's read, kept there while the stage
 	// loads; without the room for it, the line's gone now)
-	u8* kept = format == GSP_RGB565_OES ? malloc(fbBytes) : NULL;
-	if (kept)
-		memcpy(kept, fb, fbBytes);
-	else
-		consoleClear();
-	C3D_RenderTargetSetOutput(t, GFX_BOTTOM, GFX_LEFT,
-	                          GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-	                          GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(format) |
-	                          GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-	// (the clear's writes out of the CPU's cache first, so none of them lands over the picture later)
-	GSPGPU_FlushDataCache(fb, fbBytes);
-	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-	animNextFrame();
-	C2D_TargetClear(t, C2D_Color32(0, 0, 0, 255));
-	C2D_SceneBegin(t);
-	drawAnim(tc, &tc->background, -(float)((HUD_W - BOTTOM_W) / 2), -(float)((HUD_H - BOTTOM_H) / 2));
-	C3D_FrameEnd(0);
-	C3D_FrameSync(); // (the frame and its transfer to the screen done: the target can go)
-	C3D_RenderTargetDelete(t);
-	GSPGPU_InvalidateDataCache(fb, fbBytes); // (and none of the screen's old pixels left in the CPU's cache)
+	uint8_t* kept;
+	if (!bottomDraw(C2D_Color32(0, 0, 0, 255), cardBackgroundDraw, tc, &kept))
+		return false;
+	u16 fbW, fbH;
+	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	u32 fbBytes = (u32)fbW * fbH * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM));
 	gBottomShown = true;
 	// Held back until the card fades in (titleCardBottomFade), the screen as it was meanwhile (the loading line): its
 	// pixels kept a byte each (the cards' pictures are all grey; one that isn't, or another screen format, is just
@@ -493,4 +572,79 @@ bool titleCardShowOnBottom(const TitleCard* tc)
 		free(kept);
 	}
 	return true;
+}
+
+// ---- A screen's own picture on the bottom screen (the main menu's, the character select's, the How To Play's, the
+// world map's) ----
+
+// (a card's picture, `card`: its own greys as they are, if it's all grey)
+static bool pictureShow(u32 clear, void (*draw)(const void* ctx), const void* ctx, bool card)
+{
+	bottomForget();
+	uint8_t* kept;
+	if (!bottomDraw(clear, draw, ctx, &kept))
+		return false;
+	u16 fbW, fbH;
+	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	u32 count = (u32)fbW * fbH;
+	if (gfxGetScreenFormat(GFX_BOTTOM) == GSP_RGB565_OES) {
+		gPictureGrey = card ? bottomGrey(fb, count) : NULL;
+		if (!gPictureGrey)
+			gPictureGrey = bottomLuma(fb, count);
+	}
+	if (!gPictureGrey) { // (no room for it, or another screen format: none)
+		free(kept);
+		consoleClear();
+		return false;
+	}
+	// Held back until the screen's fade brings it in (bottomPictureFade), the screen as it was meanwhile (a loading
+	// line); without the room to have kept it, black
+	if (kept) {
+		memcpy(fb, kept, count * 2);
+		GSPGPU_FlushDataCache(fb, count * 2);
+		free(kept);
+	} else {
+		bottomWrite(gPictureGrey, 0);
+	}
+	gPictureShade = -1;
+	return true;
+}
+
+bool bottomPictureShow(u32 clear, void (*draw)(const void* ctx), const void* ctx)
+{
+	return pictureShow(clear, draw, ctx, false);
+}
+
+bool bottomPictureCard(int stage, const char* dimension)
+{
+	TitleCard* tc = dimension ? titleCardCreateSurvival(dimension, NULL) : titleCardCreate(stage, NULL); // (no text drawn)
+	bool shown = tc && tc->background.hasView && tc->background.ctl >= 0 &&
+	             pictureShow(C2D_Color32(0, 0, 0, 255), cardBackgroundDraw, tc, true);
+	titleCardDestroy(tc); // (its picture's not its own: nothing of it held)
+	return shown;
+}
+
+void bottomPictureFade(float shown)
+{
+	if (!gPictureGrey)
+		return;
+	int k = (int)bottomShade(shown);
+	// (the first write: what was kept on the screen till now gone, the console's cursor home, so its own every-so-often
+	// clear, for when something's been printed, leaves the picture be)
+	if (gPictureShade < 0)
+		consoleClear();
+	if (k != gPictureShade) {
+		bottomWrite(gPictureGrey, shown);
+		gPictureShade = k;
+	}
+}
+
+void bottomPictureDone(void)
+{
+	if (!gPictureGrey)
+		return;
+	free(gPictureGrey);
+	gPictureGrey = NULL;
+	gPictureShade = -1;
+	consoleClear();
 }

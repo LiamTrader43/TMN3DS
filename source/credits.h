@@ -15,3 +15,5 @@ void creditsTick(Credits* c, float dt, bool fast);
 // Its switch to the next context is due
 bool creditsIsDone(const Credits* c);
 void creditsDraw(const Credits* c);
+// The night sky alone (its stars and the blimp, as they are now: no credits), the game's screen's top left at (ox, oy)
+void creditsDrawSky(const Credits* c, float ox, float oy);

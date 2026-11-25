@@ -222,6 +222,8 @@ void lairShow(void);
 bool lairTick(float dt, u32 down);
 void lairDraw(void);
 void lairClose(void);
+// Its picture on the bottom screen (the port's own): the lair's room, grey (bottomPictureShow), the screen black
+void lairBottomPicture(void);
 
 // The How To Play's HUD (HowToPlay: HowToPlayBG under the game; HowToPlayFG over it with the progress, the sequence's
 // controls text and its action flashes, the notes by the panels, the hold to skip), with the game's fonts. Drawn with
@@ -243,3 +245,10 @@ void htpHudDraw(const struct HowToPlay* h, float ox, float oy);
 // character panel's zone on the game screen (GetCharacterPanelZone), once the notes' delay is over
 void htpHudDrawNotes(int playerIndex, float zx, float zy, float zw, float zh, float ox, float oy);
 void htpHudDrawFlashes(const struct HowToPlay* h, float ox, float oy);
+// Its picture on the bottom screen (the port's own): HowToPlayBG's background, grey (bottomPictureShow), the screen
+// black; brought in with the context's fade (bottomPictureFade(frontendBottomShown()) after each frame)
+void htpHudBottomPicture(void);
+
+// The bottom screen's picture's part shown at the context's fade (a fade to black's: 1 - its intensity; another
+// colour's: 1)
+float frontendBottomShown(void);

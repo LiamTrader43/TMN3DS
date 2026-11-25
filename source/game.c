@@ -4671,10 +4671,17 @@ static void drawContextFade(void)
 
 // CreditsMenu, its own context: its music asked for as it loads (Reset), DoneLoading's fade in; at its end (stopped,
 // 2 s on) SwitchToContext(next, 1 s, black), the credits held under the fade
+static void creditsBottomDraw(const void* ctx) // (the bottom screen's picture: the sky, the game screen's middle)
+{
+	creditsDrawSky(ctx, -(float)(CAMERA_FRAME_W - 320) / 2, -(float)(CAMERA_FRAME_H - 240) / 2);
+}
+
 static void playCredits(C3D_RenderTarget* top)
 {
 	Credits* c = creditsCreate();
 	gameContextStart(top);
+	if (c && !bottomPictureShow(C2D_Color32(0, 0, 0, 255), creditsBottomDraw, c))
+		playlogNote("bottom screen: no picture for the credits");
 	while (c && aptMainLoop()) {
 		hidScanInput();
 		bool skipTick = stageContextTick();
@@ -4694,10 +4701,12 @@ static void playCredits(C3D_RenderTarget* top)
 		drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
 		drawContextFade();
 		C3D_FrameEnd(0);
+		bottomPictureFade(frontendBottomShown()); // (the bottom screen's picture with the fade)
 		if (gContextSwitched)
 			break;
 	}
 	gameContextEnd();
+	bottomPictureDone();
 	creditsDestroy(c);
 }
 
@@ -4731,11 +4740,13 @@ static void playCutscene(C3D_RenderTarget* top, Ending* e)
 			holdToSkipDraw(&skip, endingSkipPrompt(e));
 		drawContextFade();
 		C3D_FrameEnd(0);
+		bottomPictureFade(frontendBottomShown()); // (its card's picture on the bottom screen, if it has one: with the fade)
 		if (gContextSwitched)
 			break;
 	}
 	gameContextEnd();
 	endingDestroy(e);
+	bottomPictureDone();
 }
 
 // CharacterSelect.StartLevel: the story intro (its sounds' bank loaded for it), then the stage.
@@ -4748,8 +4759,10 @@ static void playStoryIntro(C3D_RenderTarget* top)
 		e = endingCreate("StoryIntro");
 		endingPreload(e);
 	}
-	if (e)
+	if (e) {
+		bottomPictureCard(1, NULL); // (the bottom screen: the first stage's card's picture, the stage it leads to)
 		playCutscene(top, e);
+	}
 }
 
 // CreditsMenu in story mode, every side mission completed: the statue ending (its pictures in first, behind the
@@ -4760,6 +4773,7 @@ static void playStatueEnding(C3D_RenderTarget* top)
 	if (!e)
 		return;
 	endingPreload(e);
+	bottomPictureCard(16, NULL); // (the bottom screen: the last stage's card's picture, as its endings had)
 	playCutscene(top, e);
 }
 
@@ -6196,6 +6210,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		float slider = osGet3DSliderState();
 		bool stereo = slider > 0 && gTopRight;
 		float bottomOut = -1; // (the bottom screen's picture at the stage's end: its shade, written after the frame)
+		bool  bottomCutscene = false;
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 		gfxSet3D(stereo);
 		for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
@@ -6264,6 +6279,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				bottomOut = 1 - contextFadeIntensity();
 			else if (hudState >= 7 && hudState != 14)
 				bottomOut = 0;
+			bottomCutscene = gEnding && (hudState == 8 || hudState == 9); // (then the card's picture again, with them)
 			if (overlay)
 				drawCollision(st, drawX, drawY);
 		}
@@ -6272,6 +6288,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// (written while the GPU draws the frame, not before it can start: the CPU's pixels beside its)
 		if (bottomOut >= 0)
 			titleCardBottomFadeOut(bottomOut);
+		if (bottomCutscene) // (the stage's cutscenes: its card's picture, faded in and out with their context's fade)
+			bottomPictureFade(frontendBottomShown());
 		(void)t0;
 		// citro3d's measures of the last frame: CPU time building it, GPU time drawing it. Maxima start after
 		// the first seconds (when sheets are still loading).
@@ -6616,6 +6634,7 @@ static void htpDraw(C3D_RenderTarget* top, Stage* st, Scene* scene, const StageC
 	if (exitFade >= 0)
 		C2D_DrawRectSolid(0, 0, 1, 400, 240, C2D_Color32(0, 0, 0, (u8)(255 * (exitFade > 1 ? 1 : exitFade))));
 	C3D_FrameEnd(0);
+	bottomPictureFade(frontendBottomShown()); // (the bottom screen's picture with the context's fade)
 }
 
 static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story);
@@ -6774,22 +6793,23 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	if (blob && gLevel.blob != blob)
 		linearFree(blob);
 	dataDecodeEnd();
-	consoleClear();
 	if (!loaded) {
+		consoleClear();
 		printf("\x1b[31mFailed to load %s.\x1b[0m\n", failed ? failed : "the How To Play");
 		printf("Graphics memory free: %.1f MB\nSTART to go on.\n", linearSpaceFree() / 1048576.0f);
 		playlogNote("failed to load %s: graphics memory free %.1f MB", failed ? failed : "the How To Play",
 		            linearSpaceFree() / 1048576.0f);
 	} else {
-		// (the bottom screen empty in play, as a stage's and survival's: its memory in the playtest log only.
-		// The playtest log: its start, its memory, written out behind the black; from here on its late sheets and slow
-		// frames)
+		// (its memory in the playtest log only, not on the bottom screen. The playtest log: its start, its memory,
+		// written out behind the black; from here on its late sheets and slow frames)
 		playlogSetContext("HowToPlay");
 		playlogNewStage();
 		playlogNote("start: How To Play (%s), difficulty %d", story ? "story" : "arcade", gDifficulty);
 		playlogMemoryReport();
 		playlogOtherMemory();
 		playlogFlush();
+		// (the bottom screen: its background's picture, grey, the loading line kept till the fade in begins)
+		htpHudBottomPicture();
 		animSetLateLogging(true);
 	}
 	ScreenView view = { 0 };
@@ -6878,6 +6898,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	}
 	if (!loaded) // (on to the character select all the same, once START's pressed)
 		waitForStart();
+	bottomPictureDone();
 	htpHudFree();
 	for (int i = 0; i < gHtpCharCount; i++) {
 		hudDestroy(gHtpChars[i].panel);
