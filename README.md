@@ -108,9 +108,9 @@ Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doe
 ### The CIA
 
 Run `make` first. The CIA also needs `makerom` (from Project_CTR) and `bannertool` in `$DEVKITPRO/tools/bin`. Its HOME
-Menu banner is `tools/cia/banner.png` (256x128, from `docs/banner.png`) with a silent tune (`tools/cia/banner.wav`); the
-picture goes in as `tools/cia/banner.cgfx`, which `py tools/cia/make_banner_cgfx.py` makes from the PNG (run it again when
-the PNG changes). In devkitPro's shell:
+Menu banner is `tools/cia/banner.png` (256x128, from `docs/banner.png`) with a short synthesized guitar chord
+(`tools/cia/banner.wav`); the picture goes in as `tools/cia/banner.cgfx`, which `py tools/cia/make_banner_cgfx.py` makes
+from the PNG (run it again when the PNG changes). In devkitPro's shell:
 
 ```sh
 sh tools/cia/build_cia.sh

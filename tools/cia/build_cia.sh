@@ -11,7 +11,7 @@
 #
 # Its HOME Menu banner: tools/cia/banner.cgfx, the picture tools/cia/banner.png (256x128, from docs/banner.png) as
 # tools/cia/make_banner_cgfx.py makes it (in RGB565: bannertool's own RGBA4 bands the dark shadows; run it again when
-# the PNG changes), with a silent tune, tools/cia/banner.wav (the game's own sounds can't go in a release).
+# the PNG changes), with tools/cia/banner.wav: a synthesized guitar chord (the game's own sounds can't go in a release).
 set -e
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 cd "$(dirname "$0")/../.."
