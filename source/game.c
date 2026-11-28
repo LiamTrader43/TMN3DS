@@ -918,7 +918,7 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 		SceneObject* o = NULL;
 		char* name = malloc(base + 8);
 		if (t->kind == LVL_OBJ_PROJECTILE) {
-			Projectile* p = calloc(1, sizeof(Projectile));
+			Projectile* p = sceneObjectsAlloc(1, sizeof(Projectile));
 			if (p && name) {
 				projectileInit(p, (const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data, t, set, s->attacks,
 				               &L->particles, s);
@@ -1216,10 +1216,10 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// heap has room for beside the rest; in the linear heap, which the arenas' sheet loading leaves room in)
 	L->linearObjects = lh->survivalOffset != 0;
 	L->enemies = L->linearObjects ? linearCalloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy))
-	                              : calloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy));
+	                              : sceneObjectsAlloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy));
 	L->projectiles = L->linearObjects ? linearCalloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile))
-	                                  : calloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
-	L->breakables = calloc(lh->breakableCount ? lh->breakableCount : 1, sizeof(Breakable));
+	                                  : sceneObjectsAlloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
+	L->breakables = sceneObjectsAlloc(lh->breakableCount ? lh->breakableCount : 1, sizeof(Breakable));
 	L->spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
 	L->blocks = calloc(lh->camBlockCount ? lh->camBlockCount : 1, sizeof(CamBlock));
 	L->proxies = calloc(nobj ? nobj : 1, sizeof(WaveProxy));
@@ -1237,13 +1237,13 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	L->balloonCoords = calloc(balloonCoordCount ? balloonCoordCount : 1, sizeof(BalloonCoordinator));
 	balloonCoordCount = 0;
 	L->traps = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(LeatherheadTrap));
-	L->coasters = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FrogCoaster));
+	L->coasters = sceneObjectsAlloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FrogCoaster));
 	L->portals = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(VacuumPortal));
 	L->factories = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(MouserFactory));
 	L->fireLinks = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FireLinkParticle));
 	L->coordinators = calloc(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, sizeof(SpawnCoordinator));
-	L->hazards = calloc(lh->hazardCount ? lh->hazardCount : 1, sizeof(Hazard));
-	L->staticHazards = calloc(lh->staticHazardCount ? lh->staticHazardCount : 1, sizeof(StaticHazard));
+	L->hazards = sceneObjectsAlloc(lh->hazardCount ? lh->hazardCount : 1, sizeof(Hazard));
+	L->staticHazards = sceneObjectsAlloc(lh->staticHazardCount ? lh->staticHazardCount : 1, sizeof(StaticHazard));
 	L->baxterLasers = calloc(lh->staticHazardCount ? lh->staticHazardCount : 1, sizeof(BaxterLaser*));
 	L->staticHazardCount = lh->staticHazardCount;
 	L->autoScrolls = calloc(lh->autoScrollCount ? lh->autoScrollCount : 1, sizeof(AutoScroll));
@@ -3402,6 +3402,37 @@ static int particleActors(const ParticleFX* pfx, StageActor* out, int n, int max
 	return n;
 }
 
+static __attribute__((noinline)) StageActor* actorSlotAgain(StageActor* out, int n) { return out + n; }
+
+// The draw list's entry n, checked. On the console (Stage 15, the PizzaMonster ground below, three times at the same
+// spot) its address came out as the list's plus &gPriorityDY: the multiply's result (n * the entry's size) never
+// reached the add, a value no code path gives. Not the game's doing, but tied to the instructions there, so: the
+// address made opaque to the compiler (it can't drop the check) and, out of the list, worked out again (out of line)
+// and noted in the playtest log.
+static inline StageActor* actorSlot(StageActor* out, int n, int max)
+{
+	StageActor* p = out + n;
+	__asm__ volatile("" : "+r"(p));
+	uintptr_t off = (uintptr_t)p - (uintptr_t)out;
+	if (off >= (uintptr_t)max * sizeof *out || off % sizeof *out) {
+		StageActor* again = actorSlotAgain(out, n);
+		playlogNote("GUARD sceneActors: entry %d came out at %p, not %p (the list at %p)", n, (void*)p, (void*)again,
+		            (void*)out);
+		p = again;
+	}
+	return p;
+}
+
+// An actor drawn plainly: its frame alone, untinted, unscaled, unturned, opaque (stageDraw's actor drawing comes down to
+// fadeEnd and animDrawFrameTinted with no tint), with nothing else to draw (no shadow, board, overlays, afterimages)
+static bool actorPlain(const StageActor* a)
+{
+	return !a->underlaySet && !a->overlaySet && !a->charOverlaySet && !a->rankSet && !a->vfxSet && !a->boardSet &&
+	       !a->boardSparkSet && !a->shadow && !(a->alpha > 0 && a->alpha < 1) && !a->colorFade && !a->ghostCount &&
+	       !a->outlineGhostCount && !a->outline && !a->hidden && !a->clipped && !a->flipY && (a->scale <= 0 || a->scale == 1) &&
+	       a->rotation == 0 && !a->multiply && !a->tinted && !a->flashMode && !a->trailMode;
+}
+
 static int sceneActors(const Scene* s, StageActor* out, int max)
 {
 	int n = 0;
@@ -3548,12 +3579,13 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 					if (ok)
 						n++;
 					float gy = o->pos.y + 1e-5f * gPriorityDY;
-					out[n] = (StageActor){ .set = gs, .frame = animatorFrame(g), .x = gp.x, .y = gy, .z = gy - (gp.y - gp.z),
-					                       .flipX = gf };
+					StageActor* ga = actorSlot(out, n, max);  // (see actorSlot: where the console crashed)
+					*ga = (StageActor){ .set = gs, .frame = animatorFrame(g), .x = gp.x, .y = gy, .z = gy - (gp.y - gp.z),
+					                    .flipX = gf };
 					if (!ok) { // (the monster itself isn't drawn: the ground animation in its place)
 						ok = true;
 					}
-					a = &out[n];
+					a = ga;
 				}
 			}
 			{ // Shredder.Render (a clone): its aura's copies first, tinted its color (the Trail flash), under it
@@ -3926,23 +3958,53 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// (one drawn alone that's too far left or right to be seen: not made, as stageDraw would leave it out; most
 			// of Stage 15's are, all the way along)
 			const Character* hc = &h->c;
-			if (!h->data->isExpandable && !h->hasOverlay && !h->hasEmbers && !hc->hasEquip && hc->anim.set &&
+			if (!h->isExpandable && !h->hasOverlay && !h->hasEmbers && !hc->hasEquip && hc->anim.set &&
 			    !stageReachesScreen(o->pos.x + hc->animOffset.x,
 			                        stageFrameReach(hc->anim.set, animatorFrame(&hc->anim), hc->animRotation != 0) *
 			                            (hc->scale > 1 ? hc->scale : 1),
 			                        gViewX - s->shakeOffsetX)) // (where stageDraw has the view)
 				break;
-			ok = characterActor(hc, OBJECT_PALETTE, h->data->hasShadow && !h->data->isExpandable, a);
+			// (an ExpandableHazard's row, drawn as nothing but its frame: only its copies from the first to the last that
+			// reach the screen, the others being what stageDraw would leave out; none, not made. Stage 15's 91 rows are
+			// 360 copies, most of them far off the screen all along.)
+			int from = 0, to = h->isExpandable ? h->expandSize - 1 : 0;
+			if (h->isExpandable && !h->hasOverlay && !h->hasEmbers && !hc->hasEquip && !hc->overlay.visible &&
+			    hc->anim.set) {
+				float reach = stageFrameReach(hc->anim.set, animatorFrame(&hc->anim), hc->animRotation != 0) *
+				              (hc->scale > 1 ? hc->scale : 1);
+				float x0 = o->pos.x + hc->animOffset.x, viewX = gViewX - s->shakeOffsetX;
+				from = -1;
+				for (int k = 0; k < h->expandSize; k++)
+					if (stageReachesScreen(k ? x0 + (float)(k * h->expandSpacing) : x0, reach, viewX)) {
+						if (from < 0)
+							from = k;
+						to = k;
+					}
+				if (from < 0)
+					break;
+			}
+			ok = characterActor(hc, OBJECT_PALETTE, h->data->hasShadow && !h->isExpandable, a);
 			if (ok)
 				a->layer = h->data->renderPriority;
-			// ExpandableHazard.Render: its row, so many apart (its own Render: no shadow)
-			if (ok && h->data->isExpandable) {
+			// ExpandableHazard.Render: its row, so many apart (its own Render: no shadow). Drawn plainly (Stage 15's
+			// spikes: 100-250 copies on the screen at once in places), one actor for them all (StageActor.repeat): one
+			// item to sort and set up, its copies drawn one after another in its place, as their own items would be.
+			if (ok && h->isExpandable) {
 				const StageActor first = *a;
-				for (int k = 1; k < h->data->expandSize && n + 1 < max; k++) {
-					n++;
-					out[n] = first;
-					out[n].x = first.x + (float)(k * h->data->expandSpacing);
-					a = &out[n];
+				if (from > 0)
+					a->x = first.x + (float)(from * h->expandSpacing);
+				if (to > from && actorPlain(a)) {
+					a->repeat = (uint16_t)(to - from + 1);
+					a->repeatFrom = (uint16_t)from;
+					a->repeatSpacing = h->expandSpacing;
+					a->repeatX = first.x;
+				} else {
+					for (int k = from + 1; k <= to && n + 1 < max; k++) {
+						n++;
+						out[n] = first;
+						out[n].x = first.x + (float)(k * h->expandSpacing);
+						a = &out[n];
+					}
 				}
 			}
 			// LavaPit.Render: its cover, then its embers, just under it (where it last placed them)
@@ -4942,6 +5004,7 @@ static void freeRooms(void)
 		stageFree(&gStages[r]);
 	}
 	gRoomsLoaded = 0;
+	dataPrefetchDrop(); // (a later room's sheets read ahead, never asked for)
 }
 
 static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
@@ -5500,6 +5563,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					gScenes[r].growPoolCtx = &gLevel;
 					gRoomsLoaded = r + 1;
 				}
+				// The later rooms' stage sheets, a small room's (two sheets at most: Stage 16's boss room, the middle rooms
+				// of Stages 7 and 13, 15-50 KB), read now: its switch then reads them from memory, not the SD card
+				dataPrefetchDrop();
+				for (int r = 1; stageLoaded && r < gRoomsLoaded; r++)
+					if (gStages[r].hdr->sheetCount <= 2)
+						for (int i = 0; i < gStages[r].hdr->sheetCount; i++)
+							dataPrefetch(stageString(&gStages[r], gStages[r].sheetNames[i]));
 				stageRoomsReset(&gStageRooms);
 				contextFadeReset();
 				gContextLoading = true; // (ContextManager.Loading while the stage loads: the animations' sounds off)

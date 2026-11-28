@@ -885,6 +885,7 @@ static void projReset(SceneObject* o, Scene* s)
 	}
 	charResetSpeed(c);
 	c->col = (CollisionResult){ 0 };
+	c->colIsStill = false;
 	c->pushedAgainst = NULL;
 	charSetBodyEnabled(c, s, o->startActive);
 	c->displacementEnabled = true;

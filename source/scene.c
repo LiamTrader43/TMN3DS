@@ -14,6 +14,21 @@
 #include "particles.h"
 #include "enemy.h"
 #include "settings.h"
+#ifdef __3DS__
+#include <malloc.h>
+#endif
+
+void* sceneObjectsAlloc(size_t count, size_t size)
+{
+#ifdef __3DS__
+	void* p = memalign(32, count * size);
+	if (p)
+		memset(p, 0, count * size);
+	return p;
+#else
+	return calloc(count, size);
+#endif
+}
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks)
 {

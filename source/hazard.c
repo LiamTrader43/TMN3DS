@@ -17,8 +17,8 @@
 
 static Hazard* H(const void* o) { return (Hazard*)o; }
 static const LvlHazard* D(const Hazard* h) { return h->data; }
-static bool isBoulder(const Hazard* h) { return D(h)->isBoulder; }
-static bool isLavaPit(const Hazard* h) { return D(h)->isLavaPit; }
+static bool isBoulder(const Hazard* h) { return h->isBoulder; }
+static bool isLavaPit(const Hazard* h) { return h->isLavaPit; }
 enum { LAVA_PIT_OPENING = 7 };
 static void changeState(Hazard* h, Scene* s, uint8_t st) { charChangeState(&h->c, s, st); }
 
@@ -161,7 +161,9 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 			                   d->useGravity ? gSettings.gravityAcceleration : 0.0f };
 		}
 		break;
-	case STEP_TICK:
+	case STEP_TICK: {
+		// (an ExpandableHazard's own explosion, copy 0's, made with its row's (below): one radius for all)
+		bool rowFirst = false;
 		// (Hazard.StateIdle's: none of it until its warning's set up; Boulder's and ExpandableHazard's own after it)
 		if (h->warningWaitingForSetup) {
 			if (!trySetupWarning(h, s))
@@ -174,9 +176,9 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 				h->warning.visible = false;
 		}
 		h->timeAlive += dt;
-		if (h->timeAlive >= d->timeLimit && d->timeLimit > 0 && h->hitTargetDeathDelayTimer <= 0)
+		if (h->timeAlive >= h->timeLimit && h->timeLimit > 0 && h->hitTargetDeathDelayTimer <= 0)
 			changeState(h, s, HAZARD_DEAD);
-		if (d->onTimer > 0) {
+		if (h->onTimer > 0) {
 			c->localTimer -= dt;
 			if (c->localTimer <= 0)
 				changeState(h, s, d->spinOffAnimation[0] ? HAZARD_SPIN_OFF : HAZARD_OFF);
@@ -186,26 +188,40 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 			if (h->hitTargetDeathDelayTimer <= 0)
 				changeState(h, s, HAZARD_DEAD);
 		}
-		if (c->obj.visibleOnScreen && d->attackRadius > 0)
-			explode(h, s);
+		if (c->obj.visibleOnScreen && h->attackRadius > 0) {
+			// (explode's, with one radius: the same as the row's first explosion, its exclusions as they are now)
+			rowFirst = h->isExpandable && d->attackRadiusPlayer <= 0;
+			if (!rowFirst)
+				explode(h, s);
+		}
 	subclasses:
-		if (d->isExpandable && c->obj.visibleOnScreen && d->attackRadius > 0) { // (ExpandableHazard.StateIdle, after)
+		if (h->isExpandable && c->obj.visibleOnScreen && h->attackRadius > 0) { // (ExpandableHazard.StateIdle, after)
+			// (each extra copy with the exclusions as they were after the hazard's own explosion, copy 0's)
 			const SceneObject* exclude[HAZARD_MAX_RECENT_VICTIMS];
 			int ne = h->recentCount;
 			for (int i = 0; i < ne; i++)
 				exclude[i] = h->recent[i].victim;
 			const DamageInfo* dmg = c->currentAttackDamage.valid ? &c->currentAttackDamage : NULL;
-			for (int k = 1; k < d->expandSize; k++) {
-				Vec3 o = { c->obj.pos.x + (float)(k * d->expandSpacing) + d->attackRadiusOffset[0], c->obj.pos.y + d->attackRadiusOffset[1],
-				           c->obj.pos.z + d->attackRadiusOffset[2] };
+			CharExplodeRow row = { 0 }; // (the copies' explosions: the targets' own checks made once, until a hit)
+			for (int k = rowFirst ? 0 : 1; k < h->expandSize; k++) {
+				Vec3 o = { k ? c->obj.pos.x + (float)(k * h->expandSpacing) + d->attackRadiusOffset[0]
+				             : c->obj.pos.x + d->attackRadiusOffset[0],
+				           c->obj.pos.y + d->attackRadiusOffset[1], c->obj.pos.z + d->attackRadiusOffset[2] };
 				SceneObject* hit[8];
-				int n = charExplodeOnCharactersEx(s, &c->obj, h->attack, o, d->attackRadius, d->attackTargets, exclude, ne, dmg, hit, 8);
+				int n = charExplodeRowOnCharacters(&row, s, &c->obj, h->attack, o, d->attackRadius, d->attackTargets, exclude, ne,
+				                                   dmg, hit, 8);
 				for (int i = 0; i < n && h->recentCount < HAZARD_MAX_RECENT_VICTIMS; i++) {
 					h->recent[h->recentCount].victim = hit[i];
 					h->recent[h->recentCount].gracePeriodTimer = CHARACTER_HIT_GRACE_PERIOD;
 					h->recentCount++;
 				}
+				if (k == 0 && n) { // (copy 0 hit: the others' exclusions as they are after it; its row goes on plainly)
+					ne = h->recentCount;
+					for (int i = 0; i < ne; i++)
+						exclude[i] = h->recent[i].victim;
+				}
 			}
+			charExplodeRowEnd(&row);
 		}
 		if (isBoulder(h)) {
 			// (Its rolling sound is played by its owner game's audio: drawing only here.)
@@ -217,6 +233,7 @@ static void stateIdle(Hazard* h, Scene* s, int step, float dt)
 				despawn(h, s);
 		}
 		break;
+	}
 	case STEP_DESTRUCTOR:
 		h->warning.visible = false;
 		c->currentAttackDamage.valid = false;
@@ -355,7 +372,7 @@ static void runState(Character* ch, Scene* s, uint8_t st, int step, float dt)
 			ch->localTimer = d->offTimerInitial > 0 && !h->offDidInitialDelay ? d->offTimerInitial : d->offTimer;
 			h->offDidInitialDelay = true;
 			play(h, d->offAnimation);
-		} else if (step == STEP_TICK && d->offTimer > 0) {
+		} else if (step == STEP_TICK && h->offTimer > 0) {
 			ch->localTimer -= dt;
 			if (ch->localTimer <= 0)
 				changeState(h, s, d->spinOnAnimation[0] ? HAZARD_SPIN_ON : HAZARD_IDLE);
@@ -511,22 +528,28 @@ void hazardOnAttackOutcome(Character* c, Scene* s, const AttackResult* r)
 
 uint16_t hazardAttackBoxType(const Character* c)
 {
+	// (never any attack box: not an attacker, which the attack box pass would only count none of, every frame)
+	if (H(c)->noAttackBoxes)
+		return 0;
 	int t = H(c)->data->attackTargets;
 	return t == ATTACK_TARGET_PLAYERS_AND_ENEMIES ? (COL_PLAYER | COL_ENEMY) : t == ATTACK_TARGET_PLAYERS ? COL_PLAYER : COL_ENEMY;
 }
 
 static bool canCurrentlyDoDamage(const Character* c) { (void)c; return true; }
 
-// ExpandableHazard.GetVisibilityZone: its row's frame as of its reset
-static Rect hzVisibilityZone(const Character* c, Rect r)
+// ExpandableHazard.GetVisibilityZone: its row's frame as of its reset (another hazard's: Character's)
+static bool hzFixedVisibilityZone(const Character* c, Rect* out)
 {
 	const Hazard* h = (const Hazard*)c;
-	return h->data->isExpandable ? h->selectionBox : r;
+	if (!h->isExpandable)
+		return false;
+	*out = h->selectionBox;
+	return true;
 }
 
 static const CharacterVT hazardVT = {
 	.runState = runState,
-	.visibilityZone = hzVisibilityZone,
+	.fixedVisibilityZone = hzFixedVisibilityZone,
 	.canCurrentlyDoDamage = canCurrentlyDoDamage,
 };
 
@@ -555,6 +578,7 @@ static void hzReset(SceneObject* o, Scene* s)
 	o->flipped = !d->faceRightOnStart;
 	charResetSpeed(c);
 	c->col = (CollisionResult){ 0 };
+	c->colIsStill = false;
 	c->pushedAgainst = NULL;
 	charSetBodyEnabled(c, s, o->startActive);
 	c->displacementEnabled = true;
@@ -652,7 +676,7 @@ static void hzTick(SceneObject* o, Scene* s, float dt)
 	// AnimatedGameObject.Tick, then Actor2d's state
 	animatorTick(&c->anim, dt);
 	charRunState(c, s, STEP_TICK, dt);
-	if (D(h)->isManhole && c->state != HAZARD_SURVIVAL_HIDDEN) { // (Manhole.Tick)
+	if (h->isManhole && c->state != HAZARD_SURVIVAL_HIDDEN) { // (Manhole.Tick)
 		manholeSwallow(h, s);
 		manholeTickBubbles(h, s, dt);
 	}
@@ -660,14 +684,18 @@ static void hzTick(SceneObject* o, Scene* s, float dt)
 
 static void hzPostTick(SceneObject* o, Scene* s, float dt)
 {
-	Character* c = &H(o)->c;
-	charRunState(c, s, STEP_POSTTICK, dt);
+	(void)s;
+	(void)dt;
+	Hazard* h = H(o);
+	Character* c = &h->c;
+	// (Actor2d.PostTick's FSM step first: none of its states has one)
 	charSyncBodyPosition(c);
 	// Hazard.PostTick: landed, it stops falling
 	if (c->col.correction.z < 0 && c->speed.z < 0)
 		c->speed.z = 0;
-	// LavaPit.PostTick: its cover and embers where it is
-	H(o)->overlayPos = (Vec3){ c->obj.pos.x + c->animOffset.x, c->obj.pos.y + c->animOffset.y, c->obj.pos.z + c->animOffset.z };
+	// LavaPit.PostTick: its cover and embers where it is (only a lava pit's read: its drawing and opening)
+	if (h->isLavaPit || h->hasOverlay || h->hasEmbers)
+		h->overlayPos = (Vec3){ c->obj.pos.x + c->animOffset.x, c->obj.pos.y + c->animOffset.y, c->obj.pos.z + c->animOffset.z };
 }
 
 static void hzVisibility(SceneObject* o, Scene* s)
@@ -757,6 +785,24 @@ void hazardInit(Hazard* h, const LvlHazard* data, const LvlObject* obj, const An
 {
 	memset(h, 0, sizeof(*h));
 	h->data = data;
+	h->isExpandable = data->isExpandable;
+	h->isBoulder = data->isBoulder;
+	h->isManhole = data->isManhole;
+	h->isLavaPit = data->isLavaPit;
+	h->attackRadius = data->attackRadius;
+	h->timeLimit = data->timeLimit;
+	h->onTimer = data->onTimer;
+	h->offTimer = data->offTimer;
+	h->expandSize = data->expandSize;
+	h->expandSpacing = data->expandSpacing;
+	// (no attack box in any of its set's frames: its own animator's are its only ones, a hazard having no weapon, box
+	// animator or box layers, so its attack box count is always 0)
+	h->noAttackBoxes = true;
+	for (uint32_t i = 0; set && i < set->hdr->frameCount; i++)
+		if (set->frames[i].attackCount) {
+			h->noAttackBoxes = false;
+			break;
+		}
 	h->cls.collisionBox = (BodyBox){ data->collisionBox.x, data->collisionBox.y, data->collisionBox.w, data->collisionBox.h };
 	h->cls.vulnerabilityBoxDepth = data->vulnerabilityBoxDepth;
 	h->cls.maxHP = 1;

@@ -132,7 +132,7 @@ static void detectBump(Breakable* b, Scene* s)
 {
 	__typeof__(D(b)) d = D(b);
 	Character* c = &b->c;
-	if (!d->bumpEnabled)
+	if (!b->bumpEnabled)
 		return;
 	Rect zone = { d->bumpZone.x + (int)c->obj.pos.x, d->bumpZone.y + (int)c->obj.pos.y, d->bumpZone.w, d->bumpZone.h };
 	for (int i = 0; i < s->playerCount; i++) {
@@ -236,7 +236,7 @@ static void stateIdle(Breakable* b, Scene* s, int step, float dt)
 		break;
 	}
 	// BalloonMiniGame.StateIdle: back to its idle once a hit's animation is over
-	if (step == STEP_TICK && D(b)->isBalloon && c->state == BREAKABLE_IDLE) {
+	if (step == STEP_TICK && b->isBalloon && c->state == BREAKABLE_IDLE) {
 		int idle = animFind(c->anim.set, D(b)->idleAnim);
 		if (c->anim.anim != idle && c->anim.finished)
 			animatorSetAnim(&c->anim, idle);
@@ -680,13 +680,13 @@ static void runState(Character* c, Scene* s, uint8_t st, int step, float dt)
 	switch (st) {
 	case BREAKABLE_IDLE:
 		stateIdle(b, s, step, dt);
-		if (D(b)->isGroundDud)
+		if (b->isGroundDud)
 			groundDudIdle(b, s, step, dt);
-		if (D(b)->isShredderClone)
+		if (b->isShredderClone)
 			cloneIdle(b, s, step, dt);
-		if (D(b)->isTurret)
+		if (b->isTurret)
 			turretIdle(b, s, step, dt);
-		if (D(b)->isMovingTurret && step == STEP_CONSTRUCTOR) { // MovingTurret.StateIdle: on its way
+		if (b->isMovingTurret && step == STEP_CONSTRUCTOR) { // MovingTurret.StateIdle: on its way
 			float sp = D(b)->movementSpeed, ac = D(b)->movementAcceleration;
 			c->maxSpeed = (Vec3){ b->movementDir[0] * sp, b->movementDir[1] * sp, 0 };
 			c->accel = (Vec3){ fabsf(b->movementDir[0]) * ac, fabsf(b->movementDir[1]) * ac, 0 };
@@ -924,7 +924,7 @@ static void brkTick(SceneObject* o, Scene* s, float dt)
 		b->pendingStateChange = -1;
 	}
 	charTick(&b->c, s, dt);
-	if (D(b)->isBalloon) // BalloonMiniGame.Tick
+	if (b->isBalloon) // BalloonMiniGame.Tick
 		animatorTick(&b->balloon, dt);
 }
 
@@ -936,7 +936,7 @@ static void brkPostTick(SceneObject* o, Scene* s, float dt)
 	charPostTick(c, s, dt);
 	// MovingTurret.PostTick: past a bound, back the other way
 	const LvlBreakableFields* d = D(b);
-	if (d->isMovingTurret && d->movementBoundsY.max - d->movementBoundsY.min > 0 && !charIsDead(c) && !charIsFrozen(c) &&
+	if (b->isMovingTurret && d->movementBoundsY.max - d->movementBoundsY.min > 0 && !charIsDead(c) && !charIsFrozen(c) &&
 	    ((b->movementDir[1] > 0 && o->pos.y > d->movementBoundsY.max) || (b->movementDir[1] < 0 && o->pos.y < d->movementBoundsY.min))) {
 		b->movementDir[1] = -b->movementDir[1];
 		b->movementDir[0] = -b->movementDir[0];
@@ -982,6 +982,13 @@ void breakableInit(Breakable* b, const LvlBreakable* data, const LvlObject* obj,
 {
 	memset(b, 0, sizeof(*b));
 	b->data = data;
+	// (the flags its per-frame code reads, beside its other per-frame fields)
+	b->bumpEnabled = data->b.bumpEnabled;
+	b->isBalloon = data->b.isBalloon;
+	b->isGroundDud = data->b.isGroundDud;
+	b->isShredderClone = data->b.isShredderClone;
+	b->isTurret = data->b.isTurret;
+	b->isMovingTurret = data->b.isMovingTurret;
 	charClassFromLevel(&b->cls, &data->cls);
 	Character* c = &b->c;
 	c->obj.vt = &brkObjVT;

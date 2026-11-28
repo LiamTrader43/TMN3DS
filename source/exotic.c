@@ -608,6 +608,7 @@ static void fcReset(SceneObject* o, Scene* s)
 	o->flipped = !f->data->faceRightOnStart;
 	charResetSpeed(c);
 	c->col = (CollisionResult){ 0 };
+	c->colIsStill = false;
 	charSetBodyEnabled(c, s, o->startActive);
 	c->displacementEnabled = true;
 	// LeatherheadFrogCoaster.Reset: the scene's first boss, the traps' center

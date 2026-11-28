@@ -72,8 +72,10 @@ void charSetState(Character* c, Scene* s, uint8_t state)
 void charSetBodyEnabled(Character* c, Scene* s, bool enabled)
 {
 	sceneInvalidate(s, &c->obj);
-	if (!enabled)
+	if (!enabled) {
 		c->col.correction = (Vec3){ 0, 0, 0 };
+		c->colIsStill = false;
+	}
 	c->bodyEnabled = enabled;
 }
 
@@ -656,6 +658,34 @@ static bool doExplodeOnCharacter(Character* t, Scene* s, SceneObject* instigator
 	return false;
 }
 
+// charExplodeOnCharactersEx's targets from a place in its order on (hits counted in *n): the players from `player` on,
+// then the camera block's wave from its last; or, `b` given, that block's wave from `content` down
+static void explodeTargetsFrom(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
+                               int targetType, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg,
+                               SceneObject** out, int maxOut, int* n, int player, const CamBlock* b, int content)
+{
+	if (!b) {
+		if (targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_PLAYERS)
+			for (int i = player; i < s->playerCount; i++)
+				if (doExplodeOnCharacter((Character*)s->players[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
+					if (*n < maxOut)
+						out[*n] = (SceneObject*)s->players[i]; // (a Player starts with its Character, which starts with its object)
+					(*n)++;
+				}
+		if (!((targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_ENEMIES) && s->currentCameraBlock))
+			return;
+		b = (const CamBlock*)s->currentCameraBlock;
+		content = b->contentCount - 1;
+	}
+	for (int i = content; i >= 0; i--)
+		if (i < b->contentCount && b->content[i]->kind == OBJ_ENEMY &&
+		    doExplodeOnCharacter((Character*)b->content[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
+			if (*n < maxOut)
+				out[*n] = b->content[i];
+			(*n)++;
+		}
+}
+
 int charExplodeOnCharactersEx(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
                               int targetType, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg,
                               SceneObject** out, int maxOut)
@@ -663,24 +693,141 @@ int charExplodeOnCharactersEx(Scene* s, SceneObject* instigator, const AttackSta
 	int n = 0;
 	if (!instigator || (!attack && !dmg))
 		return 0;
+	explodeTargetsFrom(s, instigator, attack, origin, radius, targetType, exclude, excludeCount, dmg, out, maxOut, &n, 0, NULL, 0);
+	return n < maxOut ? n : maxOut;
+}
+
+// A row's targets (charExplodeRowOnCharacters): those that pass doExplodeOnCharacter's checks that don't depend on where
+// the explosion is, in charExplodeOnCharactersEx's order, each with its boxes that can take a hit (and where it is in
+// that order, to go on from after a hit). One row at a time (another while one's made: the plain checks).
+#define ROW_TARGETS 24
+#define ROW_BOXES   8
+static struct {
+	int             count;
+	const CamBlock* block; // (the camera block whose wave they're from)
+	struct {
+		Character* t;
+		bool       player; // players[at], or block->content[at]
+		int        at;
+		Vec3       pos;
+		Range      depth;
+		int        boxCount;
+		int        index[ROW_BOXES];
+		Rect       box[ROW_BOXES];
+	} target[ROW_TARGETS];
+} gRow;
+static bool gRowBusy;
+
+// (-1: more targets or boxes than the row holds)
+static int rowAdd(Character* t, const SceneObject* instigator, const SceneObject* const* exclude, int excludeCount,
+                  bool player, int at)
+{
+	if (!t->obj.active || !t->bodyEnabled || charIsDead(t))
+		return 0;
+	for (int i = 0; i < excludeCount; i++)
+		if (exclude[i] == &t->obj)
+			return 0;
+	int qx = ((int)t->obj.pos.x >> 8) - ((int)instigator->pos.x >> 8), qy = ((int)t->obj.pos.y >> 8) - ((int)instigator->pos.y >> 8);
+	if (abs(qx) > 1 || abs(qy) > 1)
+		return 0;
+	if (gRow.count >= ROW_TARGETS)
+		return -1;
+	__typeof__(gRow.target[0])* e = &gRow.target[gRow.count];
+	e->boxCount = 0;
+	for (int i = 0; i < charVulnBoxCount(t); i++) {
+		Rect b = charVulnBox(t, i, false);
+		const char* name = charVulnBoxName(t, i);
+		if (t->obj.active && b.w > 0 && b.h > 0 && strcmp(name, "ShieldBox") != 0 && strcmp(name, "BodyShieldBox") != 0) {
+			if (e->boxCount >= ROW_BOXES)
+				return -1;
+			e->index[e->boxCount] = i;
+			e->box[e->boxCount++] = b;
+		}
+	}
+	if (!e->boxCount) // (nothing of it the sphere could touch)
+		return 0;
+	e->t = t;
+	e->player = player;
+	e->at = at;
+	e->pos = t->obj.pos;
+	e->depth = t->cls->vulnerabilityBoxDepth;
+	gRow.count++;
+	return 1;
+}
+
+static bool rowMake(Scene* s, const SceneObject* instigator, int targetType, const SceneObject* const* exclude,
+                    int excludeCount)
+{
+	gRow.count = 0;
+	gRow.block = NULL;
 	if (targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_PLAYERS)
 		for (int i = 0; i < s->playerCount; i++)
-			if (doExplodeOnCharacter((Character*)s->players[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
-				if (n < maxOut)
-					out[n] = (SceneObject*)s->players[i]; // (a Player starts with its Character, which starts with its object)
-				n++;
-			}
+			if (rowAdd((Character*)s->players[i], instigator, exclude, excludeCount, true, i) < 0)
+				return false;
 	if ((targetType == ATTACK_TARGET_PLAYERS_AND_ENEMIES || targetType == ATTACK_TARGET_ENEMIES) && s->currentCameraBlock) {
 		const CamBlock* b = (const CamBlock*)s->currentCameraBlock;
+		gRow.block = b;
 		for (int i = b->contentCount - 1; i >= 0; i--)
-			if (i < b->contentCount && b->content[i]->kind == OBJ_ENEMY &&
-			    doExplodeOnCharacter((Character*)b->content[i], s, instigator, attack, origin, radius, exclude, excludeCount, dmg)) {
-				if (n < maxOut)
-					out[n] = b->content[i];
-				n++;
-			}
+			if (b->content[i]->kind == OBJ_ENEMY &&
+			    rowAdd((Character*)b->content[i], instigator, exclude, excludeCount, false, i) < 0)
+				return false;
 	}
-	return n < maxOut ? n : maxOut;
+	return true;
+}
+
+int charExplodeRowOnCharacters(CharExplodeRow* row, Scene* s, SceneObject* instigator, const AttackStats* attack,
+                               Vec3 origin, float radius, int targetType, const SceneObject* const* exclude,
+                               int excludeCount, const DamageInfo* dmg, SceneObject** out, int maxOut)
+{
+	if (!instigator || (!attack && !dmg))
+		return 0;
+	if (row->state == 0) { // (the row's first: its targets)
+		row->state = 2;
+		if (!gRowBusy) {
+			gRowBusy = true;
+			if (rowMake(s, instigator, targetType, exclude, excludeCount))
+				row->state = 1;
+			else
+				gRowBusy = false;
+		}
+	}
+	if (row->state != 1)
+		return charExplodeOnCharactersEx(s, instigator, attack, origin, radius, targetType, exclude, excludeCount, dmg, out,
+		                                 maxOut);
+	for (int j = 0; j < gRow.count; j++)
+		for (int k = 0; k < gRow.target[j].boxCount; k++) {
+			if (!intersectSphereHitbox(origin, radius, gRow.target[j].pos, gRow.target[j].box[k], gRow.target[j].depth))
+				continue;
+			// A hit (doExplodeOnCharacter's): what it changes is checked again, by the rest of this explosion (from the
+			// target after it) and the row's next ones
+			Character* t = gRow.target[j].t;
+			bool player = gRow.target[j].player;
+			int at = gRow.target[j].at, vi = gRow.target[j].index[k];
+			const CamBlock* b = gRow.block;
+			row->state = 2;
+			gRowBusy = false;
+			DamageInfo d = dmg ? *dmg : damageInfoGenerate(attack, instigator);
+			charApplyAttackDirect(t, s, origin, &d, vi);
+			int n = 0;
+			if (n < maxOut)
+				out[n] = &t->obj;
+			n++;
+			if (player)
+				explodeTargetsFrom(s, instigator, attack, origin, radius, targetType, exclude, excludeCount, dmg, out, maxOut,
+				                   &n, at + 1, NULL, 0);
+			else
+				explodeTargetsFrom(s, instigator, attack, origin, radius, targetType, exclude, excludeCount, dmg, out, maxOut,
+				                   &n, 0, b, at - 1);
+			return n < maxOut ? n : maxOut;
+		}
+	return 0;
+}
+
+void charExplodeRowEnd(CharExplodeRow* row)
+{
+	if (row->state == 1)
+		gRowBusy = false;
+	row->state = 0;
 }
 
 void charExplodeOnCharacters(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
@@ -2855,6 +3002,7 @@ void charReset(Character* c, Scene* s)
 	c->collideWithNoTiles = false;
 	c->collideWithCameraTop = c->collideWithCameraBottom = true;
 	c->col = (CollisionResult){ 0 };
+	c->colIsStill = false;
 	c->previousPos = c->obj.pos;
 	c->affectedByPassiveSpeed = true;
 	// Actor2d
@@ -3220,7 +3368,10 @@ void charCollide(Character* c, Scene* s, float dt)
 		    still->box.x == c->box.x && still->box.y == c->box.y && still->box.w == c->box.w && still->box.h == c->box.h &&
 		    still->mask == c->collisionMask && still->ignoreWalls == c->ignoreWalls && still->boundaryX == bx &&
 		    still->boundaryY == by) {
-			*res = still->col;
+			if (!c->colIsStill) { // (already its col: as the last collision left both)
+				*res = still->col;
+				c->colIsStill = true;
+			}
 			c->pushedAgainst = still->pushedAgainst;
 			if (res->hasPassiveSpeed)
 				c->passiveSpeed = res->passiveSpeed;
@@ -3229,6 +3380,7 @@ void charCollide(Character* c, Scene* s, float dt)
 			return;
 		}
 		*res = (CollisionResult){ 0 };
+		c->colIsStill = false;
 		Vec3 pos = withCamera ? physicsCameraCollision(c->box, moved, c->floorHeight, c->obj.pos.z, &bounds, res) : moved;
 		// (Each step sets the owner's Position: its setter has its say.)
 		physicsSetIgnoreWalls(c->ignoreWalls);
@@ -3276,16 +3428,18 @@ void charCollide(Character* c, Scene* s, float dt)
 			c->passiveSpeed = res->passiveSpeed;
 		c->floorHeight = physicsBodyFloorHeight(s->map, c->box, pos);
 		c->obj.pos = pos;
-		if (still)
+		if (still) {
 			*still = (StillCollision){
 				.valid = true, .scene = s, .staticEpoch = s->staticEpoch, .start = start, .box = c->box,
 				.mask = c->collisionMask, .ignoreWalls = c->ignoreWalls, .boundaryX = bx, .boundaryY = by,
 				.pos = pos, .floorHeight = c->floorHeight, .col = *res, .pushedAgainst = c->pushedAgainst,
 			};
-		else if (c->still)
+			c->colIsStill = true;
+		} else if (c->still)
 			c->still->valid = false;
 	} else {
 		c->col = (CollisionResult){ 0 };
+		c->colIsStill = false;
 		if (withCamera)
 			moved = physicsCameraCollision(c->box, moved, c->floorHeight, c->obj.pos.z, &bounds, &c->col);
 		if (c->collisionMask != 0 && c->inBodyTest) {
@@ -3395,6 +3549,9 @@ Rect charEquipFrameRect(const Character* c, bool global)
 // and board's
 Rect charVisibilityZone(const Character* c)
 {
+	Rect fixed;
+	if (c->cvt->fixedVisibilityZone && c->cvt->fixedVisibilityZone(c, &fixed))
+		return fixed;
 	const TanmAnim* an = &c->anim.set->anims[c->anim.anim];
 	float ax = c->obj.pos.x + c->animOffset.x, ay = (c->obj.pos.y + c->animOffset.y) - (c->obj.pos.z + c->animOffset.z);
 	int x, y, w, h;

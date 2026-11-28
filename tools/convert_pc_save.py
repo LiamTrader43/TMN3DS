@@ -390,12 +390,9 @@ def build_save(s, warnings):
 # ---- Finding the files
 
 def steam_libraries():
-    try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import extractor_gui
-        return extractor_gui.steam_libraries()
-    except ImportError:
-        return []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import steam
+    return steam.steam_libraries()
 
 
 def find_game(libraries=None):

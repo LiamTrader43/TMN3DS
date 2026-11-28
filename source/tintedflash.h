@@ -22,15 +22,17 @@ typedef struct {
 	uint8_t (*colors)[4]; // RGBA, 0-255 (XNA Color)
 } FlashAnim;
 
+// (active last: a character's tick reads only it, in the cache line its overlay animator's flags start)
 typedef struct {
 	const FlashAnim* anim;
-	bool             active, interruptible;
-	uint8_t          loop;
 	float            timer, duration;
 	// A single color instead of an animation, shown `intervalTimeVisible` out of every `interval` seconds
-	bool             hasColor;
-	uint8_t          color[4], colorMode;
 	float            interval, intervalTimeVisible;
+	uint8_t          color[4], colorMode;
+	bool             hasColor;
+	uint8_t          loop;
+	bool             interruptible;
+	bool             active;
 } TintedFlash;
 
 // TintedFlashAnimation.HURT

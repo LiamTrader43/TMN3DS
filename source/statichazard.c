@@ -631,6 +631,7 @@ static void blReset(SceneObject* o, Scene* s)
 	// BaxterLaser.Reset: its body on, colliding with nothing
 	charResetSpeed(c);
 	c->col = (CollisionResult){ 0 };
+	c->colIsStill = false;
 	charSetBodyEnabled(c, s, true);
 	c->collisionMask = 0;
 	c->displacementEnabled = false;

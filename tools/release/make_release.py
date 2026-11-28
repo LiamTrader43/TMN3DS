@@ -1,14 +1,15 @@
 """Make the Windows release: one zip with TMN3DS.cia (the app: no .3dsx, everyone installs the CIA) and the TMN3DS Data
-Builder (tools/extractor_gui.py frozen with PyInstaller, Python and its packages inside), and in its bin/ what the
-builder runs: TMNTExtract (self-contained: no .NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go
+Builder: its window (tools/databuilder, C++) and beside it builder/, its backend (tools/builder_cli.py frozen with
+PyInstaller, Python and its packages inside), and in builder/bin/ what the backend runs: TMNTExtract (self-contained:
+no .NET to install), tex3ds, ffmpeg and dspadpcm. None of the game's files go
 in: the builder reads the player's own copy (TMNTExtract loads the game's assemblies from it), and the CIA gets the
 port's own icon (tools/release/icon.png, from docs/banner.png), not icon.png (the game's art).
 
 Usage:
     py tools/release/make_release.py [--version v] [--game <gameDir>]
 
-Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG
-or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
+Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), Visual Studio's C++ tools (the window),
+devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
 dist/TMN3DS-<version>-windows.zip. The CIA's version is --version's (0.0.0 for the default "dev").
 """
 import ast
@@ -26,6 +27,7 @@ sys.path.insert(0, TOOLS)
 import build_romfs  # noqa: E402
 
 APP = "TMN3DS Data Builder"
+BACKEND = "builder"  # (the backend's folder and exe beside the window: builder/builder.exe, what backend.cpp starts)
 DEVKITPRO_BASH = r"C:\devkitPro\msys2\usr\bin\bash.exe"
 
 
@@ -36,10 +38,12 @@ def run(args, **kw):
 
 def tool_imports():
     """Every module the pack scripts import that isn't one of them (PyInstaller can't see into scripts it only
-    carries as files: these go in as hidden imports)"""
+    carries as files: these go in as hidden imports); not the old Python window's (extractor_gui.py: tkinter)"""
     local = {os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(TOOLS, "*.py"))}
     found = set()
     for f in glob.glob(os.path.join(TOOLS, "*.py")):
+        if os.path.basename(f) == "extractor_gui.py":
+            continue
         for node in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
             if isinstance(node, ast.Import):
                 found |= {a.name for a in node.names}
@@ -74,20 +78,28 @@ def build_cia(stage, version):
     shutil.copy2(cia, os.path.join(stage, "TMN3DS.cia"))
 
 
-def build_app(stage, work):
-    """The builder's window, frozen (one folder: it starts at once, nothing to unpack), the pack scripts beside it"""
-    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", APP,
-            "--distpath", stage, "--workpath", os.path.join(work, "pyinstaller"), "--specpath", work,
-            "--add-data", os.path.join(TOOLS, "*.py") + os.pathsep + "tools"]
+def build_backend(app_dir, work):
+    """The window's backend, frozen (one folder: it starts at once, nothing to unpack; a console program the window
+    starts without its console), the pack scripts beside it: app_dir/builder/builder.exe"""
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--console", "--name", BACKEND,
+            "--distpath", app_dir, "--workpath", os.path.join(work, "pyinstaller"), "--specpath", work,
+            "--exclude-module", "tkinter", "--add-data", os.path.join(TOOLS, "*.py") + os.pathsep + "tools"]
     for m in tool_imports():
         args += ["--hidden-import", m]
-    args.append(os.path.join(TOOLS, "extractor_gui.py"))
+    args.append(os.path.join(TOOLS, "builder_cli.py"))
     run(args)
 
 
-def copy_tools(app_dir):
-    """tex3ds, ffmpeg and dspadpcm into the app's bin/, their licenses beside them"""
-    bin_dir = os.path.join(app_dir, "bin")
+def build_window(app_dir, version, work):
+    """The window (tools/databuilder: C++, its C runtime linked in) as app_dir/TMN3DS Data Builder.exe"""
+    out = os.path.join(work, "databuilder")
+    run([sys.executable, os.path.join(TOOLS, "databuilder", "build.py"), "--version", version, "--out", out])
+    shutil.copy2(os.path.join(out, APP + ".exe"), os.path.join(app_dir, APP + ".exe"))
+
+
+def copy_tools(backend_dir):
+    """tex3ds, ffmpeg and dspadpcm into the backend's bin/, their licenses beside them"""
+    bin_dir = os.path.join(backend_dir, "bin")
     os.makedirs(bin_dir, exist_ok=True)
     for name in ("tex3ds", "ffmpeg", "dspadpcm"):
         path, how = build_romfs.find_tool(name)
@@ -111,10 +123,13 @@ def main():
     stage = os.path.join(work, name)
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
-    build_app(stage, work)
     app_dir = os.path.join(stage, APP)
-    build_extract(app_dir, game)
-    copy_tools(app_dir)
+    os.makedirs(app_dir)
+    build_backend(app_dir, work)
+    build_window(app_dir, version, work)
+    backend_dir = os.path.join(app_dir, BACKEND)
+    build_extract(backend_dir, game)  # (bin/ beside builder.exe: where build_romfs.find_tool looks)
+    copy_tools(backend_dir)
     build_cia(stage, version)  # (beside README.txt)
     shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
     shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))

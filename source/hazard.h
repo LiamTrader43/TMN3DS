@@ -19,36 +19,49 @@ enum {
 struct ParticleFX;
 typedef struct Hazard {
 	Character          c;            // must stay first
-	CharClass          cls;
+	// (What every frame reads of a hazard's own part, a far-off idle one's too (its tick, post-tick, visibility and the
+	// drawing's list), together in the cache lines after the character's: on the Old 3DS each line a pass reads of each
+	// of Stage 15's ~100 rows is a miss, most of their cost. The level data's fields among them are copied here at its
+	// init, being far apart in it and never changing. Its tick reads the first two lines, its visibility the first and
+	// third, its collision its still collision's.)
 	const LvlHazard*   data;
+	int                recentCount;
+	float              timeAlive, hitTargetDeathDelayTimer;
+	bool               hasOverlay, hasEmbers;
+	bool               warningWaitingForSetup; // _warningWaitingForSetup
+	bool               isExpandable, isBoulder, isManhole, isLavaPit; // (data's)
+	bool               noAttackBoxes; // (its set's frames have none: never one of the attack box pass's attackers)
+	float              attackRadius, timeLimit, onTimer; // (data's)
+	// WarningIcon (an autoscroll stage's: at the screen's edge on its side once it's close to the middle; its set read
+	// each frame)
+	Animator           warning;
+	Rect               selectionBox;  // ExpandableHazard: its row's frame, as of its reset (its visibility zone)
+	float              offTimer;                  // (data's)
+	int                expandSize, expandSpacing; // (data's)
+	StillCollision     still CACHE_ALIGNED; // (Character.still; on its own cache lines)
+	CharClass          cls;
 	const AttackStats* attack;
-	float              timeAlive, hitTargetDeathDelayTimer, deathTimer;
+	float              deathTimer;
 	bool               offDidInitialDelay, trigger;
 	struct {
 		SceneObject* victim;
 		float        gracePeriodTimer;
-	} recent[HAZARD_MAX_RECENT_VICTIMS]; // _recentExplosionVictimsInfo
-	int                recentCount;
+	} recent[HAZARD_MAX_RECENT_VICTIMS]; // _recentExplosionVictimsInfo (recentCount of them)
 	float              moveDir[2];    // Boulder: MovementDir, normalized
 	struct ParticleFX* activeFX;      // _activeFX: its particles while it's active (ActiveFXPath)
 	bool               isOpen;        // Manhole: _isOpen (its wave not yet started: closed)
 	bool               isAutoScrollLevel; // _isAutoScollLevel
 	Trigger3D          selfTrigger;   // SelfTriggerHazard: the trigger it makes for itself (_trigger)
-	// LavaPit: its cover (the overlay, its shards' anchors) and embers, where they were last placed (PostTick)
+	// LavaPit: its cover (the overlay, its shards' anchors) and embers (hasOverlay, hasEmbers), where they were last
+	// placed (PostTick; only a lava pit's is read)
 	Animator           overlay, embers;
-	bool               hasOverlay, hasEmbers;
 	Vec3               overlayPos;
-	Rect               selectionBox;  // ExpandableHazard: its row's frame, as of its reset (its visibility zone)
 	// Manhole._bubbleMessages: the fallen players' lines, each waiting FallInHoleMessageDelay
 	struct {
 		float delayTimer;
 		char  locId[64];
 	} bubbleMessages[SCENE_MAX_PLAYERS];
 	int                bubbleMessageCount;
-	// WarningIcon (an autoscroll stage's: at the screen's edge on its side once it's close to the middle)
-	Animator           warning;
-	bool               warningWaitingForSetup; // _warningWaitingForSetup
-	StillCollision     still;         // (Character.still)
 } Hazard;
 
 // The warning icon's animation set (HUD\Warning\Warning)

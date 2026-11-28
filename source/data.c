@@ -44,8 +44,50 @@ static void logRead(const char* rel, long len, u64 start)
 
 static bool decodesPending(void);
 
+// (dataPrefetch's files, until dataReadFile asks for them)
+#define PREFETCH_MAX 8
+static struct {
+	char   rel[128];
+	void*  data;
+	size_t size;
+} gPrefetch[PREFETCH_MAX];
+static int gPrefetchCount;
+
+bool dataPrefetch(const char* rel)
+{
+	if (gPrefetchCount >= PREFETCH_MAX || strlen(rel) >= sizeof gPrefetch[0].rel)
+		return false;
+	for (int i = 0; i < gPrefetchCount; i++)
+		if (!strcmp(gPrefetch[i].rel, rel))
+			return true;
+	size_t size = 0;
+	void* data = dataReadFile(rel, &size);
+	if (!data)
+		return false;
+	strcpy(gPrefetch[gPrefetchCount].rel, rel);
+	gPrefetch[gPrefetchCount].data = data;
+	gPrefetch[gPrefetchCount].size = size;
+	gPrefetchCount++;
+	return true;
+}
+
+void dataPrefetchDrop(void)
+{
+	for (int i = 0; i < gPrefetchCount; i++)
+		free(gPrefetch[i].data);
+	gPrefetchCount = 0;
+}
+
 void* dataReadFile(const char* rel, size_t* size)
 {
+	for (int i = 0; i < gPrefetchCount; i++)
+		if (!strcmp(gPrefetch[i].rel, rel)) { // (read ahead: its bytes the caller's now)
+			void* data = gPrefetch[i].data;
+			if (size)
+				*size = gPrefetch[i].size;
+			gPrefetch[i] = gPrefetch[--gPrefetchCount];
+			return data;
+		}
 	LOG_READ_START;
 	char path[256];
 	dataPath(rel, path, sizeof(path));

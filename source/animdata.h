@@ -55,22 +55,24 @@ typedef void (*AnimEventFn)(void* ctx, const struct Animator* a, const char* eve
 // animation either holds and pauses (CycleOnLastFrame) or reports finished for one update and then wraps.
 // Like the game, a frame's events fire whenever the animator lands on it: switching animation,
 // replaying, or advancing (not when the frame is set directly).
+// (Its flags first, then what a tick reads, then what a frame change reads: a paused animator's tick reads only its
+// first word, a playing one's its first 16 bytes, its drawing the first 28.)
 typedef struct Animator {
-	const AnimSet* set;
-	int            anim;             // current animation index
-	int            frame;            // frame within the animation
-	float          delay;            // time left on the current frame
-	float          playSpeed;
 	bool           finished;
 	bool           paused;
 	bool           cycleOnLastFrame;
 	bool           justChangedFrame;
 	bool           visible;          // Visible (Stop hides; playing shows)
 	bool           reversed;         // _playReversed: playing from the last frame back (another animation clears it)
+	bool           audioOff;         // !AudioMessageEnabled (a mutated player's own animator: its sounds not played)
+	float          delay;            // time left on the current frame
+	float          playSpeed;
+	const AnimSet* set;
+	int            anim;             // current animation index
+	int            frame;            // frame within the animation
 	AnimEventFn    onEvent;          // optional
 	void*          eventCtx;
 	const bool*    audible;          // its object's IsAudibleOnScreen (NULL: always, as an animator's own default)
-	bool           audioOff;         // !AudioMessageEnabled (a mutated player's own animator: its sounds not played)
 } Animator;
 
 // AudioManager.PlaySound for animations' sound messages (and the game's other sounds by name): set by the game

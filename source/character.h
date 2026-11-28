@@ -24,10 +24,11 @@ enum { STEP_CONSTRUCTOR, STEP_TICK, STEP_POSTTICK, STEP_DESTRUCTOR };
 
 // A character class's settings (the game's class-scope properties), for players and enemies alike.
 typedef struct {
+	char     turnAnim[32];        // (first: every character's tick reads its first character)
 	float    gravityAcceleration, gravityMaxSpeed, jumpGravityAcceleration;
 	bool     ownGravity;          // (its own GravityAcceleration/GravityMaxSpeed: survival's low gravity passes it by)
 	float    walkSpeed, walkAcceleration, runSpeed, runAcceleration;
-	char     idleAnim[32], runAnim[32], turnAnim[32];
+	char     idleAnim[32], runAnim[32];
 	BodyBox  collisionBox;
 	int      cameraMarginX, cameraMarginY;
 	Range    vulnerabilityBoxDepth;
@@ -66,19 +67,21 @@ typedef struct Character Character;
 // A body's last playfield collision while it stood still (charCollide, during the scene's collision pass): the same
 // start, box and settings give the same outcome as long as the scene's static bodies are as they were (the playfield
 // never changes), so it's reused instead of being worked out again. Hazards and breakables have one.
+// (Its key, then its outcome in the order a hit reads it: the first 64 bytes, two cache lines, unless the collision
+// result has to be copied.)
 typedef struct StillCollision {
 	bool            valid;
+	bool            ignoreWalls, boundaryX, boundaryY;
+	uint16_t        mask;
 	const Scene*    scene;
 	uint32_t        staticEpoch; // (Scene.staticEpoch)
 	Vec3            start;
 	BodyBox         box;
-	uint16_t        mask;
-	bool            ignoreWalls, boundaryX, boundaryY;
 	// its outcome
 	Vec3            pos;
 	float           floorHeight;
-	CollisionResult col;
 	SceneObject*    pushedAgainst;
+	CollisionResult col;
 } StillCollision;
 
 // Character.StopGrabReason
@@ -158,6 +161,9 @@ typedef struct {
 	void (*onSetFlipped)(Character* c, bool flipped);
 	// Optional: its GetVisibilityZone from Character's (Knucklehead's)
 	Rect (*visibilityZone)(const Character* c, Rect r);
+	// Optional: its GetVisibilityZone when that doesn't depend on Character's (true: *out is it; an ExpandableHazard's
+	// row: Character's isn't worked out, every frame, only to be left unused)
+	bool (*fixedVisibilityZone)(const Character* c, Rect* out);
 	// Optional: GetAttackAnimations's override (true: it set them; Wingnut's dive, by direction)
 	bool (*attackAnimations)(const Character* c, const AttackStats* a, const char** anim, const char** loop,
 	                         const char** recovery);
@@ -167,18 +173,70 @@ typedef struct {
 	const char* (*equipmentAnimName)(const Character* c, const char* name, char* buf, size_t size);
 } CharacterVT;
 
+// (Laid out for the Old 3DS's 32-byte cache lines, the object allocated on one: what the frame's passes read of a
+// character, an idle or far-off one's too, comes first, in a few lines, its tick's, its collision's and its
+// visibility's each in as few as can be; the rest after. On the Old 3DS each line a pass reads of each of a stage's
+// hundreds of objects is a miss, most of the passes' cost. The sections below say where the per-frame fields belong.)
 struct Character {
 	SceneObject        obj;
 	const CharacterVT* cvt;
 	const CharClass*   cls;
-	Scene*             scene;     // for animation events
-	const char*        className; // an enemy's GetType().Name (the level object's type: story mode's challenges)
-
+	// Actor2d's FSM
+	uint8_t state, previousState, nextState;
+	bool    stateChanged;
+	bool    canChangeBetweenTicks; // FSM.CanChangeBetweenTicks: a change outside its tick stays "changed" a tick more
+	bool    hasEquip;              // (the equipment animator's: below)
+	bool    visible, invisibleFromBlinking; // (AnimatedGameObject's)
+	float   localTimer;
+	float   timeOffGround;         // (Actor2d's)
+	float   shadowAnimTime;        // (its ShadowRenderer's blob or reticle animator's time since Reset: drawing only)
 	// AnimatedGameObject
 	Animator anim;
-	bool     visible, invisibleFromBlinking;
-	bool     faceRightOnStart;
+	// (the per-frame parts of the sections below)
+	bool    previouslyOnGround, turningAround; // (Actor2d's)
+	bool    canStepHop;            // Character.CanStepHop
+	bool    isInvulnerable;        // (DamageTaker's)
+	bool    waitingForFreezableFrame; // (Freezable's)
+	bool    pbCheckForMirror;      // (Pushback's)
+	bool    hasOverrideDecel, displacementEnabled; // (RigidBody's)
+	bool    bodyEnabled;
+	// (beside bodyEnabled: a disabled body's collision reads only these, one cache line of the many inactive objects)
+	bool    hasPendingBodyPos;
+	bool    inBodyTest;     // in CollisionManager._cacheNeedTest (its body collisions tested: see sceneTick)
+	uint8_t vehicleType;    // VehicleType (riding a board on the autoscroll stages)
+	int     hitCount;       // (GameObject2d._hitsProcessed's)
+	float   freezeTimer;    // (Freezable's)
+	float   shakeTimer;     // (ShakableSimple's)
+	float   invulnerabilityTimer;  // (DamageTaker's)
+	float   freezeIgnoreTimer;     // (Freezable's)
+	float   pbDecelOverrideTimer;  // (Pushback's)
+	float   knockdownPostRecoveryIgnoreTimer; // (Taking hits')
+
+	// RigidBody (its position is obj.pos; hasOverrideDecel, displacementEnabled and bodyEnabled above)
+	Vec3            speed;
+	float           floorHeight;
+	CollisionResult col;
+	BodyBox         box;
+	uint16_t        collisionType, collisionMask;
+	bool            collideWithBoundaryX, collideWithBoundaryY, collideWithCameraTop, collideWithCameraBottom;
+	bool            ignoreWalls; // RigidBody.IgnoreWalls: the playfield's walls don't stop it (only its floor)
+	bool            collideWithNoTiles; // RigidBody.CollideWithTiles NONE: the map's edges don't hold it (its heightmap still does)
+	bool            affectedByPassiveSpeed;
+	// (col is still's, as charCollide last left both: a still collision needn't copy it again. Anything else that
+	// writes col clears it.)
+	bool            colIsStill;
+	Vec3            previousPos;
+	SceneObject*    pushedAgainst;    // the body this one was pushed out of in the last collision step
+	StillCollision* still;            // its own, for a body that mostly stands still; or NULL
+	Vec3            passiveSpeed;          // RigidBody.PlayfieldPassiveSpeed: moves the body once, then clears
+	Vec3            accel, maxSpeed;
+
+	// AnimatedGameObject (its animator, visible and invisibleFromBlinking above)
 	Vec3     animOffset;          // AnimationOffset (shakes move the animation, and with it the hitboxes)
+	float    scale;               // Character.Scale: its animator's (its boxes too); tossed characters grow toward the screen
+	CharVehicle vehicle;          // the ride's animator and effects (vehicle.h; its animator's flags read each tick)
+	// The tinted flash over the sprite (_tintedFlashFX; the weapon's always runs the same one alongside)
+	TintedFlash         flash;
 	// Character._overlayAnimator: a second animator on the character's own set, stopped by every reset (on its set's
 	// first animation unless one was played on it). ResumeAnimation (Character's, which only FootMotorcycle calls)
 	// starts it where it is, and PlayOverlayAnimation plays one of its animations (an enemy's grab: HoldArms): it then
@@ -187,81 +245,52 @@ struct Character {
 	Animator overlay;
 	Vec3     overlayOffset;       // OverlayAnimationOffset: where the overlay is drawn from the animation's position
 	                              // (an enemy's grab sets its GrabOverlayOffset; nothing clears it)
+	bool     faceRightOnStart;
+	float    animRotation;        // Animator.Rotation, radians (drawing only; Karai's slam victim turns)
 	// The equipment animator (an enemy's weapon): it plays alongside, by animation pairs, and adds its
-	// attack and vulnerability boxes and its animation events.
-	bool                hasEquip;
+	// attack and vulnerability boxes and its animation events (hasEquip above).
 	bool                equipLocked; // (PlayEquipmentAnimation skipped: GeneralTraag without his shield)
 	Animator            equip;
 	Animator*           ammo;     // FootArbalest's ammo animator: "<equipment animation>Ammo" alongside (NULL: none)
 	const LvlEquipPair* equipPairs;
 	int                 equipPairCount;
 	bool                equipmentVulnerable;
-	// The tinted flash over the sprite (_tintedFlashFX; the weapon's always runs the same one alongside)
-	TintedFlash         flash;
 
-	// RigidBody (its position is obj.pos)
-	Vec3            speed, accel, maxSpeed;
-	bool            hasOverrideDecel;
+	Scene*             scene;     // for animation events
+	const char*        className; // an enemy's GetType().Name (the level object's type: story mode's challenges)
+
+	// RigidBody's rest
+	int             cameraMarginOverrideX; // Actor2d.CollisionCameraBoundsOffsetHorizontal when set (-1: the class's)
 	Vec3            overrideDecel;
-	bool            displacementEnabled;
-	Vec3            previousPos;
 	// A body without playfield collision moves the object only in Actor2d.PostTick (Position = BodyComponent.Position):
 	// until then (attack collisions, the state's PostTick) the object stays where it was. Its moved position waits here
-	// (hasPendingBodyPos, below).
+	// (hasPendingBodyPos, above).
 	Vec3            pendingBodyPos, stalePos;
-	float           floorHeight;
-	CollisionResult col;
-	BodyBox         box;
-	bool            bodyEnabled;
-	// (beside bodyEnabled: a disabled body's collision reads only these, one cache line of the many inactive objects)
-	bool            hasPendingBodyPos;
-	bool            inBodyTest;     // in CollisionManager._cacheNeedTest (its body collisions tested: see sceneTick)
-	uint16_t        collisionType, collisionMask;
-	bool            collideWithBoundaryX, collideWithBoundaryY, collideWithCameraTop, collideWithCameraBottom;
-	bool            ignoreWalls; // RigidBody.IgnoreWalls: the playfield's walls don't stop it (only its floor)
-	bool            collideWithNoTiles; // RigidBody.CollideWithTiles NONE: the map's edges don't hold it (its heightmap still does)
-	bool            affectedByPassiveSpeed;
-	int             cameraMarginOverrideX; // Actor2d.CollisionCameraBoundsOffsetHorizontal when set (-1: the class's)
-	Vec3            passiveSpeed;          // RigidBody.PlayfieldPassiveSpeed: moves the body once, then clears
-	SceneObject*    pushedAgainst;    // the body this one was pushed out of in the last collision step
-	StillCollision* still;            // its own, for a body that mostly stands still; or NULL
 
-	// Actor2d
-	uint8_t state, previousState, nextState;
-	bool    stateChanged;
-	bool    canChangeBetweenTicks; // FSM.CanChangeBetweenTicks: a change outside its tick stays "changed" a tick more
-	float   localTimer;
-	float   timeOffGround;
-	bool    previouslyOnGround;
-	bool    turningAround;
-	bool    canStepHop;           // Character.CanStepHop
-
-	// GameObject2d._hitsProcessed
+	// GameObject2d._hitsProcessed (hitCount above)
 	HitEvent* hits;               // grows as needed (the game's dictionary keeps every attack it took)
 	int      hitCap;
-	int      hitCount;
 
-	// DamageTaker
+	// DamageTaker (isInvulnerable and invulnerabilityTimer above)
 	int   hp, maxHP, minHP;
 	const CharBoxLayer* boxLayers; // (its owner's: the statue's)
 	int                 boxLayerCount;
 	struct Character* hurtOwner; // KrangTorso: its hurts are its owner's (Krang's HP its CurrentHP)
-	bool  canBeHurt, isInvulnerable, invulnerableOnHurt, blinkWhenInvulnerable;
-	float invulnerabilityTimer, blinkAccumulatedTime;
+	bool  canBeHurt, invulnerableOnHurt, blinkWhenInvulnerable;
+	float blinkAccumulatedTime;
 
-	// Freezable
-	float freezeTimer, freezeIgnoreTimer;
-	bool  waitingForFreezableFrame, canCurrentlyBeFrozen;
+	// Freezable (freezeTimer, freezeIgnoreTimer and waitingForFreezableFrame above)
+	bool  canCurrentlyBeFrozen;
 
-	// ShakableSimple
-	float shakeTimer, shakeAmplitude, shakeHalfCycleLength, shakeHalfCycleTimer, shakeDir;
+	// ShakableSimple (shakeTimer above)
+	float shakeAmplitude, shakeHalfCycleLength, shakeHalfCycleTimer, shakeDir;
 
-	// Pushback
+	// Pushback (pbCheckForMirror and pbDecelOverrideTimer above)
 	Vec3       pbDir, pbInitialSpeed, pbLastPosition;
 	Impulse    pbImpulse;
 	Character* pbInstigator;
-	bool       pbIsMirrored, pbCheckForMirror, pbWaitFrameForMirror, canBePushedBack, canPushbackBeMirrored;
-	float      pbDecelOverrideTimer, pbSpeedFactor;
+	bool       pbIsMirrored, pbWaitFrameForMirror, canBePushedBack, canPushbackBeMirrored;
+	float      pbSpeedFactor;
 
 	// Attacking
 	const AttackStats* currentAttack;          // CurrentAttack (MeleeAttackStats)
@@ -307,7 +336,7 @@ struct Character {
 	bool         hasBounced, hasFinishedLargeBounce, hasSpawnedLandingDust;
 	bool         knockdownHasDirection;
 	float        knockdownDirection[2];
-	float        knockdownPostRecoveryIgnoreTimer;
+	// (knockdownPostRecoveryIgnoreTimer above)
 	bool         checkKnockdownPushbackMirror, waitFrameForKnockdownPushbackMirror;
 	bool         hasCustomKnockdownImpulses;
 	Impulse      customKnockdownHorizontal, customKnockdownVertical;
@@ -327,16 +356,11 @@ struct Character {
 	bool               canBeMovedByClientAttack;
 	bool               facingLocked; // (Tenderizer.HorizontalFlipped: always as it starts; setting it does nothing)
 	float              tossScaleTimer, tossScaleStepCount;
-	float              scale;             // Character.Scale: its animator's (its boxes too); tossed characters grow toward the screen
-	float              animRotation;      // Animator.Rotation, radians (drawing only; Karai's slam victim turns)
 	const char*        renderLayer;       // OverrideRenderPriority's layer name, or NULL for the default
 	float              textureFade;       // SetTextureColor's (White * (1 - this): survival's boss fade); drawing only
 	bool               shadowVisible;     // _shadow.Visible (ToggleShadow); drawing only
-	float              shadowAnimTime;    // (its ShadowRenderer's blob or reticle animator's time since Reset: drawing only)
-	uint8_t            vehicleType;       // VehicleType (riding a board on the autoscroll stages)
-	CharVehicle        vehicle;           // the ride's animator and effects (vehicle.h)
 	int8_t             canAutoScrollOverride; // CanAutoScrollOverride (-1: none)
-};
+} CACHE_ALIGNED;
 
 // A character class from the level data (LvlCharClass).
 void charClassFromLevel(CharClass* d, const LvlCharClass* s);
@@ -450,6 +474,17 @@ void charExplodeOnCharacters(Scene* s, SceneObject* instigator, const AttackStat
 int charExplodeOnCharactersEx(Scene* s, SceneObject* instigator, const AttackStats* attack, Vec3 origin, float radius,
                               int targetType, const SceneObject* const* exclude, int excludeCount, const DamageInfo* dmg,
                               SceneObject** out, int maxOut);
+// A row of such explosions one after another, all with the same instigator, attack, targets, exclusion and damage, only
+// their origins differing (ExpandableHazard's copies): each one is charExplodeOnCharactersEx's, but until one of them
+// lands a hit (nothing they read changes before then) the targets' checks that don't depend on the origin are made
+// once, for the row's first. A zeroed row before the first, charExplodeRowEnd after the last.
+typedef struct {
+	int state; // (0 not begun, 1 its targets made, 2 the plain checks)
+} CharExplodeRow;
+int charExplodeRowOnCharacters(CharExplodeRow* row, Scene* s, SceneObject* instigator, const AttackStats* attack,
+                               Vec3 origin, float radius, int targetType, const SceneObject* const* exclude,
+                               int excludeCount, const DamageInfo* dmg, SceneObject** out, int maxOut);
+void charExplodeRowEnd(CharExplodeRow* row);
 // Character.StartDeath: its death effect (DeathFXPath), if it has one.
 SceneObject* charStartDeathFX(Character* c, Scene* s);
 // Character.IsShieldBox

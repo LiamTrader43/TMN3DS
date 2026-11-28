@@ -19,21 +19,21 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 ### Installing
 
 1. Download `TMN3DS-<version>-windows.zip` from [Releases](https://github.com/LiamTrader43/TMN3DS/releases) and unzip it.
-2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game through Steam; if it doesn't, click Browse and
-   pick the game's folder (`...\steamapps\common\TMNT`).
-3. Pick an output folder (or your SD card) and click **Build**. It takes a while.
-4. Copy the `3ds` folder from the output folder to the root of your SD card, merging it with the one that's there.
-   That puts the game's data in `/3ds/TMN3DS/`.
-5. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
+2. Put your 3DS's SD card in your PC and run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game
+   through Steam and your SD card. If it doesn't, click **Change** under either one: pick the game's folder
+   (`...\steamapps\common\TMNT`), or a folder on your PC to copy to the SD card later.
+3. Click **Build**. It takes 10 to 20 minutes and puts the game's data in `/3ds/TMN3DS/` on the card. If you built
+   into a folder, copy the `3ds` folder in it to the root of your SD card, merging it with the one that's there.
+4. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
 
 Your progress is saved in `/3ds/TMN3DS/story.sav` and your options in `/3ds/TMN3DS/settings.cfg`.
 
 ### Bringing over your PC save
 
 The Data Builder can bring your PC progress over as it builds: story progress, power levels, achievements and survival
-progress. Tick **Bring over my PC save** (it finds your save through Steam; Browse picks another) and it writes the save
-as `3ds/TMN3DS/story.sav` in the output folder. If there's already a `story.sav` there, it asks first and keeps the old
-one as `story.sav.bak`. Copying it to the SD card replaces the progress there, so keep a copy of the card's `story.sav`.
+progress. Leave **Bring over my PC save** on (it uses the newest save it finds through Steam; the settings button picks
+another) and it writes the save as `3ds/TMN3DS/story.sav`. If there's already a `story.sav` there, it asks first, and
+keeps the old one as `story.sav.bak`.
 
 `tools/convert_pc_save.py` does the same on its own. It runs from a copy of this repository and only needs Python 3.
 Your game has to be installed, because the tool reads the save's encryption settings from it.
@@ -140,10 +140,14 @@ It needs:
 
 `--list` shows the steps; `--from <step>` and `--only <step>` rerun part of it.
 
-`tools/extractor_gui.py` is the Data Builder's window. `py tools/release/make_release.py --version <v> --game <gameDir>`
-makes the release zip: the Data Builder frozen with PyInstaller, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm,
-and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`; no `.3dsx`). It needs PyInstaller, the
-.NET 8 SDK, makerom and bannertool, and writes `dist/TMN3DS-<v>-windows.zip`.
+`tools/databuilder` is the Data Builder's window (C++, Win32 and Direct2D). `py tools/databuilder/build.py` builds it
+with Visual Studio's C++ tools into `build/databuilder`. The window does the work through `tools/builder_cli.py` (`probe`,
+`check`, `build`): a build of the window from this repository finds that script by going up from the exe and runs it
+with `py`. (`tools/extractor_gui.py` is the older Python window.) `py tools/release/make_release.py --version <v> --game
+<gameDir>` makes the release zip: the window, `builder_cli.py` frozen with PyInstaller beside it, a self-contained
+TMNTExtract, tex3ds, ffmpeg, dspadpcm, and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`;
+no `.3dsx`). It needs PyInstaller, Visual Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes
+`dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 

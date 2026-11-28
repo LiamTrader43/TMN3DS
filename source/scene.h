@@ -91,30 +91,42 @@ typedef struct {
 } ObjectVT;
 
 // GameObject2d: what every object in the scene has.
+// (Everything the passes over the list read of most objects in its first 32 bytes, one cache line on the 3DS (the
+// objects are allocated 32-byte aligned): its vtable, kind, flags, position and link. The rest only now and then.)
 struct SceneObject {
 	const ObjectVT* vt;
 	ObjectKind      kind;
-	int             index;          // place in the scene's list
-	// GameObject2d.Link: held by another object, it moves along with it (each move since the last link pass)
-	SceneObject*    link;
-	// (these eight together, all a pass over the list reads of most objects: nearly always in one cache line)
 	bool            active, startActive, initialized;
 	bool            flipped;        // HorizontalFlipped
 	// Pooled objects (GameObjectPoolManager) join the scene when spawned and leave it once inactive.
 	bool            pooled, disposed, keepFromPoolRemoval, markForRemove;
-	Vec3            pos;
-	Vec3            initialPos;
-	const char*     name;
 	bool            visibleOnScreen;
 	// Its main animator's own IsAudibleOnScreen (AnimatedGameObject's, which its sounds go by): true from the animator's
 	// constructor until the object's first visibility check (an inactive one has none), then the object's audibility (no
 	// audibility zones here: its visibility). Other animators (weapons, overlays, layers) are never told: always audible.
-	bool            animAudible, animAudibleSet; // (set: given its first value)
+	bool            animAudible;
 	bool            scrollEncountered; // AutoScrollController._encounteredObjects: seen on screen while active
+	Vec3            pos;
+	// GameObject2d.Link: held by another object, it moves along with it (each move since the last link pass)
+	SceneObject*    link;
+	int             index;          // place in the scene's list
+	const char*     name;
+	Vec3            initialPos;
+	Vec3            linkPrevious;
+	bool            animAudibleSet; // (animAudible given its first value)
 	// Added while playing and not saved with the stage (GameObjectData.Saveable false): gone at the next reset
 	bool            transient;
-	Vec3            linkPrevious;
 };
+
+// (The 3DS's cache line: a type laid out for it starts on one (a Character, and with it every kind built on one), and
+// arrays of them come from sceneObjectsAlloc. Nothing else depends on it.)
+#ifdef __3DS__
+#define CACHE_ALIGNED __attribute__((aligned(32)))
+#else
+#define CACHE_ALIGNED
+#endif
+// calloc for an array of scene objects, the first on a cache line on the 3DS (freed with free)
+void* sceneObjectsAlloc(size_t count, size_t size);
 
 // Objects with a body and boxes (a Character underneath).
 static inline bool sceneHasBody(const SceneObject* o)

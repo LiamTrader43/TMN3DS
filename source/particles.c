@@ -546,6 +546,10 @@ static void systemTick(ParticleSystem* sys, float dt)
 {
 	if (sys->paused)
 		return;
+	// (Each list ticked from its end, as the game does, and its released ones taken out after it in one pass that
+	// keeps the others in order: what taking out each in turn leaves, without moving all after it down once per
+	// release (a burst's particles, ~270 bytes each, end a few a frame). A tick changes only its own emitter's or
+	// particle's flags and adds none to its own list.)
 	bool running = false;
 	for (int i = sys->emitterCount - 1; i >= 0; i--) {
 		ParticleEmitter* e = &sys->emitters[i];
@@ -553,25 +557,36 @@ static void systemTick(ParticleSystem* sys, float dt)
 			bool stopped = e->stopped;
 			if (!stopped)
 				emitterTick(sys, i, dt);
-			e = &sys->emitters[i];
 			if (!stopped || !sys->shouldFinishWhenStopped)
 				running = true;
 		}
-		if (e->shouldRelease || !e->active) {
-			memmove(&sys->emitters[i], &sys->emitters[i + 1], (size_t)(sys->emitterCount - i - 1) * sizeof(ParticleEmitter));
-			sys->emitterCount--;
-		}
 	}
+	int kept = 0;
+	for (int i = 0; i < sys->emitterCount; i++) {
+		const ParticleEmitter* e = &sys->emitters[i];
+		if (e->shouldRelease || !e->active)
+			continue;
+		if (kept != i)
+			memcpy(&sys->emitters[kept], e, sizeof(ParticleEmitter));
+		kept++;
+	}
+	sys->emitterCount = kept;
 	int count = sys->emitterCount;
 	for (int i = sys->particleCount - 1; i >= 0; i--) {
 		Particle* pt = &sys->particles[i];
 		if (pt->active)
 			particleTick(sys, pt, dt);
-		if (pt->shouldRelease || !pt->active) {
-			memmove(&sys->particles[i], &sys->particles[i + 1], (size_t)(sys->particleCount - i - 1) * sizeof(Particle));
-			sys->particleCount--;
-		}
 	}
+	kept = 0;
+	for (int i = 0; i < sys->particleCount; i++) {
+		const Particle* pt = &sys->particles[i];
+		if (pt->shouldRelease || !pt->active)
+			continue;
+		if (kept != i)
+			memcpy(&sys->particles[kept], pt, sizeof(Particle));
+		kept++;
+	}
+	sys->particleCount = kept;
 	sys->passiveSpeed = (Vec3){ 0, 0, 0 };
 	if (!running && sys->emitterCount == count && sys->particleCount == 0)
 		sys->finished = true;

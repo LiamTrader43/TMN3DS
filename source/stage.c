@@ -774,6 +774,51 @@ bool stageReachesScreen(float x, float reach, float viewX)
 	return x + reach >= viewX - STEREO_FAR_PX - 2 && x - reach <= viewX + SCREEN_W + STEREO_FAR_PX + 2;
 }
 
+// A row actor's copy k (StageActor.repeat): where its own actor was placed (game.c sceneActors' copies)
+static float rowCopyX(const StageActor* ac, int k)
+{
+	return k ? ac->repeatX + (float)(k * ac->repeatSpacing) : ac->repeatX;
+}
+
+// A row actor's reach (a plain actor's: actorOffScreen's, its frame's alone)
+static float rowReach(const StageActor* ac)
+{
+	float scale = ac->scale > 1 ? ac->scale : 1;
+	return stageFrameReach(ac->set, ac->frame, ac->rotation != 0) * scale;
+}
+
+// A row actor none of whose copies reaches the screen (each copy's actor would have been left out)
+static bool rowOffScreen(const StageActor* ac, float viewX)
+{
+	float r = rowReach(ac);
+	for (int j = 0; j < ac->repeat; j++)
+		if (stageReachesScreen(rowCopyX(ac, ac->repeatFrom + j), r, viewX))
+			return false;
+	return true;
+}
+
+// A row actor's copies, as their own (plain) actors' items one after another would draw them: each one's fadeEnd (the
+// first's does all there is to do) and its frame, at its place; one its own actor's cull (viewX0) would have left out,
+// not drawn
+static void drawRow(const StageActor* ac, float viewX0, float viewX, float viewY)
+{
+	float r = rowReach(ac), xs[32];
+	int n = 0;
+	fadeEnd();
+	for (int j = 0; j < ac->repeat; j++) {
+		float x = rowCopyX(ac, ac->repeatFrom + j);
+		if (!stageReachesScreen(x, r, viewX0))
+			continue;
+		xs[n++] = x - viewX;
+		if (n == (int)(sizeof xs / sizeof xs[0])) {
+			animDrawFrameRowTinted(ac->set, ac->variant, ac->frame, xs, n, ac->y - ac->z - viewY, 0.5f, ac->flipX, NULL);
+			n = 0;
+		}
+	}
+	if (n)
+		animDrawFrameRowTinted(ac->set, ac->variant, ac->frame, xs, n, ac->y - ac->z - viewY, 0.5f, ac->flipX, NULL);
+}
+
 // An actor nothing of which reaches the screen's columns (its frames, the shadow under them, its afterimages and its
 // board): left out of the list, which draws the same without it (its sorting, and its pieces' checks one by one,
 // spared)
@@ -894,7 +939,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 	// to be over the victim held 0.1 in front of the grabber.
 	float overlayDY = 1e-5f * 2.0f * (float)h->playfieldH * (float)h->priorityCount;
 	for (int i = 0; i < actorCount; i++) {
-		if (!actors[i].set || actorOffScreen(&actors[i], viewX0))
+		if (!actors[i].set ||
+		    (actors[i].repeat > 1 ? rowOffScreen(&actors[i], viewX0) : actorOffScreen(&actors[i], viewX0)))
 			continue;
 		int priority = actorPriority;
 		bool top = false; // (priority 0, an animator's Render(): in front of every layer)
@@ -976,6 +1022,8 @@ void stageDraw(Stage* st, float viewX0, float viewY, float centerX, float center
 				fadeEnd();
 			animDrawFrameTinted(an->set, a->variant, animatorFrame(an), x - viewX, y - viewY, 0.5f, a->flags & TSTG_FLIP_H,
 			                    faded ? &fade : NULL);
+		} else if (items[k].kind == 2 && actors[items[k].index].repeat > 1) {
+			drawRow(&actors[items[k].index], viewX0, viewX, viewY); // (an ExpandableHazard's row: StageActor.repeat)
 		} else if (items[k].kind == 2) {
 			const StageActor* ac = &actors[items[k].index];
 			// (a BasicAnim's faded color: its frame as Renderer.DrawTexture draws it; its other parts as usual)

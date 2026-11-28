@@ -66,6 +66,13 @@ typedef struct {
 	uint8_t        variant;       // the set's texture variant its frame's drawn from (a decoration's CurrentPalette)
 	float          x, y, z;       // ground position and height; drawn at (x, y - z)
 	bool           flipX;
+	// An ExpandableHazard's row as one actor: copies repeatFrom to repeatFrom + repeat - 1 of it, copy k at repeatX +
+	// k * repeatSpacing (copy 0 at repeatX itself; x is the first's), drawn one after another in its place, each left
+	// out that its own actor would have been (stage.c rowCopyX). Only for an actor drawn plainly (none of the parts and
+	// effects below: game.c actorPlain). 0 or 1: the actor alone.
+	uint16_t       repeat, repeatFrom;
+	int            repeatSpacing;
+	float          repeatX;
 	const AnimSet* underlaySet;   // drawn just beneath the actor (Mondo's skateboard), or NULL
 	uint32_t       underlayFrame;
 	bool           underlayOver;  // (drawn just over it instead)

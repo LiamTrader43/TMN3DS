@@ -18,48 +18,9 @@ from tkinter import filedialog, messagebox, ttk
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_romfs  # noqa: E402
 import convert_pc_save  # noqa: E402
+from steam import GAME_FOLDER, find_game, steam_libraries  # noqa: E402,F401
 
 TITLE = "TMN3DS Data Builder"
-GAME_FOLDER = os.path.join("steamapps", "common", "TMNT")
-
-
-def steam_libraries():
-    """Steam's library folders (its install, then libraryfolders.vdf's), Windows only"""
-    roots = []
-    try:
-        import winreg
-        for hive, key in ((winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
-                          (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")):
-            try:
-                with winreg.OpenKey(hive, key) as k:
-                    for value in ("SteamPath", "InstallPath"):
-                        try:
-                            roots.append(os.path.normpath(winreg.QueryValueEx(k, value)[0]))
-                        except OSError:
-                            pass
-            except OSError:
-                pass
-    except ImportError:
-        pass
-    libraries = []
-    for root in roots:
-        libraries.append(root)
-        vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
-        if os.path.exists(vdf):
-            for line in open(vdf, encoding="utf-8", errors="replace"):
-                parts = line.strip().split('"')
-                if len(parts) >= 4 and parts[1] == "path":
-                    libraries.append(os.path.normpath(parts[3].replace("\\\\", "\\")))
-    return list({os.path.normcase(p): p for p in reversed(libraries)}.values())[::-1]
-
-
-def find_game():
-    """The game's install folder through Steam, or "" """
-    for lib in steam_libraries():
-        path = os.path.join(lib, GAME_FOLDER)
-        if not build_romfs.check_game(path):
-            return path
-    return ""
 
 
 class App:

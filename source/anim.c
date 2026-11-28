@@ -722,6 +722,13 @@ void animDrawFrameStrip(const AnimSet* set, int variant, uint32_t frame, float x
 		C2D_SetTintMode(C2D_TintSolid);
 }
 
+void animDrawFrameRowTinted(const AnimSet* set, int variant, uint32_t frame, const float* xs, int n, float y, float depth,
+                            bool flipX, const C2D_ImageTint* tint)
+{
+	Placement p = { .kind = PLACE_PIXEL, .depth = depth, .y = y, .flipX = flipX };
+	drawFrameRow(set, frameImage(set, variant, frame), tint, &p, xs, n);
+}
+
 void animDrawFrameRow(const AnimSet* set, int variant, uint32_t frame, const float* xs, int n, float y, float depth,
                       u32 color)
 {

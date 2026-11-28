@@ -11,22 +11,21 @@ What you need
 - About 2 GB of free space while building, and about 650 MB on the SD card.
 
 Steps
-1. Run "TMN3DS Data Builder\TMN3DS Data Builder.exe".
-2. It finds your game through Steam. If it doesn't, click Browse and pick the game's folder
-   (...\steamapps\common\TMNT).
-3. Pick an output folder (or your SD card), then click Build. It takes a while.
-4. When it's done, copy the "3ds" folder from the output folder to the root of your SD card, merging it with the
-   one that's there. This puts the game's data in /3ds/TMN3DS/.
-5. Copy TMN3DS.cia (next to this file) to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
+1. Put your 3DS's SD card in this PC.
+2. Run "TMN3DS Data Builder\TMN3DS Data Builder.exe". It finds your game through Steam and your SD card. If it
+   doesn't, click Change under either one: pick the game's folder (...\steamapps\common\TMNT), or a folder on this
+   PC to copy to the SD card later.
+3. Click Build. It takes 10 to 20 minutes and puts the game's data in /3ds/TMN3DS/ on the card. (If you built into a
+   folder, copy the "3ds" folder in it to the root of your SD card, merging it with the one that's there.)
+4. Copy TMN3DS.cia (next to this file) to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
 
 Your progress is saved in /3ds/TMN3DS/story.sav and your options in /3ds/TMN3DS/settings.cfg.
 
-Your PC progress: tick "Bring over my PC save" before you click Build, and the Data Builder converts your PC save
-(found through Steam; Browse picks another) into 3ds/TMN3DS/story.sav in the output folder: story progress, power
-levels, achievements and survival. Copying it to the SD card replaces the progress there, so keep a copy of the card's
-story.sav first.
+Your PC progress: leave "Bring over my PC save" on, and the Data Builder converts your PC save (the newest one found
+through Steam; the settings button picks another) into /3ds/TMN3DS/story.sav: story progress, power levels,
+achievements and survival. If there's already a story.sav there, it asks first, and keeps the old one as story.sav.bak.
 
-If the build stops, the log in the window says why. "Check tools" makes sure everything it needs is there.
+If the build stops, "Show log" says why. "Check tools" (bottom right) makes sure everything it needs is there.
 
 DLC: Survival mode comes from the Dimension Shellshock DLC, and Steam only downloads its files when you own it. A build
 from a copy of the game without them has no Survival in the main menu (the log says "DLC Dimension Shellshock

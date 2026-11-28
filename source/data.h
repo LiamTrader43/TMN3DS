@@ -21,8 +21,12 @@ void dataUseVideoMemory(bool on);
 
 // A file's full path (rel: relative to TMN_DATA_ROOT)
 void dataPath(const char* rel, char* out, size_t size);
-// Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory.
+// Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory (a file read ahead: handed over from there).
 void* dataReadFile(const char* rel, size_t* size);
+// Reads a file now that dataReadFile will be asked for later (a room's stage sheets, read with its level: its switch
+// then reads none from the SD card); false: not read (not there, or no room). dataPrefetchDrop frees any not asked for.
+bool dataPrefetch(const char* rel);
+void dataPrefetchDrop(void);
 // ...into linear memory instead (free with linearFree): a block of megabytes the heap, a few in size and broken up by
 // what came and went, may not have in one piece. *size: the file's (0: there's no such file).
 void* dataReadFileLinear(const char* rel, size_t* size);

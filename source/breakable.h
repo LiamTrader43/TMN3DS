@@ -11,14 +11,18 @@ enum { BREAKABLE_IDLE, BREAKABLE_PRE_DEATH, BREAKABLE_DEATH, BREAKABLE_POST_DEAT
 
 typedef struct Breakable {
 	Character           c;               // must stay first
-	CharClass           cls;
+	// (What its tick and post-tick read each frame, in the cache line after the character's (with its class's turn
+	// animation, cls's first field): the flags its level data never changes copied here at its init.)
 	const LvlBreakable* data;
+	int                 pendingStateChange;  // -1: none
+	float               bumpCooldown;
+	bool                hasLanded, destroyOnLanding;
+	bool                bumpEnabled, isBalloon, isGroundDud, isShredderClone, isTurret, isMovingTurret; // (data's)
+	CharClass           cls;
 	const AttackStats*  attackOnDeath, *attackOnDeath2;
 	SceneObject*        deathInstigator;
-	bool                hasLanded, destroyOnLanding;
-	int                 pendingStateChange;  // -1: none
-	// Its bump
-	float               bumpBaseSpeed[2], bumpDirection[2], bumpBounceAngleOffset, bumpCooldown, bumpBlinkAwayDelay;
+	// Its bump (bumpCooldown above)
+	float               bumpBaseSpeed[2], bumpDirection[2], bumpBounceAngleOffset, bumpBlinkAwayDelay;
 	int                 bumpBounceCounter, bumpBounceMaxCount;
 	// BalloonMiniGame: its balloon (on the pump's first anchor, growing as the pump's hurt) and whether its minigame
 	// has started (MiniGameStarted)
@@ -37,7 +41,7 @@ typedef struct Breakable {
 	int                 cloneIndex;
 	float               cloneShootTimer, cloneExtraShootDelay;
 	const AttackStats*  cloneProjectileAttack;
-	StillCollision      still;            // (Character.still)
+	StillCollision      still CACHE_ALIGNED; // (Character.still; on its own cache lines)
 } Breakable;
 
 void breakableInit(Breakable* b, const LvlBreakable* data, const LvlObject* obj, const AnimSet* set,

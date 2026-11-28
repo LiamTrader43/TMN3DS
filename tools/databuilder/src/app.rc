@@ -1,0 +1,29 @@
+// The app's icon (made by build.py from tools/release/icon.png), its manifest and its version
+#include <windows.h>
+#include "version.h"
+
+1 ICON "icon.ico"
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION TMN_VERSION_NUM
+PRODUCTVERSION TMN_VERSION_NUM
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+	BLOCK "StringFileInfo"
+	BEGIN
+		BLOCK "040904B0"
+		BEGIN
+			VALUE "FileDescription", "TMN3DS Data Builder"
+			VALUE "ProductName", "TMN3DS Data Builder"
+			VALUE "FileVersion", TMN_VERSION_STR
+			VALUE "ProductVersion", TMN_VERSION_STR
+			VALUE "OriginalFilename", "TMN3DS Data Builder.exe"
+		END
+	END
+	BLOCK "VarFileInfo"
+	BEGIN
+		VALUE "Translation", 0x409, 1200
+	END
+END

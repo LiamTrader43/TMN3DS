@@ -9143,6 +9143,7 @@ static void playerTick(Player* p, float dt)
 				p->climbOutPos = (Vec3){ -FLT_MAX, -FLT_MAX, 0 };
 			teleportToClimbOutPosition(&c, true, (float)CAMERA_FRAME_H);
 			p->c.col.camera = p->c.col.correction = (Vec3){ 0, 0, 0 };
+			p->c.colIsStill = false;
 			changeState(&c, PLAYER_STATE_FALL);
 			p->crushedTimer = 0;
 		}

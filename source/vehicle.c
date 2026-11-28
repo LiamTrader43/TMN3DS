@@ -317,6 +317,7 @@ void charVehiclePostTick(Character* c, Scene* s)
 		c->obj.pos.z = 0;
 		c->speed.z = 0;
 		c->col.correction.z = -1; // (PlayfieldCollision.Z)
+		c->colIsStill = false;
 		c->timeOffGround = 0;
 	}
 }

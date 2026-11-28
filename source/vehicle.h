@@ -21,8 +21,8 @@ enum { VEHICLE_SPARK_BRAKE, VEHICLE_SPARK_HARD_BRAKE, VEHICLE_SPARK_SPRINT };
 enum { VEHICLE_SPARK_START, VEHICLE_SPARK_LOOP, VEHICLE_SPARK_END };
 
 typedef struct CharVehicle {
+	bool               hasAnim;         // (first, beside its animator's flags: each tick and visibility check reads them)
 	Animator           anim;            // _vehicleAnimator
-	bool               hasAnim;
 	uint8_t            animState;       // _vehicleAnimationState
 	float              brakeTime;
 	bool               canSpawnFX;
