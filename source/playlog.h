@@ -17,3 +17,5 @@ void playlogLateLoad(const char* sheet);
 void playlogNote(const char* fmt, ...);
 // Writes what's kept to the file (the frame after it doesn't count as slow: the write's own time)
 void playlogFlush(void);
+// A crash's (crash.c): what's kept, then that line, written straight to the file (no stdio, no malloc)
+void playlogCrash(const char* line);

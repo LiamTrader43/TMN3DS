@@ -7,6 +7,7 @@
 
 #include "achievements.h"
 #include "audio.h"
+#include "crash.h"
 #include "data.h"
 #include "frontend.h"
 #include "pal.h"
@@ -106,6 +107,7 @@ int main(void)
 	// New 3DS: run at 804 MHz with the L2 cache (homebrew otherwise gets the old model's 268 MHz). No effect on an
 	// old 3DS.
 	osSetSpeedupEnable(true);
+	crashCatch("main"); // (a crash's report in crash.txt)
 #ifdef PERF_LOG
 	mallopt(M_TRIM_THRESHOLD, 0x7FFFFFFF); // (the heap never given back: the playtest log's report shows its peak)
 #endif

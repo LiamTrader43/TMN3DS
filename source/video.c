@@ -1,4 +1,5 @@
 #include "video.h"
+#include "crash.h"
 
 #include <3ds.h>
 #include <stdio.h>
@@ -38,6 +39,7 @@ static struct {
 static void readerMain(void* arg)
 {
 	(void)arg;
+	crashCatch("video reader");
 	while (!V.quit && V.loaded < V.hdr.frameCount) {
 		u32 i = V.loaded, slot = i % V.slots, inChunk = slot % CHUNK_FRAMES;
 		// (to the block's end: one read, the frames next to each other in memory and in the file)

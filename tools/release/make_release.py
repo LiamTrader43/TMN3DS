@@ -10,7 +10,9 @@ Usage:
 
 Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), Visual Studio's C++ tools (the window),
 devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
-dist/TMN3DS-<version>-windows.zip. The CIA's version is --version's (0.0.0 for the default "dev").
+dist/TMN3DS-<version>-windows.zip, and beside it (not in it) dist/TMN3DS-<version>.elf: the app's symbols, to read the
+addresses in a player's crash.txt (arm-none-eabi-addr2line -f -e TMN3DS-<version>.elf <address>). The CIA's version
+is --version's (0.0.0 for the default "dev").
 """
 import ast
 import glob
@@ -134,6 +136,7 @@ def main():
     shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
     shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))
     os.makedirs(dist, exist_ok=True)
+    shutil.copy2(os.path.join(REPO, "TMN3DS_release.elf"), os.path.join(dist, "TMN3DS-%s.elf" % version))
     out = os.path.join(dist, name + ".zip")
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for root, _, files in os.walk(stage):

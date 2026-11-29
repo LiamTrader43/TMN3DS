@@ -30,3 +30,6 @@ If the build stops, "Show log" says why. "Check tools" (bottom right) makes sure
 DLC: Survival mode comes from the Dimension Shellshock DLC, and Steam only downloads its files when you own it. A build
 from a copy of the game without them has no Survival in the main menu (the log says "DLC Dimension Shellshock
 (Survival): not in the game's install, left out"). Buy and install the DLC, then build again to get it.
+
+If the game crashes: Luma3DS shows its crash screen, and TMN3DS first writes what went wrong to /3ds/TMN3DS/crash.txt
+on the SD card. Please include that file when you report the crash.

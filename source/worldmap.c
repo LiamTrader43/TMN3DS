@@ -2719,6 +2719,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	memset(&H, 0, sizeof(H));
 	consoleClear();
 	printf("Loading...\n");
+	playlogSetContext("world map");
+	playlogNewStage();
 	M.justCompleted = justCompleted;
 	stageSetAnimSetLender(NULL); // (the map's decorations: its own sets)
 	dataDecodeBegin(); // (its textures decoded as the next ones are read)

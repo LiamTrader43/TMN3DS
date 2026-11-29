@@ -2189,6 +2189,8 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	consoleClear(); // (the bottom screen: a loading line while the menus load, as a stage's, then empty)
 	printf("Loading...\n");
 	out->exitGame = false;
+	playlogSetContext("menu");
+	playlogNewStage();
 	if (!loadFrontendData()) {
 		freeFrontendData();
 		return aptMainLoop();

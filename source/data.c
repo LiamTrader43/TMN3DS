@@ -1,4 +1,5 @@
 #include "data.h"
+#include "crash.h"
 #include "lz11.h"
 
 #include <arm_acle.h>
@@ -238,6 +239,7 @@ static bool decodesPending(void) { return gJobsFinished != gJobsQueued; }
 static void decodeMain(void* arg)
 {
 	(void)arg;
+	crashCatch("texture decoder");
 	for (;;) {
 		LightSemaphore_Acquire(&gJobReady, 1);
 		DecodeJob* j = &gJobs[gJobsDecoded % DECODE_JOBS];

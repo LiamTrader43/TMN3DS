@@ -1,4 +1,5 @@
 #include "save.h"
+#include "crash.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -162,6 +163,7 @@ static bool       gCopyPending;
 static void writerMain(void* arg)
 {
 	(void)arg;
+	crashCatch("save writer");
 	for (;;) {
 		LightEvent_Wait(&gWriteAsked);
 		LightLock_Lock(&gFileLock);

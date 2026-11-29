@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "crash.h"
 
 #include <3ds.h>
 #include <math.h>
@@ -1076,6 +1077,7 @@ static int gRetiredFirst, gRetiredCount;
 static void readerMain(void* arg)
 {
 	(void)arg;
+	crashCatch("audio reader");
 	while (!gReaderQuit) {
 		LightEvent_Wait(&gReaderWake);
 		for (;;) {

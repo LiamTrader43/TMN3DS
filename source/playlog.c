@@ -1,8 +1,11 @@
 #include "playlog.h"
 
+#include <3ds.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "crash.h"
 
 #ifdef PERF_LOG
 
@@ -34,17 +37,23 @@ static void entry(const char* fmt, ...)
 	va_end(ap);
 }
 
-void playlogSetContext(const char* context) { snprintf(gContext, sizeof(gContext), "%s", context); }
+void playlogSetContext(const char* context)
+{
+	snprintf(gContext, sizeof(gContext), "%s", context);
+	crashSetWhere(context);
+}
 
 void playlogNewStage(void)
 {
 	gFrame = 0;
+	crashNewStage();
 	gSkipNext = true;
 }
 
 void playlogFrame(float tickMs, float cpuMs, float gpuMs, float frameMs, const char* state, float x, float y)
 {
 	gFrame++;
+	crashFrame();
 	if (gSkipNext) {
 		gSkipNext = false;
 		return;
@@ -79,16 +88,35 @@ void playlogFlush(void)
 	gSkipNext = true;
 }
 
+void playlogCrash(const char* line)
+{
+	Handle f;
+	if (R_FAILED(FSUSER_OpenFileDirectly(&f, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
+	                                     fsMakePath(PATH_ASCII, PLAYLOG_PATH + 5), FS_OPEN_WRITE | FS_OPEN_CREATE, 0)))
+		return;
+	u64 size = 0;
+	FSFILE_GetSize(f, &size);
+	u32 done = 0, n = (u32)strlen(line);
+	if (gLen)
+		FSFILE_Write(f, &done, size, gBuf, (u32)gLen, 0);
+	FSFILE_Write(f, &done, size + gLen, line, n, FS_WRITE_FLUSH);
+	FSFILE_Close(f);
+	gLen = 0;
+}
+
 #else
 
-void playlogSetContext(const char* context) { (void)context; }
-void playlogNewStage(void) {}
+// (where in the game and its frames: still kept, for a crash's report)
+void playlogSetContext(const char* context) { crashSetWhere(context); }
+void playlogNewStage(void) { crashNewStage(); }
 void playlogFrame(float tickMs, float cpuMs, float gpuMs, float frameMs, const char* state, float x, float y)
 {
 	(void)tickMs, (void)cpuMs, (void)gpuMs, (void)frameMs, (void)state, (void)x, (void)y;
+	crashFrame();
 }
 void playlogLateLoad(const char* sheet) { (void)sheet; }
 void playlogNote(const char* fmt, ...) { (void)fmt; }
 void playlogFlush(void) {}
+void playlogCrash(const char* line) { (void)line; }
 
 #endif
