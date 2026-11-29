@@ -22,7 +22,7 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 2. Put your 3DS's SD card in your PC and run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game
    through Steam and your SD card. If it doesn't, click **Change** under either one: pick the game's folder
    (`...\steamapps\common\TMNT`), or a folder on your PC to copy to the SD card later.
-3. Click **Build**. It takes 10 to 20 minutes and puts the game's data in `/3ds/TMN3DS/` on the card. If you built
+3. Click **Build**. It takes 5 to 15 minutes and puts the game's data in `/3ds/TMN3DS/` on the card. If you built
    into a folder, copy the `3ds` folder in it to the root of your SD card, merging it with the one that's there.
 4. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
 
@@ -137,6 +137,9 @@ It needs:
 - tex3ds (devkitPro).
 - ffmpeg (on PATH, or set `FFMPEG`).
 - `tools/dspadpcm/dspadpcm.exe`, built from `tools/dspadpcm/dspadpcm.c`.
+- Optional: `tools/t3xz/t3xz.exe`, built from `tools/t3xz/t3xz.c`. It compresses the sheets exactly as tex3ds's
+  `-z auto` does, several times faster (without it, tex3ds does it). Both are built with MinGW:
+  `gcc -O2 -o <name>.exe <name>.c -lm`.
 
 `--list` shows the steps; `--from <step>` and `--only <step>` rerun part of it.
 
@@ -145,8 +148,8 @@ with Visual Studio's C++ tools into `build/databuilder`. The window does the wor
 `check`, `build`): a build of the window from this repository finds that script by going up from the exe and runs it
 with `py`. (`tools/extractor_gui.py` is the older Python window.) `py tools/release/make_release.py --version <v> --game
 <gameDir>` makes the release zip: the window, `builder_cli.py` frozen with PyInstaller beside it, a self-contained
-TMNTExtract, tex3ds, ffmpeg, dspadpcm, and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`;
-no `.3dsx`). It needs PyInstaller, Visual Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes
+TMNTExtract, tex3ds, ffmpeg, dspadpcm, t3xz, and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version
+`<v>`; no `.3dsx`). It needs PyInstaller, Visual Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes
 `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game

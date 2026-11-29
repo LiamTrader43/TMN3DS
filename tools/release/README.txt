@@ -15,7 +15,7 @@ Steps
 2. Run "TMN3DS Data Builder\TMN3DS Data Builder.exe". It finds your game through Steam and your SD card. If it
    doesn't, click Change under either one: pick the game's folder (...\steamapps\common\TMNT), or a folder on this
    PC to copy to the SD card later.
-3. Click Build. It takes 10 to 20 minutes and puts the game's data in /3ds/TMN3DS/ on the card. (If you built into a
+3. Click Build. It takes 5 to 15 minutes and puts the game's data in /3ds/TMN3DS/ on the card. (If you built into a
    folder, copy the "3ds" folder in it to the root of your SD card, merging it with the one that's there.)
 4. Copy TMN3DS.cia (next to this file) to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
 

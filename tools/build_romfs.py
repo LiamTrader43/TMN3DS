@@ -15,7 +15,6 @@ Needs: TMNTExtract (tools/TMNTExtract, built: dotnet build -c Release), Python 3
 (devkitPro), ffmpeg (FFMPEG, or on PATH) and tools/dspadpcm/dspadpcm.exe. tools/extractor_gui.py runs this with a
 window.
 """
-import concurrent.futures
 import json
 import os
 import runpy
@@ -59,11 +58,13 @@ def memory_available_gb():
     return 8.0
 
 
-# How many jobs at once: by the cores, and the memory each kind of job takes (TMNTExtract loads the game's content:
-# about 0.6 GB; a packer about 0.5 GB)
+# How many jobs at once: up to these, as long as the memory they take (each job's "mem": about the most it was seen to
+# take, in GB) fits in what's free as the step starts, less MEMORY_RESERVE_GB for the rest of the PC; one at least.
+# (TMNTExtract's jobs that set up a scene or a menu take 1.3-2.3 GB, its others little; a packer 0.1-1 GB.)
 CORES = os.cpu_count() or 4
-EXPORT_WORKERS = max(2, min(CORES // 2, int(memory_available_gb() / 0.6), 8))
-PACK_WORKERS = max(2, min(CORES, int(memory_available_gb() / 0.5), 16))
+EXPORT_WORKERS = max(2, min(CORES // 2, 12))
+PACK_WORKERS = max(2, min(CORES, 20))
+MEMORY_RESERVE_GB = 0.75
 
 
 def script_command(script, args):
@@ -264,20 +265,24 @@ class Build:
 
     # ---- Running the tools: jobs (TMNTExtract commands, pack scripts), each its own process, several at once ----
 
-    def extract_job(self, label, *args, env=None):
+    def extract_job(self, label, *args, env=None, mem=1.4):
         """TMNTExtract <gameDir> args... (its paths absolute Windows ones: it can't write to relative ones; the characters
         left out, TMN_SKIP_CHARACTERS, left out of the game's character list too; muted: some stages' level exports
         play sounds as their objects start, so SDL's dummy audio driver takes the game's sound instead of the PC's
-        speakers)"""
+        speakers; mem: the memory it takes, GB)"""
         skipped = [c for c in CHARACTERS if c not in self.characters()]
         env = dict({"SDL_AUDIODRIVER": "dummy"}, **({"TMN_SKIP_CHARACTERS": ",".join(skipped)} if skipped else {}),
                    **(env or {}))
-        return {"label": label, "cmd": [find_tool("TMNTExtract")[0], self.game] + [str(x) for x in args], "env": env}
+        return {"label": label, "cmd": [find_tool("TMNTExtract")[0], self.game] + [str(x) for x in args], "env": env,
+                "mem": mem}
 
-    def pack_job(self, label, script, *args, env=None, cost=1):
-        """One of tools/pack_*.py (cost: how long it runs, roughly: the longest start first)"""
+    def pack_job(self, label, script, *args, env=None, cost=1, mem=0.3):
+        """One of tools/pack_*.py (cost: how long it runs, roughly: the longest start first; mem: the memory it takes,
+        GB; numpy's math on one thread: with one for each core it sets aside over half a GB of memory as it starts, and
+        the packers don't need them)"""
         return {"label": label, "cmd": script_command(script, [str(x) for x in args]),
-                "env": dict({"TMN_EXTRACTED": self.work}, **(env or {})), "cost": cost}
+                "env": dict({"TMN_EXTRACTED": self.work, "OPENBLAS_NUM_THREADS": "1"}, **(env or {})), "cost": cost,
+                "mem": mem}
 
     def run_job(self, job, procs):
         """A job's process, its output into the log (each line labelled); an error message if it failed"""
@@ -304,19 +309,54 @@ class Build:
         return None if code == 0 else "%s failed (exit %d): %s" % (job["label"], code, " / ".join(tail))
 
     def parallel(self, jobs, workers):
-        """Runs the jobs, `workers` at a time (the costliest first); BuildError with what failed, after the rest"""
-        jobs = sorted(jobs, key=lambda j: -j.get("cost", 1))
-        procs, failed, done = set(), [], [0]
-        lock = threading.Lock()
+        """Runs the jobs, up to `workers` at a time while their memory fits (the costliest first that can start: a job
+        with "after": a group's name waits for every job whose "group" it is, and doesn't run if one of them failed);
+        BuildError with what failed, after the rest"""
+        pending = sorted(jobs, key=lambda j: -j.get("cost", 1))
+        left = {}  # (group: its jobs not finished)
+        for j in jobs:
+            if j.get("group"):
+                left[j["group"]] = left.get(j["group"], 0) + 1
+        procs, failed, done, broken = set(), [], [0], set()
+        budget = memory_available_gb() - MEMORY_RESERVE_GB
+        running = [0, 0.0]  # (jobs, their memory)
+        cond = threading.Condition()
 
-        def one(job):
-            err = self.run_job(job, procs)
-            with lock:
-                done[0] += 1
-                if err:
-                    failed.append(err)
-                if self.on_jobs:
-                    self.on_jobs(done[0], len(jobs))
+        def take():
+            """The next job that can start (None: none left), waiting for one if they all wait for a group or for
+            memory"""
+            with cond:
+                while pending:
+                    for j in pending:
+                        if not left.get(j.get("after"), 0) and (not running[0] or running[1] + j.get("mem", 0) <= budget):
+                            pending.remove(j)
+                            running[0] += 1
+                            running[1] += j.get("mem", 0)
+                            return j
+                    cond.wait()
+                return None
+
+        def worker():
+            while True:
+                job = take()
+                if job is None:
+                    return
+                err = None if job.get("after") not in broken else "%s not run (%s failed)" % (job["label"], job["after"])
+                if err is None:
+                    err = self.run_job(job, procs)
+                with cond:
+                    done[0] += 1
+                    running[0] -= 1
+                    running[1] -= job.get("mem", 0)
+                    if err:
+                        failed.append(err)
+                        if job.get("group"):
+                            broken.add(job["group"])
+                    if job.get("group"):
+                        left[job["group"]] -= 1
+                    if self.on_jobs:
+                        self.on_jobs(done[0], len(jobs))
+                    cond.notify_all()
 
         watcher_stop = threading.Event()
 
@@ -332,8 +372,11 @@ class Build:
 
         threading.Thread(target=watch_cancel, daemon=True).start()
         try:
-            with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool:
-                list(pool.map(one, jobs))
+            threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, min(workers, len(jobs))))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
         finally:
             watcher_stop.set()
         self.check_cancel()
@@ -440,7 +483,7 @@ def bundled_dirs():
 
 
 def find_tool(name):
-    """(path, how it was found) of TMNTExtract, tex3ds, ffmpeg or dspadpcm; path None if missing."""
+    """(path, how it was found) of TMNTExtract, tex3ds, ffmpeg, dspadpcm or t3xz; path None if missing."""
     exe = name + ".exe" if os.name == "nt" else name
     candidates = [os.path.join(d, exe) for d in bundled_dirs()] + [os.path.join(d, name, exe) for d in bundled_dirs()]
     if name == "TMNTExtract":
@@ -452,6 +495,8 @@ def find_tool(name):
         candidates.insert(0, os.environ["FFMPEG"])
     elif name == "dspadpcm":
         candidates.append(os.path.join(TOOLS, "dspadpcm", exe))
+    elif name == "t3xz":
+        candidates.append(os.path.join(TOOLS, "t3xz", exe))
     for c in candidates:
         if c and os.path.isfile(c):
             return c, c
@@ -478,8 +523,9 @@ def check_tools(log=print):
 
 
 def use_tools():
-    """The tools where the packers look for them (FFMPEG, TEX3DS, DSPADPCM)."""
-    for name, var in (("ffmpeg", "FFMPEG"), ("tex3ds", "TEX3DS"), ("dspadpcm", "DSPADPCM")):
+    """The tools where the packers look for them (FFMPEG, TEX3DS, DSPADPCM, T3XZ: without it, tex3ds compresses the
+    sheets itself, the same, only slower)."""
+    for name, var in (("ffmpeg", "FFMPEG"), ("tex3ds", "TEX3DS"), ("dspadpcm", "DSPADPCM"), ("t3xz", "T3XZ")):
         path, _ = find_tool(name)
         if path:
             os.environ[var] = path
@@ -515,43 +561,49 @@ def check_game(game_dir):
 
 def step_export(b):
     # The lists the rest is planned from, then everything else at once
-    b.parallel([b.extract_job("stage list", "stagelist", b.ext("stagelist.json")),
-                b.extract_job("intros", "intros", b.ext("intros.json")),
-                b.extract_job("sound list", "sounds", b.ext("audio", "sounds.json")),
-                b.extract_job("story", "story", b.ext("story.json"), *STORY_STRINGS),
-                b.extract_job("survival data", "survivaldata", b.ext("survival", "survival_data.json"))], EXPORT_WORKERS)
-    jobs = [b.extract_job("animations", "anims", b.ext("anims")),
-            b.extract_job("stages", "stages", b.ext("stages")),
-            b.extract_job("credits", "credits", b.ext("credits.json"))]
-    jobs[0]["cost"], jobs[1]["cost"] = 20, 5
+    # (mem: as measured, GB: a level's export sets the scene up with its textures, about 2 GB)
+    b.parallel([b.extract_job("stage list", "stagelist", b.ext("stagelist.json"), mem=0.15),
+                b.extract_job("sound list", "sounds", b.ext("audio", "sounds.json"), mem=0.15),
+                b.extract_job("story", "story", b.ext("story.json"), *STORY_STRINGS, mem=0.15),
+                b.extract_job("survival data", "survivaldata", b.ext("survival", "survival_data.json"), mem=0.15)],
+               EXPORT_WORKERS)
+    jobs = [dict(b.extract_job("animations", "anims", b.ext("anims"), mem=0.5), cost=5),
+            dict(b.extract_job("stages", "stages", b.ext("stages"), mem=0.9), cost=5),
+            dict(b.extract_job("intros", "intros", b.ext("intros.json"), mem=0.8), cost=5),
+            b.extract_job("credits", "credits", b.ext("credits.json"), mem=0.15)]
     for st in b.stage_list():
         n = st["Index"]
         for k in range(len(st["ScenePaths"])):
             name = "Stage_%02d%s.json" % (n, "" if k == 0 else "_part%d" % (k + 1))
-            jobs.append(dict(b.extract_job(name[:-5], "level", n, b.ext("level", name), k), cost=8))
+            jobs.append(dict(b.extract_job(name[:-5], "level", n, b.ext("level", name), k, mem=1.8), cost=8))
             # (story mode's: the level as a story game starts it, its own objects in, the arcade's out)
             jobs.append(dict(b.extract_job(name[:-5] + " story", "level", n, b.ext("level_story", name), k,
-                                           env={"SCNSTORY": "1"}), cost=8))
+                                           env={"SCNSTORY": "1"}, mem=1.8), cost=8))
     # Survival's dimensions: each one's packed scene as a level (its waves in it) and as a stage
     for d in b.survival_dimensions() if b.survival() else []:
-        jobs.append(dict(b.extract_job("survival " + d, "level", "survival:" + d, b.ext("survival", d + ".json")), cost=8))
+        jobs.append(dict(b.extract_job("survival " + d, "level", "survival:" + d, b.ext("survival", d + ".json"),
+                                       mem=2.0), cost=8))
         jobs.append(b.extract_job("survival stage " + d, "sceneobjects",
                                   "2d\\Level\\Scene2d\\Survival\\Dimension_%s_BasePacked" % d.lower(),
-                                  b.ext("survival_stage"), "%s_objects.json" % d.lower()))
+                                  b.ext("survival_stage"), "%s_objects.json" % d.lower(), mem=1.5))
     # The story mode's world map: its scene (for pack_stages) and its waypoints, paths and zones (for pack_worldmap)
-    jobs.append(b.extract_job("world map", "worldmap", b.ext("worldmap")))
+    jobs.append(b.extract_job("world map", "worldmap", b.ext("worldmap"), mem=1.5))
     # The How To Play's scene: as a level (its sequences, their enemies, the players' pools) and as a stage
-    jobs.append(dict(b.extract_job("how to play", "level", "howtoplay", b.ext("level", "HowToPlay.json")), cost=8))
-    jobs.append(b.extract_job("how to play stage", "sceneobjects", HOW_TO_PLAY_SCENE, b.ext("howtoplay"), "howtoplay.json"))
-    jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json")) for f in FONTS]
-    jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json")) for m in b.menus()]
-    jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids) for name, ids in b.strings().items()]
-    jobs += [b.extract_job(name, "cutscene", path, b.ext("cutscenes", name + ".json")) for name, path in b.cutscenes()]
+    jobs.append(dict(b.extract_job("how to play", "level", "howtoplay", b.ext("level", "HowToPlay.json"), mem=1.7),
+                     cost=8))
+    jobs.append(b.extract_job("how to play stage", "sceneobjects", HOW_TO_PLAY_SCENE, b.ext("howtoplay"), "howtoplay.json",
+                              mem=1.4))
+    jobs += [b.extract_job(f, "font", f, b.ext("fonts", f + ".json"), mem=0.15) for f in FONTS]
+    jobs += [b.extract_job(m, "menu", "Menu\\Project\\" + m, b.ext("menu", m + ".json"), mem=1.4) for m in b.menus()]
+    jobs += [b.extract_job(name, "strings", b.ext("menu", name + ".json"), *ids, mem=0.1)
+             for name, ids in b.strings().items()]
+    jobs += [b.extract_job(name, "cutscene", path, b.ext("cutscenes", name + ".json"), mem=0.1)
+             for name, path in b.cutscenes()]
     # (the characters' movement and attack values: TMNTExtract's player trace, PLYVALUES, a short run each)
     trace = b.ext("player_trace")
     os.makedirs(trace, exist_ok=True)
     jobs.append(dict(b.extract_job("characters", "player", trace,
-                                   env={"PLYVALUES": b.ext("characters"), "PLYSTAGES": "Stage_01"}), cost=10))
+                                   env={"PLYVALUES": b.ext("characters"), "PLYSTAGES": "Stage_01"}, mem=1.0), cost=10))
     b.parallel(jobs, EXPORT_WORKERS)
     shutil.rmtree(trace, ignore_errors=True)
 
@@ -587,11 +639,12 @@ def step_pack(b):
     shards = PACK_WORKERS * 3  # (more shards than workers: the big sets even out)
     for i in range(shards):
         jobs.append(b.pack_job("anims %d/%d" % (i + 1, shards), "pack_anims.py", b.game, b.ext("anims"), b.out,
-                               "--shard", "%d/%d" % (i, shards), cost=6))
+                               "--shard", "%d/%d" % (i, shards), cost=6, mem=0.55))
     for i in range(shards):
         jobs.append(b.pack_job("stages %d/%d" % (i + 1, shards), "pack_stages.py", b.game, b.ext("stages"), b.out,
-                               "--shard", "%d/%d" % (i, shards), cost=3))
-    # Each stage's own bank and music (the characters' banks with the first), every encoding kept in the cache
+                               "--shard", "%d/%d" % (i, shards), cost=3, mem=0.35))
+    # Each stage's own bank and music (the characters' banks with the first), every encoding kept in the cache (early:
+    # a stage's music is a long run of encoding, one song after another)
     cache = b.ext("audio", "cache")
     scenes = os.path.join(b.ext("stages"), "2d", "Level", "Scene2d", "Stage")
     for i, st in enumerate(b.stage_list()):
@@ -600,20 +653,24 @@ def step_pack(b):
         first = sorted(f for f in os.listdir(os.path.join(scenes, name)) if f.endswith(".json"))[0]
         env = {"STAGE_JSON": os.path.join(scenes, name, first), "SOUND_CACHE": cache,
                "STORY_LEVEL_JSON": merged_level(b, n, "level_story")}
-        if i > 0:
-            env["SKIP_CHARACTER_BANKS"] = "1"
         if st["IsLastLevel"]:  # (the last stage ends with the story ending and the pizza party: their sounds with it)
             env["EXTRA_CUTSCENES"] = "StoryEnding,PizzaParty"
-        jobs.append(b.pack_job("sounds " + name, "pack_sounds.py", b.game, b.out, merged_level(b, n), name, env=env,
-                               cost=30 if i == 0 else 4))
+        jobs.append(b.pack_job("sounds " + name, "pack_sounds.py", b.game, b.out, merged_level(b, n), name,
+                               env=dict(env, SKIP_CHARACTER_BANKS="1"), cost=10, mem=0.4))
+        if i == 0:  # (the characters' banks with the first stage's level, a job each)
+            for c in b.characters():
+                bank = "Leonardo" if c == "Leo" else c
+                jobs.append(b.pack_job("sounds " + bank, "pack_sounds.py", b.game, b.out, merged_level(b, n), name,
+                                       env=dict(env, ONLY_BANKS=bank), cost=8, mem=0.15))
     # Survival's dimensions: their stages (stage/Survival/), each one's bank and music (the dimension's songs, the
     # sounds its code plays)
     if b.survival():
-        jobs.append(b.pack_job("survival stages", "pack_stages.py", b.game, b.ext("survival_stage"), b.out, "Survival",
-                               cost=3))
+        dims = len(b.survival_dimensions())  # (a job each: their backdrops are big)
+        jobs += [b.pack_job("survival stages %d/%d" % (i + 1, dims), "pack_stages.py", b.game, b.ext("survival_stage"),
+                            b.out, "Survival", "--shard", "%d/%d" % (i, dims), cost=12, mem=1.0) for i in range(dims)]
         for d in b.survival_dimensions():
             jobs.append(b.pack_job("sounds Survival_" + d, "pack_sounds.py", b.game, b.out,
-                                   b.ext("survival", d + ".json"), "Survival_" + d, cost=4,
+                                   b.ext("survival", d + ".json"), "Survival_" + d, cost=10, mem=0.3,
                                    env={"SOUND_CACHE": cache, "SKIP_CHARACTER_BANKS": "1",
                                         "EXTRA_SOUNDS": ",".join(SURVIVAL_SOUNDS),
                                         "SURVIVAL_DATA": b.ext("survival", "survival_data.json"),
@@ -623,8 +680,8 @@ def step_pack(b):
                                *SURVIVAL_CUTSCENES, env={"SOUND_CACHE": cache, "NO_CREDITS": "1"}, cost=2))
     # The story intro's bank (and the credits' music); the menus' bank and music
     jobs.append(b.pack_job("sounds Story", "pack_story_audio.py", b.game, b.out, "Story", "StoryIntro",
-                           env={"SOUND_CACHE": cache}, cost=4))
-    jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=4,
+                           env={"SOUND_CACHE": cache}, cost=10, mem=0.8))
+    jobs.append(b.pack_job("sounds Menu", "pack_story_audio.py", b.game, b.out, "Menu", cost=10,
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(menu_sounds(b)),
                                 "EXTRA_MUSIC": ",".join(b.menu_music()), "NO_CREDITS": "1"}))
     # The port's wake-up voice lines (the characters' character select lines: audio.c's WAKE_BANK)
@@ -632,10 +689,12 @@ def step_pack(b):
                            env={"SOUND_CACHE": cache, "EXTRA_SOUNDS": ",".join(b.selected_lines()),
                                 "NO_CREDITS": "1"}))
     # The opening video and its sound, and the logo screen's picture and sounds before it
-    jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=4, env={"SOUND_CACHE": cache}))
+    # (first: it runs on every core, the longest)
+    jobs.append(b.pack_job("opening video", "pack_video.py", b.game, b.out, cost=40, mem=0.6, env={"SOUND_CACHE": cache}))
     jobs.append(b.pack_job("logos", "pack_logos.py", b.game, b.out, cost=1, env={"SOUND_CACHE": cache}))
     # The world map: its scene as a stage (stage/WorldMap.stg), its objects (worldmap.txt)
-    jobs.append(b.pack_job("world map stage", "pack_stages.py", b.game, b.ext("worldmap"), b.out, "Scene2d", cost=2))
+    jobs.append(b.pack_job("world map stage", "pack_stages.py", b.game, b.ext("worldmap"), b.out, "Scene2d", cost=2,
+                           mem=0.45))
     jobs.append(b.pack_job("world map", "pack_worldmap.py", b.ext("worldmap", "worldmap.json"), b.out))
     # The How To Play's scene as a stage (stage/HowToPlay.stg: its background is its HUD's menu)
     jobs.append(b.pack_job("how to play stage", "pack_stages.py", b.game, b.ext("howtoplay"), b.out, "Scene2d"))
@@ -660,25 +719,36 @@ def step_pack(b):
 
 
 def step_levels(b):
-    """The levels' own copies of shared sets and the menus' copies of the heroes' sets (after the animations), then
-    the levels and the rest"""
-    b.parallel([b.pack_job("prop sets", "pack_prop_subsets.py", b.game, b.ext("anims"), b.out, b.ext("level")),
-                b.pack_job("level sets", "pack_level_subsets.py", b.game, b.ext("anims"), b.out),
-                b.pack_job("menu sets", "pack_menu_subsets.py", b.game, b.ext("anims"), b.out)], 3)
+    """The levels' own copies of shared sets and the menus' copies of the heroes' sets (after the animations), the
+    levels (after their prop sets) and the rest"""
+    # (in shards, several at once: anim/level/ emptied first, as pack_level_subsets does when it runs alone)
+    shutil.rmtree(os.path.join(b.out, "anim", "level"), ignore_errors=True)
+    shards = max(1, min(PACK_WORKERS, 16))
+    jobs = [b.pack_job("menu sets", "pack_menu_subsets.py", b.game, b.ext("anims"), b.out)]
+    for i in range(shards):
+        jobs.append(b.pack_job("level sets %d/%d" % (i + 1, shards), "pack_level_subsets.py", b.game, b.ext("anims"),
+                               b.out, "--shard", "%d/%d" % (i, shards), cost=3))
+    prop_shards = min(shards, 4)  # (each reads every level first: a few seconds)
+    for i in range(prop_shards):
+        jobs.append(dict(b.pack_job("prop sets %d/%d" % (i + 1, prop_shards), "pack_prop_subsets.py", b.game,
+                                    b.ext("anims"), b.out, b.ext("level"), "--shard", "%d/%d" % (i, prop_shards),
+                                    cost=4), group="prop sets"))
+    # The levels (once the prop sets are packed: a level points its props at the copies there are) and the rest
     os.makedirs(os.path.join(b.out, "level"), exist_ok=True)
-    jobs = []
+    levels = []
     for st in b.stage_list():
         parts = b.level_parts(st["Index"])
-        jobs.append(b.pack_job("level %d" % st["Index"], "pack_level.py", parts[0],
-                               os.path.join(b.out, "level", "Stage_%02d.lvl" % st["Index"]), *parts[1:]))
+        levels.append(b.pack_job("level %d" % st["Index"], "pack_level.py", parts[0],
+                                 os.path.join(b.out, "level", "Stage_%02d.lvl" % st["Index"]), *parts[1:]))
         story = b.level_parts(st["Index"], "level_story")
-        jobs.append(b.pack_job("story level %d" % st["Index"], "pack_level.py", story[0],
-                               os.path.join(b.out, "level", "Stage_%02d_story.lvl" % st["Index"]), *story[1:]))
-    jobs.append(b.pack_job("how to play level", "pack_level.py", b.ext("level", "HowToPlay.json"),
-                           os.path.join(b.out, "level", "HowToPlay.lvl")))
+        levels.append(b.pack_job("story level %d" % st["Index"], "pack_level.py", story[0],
+                                 os.path.join(b.out, "level", "Stage_%02d_story.lvl" % st["Index"]), *story[1:]))
+    levels.append(b.pack_job("how to play level", "pack_level.py", b.ext("level", "HowToPlay.json"),
+                             os.path.join(b.out, "level", "HowToPlay.lvl")))
     for d in b.survival_dimensions() if b.survival() else []:
-        jobs.append(b.pack_job("survival level " + d, "pack_level.py", b.ext("survival", d + ".json"),
-                               os.path.join(b.out, "level", "Survival_%s.lvl" % d), cost=3))
+        levels.append(b.pack_job("survival level " + d, "pack_level.py", b.ext("survival", d + ".json"),
+                                 os.path.join(b.out, "level", "Survival_%s.lvl" % d), cost=3))
+    jobs += [dict(j, after="prop sets") for j in levels]
     jobs += [b.pack_job("attacks", "pack_attacks.py", b.ext("level", "Stage_01.json"), os.path.join(b.out, "attacks.bin")),
              b.pack_job("characters", "pack_characters.py", b.ext("characters"), b.out),
              b.pack_job("stage list", "pack_stagelist.py", b.ext("stagelist.json"), b.out),
@@ -716,7 +786,8 @@ def run(b, first=None, only=None, progress=None):
               "survival", "survival_stage"):
         os.makedirs(b.ext(d), exist_ok=True)
     started = time.time()
-    b.log("(%d jobs at once exporting, %d packing)" % (EXPORT_WORKERS, PACK_WORKERS))
+    b.log("(up to %d jobs at once exporting, %d packing, in %.1f GB of free memory)" % (
+        EXPORT_WORKERS, PACK_WORKERS, memory_available_gb()))
     for i, (key, title, fn) in enumerate(steps):
         if progress:
             progress(i, len(steps), title)

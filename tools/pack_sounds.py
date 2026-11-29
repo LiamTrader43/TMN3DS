@@ -14,6 +14,7 @@ Usage:
     py tools/pack_sounds.py <gameDir> <romfsDir> <level.json> [<levelName>]
 
 Environment: SOUND_CACHE=<dir> (the encodings kept there and reused), SKIP_CHARACTER_BANKS=1 (only the level's bank),
+ONLY_BANKS=Leonardo,... (only these characters' banks: no level bank, no music),
 STAGE_JSON (the stage's scene: its music), EXTRA_CUTSCENES=A,B (cutscenes the level ends with: their sounds too),
 STORY_LEVEL_JSON (the level's story mode export: its objects' sounds in the level's bank too, the story's own objects'),
 EXTRA_SOUNDS=a,b (more sounds or groups for the level's bank: what code plays by name), SURVIVAL_DATA=<survival_data.json>
@@ -464,9 +465,11 @@ def main():
                         cache[index] = (min(n0, n1), [d0, d1])
             return cache[index]
 
+        only = [b for b in os.environ.get("ONLY_BANKS", "").split(",") if b]
         for bank, bnames in sorted(banks.items()):
-            # (SKIP_CHARACTER_BANKS=1: only the level's bank, the characters' packed with another level)
-            if bank != "level" and os.environ.get("SKIP_CHARACTER_BANKS"):
+            # (SKIP_CHARACTER_BANKS=1: only the level's bank, the characters' packed with another level; ONLY_BANKS=a,b:
+            # only these characters' banks, another job packing the level's)
+            if bank != "level" and os.environ.get("SKIP_CHARACTER_BANKS") or only and bank not in only:
                 continue
             ids = expand(bnames, sounds_by, groups_by)
             if bank != "level":
@@ -479,6 +482,8 @@ def main():
             name = level_name if bank == "level" else bank
             size = write_bank(os.path.join(romfs_dir, "sound", name + ".bnk"), entries)
             print(f"sound/{name}.bnk: {len(entries)} sounds, {size / 1048576:.2f} MB", flush=True)
+        if only:
+            return
 
         # Music: the tracks the level names (its music, boss and cutscene tracks, the completion music)
         music_dir = os.path.join(game_dir, "Content", "Audio", "Music")

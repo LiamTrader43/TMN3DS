@@ -299,6 +299,9 @@ static void ExportAnims(string contentDir, string outDir)
     int count = 0;
     foreach (var f in PbnFiles(contentDir))
     {
+        // (only the animation sets loaded: every file starts with its type's serializer, and the others (the scenes
+        // with their tilesets above all) take most of the time and memory)
+        if (GameData.PbnTypeName(f) is string type && type != "ParisSerializer.AnimatedObject2dDataReadWriter") continue;
         object o;
         try { o = LoadPbn(f); } catch { continue; }
         if (o is not AnimatedObject2dData a) continue;

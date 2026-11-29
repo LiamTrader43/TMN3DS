@@ -18,4 +18,21 @@ static class GameData
         ms.Position = 0;
         return BinaryContentManager.Singleton.Load(ms);
     }
+
+    // The name of the serializer a .pbn / .zpbn starts with (its type's ReadWriter, e.g.
+    // "ParisSerializer.AnimatedObject2dDataReadWriter"), read without loading the rest; null if unreadable.
+    public static string PbnTypeName(string path)
+    {
+        try
+        {
+            using Stream s = path.EndsWith(".zpbn")
+                ? new DeflateStream(File.OpenRead(path), CompressionMode.Decompress)
+                : File.OpenRead(path);
+            return new BinaryReader(s).ReadString();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 }

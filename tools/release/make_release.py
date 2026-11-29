@@ -98,10 +98,10 @@ def build_window(app_dir, version, work):
 
 
 def copy_tools(backend_dir):
-    """tex3ds, ffmpeg and dspadpcm into the backend's bin/, their licenses beside them"""
+    """tex3ds, ffmpeg, dspadpcm and t3xz into the backend's bin/, their licenses beside them"""
     bin_dir = os.path.join(backend_dir, "bin")
     os.makedirs(bin_dir, exist_ok=True)
-    for name in ("tex3ds", "ffmpeg", "dspadpcm"):
+    for name in ("tex3ds", "ffmpeg", "dspadpcm", "t3xz"):
         path, how = build_romfs.find_tool(name)
         if not path:
             sys.exit("%s not found" % name)

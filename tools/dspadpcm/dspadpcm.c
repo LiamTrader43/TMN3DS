@@ -101,37 +101,45 @@ static void clusterCoefs(const FrameStats* st, int count, int16_t coefs[16])
 }
 
 // One frame with predictor pair p and scale sc from history (h1, h2): its squared error, nibbles and new history.
-static double tryFrame(const int16_t* x, int len, const int16_t* coefs, int p, int sc, int h1, int h2, uint8_t nib[FRAME],
-                       int* outH1, int* outH2)
+// It stops (the nibbles and history then unset) as soon as its error reaches `limit`: it can't be the frame's
+// choice then. (Integer math: every value here is a whole number, as exact as the doubles it was once done in.)
+static int64_t tryFrame(const int16_t* x, int len, const int16_t* coefs, int p, int sc, int h1, int h2, int64_t limit,
+                        uint8_t nib[FRAME], int* outH1, int* outH2)
 {
-	double err = 0;
+	int64_t err = 0;
 	int c1 = coefs[2 * p], c2 = coefs[2 * p + 1];
+	int k = 11 + sc;
+	int64_t half = (int64_t)1 << (k - 1);
 	for (int i = 0; i < FRAME; i++) {
 		int target = i < len ? x[i] : 0;
 		int pred = c1 * h1 + c2 * h2;
-		// the nibble whose decode lands closest to the target
-		double want = ((double)target * 2048 - 1024 - pred) / (double)(2048 << sc);
-		int q = (int)lround(want);
-		q = q < -8 ? -8 : q > 7 ? 7 : q;
-		int best = q;
-		double bestErr = 1e300;
+		// the nibble whose decode lands closest to the target: (target * 2048 - 1024 - pred) / 2^k rounded half
+		// away from zero, then its neighbours
+		int64_t num = (int64_t)target * 2048 - 1024 - pred;
+		int64_t r = num >= 0 ? (num + half) >> k : -((-num + half) >> k);
+		int q = r < -8 ? -8 : r > 7 ? 7 : (int)r;
+		int best = q, bestDec = 0;
+		int64_t bestErr = INT64_MAX;
 		for (int d = -1; d <= 1; d++) {
 			int qq = q + d;
 			if (qq < -8 || qq > 7)
 				continue;
 			int dec = clamp16((((qq << sc) << 11) + 1024 + pred) >> 11);
-			double e = (double)(dec - target) * (dec - target);
+			int64_t e = (int64_t)(dec - target) * (dec - target);
 			if (e < bestErr) {
 				bestErr = e;
 				best = qq;
+				bestDec = dec;
 			}
 		}
-		int dec = clamp16((((best << sc) << 11) + 1024 + pred) >> 11);
-		if (i < len)
-			err += (double)(dec - target) * (dec - target);
+		if (i < len) {
+			err += bestErr;
+			if (err >= limit)
+				return err;
+		}
 		nib[i] = (uint8_t)(best & 0xF);
 		h2 = h1;
-		h1 = dec;
+		h1 = bestDec;
 	}
 	*outH1 = h1;
 	*outH2 = h2;
@@ -190,17 +198,21 @@ int main(int argc, char** argv)
 		return 0;
 	}
 	uint8_t* out = calloc((size_t)frames + 1, 8);
+	int guessP = 0, guessS = 0;
 	for (int fr = 0; fr < frames; fr++) {
 		const int16_t* x = s + fr * FRAME;
 		int len = n - fr * FRAME < FRAME ? n - fr * FRAME : FRAME;
-		double bestErr = 1e300;
+		// Each frame takes the first pair and scale (in their order) that decode it with the least error. The last
+		// frame's choice first, whole: no choice has more error than it, so the others stop once they reach it (one
+		// with as little still counts: it may come first)
+		uint8_t nib[FRAME];
+		int nh1, nh2;
+		int64_t bestErr = tryFrame(x, len, coefs, guessP, guessS, h1, h2, INT64_MAX, nib, &nh1, &nh2) + 1;
 		uint8_t bestNib[FRAME];
 		int bestP = 0, bestS = 0, bh1 = 0, bh2 = 0;
 		for (int p = 0; p < 8; p++)
 			for (int sc = 0; sc <= 11; sc++) {
-				uint8_t nib[FRAME];
-				int nh1, nh2;
-				double e = tryFrame(x, len, coefs, p, sc, h1, h2, nib, &nh1, &nh2);
+				int64_t e = tryFrame(x, len, coefs, p, sc, h1, h2, bestErr, nib, &nh1, &nh2);
 				if (e < bestErr) {
 					bestErr = e;
 					memcpy(bestNib, nib, FRAME);
@@ -218,6 +230,8 @@ int main(int argc, char** argv)
 			o[1 + i] = (uint8_t)(bestNib[2 * i] << 4 | bestNib[2 * i + 1]);
 		h1 = bh1;
 		h2 = bh2;
+		guessP = bestP;
+		guessS = bestS;
 	}
 	FILE* g = fopen(outPath, "wb");
 	if (!g)

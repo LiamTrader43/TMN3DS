@@ -7,7 +7,10 @@ level's animations first: their pieces fill the copy's first sheets, the others'
 TANM_ANIM_APART (drawn some day, they'd load then). The level loads only the first ones.
 
 Usage:
-    py tools/pack_level_subsets.py <gameDir> <animJsonDir> <romfsDir>
+    py tools/pack_level_subsets.py <gameDir> <animJsonDir> <romfsDir> [--shard i/N]
+
+--shard i/N: only every Nth copy, from the ith (several processes packing at once, as tools/build_romfs.py runs them;
+it empties anim/level/ first, and the first shard writes the lists).
 """
 import json
 import os
@@ -21,29 +24,42 @@ from level_subsets import LEVEL_ANIMS  # noqa: E402
 
 
 def main():
+    sharded = "--shard" in sys.argv
+    shard, shards = pack_anims.take_shard(sys.argv)
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     game_dir, json_dir, romfs_dir = sys.argv[1:4]
     content_dir = os.path.join(game_dir, "Content")
-    # (copies left from an earlier packing, which may have had others)
-    shutil.rmtree(os.path.join(romfs_dir, "anim", "level"), ignore_errors=True)
+    # (copies left from an earlier packing, which may have had others; sharded, the caller's done it)
+    if not sharded:
+        shutil.rmtree(os.path.join(romfs_dir, "anim", "level"), ignore_errors=True)
     copies = defaultdict(dict)  # set path -> {level: its animations (None: all)}
     for path, levels in LEVEL_ANIMS.items():
         if "__Stage_" not in path:  # (a prop copy: tools/pack_prop_subsets.py packs it in the same order)
             copies[path].update(levels)
     lists = defaultdict(list)
     tex_cache = {}
+    count = 0
     for path, levels in sorted(copies.items()):
         rel = path[len("anim/"):-len(".anm")]
-        doc = json.load(open(os.path.join(json_dir, "2d", "Animations", *rel.split("/")) + ".json", encoding="utf-8"))
+        doc = None
         for level, anims in sorted(levels.items()):
+            lists[level].append(path)
+            count += 1
+            if (count - 1) % shards != shard:
+                continue
+            if doc is None:
+                doc = json.load(open(os.path.join(json_dir, "2d", "Animations", *rel.split("/")) + ".json",
+                                     encoding="utf-8"))
             out_rel = f"anim/level/{level}/{rel}.anm"
             frames, uniq, sheets, px = pack_anims.pack_set(doc, content_dir, romfs_dir, out_rel, tex_cache,
                                                            keep=set(anims) if anims else None)
             print(f"{out_rel}: {len(anims) if anims else 'all'}/{len(doc['animations'])} animations first, "
                   f"{sheets} sheets", flush=True)
-            lists[level].append(path)
+    if shard != 0:
+        return
     for level, paths in sorted(lists.items()):
+        os.makedirs(os.path.join(romfs_dir, "anim", "level", level), exist_ok=True)
         with open(os.path.join(romfs_dir, "anim", "level", level, "sets.txt"), "w", encoding="utf-8",
                   newline="\n") as f:
             f.write("".join(p + "\n" for p in paths))

@@ -53,7 +53,7 @@ enum { TIMER_ANIM = 1, TIMER_TICK, TIMER_KILL };
 // work folder at its biggest, plus room)
 static const ULONGLONG NEED_CARD = 650'000'000ULL, NEED_WORK = 2'000'000'000ULL;
 // How much of the way each step is (a full build's times: export, pack, levels)
-static const double STEP_WEIGHT[3] = {0.12, 0.69, 0.19}; // (a full build on a 2026 desktop: export 112 s, pack 640 s, levels 171 s)
+static const double STEP_WEIGHT[3] = {0.33, 0.57, 0.10}; // (a full build on a 2026 desktop: export 132 s, pack 223 s, levels 39 s)
 
 static const wchar_t* const STEP_ACTIVE_LABEL[3] = {L"EXPORTING", L"PACKING", L"PACKING"};
 static const wchar_t* const STEP_ACTIVE_VALUE[3] = {L"Your game's data", L"Animations, stages, sounds and menus",
@@ -224,7 +224,7 @@ bool App::ready(std::wstring& label, std::wstring& why, Color& whyColor) const
 		return false;
 	}
 	label = L"READY";
-	why = L"10 to 20 minutes.\nNeeds about " + formatBytes(need) + L" on this PC.";
+	why = L"5 to 15 minutes.\nNeeds about " + formatBytes(need) + L" on this PC.";
 	whyColor = MUTED;
 	return true;
 }

@@ -3,9 +3,10 @@ romfs/anim/<set>__Stage_NN.anm and its sheets. Run it after tools/pack_anims.py,
 (tools/pack_level.py points the props at the copies that exist).
 
 Usage:
-    py tools/pack_prop_subsets.py <gameDir> <animJsonDir> <romfsDir> [<levelJsonDir>]
+    py tools/pack_prop_subsets.py <gameDir> <animJsonDir> <romfsDir> [<levelJsonDir>] [--shard i/N]
 
-levelJsonDir defaults to extracted/level.
+levelJsonDir defaults to extracted/level. --shard i/N: only every Nth level's copies, from the ith (several processes
+packing at once, as tools/build_romfs.py runs them).
 """
 import glob
 import json
@@ -24,6 +25,7 @@ EXTRACTED = os.environ.get("TMN_EXTRACTED") or os.path.join(os.path.dirname(os.p
 
 
 def main():
+    shard, shards = pack_anims.take_shard(sys.argv)
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     game_dir, json_dir, romfs_dir = sys.argv[1:4]
@@ -34,7 +36,9 @@ def main():
     for f in sorted(glob.glob(os.path.join(level_dir, "Stage_*.json"))):
         levels[re.match(r"(Stage_\d+)", os.path.basename(f)).group(1)].append(f)
     tex_cache = {}
-    for key, files in sorted(levels.items()):
+    for n, (key, files) in enumerate(sorted(levels.items())):
+        if n % shards != shard:
+            continue
         docs = [json.load(open(f, encoding="utf-8")) for f in files]
         for s, (copy, anims) in sorted(prop_subsets.subsets_for(docs, shared, json_dir).items()):
             doc = json.load(open(os.path.join(json_dir, *(prop_subsets.SET_PREFIX + s).split("/")) + ".json",

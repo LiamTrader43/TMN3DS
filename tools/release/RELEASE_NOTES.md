@@ -12,7 +12,7 @@ TMN3DS Data Builder in it makes them from your copy.
    folder (`...\steamapps\common\TMNT`).
 3. Pick an output folder (or your SD card) and click **Build**. It takes a while, and needs about 2 GB free while it
    runs. To bring your PC progress over too, tick **Bring over my PC save** first.
-4. Copy the `3ds` folder it made to the root of your SD card (about 550 MB), merging it with the one that's there.
+4. Copy the `3ds` folder it made to the root of your SD card (about 650 MB), merging it with the one that's there.
 5. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu. It runs
    on every 3DS and 2DS model with custom firmware.
 

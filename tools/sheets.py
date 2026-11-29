@@ -34,9 +34,28 @@ TEX3DS = find_tex3ds()
 SHEET_FORMATS = {"rgba8", "rgba5551", "l8", "l4", "a8", "rgba4"}
 
 
+def find_t3xz():
+    """tools/t3xz (T3XZ, or beside this file): tex3ds's -z auto compression, the same bytes, several times faster"""
+    path = os.environ.get("T3XZ") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "t3xz",
+                                                  "t3xz.exe" if os.name == "nt" else "t3xz")
+    return path if os.path.isfile(path) else None
+
+
+T3XZ = find_t3xz()
+
+
 def convert_sheet(png, t3x, fmt):
     if fmt not in SHEET_FORMATS:
         raise ValueError(f"unsupported sheet format {fmt}")
+    if T3XZ:
+        # (tex3ds uncompressed, then t3xz compresses it as -z auto would; when it can't tell (Huffman might win) or
+        # fails, tex3ds does it all)
+        raw = "%s.%d.raw" % (t3x, os.getpid())
+        subprocess.run([TEX3DS, "-f", fmt, "-z", "none", "-o", raw, png], check=True, stdout=subprocess.DEVNULL)
+        done = subprocess.run([T3XZ, raw, t3x]).returncode == 0
+        os.remove(raw)
+        if done:
+            return
     subprocess.run([TEX3DS, "-f", fmt, "-z", "auto", "-o", t3x, png], check=True, stdout=subprocess.DEVNULL)
 
 
