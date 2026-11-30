@@ -8,8 +8,9 @@ TMN3DS Data Builder in it makes them from your copy.
 ## Installing
 
 1. Unzip `TMN3DS-1.0.0-windows.zip`.
-2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds the game through Steam; if it doesn't, pick the game's
-   folder (`...\steamapps\common\TMNT`).
+2. Run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. The first time, Windows may say "Windows protected your PC",
+   because the program isn't signed. If it does, click **More info**, then **Run anyway**. The Data Builder finds the
+   game through Steam; if it doesn't, pick the game's folder (`...\steamapps\common\TMNT`).
 3. Pick an output folder (or your SD card) and click **Build**. It takes 5 to 15 minutes, and needs about 2 GB free
    while it runs. To bring your PC progress over too, tick **Bring over my PC save** first.
 4. Copy the `3ds` folder it made to the root of your SD card (about 650 MB), merging it with the one that's there.
