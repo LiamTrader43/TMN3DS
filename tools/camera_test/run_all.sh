@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 gcc -O2 -std=c11 -Wall -Wextra -ffp-contract=off -Isource -Iinclude \
-    tools/camera_test/camera_test.c source/camera.c -o tools/camera_test/camera_test.exe
+    tools/camera_test/camera_test.c source/camera.c source/physics.c -lm -o tools/camera_test/camera_test.exe
 status=0
 for cam in $(find extracted/camera -name "*.cam" | sort); do
     rel=${cam#extracted/camera/2d/Level/Scene2d/}

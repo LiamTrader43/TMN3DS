@@ -29,7 +29,7 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 
 ### What you need
 
-- A Nintendo 3DS, 2DS, New 3DS or New 2DS XL with custom firmware and FBI (to install the CIA).
+- Any 3DS or 2DS model, original or New, with custom firmware and FBI (to install the CIA).
 - Shredder's Revenge installed through Steam on a Windows PC. Survival mode also needs its Dimension Shellshock DLC.
 - About 2 GB of free space on the PC while building, and about 650 MB on the SD card.
 
@@ -156,6 +156,7 @@ Make options:
 | `DEBUG_MENU=1` | Adds a Debug menu item to the pause menu (stage, character and difficulty select, collision view, stats on the bottom screen) |
 | `RECORDER=1` | Adds Record and Play the recording to the debug menu (turns on `DEBUG_MENU` too) |
 | `SURVIVAL_TEST=1` | Runs the survival flow by itself, with scripted menu presses and a bot |
+| `BOSS_TEST=<n>` | Every game starts in Stage `<n>`, just before its boss, with the intro cutscenes off |
 
 Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doesn't mix with the normal one.
 
@@ -210,10 +211,14 @@ It needs:
 `tools/databuilder` is the Data Builder's window (C++, Win32 and Direct2D). `py tools/databuilder/build.py` builds it
 with Visual Studio's C++ tools into `build/databuilder`. The window does the work through `tools/builder_cli.py` (`probe`,
 `check`, `build`): a build of the window from this repository finds that script by going up from the exe and runs it
-with `py`. `py tools/release/make_release.py --version <v>` makes the release zip (`--game <gameDir>` if the game isn't found through Steam): the window, `builder_cli.py` frozen with
-PyInstaller beside it, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm, t3xz, their license files, and
-`TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`; no `.3dsx`). It needs PyInstaller, Visual
-Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes `dist/TMN3DS-<v>-windows.zip`.
+with `py`.
+
+`py tools/release/make_release.py --version <v>` makes the release zip (`--game <gameDir>` if the game isn't found
+through Steam): the window, `builder_cli.py` frozen with PyInstaller beside it, a self-contained TMNTExtract, tex3ds,
+ffmpeg, dspadpcm, t3xz, their license files, and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version
+`<v>`; no `.3dsx`). It needs PyInstaller, Visual Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes
+`dist/TMN3DS-<v>-windows.zip`. `tools/release/RELEASING.md` lists every step of a release, from the build to the
+release notes and checksums.
 
 ### Verifying against the game
 
@@ -233,6 +238,12 @@ bash tools/scene_test/run_all.sh [filter]
 recordings, 8 at a time; it adds CLion's MinGW to PATH, so change that line if yours is elsewhere. Survival's recordings
 go through the same `scene_test` program, with each dimension's level and stage files. Every stage and all six
 dimensions have recordings, and all of them replay exactly.
+
+Smaller tests check one system each against its own recordings: `tools/camera_test/run_all.sh`,
+`tools/physics_test/run_all.sh` and `tools/player_test/run_all.sh` (each script's first lines name the TMNTExtract
+command that records its traces), and `tools/random_test/random_test.c` (the game's random numbers, from `TMNTExtract
+random`; build it with `source/random.c`). `tools/dialog_test/run.sh` lays out the story cutscenes' dialog text, to
+compare with `TMNTExtract dialoglines`.
 
 ## Credits
 

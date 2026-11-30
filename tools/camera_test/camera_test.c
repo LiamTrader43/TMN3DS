@@ -1,7 +1,7 @@
 // Checks source/camera.c against camera traces recorded from the original game (TMNTExtract camera).
 // Built and run on the PC:
 //
-//   gcc -O2 -std=c11 -I../../source -I../../include camera_test.c ../../source/camera.c -o camera_test
+//   gcc -O2 -std=c11 -I../../source -I../../include camera_test.c ../../source/camera.c ../../source/physics.c -o camera_test
 //   camera_test <stage.stg> <trace.cam> [tolerance]
 #include <math.h>
 #include <stdio.h>
@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "camera.h"
+#include "physics.h"
 #include "stage_format.h"
 
 static void* readAll(const char* path, size_t* size)
@@ -46,10 +47,11 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	p += sizeof(*h);
-	p += h->sheetCount * 4 + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
+	p += tstgSheetTables(h) + h->priorityCount * sizeof(TstgPriority) + h->animSetCount * 4;
 	p += h->imageCount * sizeof(TstgImage) + h->pieceCount * sizeof(TanmPiece);
 	p += h->spriteCount * sizeof(TstgSprite) + h->animCount * sizeof(TstgAnim) + h->objectCount * sizeof(TstgObject);
-	p += (size_t)h->hmWidth * h->hmHeight * 2 * 5;
+	static CollisionMap map;  // (the heightmaps are packed: read past them as source/stage.c does)
+	p = (uint8_t*)physicsReadMap(&map, h->hmWidth, h->hmHeight, h->hmTileSize, p);
 	const float* path = (const float*)p;
 
 	uint8_t* trace = readAll(argv[2], &size);
