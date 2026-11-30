@@ -2,7 +2,7 @@
 # Builds the Old 3DS memory test as three CIAs (64MB, 80MB and 96MB memory modes), each its own title so all three
 # install side by side: tools/o3ds_memtest/out/TMN3DS_memtest_<mode>.cia. Run in devkitPro's msys2 shell:
 #
-#   /c/devkitPro/msys2/usr/bin/bash.exe -lc 'cd /c/Users/aweso/Documents/GitHub/TMN3DS && sh tools/o3ds_memtest/build.sh'
+#   /c/devkitPro/msys2/usr/bin/bash.exe -lc 'cd /c/path/to/TMN3DS && sh tools/o3ds_memtest/build.sh'
 set -e
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 cd "$(dirname "$0")"

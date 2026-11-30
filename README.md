@@ -19,9 +19,11 @@ game (the Windows Steam version) with the TMN3DS Data Builder.
 ### Installing
 
 1. Download `TMN3DS-<version>-windows.zip` from [Releases](https://github.com/LiamTrader43/TMN3DS/releases) and unzip it.
-2. Put your 3DS's SD card in your PC and run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. It finds your game
-   through Steam and your SD card. If it doesn't, click **Change** under either one: pick the game's folder
-   (`...\steamapps\common\TMNT`), or a folder on your PC to copy to the SD card later.
+2. Put your 3DS's SD card in your PC and run `TMN3DS Data Builder\TMN3DS Data Builder.exe`. The first time, Windows
+   may say "Windows protected your PC", because the program isn't signed. If it does, click **More info**, then
+   **Run anyway**. The Data Builder finds your game through Steam and your SD card. If it doesn't, click **Change**
+   under either one: pick the game's folder (`...\steamapps\common\TMNT`), or a folder on your PC to copy to the SD
+   card later.
 3. Click **Build**. It takes 5 to 15 minutes and puts the game's data in `/3ds/TMN3DS/` on the card. If you built
    into a folder, copy the `3ds` folder in it to the root of your SD card, merging it with the one that's there.
 4. Copy `TMN3DS.cia` from the zip to your SD card, install it with FBI, and start TMN3DS from the HOME Menu.
@@ -78,6 +80,41 @@ The pause menu's Move List shows every move with the 3DS buttons.
 - A language option.
 - Stereoscopic 3D: normal builds ignore the 3D slider (see [The 3DS app](#the-3ds-app)).
 
+## FAQ
+
+**Do I need the game?** Yes: Shredder's Revenge for Windows, on Steam. TMN3DS includes none of its files. The Data
+Builder makes the 3DS data from your copy.
+
+**Why only the Windows Steam version?** The Data Builder reads that version's files, and loads the game's own code to
+export them. The console versions and the Microsoft Store / Game Pass version aren't supported.
+
+**Does it run on an Old 3DS?** Yes, on every 3DS and 2DS model with custom firmware.
+
+**Is there co-op?** No. See [What isn't](#what-isnt).
+
+**Does it run in Azahar?** Yes. Install `TMN3DS.cia` with File → Install CIA, and put the data in Azahar's SD card
+folder (`%APPDATA%\Azahar\sdmc` in a normal install): pick that folder as the Data Builder's output folder, or copy the
+`3ds` folder into it.
+
+**Can I share the data I built, or get it from someone else?** No. The built `3ds/TMN3DS` folder is the game's art,
+sound and text. Please don't upload it or link to it: everyone builds their own from their own copy.
+
+### If something goes wrong
+
+- **The build stops.** Click **Show log** in the Data Builder to see why, and **Check tools** (bottom right) to make
+  sure everything it needs is there. It needs about 2 GB free while it runs. If the log says the game's install is
+  missing files, check them in Steam: the game's Properties → Installed Files → Verify integrity of game files.
+- **There's no Survival in the main menu.** Survival comes from the Dimension Shellshock DLC, and Steam only downloads
+  its files when you own it. The build log says "DLC Dimension Shellshock (Survival): not in the game's install, left
+  out". Install the DLC, then build again.
+- **The top screen stays black and the bottom screen says it can't read `sdmc:/3ds/TMN3DS/characters.bin`.** The game
+  data isn't where TMN3DS looks. The SD card needs the `3ds/TMN3DS` folder the Data Builder made (about 650 MB), at the
+  card's root.
+- **FBI can't install the CIA.** Copy `TMN3DS.cia` to the card again, and check its SHA-256 against the one on the
+  release page: a file that didn't copy fully won't install.
+- **It crashes.** Luma3DS shows its crash screen, and TMN3DS first writes what went wrong to `/3ds/TMN3DS/crash.txt`.
+  Please attach that file when you [open an issue](https://github.com/LiamTrader43/TMN3DS/issues).
+
 ## Building from source
 
 ### The 3DS app
@@ -132,7 +169,17 @@ files builds without Survival, and DLC characters whose files are missing are le
 
 It needs:
 - TMNTExtract: `dotnet build -c Release tools/TMNTExtract -p:GameDir=<gameDir>`, with the .NET 8 SDK. It compiles against
-  the game's assemblies and loads them from your install; they're never copied.
+  the game's assemblies and loads them from your install; they're never copied. To leave out `-p:GameDir`, set
+  `GameDir` in `tools/TMNTExtract/TMNTExtract.local.props` (git ignores it; without it, the game is looked for in
+  Steam's default library):
+
+  ```xml
+  <Project>
+    <PropertyGroup>
+      <GameDir>D:\SteamLibrary\steamapps\common\TMNT</GameDir>
+    </PropertyGroup>
+  </Project>
+  ```
 - Python 3 with numpy and Pillow.
 - tex3ds (devkitPro).
 - ffmpeg (on PATH, or set `FFMPEG`).
@@ -146,11 +193,10 @@ It needs:
 `tools/databuilder` is the Data Builder's window (C++, Win32 and Direct2D). `py tools/databuilder/build.py` builds it
 with Visual Studio's C++ tools into `build/databuilder`. The window does the work through `tools/builder_cli.py` (`probe`,
 `check`, `build`): a build of the window from this repository finds that script by going up from the exe and runs it
-with `py`. (`tools/extractor_gui.py` is the older Python window.) `py tools/release/make_release.py --version <v> --game
-<gameDir>` makes the release zip: the window, `builder_cli.py` frozen with PyInstaller beside it, a self-contained
-TMNTExtract, tex3ds, ffmpeg, dspadpcm, t3xz, and `TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version
-`<v>`; no `.3dsx`). It needs PyInstaller, Visual Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes
-`dist/TMN3DS-<v>-windows.zip`.
+with `py`. `py tools/release/make_release.py --version <v>` makes the release zip (`--game <gameDir>` if the game isn't found through Steam): the window, `builder_cli.py` frozen with
+PyInstaller beside it, a self-contained TMNTExtract, tex3ds, ffmpeg, dspadpcm, t3xz, their license files, and
+`TMN3DS.cia` (built with `RELEASE=1` and the port's own icon, version `<v>`; no `.3dsx`). It needs PyInstaller, Visual
+Studio's C++ tools, the .NET 8 SDK, makerom and bannertool, and writes `dist/TMN3DS-<v>-windows.zip`.
 
 ### Verifying against the game
 
@@ -170,6 +216,18 @@ bash tools/scene_test/run_all.sh [filter]
 recordings, 8 at a time; it adds CLion's MinGW to PATH, so change that line if yours is elsewhere. Survival's recordings
 go through the same `scene_test` program, with each dimension's level and stage files. Every stage and all six
 dimensions have recordings, and all of them replay exactly.
+
+## Credits
+
+- **Tribute Games and Dotemu**, for Teenage Mutant Ninja Turtles: Shredder's Revenge.
+- **[devkitPro](https://devkitpro.org/)**: devkitARM, libctru, citro3d, citro2d and tex3ds. `source/libctru_apt.c` is
+  an altered copy of libctru's `apt.c` (zlib license).
+- **[Project_CTR](https://github.com/3DSGuy/Project_CTR)**'s makerom and **bannertool**, for the CIA.
+- **[FFmpeg](https://ffmpeg.org/)**, **[Python](https://www.python.org/)**, **[NumPy](https://numpy.org/)**,
+  **[Pillow](https://python-pillow.org/)**, **[PyInstaller](https://pyinstaller.org/)** and
+  **[.NET](https://dotnet.microsoft.com/)**, in the Data Builder.
+- **[Harmony](https://github.com/pardeike/Harmony)**, in TMNTExtract's recordings of the real game.
+- **[Azahar](https://azahar-emu.org/)**, for testing.
 
 ## Legal
 

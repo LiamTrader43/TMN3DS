@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://github.com/LiamTrader43/TMN3DS/discussions/categories/q-a
+    about: Installing, the Data Builder, your SD card, or anything else that isn't a bug. Ask in Discussions.

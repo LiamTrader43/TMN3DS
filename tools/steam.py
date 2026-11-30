@@ -1,5 +1,5 @@
-"""Steam's library folders and the game's install through them (Windows only): what the Data Builder (builder_cli.py,
-extractor_gui.py) and convert_pc_save.py look in"""
+"""Steam's library folders and the game's install through them (Windows only): what the Data Builder (builder_cli.py)
+and convert_pc_save.py look in"""
 import os
 
 GAME_FOLDER = os.path.join("steamapps", "common", "TMNT")

@@ -35,3 +35,6 @@ obj/
 # Build logs
 *.log
 /tools/o3ds_memtest/out/
+
+# This PC's game folder for TMNTExtract (tools/TMNTExtract/TMNTExtract.csproj)
+/tools/TMNTExtract/TMNTExtract.local.props

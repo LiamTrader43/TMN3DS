@@ -1,0 +1,83 @@
+name: Bug report
+description: Something in TMN3DS or the Data Builder doesn't work, or looks or sounds wrong.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't attach or link any of the game's files, or the data you built (the `3ds/TMN3DS` folder).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - Story mode
+        - Arcade mode
+        - Survival mode
+        - The menus or the title screen
+        - The Data Builder (on the PC)
+        - Installing the CIA
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - New 3DS, New 3DS XL or New 2DS XL
+        - 3DS or 3DS XL (the original models)
+        - 2DS
+        - Azahar (emulator)
+        - None (it's about the Data Builder)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: TMN3DS version
+      description: In the top right corner of the title screen.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: stage
+    attributes:
+      label: Episode or dimension
+      description: Which episode (and which part of it), or which Survival dimension.
+      placeholder: Episode 9, the boss
+  - type: dropdown
+    id: character
+    attributes:
+      label: Character
+      options:
+        - Leonardo
+        - Michelangelo
+        - Raphael
+        - Donatello
+        - April
+        - Splinter
+        - Casey Jones
+        - Usagi
+        - Karai
+        - Mondo Gecko
+        - Mona Lisa
+        - Doesn't matter / not in a stage
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead. Screenshots or a video help a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+      description: What you did just before. Does it happen every time?
+  - type: textarea
+    id: files
+    attributes:
+      label: crash.txt or the Data Builder's log
+      description: |
+        If TMN3DS crashed, drag `/3ds/TMN3DS/crash.txt` from the SD card into this box.
+        If the Data Builder stopped, click **Show log** and paste what it says here.

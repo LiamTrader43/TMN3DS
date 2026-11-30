@@ -1,0 +1,19 @@
+name: Feature request
+description: Something you'd like TMN3DS to have.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the README's "What isn't" list first: co-op, online play, Custom Game, control remapping, a language
+        option and stereoscopic 3D aren't in it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why, or how would you use it?

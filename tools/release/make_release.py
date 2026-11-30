@@ -6,7 +6,7 @@ in: the builder reads the player's own copy (TMNTExtract loads the game's assemb
 port's own icon (tools/release/icon.png, from docs/banner.png), not icon.png (the game's art).
 
 Usage:
-    py tools/release/make_release.py [--version v] [--game <gameDir>]
+    py tools/release/make_release.py [--version v] [--game <gameDir>]   (the game found through Steam unless given)
 
 Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), Visual Studio's C++ tools (the window),
 devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
@@ -16,6 +16,7 @@ is --version's (0.0.0 for the default "dev").
 """
 import ast
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ TOOLS = os.path.dirname(HERE)
 REPO = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
 import build_romfs  # noqa: E402
+import steam  # noqa: E402
 
 APP = "TMN3DS Data Builder"
 BACKEND = "builder"  # (the backend's folder and exe beside the window: builder/builder.exe, what backend.cpp starts)
@@ -40,12 +42,10 @@ def run(args, **kw):
 
 def tool_imports():
     """Every module the pack scripts import that isn't one of them (PyInstaller can't see into scripts it only
-    carries as files: these go in as hidden imports); not the old Python window's (extractor_gui.py: tkinter)"""
+    carries as files: these go in as hidden imports)"""
     local = {os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(TOOLS, "*.py"))}
     found = set()
     for f in glob.glob(os.path.join(TOOLS, "*.py")):
-        if os.path.basename(f) == "extractor_gui.py":
-            continue
         for node in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
             if isinstance(node, ast.Import):
                 found |= {a.name for a in node.names}
@@ -113,10 +113,49 @@ def copy_tools(backend_dir):
             shutil.copy2(lic, os.path.join(bin_dir, "ffmpeg-LICENSE.txt"))
 
 
+def copy_licenses(app_dir):
+    """The bundled programs' license files into app_dir/licenses/ (THIRD_PARTY.txt lists them), each from the copy
+    that went in: Python's and Pillow's from this Python, the .NET runtime pack's and Harmony's (MonoMod inside it) by
+    the versions in TMNTExtract.deps.json, tex3ds's from devkitPro. (NumPy's are in builder/_internal's dist-info,
+    FFmpeg's in builder/bin.) Stops if one is missing: no release without them."""
+    import importlib.metadata
+    extract = os.path.join(app_dir, BACKEND, "bin", "TMNTExtract")
+    deps = json.load(open(os.path.join(extract, "TMNTExtract.deps.json"), encoding="utf-8"))["libraries"]
+    def version(prefix):
+        found = [k.split("/")[1] for k in deps if k.lower().startswith(prefix.lower() + "/")]
+        if len(found) != 1:
+            sys.exit("TMNTExtract.deps.json: no single %s" % prefix)
+        return found[0]
+    nuget = os.environ.get("NUGET_PACKAGES") or os.path.join(os.path.expanduser("~"), ".nuget", "packages")
+    runtime = os.path.join(nuget, "microsoft.netcore.app.runtime.win-x64",
+                           version("runtimepack.Microsoft.NETCore.App.Runtime.win-x64"))
+    pillow = importlib.metadata.distribution("pillow")
+    tex3ds = build_romfs.find_tool("tex3ds")[0]
+    files = {
+        "Python-LICENSE.txt": os.path.join(sys.base_prefix, "LICENSE.txt"),
+        "Pillow-LICENSE.txt": str(pillow.locate_file(next(f for f in pillow.files if f.name == "LICENSE"))),
+        "dotnet-LICENSE.txt": os.path.join(runtime, "LICENSE.TXT"),
+        "dotnet-THIRD-PARTY-NOTICES.txt": os.path.join(runtime, "THIRD-PARTY-NOTICES.TXT"),
+        "Harmony-LICENSE.txt": os.path.join(nuget, "lib.harmony", version("Lib.Harmony"), "LICENSE"),
+        "MonoMod-LICENSE.txt": os.path.join(HERE, "licenses", "MonoMod-LICENSE.txt"),
+        "tex3ds-COPYING.txt": os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(tex3ds))), "licenses",
+                                           "tex3ds", "COPYING"),
+    }
+    out = os.path.join(app_dir, "licenses")
+    os.makedirs(out, exist_ok=True)
+    for name, src in files.items():
+        if not os.path.isfile(src):
+            sys.exit("%s: %s not found" % (name, src))
+        shutil.copy2(src, os.path.join(out, name))
+
+
 def main():
     args = sys.argv[1:]
     version = args[args.index("--version") + 1] if "--version" in args else "dev"
-    game = args[args.index("--game") + 1] if "--game" in args else r"D:\SteamLibrary\steamapps\common\TMNT"
+    game = args[args.index("--game") + 1] if "--game" in args else steam.find_game()
+    if not game:
+        sys.exit("The game wasn't found through Steam: give its folder with --game (TMNTExtract compiles against its "
+                 "assemblies)")
     if build_romfs.check_game(game):
         sys.exit(build_romfs.check_game(game) + " (--game: TMNTExtract compiles against the game's assemblies)")
     dist = os.path.join(REPO, "dist")
@@ -135,6 +174,7 @@ def main():
     build_cia(stage, version)  # (beside README.txt)
     shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
     shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))
+    copy_licenses(app_dir)
     os.makedirs(dist, exist_ok=True)
     shutil.copy2(os.path.join(REPO, "TMN3DS_release.elf"), os.path.join(dist, "TMN3DS-%s.elf" % version))
     out = os.path.join(dist, name + ".zip")

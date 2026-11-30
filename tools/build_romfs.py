@@ -12,8 +12,8 @@ outDir gets the data (copy its contents to the SD card's /3ds/TMN3DS/). The work
 TMN3DS_work) keeps the exported data between runs; --from / --only restart at or run a single step (--list shows them).
 
 Needs: TMNTExtract (tools/TMNTExtract, built: dotnet build -c Release), Python 3 with numpy and Pillow, tex3ds
-(devkitPro), ffmpeg (FFMPEG, or on PATH) and tools/dspadpcm/dspadpcm.exe. tools/extractor_gui.py runs this with a
-window.
+(devkitPro), ffmpeg (FFMPEG, or on PATH) and tools/dspadpcm/dspadpcm.exe. The Data Builder (tools/databuilder, through
+tools/builder_cli.py) runs this with a window.
 """
 import json
 import os
