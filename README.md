@@ -8,6 +8,23 @@ TMN3DS is a reimplementation of the game's engine in C. Every gameplay system is
 against recordings of the real game. **It includes none of the game's files.** You make them from your own copy of the
 game (the Windows Steam version) with the TMN3DS Data Builder.
 
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/e09c99be-42a9-407c-9178-e52fcc691271" width="800" alt="Leonardo fighting Foot Soldiers in Episode 1 on the 3DS">
+</p>
+
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/9ace72ba-383d-4cdc-9d11-2078407ddcbd" width="49%" alt="Leonardo fighting Bebop">
+  <img src="https://github.com/user-attachments/assets/5e0c5ebe-476c-44ec-8b07-e25a038cb01c" width="49%" alt="Michelangelo in Radical Mode">
+  <img src="https://github.com/user-attachments/assets/733b13f3-4f3b-49c6-8e42-2ac9fd140059" width="49%" alt="April O'Neil in Survival mode">
+  <img src="https://github.com/user-attachments/assets/a533b7cc-4e1c-4ad0-9145-2bff65ff22ce" width="49%" alt="The Story mode world map">
+</p>
+
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/a2cf186e-ec61-485d-a734-b6fbcb02748c" width="100%" alt="The same frame of Episode 1 on PC and on the 3DS">
+  <br>
+  <em>The same frame on PC and on the 3DS. The dashed box shows the part of the PC picture that fits on the 3DS screen.</em>
+</p>
+
 ## Playing
 
 ### What you need

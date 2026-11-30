@@ -7,6 +7,11 @@ port's own icon (tools/release/icon.png, from docs/banner.png), not icon.png (th
 
 Usage:
     py tools/release/make_release.py [--version v] [--game <gameDir>]   (the game found through Steam unless given)
+                                     [--skip-scan]
+
+The app's build is checked by scan_crash_pattern.py (the Stage 15 crash's instruction pattern) before anything is
+zipped: the release stops if it finds one, until that function is looked at (--skip-scan goes on anyway). At the end
+it prints the zip's and the CIA's SHA-256 for the release notes.
 
 Needs: the .NET 8 SDK, PyInstaller (py -m pip install pyinstaller), Visual Studio's C++ tools (the window),
 devkitPro (make, tex3ds, makerom), ffmpeg (FFMPEG or on PATH), tools/dspadpcm/dspadpcm.exe, and the game (TMNTExtract compiles against its assemblies). Writes
@@ -21,13 +26,16 @@ import os
 import shutil
 import subprocess
 import sys
+import hashlib
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.path.dirname(HERE)
 REPO = os.path.dirname(TOOLS)
 sys.path.insert(0, TOOLS)
+sys.path.insert(0, HERE)
 import build_romfs  # noqa: E402
+import scan_crash_pattern  # noqa: E402
 import steam  # noqa: E402
 
 APP = "TMN3DS Data Builder"
@@ -172,6 +180,10 @@ def main():
     build_extract(backend_dir, game)  # (bin/ beside builder.exe: where build_romfs.find_tool looks)
     copy_tools(backend_dir)
     build_cia(stage, version)  # (beside README.txt)
+    risky = scan_crash_pattern.report(scan_crash_pattern.scan_file(os.path.join(REPO, "TMN3DS_release.elf")))
+    if risky and "--skip-scan" not in args:
+        sys.exit("The app has the Stage 15 crash's instruction pattern (RISKY above): look at those functions first "
+                 "(--skip-scan to make the release anyway)")
     shutil.copy2(os.path.join(HERE, "README.txt"), os.path.join(stage, "README.txt"))
     shutil.copy2(os.path.join(HERE, "THIRD_PARTY.txt"), os.path.join(app_dir, "THIRD_PARTY.txt"))
     copy_licenses(app_dir)
@@ -184,6 +196,8 @@ def main():
                 p = os.path.join(root, f)
                 z.write(p, os.path.relpath(p, os.path.dirname(stage)))
     print("%s: %.1f MB" % (out, os.path.getsize(out) / 1048576))
+    for label, path in (("zip", out), ("TMN3DS.cia", os.path.join(stage, "TMN3DS.cia"))):
+        print("SHA-256 %-10s %s" % (label, hashlib.sha256(open(path, "rb").read()).hexdigest()))
 
 
 if __name__ == "__main__":
