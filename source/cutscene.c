@@ -313,8 +313,16 @@ static void castPlay(CutsceneCast* c, const char* anim)
 
 static CutsceneCast* castAt(CutscenePlayer* cp, int i) { return i >= 0 && i < cp->cs->castCount ? &cp->casts[i] : NULL; }
 
-// An action's kind as it behaves: ColorFade times out as a wait does (its color is drawing only); the level complete
-// action is a PlayAnimation (that also sends the level complete message as it starts)
+// ColorFade's cast's color: a character's Animator.AnimColor (RGB, kept as 255 - it: drawing only), or NULL (this port
+// draws only a character's in a color: the game's one ColorFade is the final boss's outro, on him)
+static uint8_t* castShade(CutsceneCast* c)
+{
+	return c && (c->data->kind == CS_CAST_GAMEOBJECT || c->data->kind == CS_CAST_PLAYER) && isCharacterObject(c->obj)
+	           ? ((Character*)c->obj)->animShade : NULL;
+}
+
+// An action's kind as it behaves: ColorFade times out as a wait does (its color, castShade's, set around that); the
+// level complete action is a PlayAnimation (that also sends the level complete message as it starts)
 static int actionKind(const LvlCutsceneAction* a)
 {
 	return a->kind == CS_COLOR_FADE ? CS_WAIT : a->kind == CS_LEVEL_COMPLETE ? CS_PLAY_ANIMATION
@@ -373,6 +381,11 @@ static void actionEnd(CutscenePlayer* cp, int i)
 	CutsceneActionState* st = &cp->actions[i];
 	CutsceneCast* cast = castAt(cp, a->cast);
 	st->started = false;
+	if (a->kind == CS_COLOR_FADE) { // (ColorFadeCutsceneAction.End: the target color)
+		uint8_t* sh = castShade(cast);
+		for (int k = 0; sh && k < 3; k++)
+			sh[k] = (uint8_t)(255 - a->targetColor[k]);
+	}
 	switch (actionKind(a)) {
 	case CS_EASING_TRANSLATION:
 		if (cast && canDoActions(cast))
@@ -442,6 +455,11 @@ static void actionStart(CutscenePlayer* cp, int i)
 	CutsceneCast* cast = castAt(cp, a->cast);
 	Scene* s = cp->scene;
 	st->started = true;
+	if (a->kind == CS_COLOR_FADE) { // (ColorFadeCutsceneAction.Start: from its cast's color now)
+		const uint8_t* sh = castShade(cast);
+		for (int k = 0; k < 3; k++)
+			st->colorStart[k] = (uint8_t)(255 - (sh ? sh[k] : 0));
+	}
 	switch (actionKind(a)) {
 	case CS_WAIT:
 		st->timer = 0;
@@ -662,6 +680,15 @@ static void actionTick(CutscenePlayer* cp, int i, float dt)
 	const LvlCutsceneAction* a = &cp->actionData[i];
 	CutsceneActionState* st = &cp->actions[i];
 	CutsceneCast* cast = castAt(cp, a->cast);
+	if (a->kind == CS_COLOR_FADE && a->duration > 0) { // (ColorFadeCutsceneAction.Tick, before its timer moves on)
+		uint8_t* sh = castShade(cast);
+		float n = st->timer / a->duration;
+		for (int k = 0; sh && k < 3; k++) { // ((int)ParisMath.Lerp((int)start, (int)target, n): in doubles, as a float)
+			int v = (int)(float)(((double)a->targetColor[k] - (double)st->colorStart[k]) * (double)n +
+			                     (double)st->colorStart[k]);
+			sh[k] = (uint8_t)(255 - (v < 0 ? 0 : v > 255 ? 255 : v)); // (Color's constructor clamps)
+		}
+	}
 	switch (actionKind(a)) {
 	case CS_WAIT:
 		st->timer += dt;

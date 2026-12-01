@@ -3178,6 +3178,8 @@ static bool characterActor(const Character* c, int row, bool shadow, StageActor*
 		out->charOverlayDX = c->overlayOffset.x;
 		out->charOverlayDY = c->overlayOffset.y - c->overlayOffset.z;
 	}
+	if (c->animShade[0] | c->animShade[1] | c->animShade[2]) // (Animator.AnimColor: a cutscene's ColorFade, its main frame only)
+		out->multiply = C2D_Color32(255 - c->animShade[0], 255 - c->animShade[1], 255 - c->animShade[2], 255);
 	actorFlash(&c->flash, out);
 	return true;
 }
@@ -3788,7 +3790,9 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				self->shadowMask = gStatueMask.ok ? &gStatueMask : NULL;
 			}
 			// StatueOfTyranny.Render: its back arm (at its own place, behind it), then over it Krang, the antenna, its effect
-			// and its front arm (at its own place); its arms flash with it
+			// and its front arm (at its own place); its arms flash with it (TintedFlashEffect.Render(arm.Animator): its own
+			// flash, not the layer's before)
+			const StageActor* body = &out[selfIndex];
 			for (int k = 0; ok && k < 5 && n + 1 < max; k++) {
 				float lx, ly, lz;
 				const Animator* la = enemyStatueLayer(en, k, &lx, &ly, &lz);
@@ -3803,8 +3807,8 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				}
 				n++;
 				out[n] = (StageActor){ .set = ls, .frame = animatorFrame(la), .x = lx, .y = ly, .z = lz, .flipX = o->flipped,
-				                       .layer = a->layer, .tinted = arm && a->tinted, .tint = a->tint, .tintBlend = a->tintBlend,
-				                       .flashMode = a->flashMode };
+				                       .layer = a->layer, .tinted = arm && body->tinted, .tint = body->tint,
+				                       .tintBlend = body->tintBlend, .flashMode = body->flashMode };
 				if (arm) { // (an arm: a BasicShadowAnimatedGameObject, its shadow's floor never set: 0)
 					out[n].shadow = true;
 					out[n].floorHeight = 0;

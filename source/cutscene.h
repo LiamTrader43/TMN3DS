@@ -26,6 +26,7 @@ typedef struct {
 	Vec3    start, end; // EasingTranslation; Hop
 	int     loopCounter;
 	uint8_t bgStart[4], fgStart[4]; // FadePlayfieldAmbientColors (its start colors, which it changes)
+	uint8_t colorStart[3];          // ColorFade: its cast's animator color (RGB) as it started
 	bool    startsSet;
 	// Hop: its phase, animations, and its SplinePositionTween
 	int     hopPhase;

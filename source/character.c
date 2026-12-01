@@ -3012,6 +3012,7 @@ void charReset(Character* c, Scene* s)
 	animatorReset(&c->anim);
 	c->animRotation = 0; // (AnimatedObject2d.Reset)
 	c->textureFade = 0; // (its AnimColor)
+	memset(c->animShade, 0, sizeof(c->animShade));
 	c->anim.onEvent = onAnimationEvent;
 	c->anim.eventCtx = c;
 	// (Character.Reset: the overlay animator restarted on its animation, then stopped; the equipment's the same)

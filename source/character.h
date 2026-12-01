@@ -358,6 +358,8 @@ struct Character {
 	float              tossScaleTimer, tossScaleStepCount;
 	const char*        renderLayer;       // OverrideRenderPriority's layer name, or NULL for the default
 	float              textureFade;       // SetTextureColor's (White * (1 - this): survival's boss fade); drawing only
+	uint8_t            animShade[3];      // 255 - Animator.AnimColor's RGB (a cutscene's ColorFade: the final boss's
+	                                      // outro); all 0: white, as it is; drawing only
 	bool               shadowVisible;     // _shadow.Visible (ToggleShadow); drawing only
 	int8_t             canAutoScrollOverride; // CanAutoScrollOverride (-1: none)
 } CACHE_ALIGNED;
