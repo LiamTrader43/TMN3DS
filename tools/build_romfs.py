@@ -41,30 +41,75 @@ if os.name == "nt" and getattr(sys, "frozen", False):
 
 
 
-def memory_available_gb():
-    """The memory free for the jobs (Windows; elsewhere a guess)"""
+GB = 1073741824
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total", ctypes.c_uint64),
+                    ("avail", ctypes.c_uint64), ("pageTotal", ctypes.c_uint64), ("pageAvail", ctypes.c_uint64),
+                    ("virtTotal", ctypes.c_uint64), ("virtAvail", ctypes.c_uint64), ("extAvail", ctypes.c_uint64)]
+
+    class _ProcessMemory(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("pageFaults", wintypes.DWORD), ("peakWorkingSet", ctypes.c_size_t),
+                    ("workingSet", ctypes.c_size_t), ("quotaPeakPaged", ctypes.c_size_t),
+                    ("quotaPaged", ctypes.c_size_t), ("quotaPeakNonPaged", ctypes.c_size_t),
+                    ("quotaNonPaged", ctypes.c_size_t), ("pagefile", ctypes.c_size_t),
+                    ("peakPagefile", ctypes.c_size_t)]
+
+    _GetProcessMemoryInfo = ctypes.windll.kernel32.K32GetProcessMemoryInfo
+    _GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+
+
+def memory_status_gb():
+    """The PC's memory and what's free of it, GB (Windows; elsewhere a guess)"""
     if os.name == "nt":
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total", ctypes.c_uint64),
-                        ("avail", ctypes.c_uint64), ("pageTotal", ctypes.c_uint64), ("pageAvail", ctypes.c_uint64),
-                        ("virtTotal", ctypes.c_uint64), ("virtAvail", ctypes.c_uint64), ("extAvail", ctypes.c_uint64)]
-
-        st = Status()
-        st.length = ctypes.sizeof(Status)
+        st = _MemoryStatus()
+        st.length = ctypes.sizeof(st)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-            return st.avail / 1073741824
-    return 8.0
+            return st.total / GB, st.avail / GB
+    return 16.0, 8.0
+
+
+def memory_available_gb():
+    """The memory free for the jobs, GB"""
+    return memory_status_gb()[1]
+
+
+def memory_spare_gb():
+    """The memory a build leaves for the rest of the PC, GB: MEMORY_SPARE_SHARE of it, MEMORY_SPARE_MIN_GB at least"""
+    return max(MEMORY_SPARE_MIN_GB, memory_status_gb()[0] * MEMORY_SPARE_SHARE)
+
+
+def process_memory_gb(p):
+    """The memory a job's process (a Popen) takes now, GB: its working set (0 when it can't tell)"""
+    if os.name == "nt" and p is not None:
+        m = _ProcessMemory()
+        m.cb = ctypes.sizeof(m)
+        try:
+            if _GetProcessMemoryInfo(int(p._handle), ctypes.byref(m), m.cb):
+                return m.workingSet / GB
+        except (AttributeError, OSError, ValueError):  # (the process gone: its handle closed)
+            pass
+    return 0.0
 
 
 # How many jobs at once: up to these, as long as the memory they take (each job's "mem": about the most it was seen to
-# take, in GB) fits in what's free as the step starts, less MEMORY_RESERVE_GB for the rest of the PC; one at least.
+# take, in GB) fits, with the spare left for the rest of the PC (memory_spare_gb), both in what was free as the step
+# started and in what's free as the job would start; one at least.
 # (TMNTExtract's jobs that set up a scene or a menu take 1.3-2.3 GB, its others little; a packer 0.1-1 GB.)
+# (1.0.1 left 0.75 GB: a 16 GB PC with lots free ran 6 scene exports at once, used every bit and froze for a minute
+# while Windows swapped to disk.)
 CORES = os.cpu_count() or 4
 EXPORT_WORKERS = max(2, min(CORES // 2, 12))
 PACK_WORKERS = max(2, min(CORES, 20))
-MEMORY_RESERVE_GB = 0.75
+MEMORY_SPARE_SHARE = 0.15
+MEMORY_SPARE_MIN_GB = 2.5
+# (the jobs' processes below normal priority: the PC stays usable while the build has every core busy; the programs
+# they start, tex3ds, ffmpeg and the rest, get the same)
+JOB_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 
 def script_command(script, args):
@@ -290,8 +335,9 @@ class Build:
             return "cancelled"
         p = subprocess.Popen(job["cmd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                              errors="replace", env=dict(os.environ, **job["env"]),
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | JOB_PRIORITY)
         procs.add(p)
+        job["proc"] = p  # (parallel looks at what it takes)
         tail = []
         try:
             for line in p.stdout:
@@ -318,22 +364,42 @@ class Build:
             if j.get("group"):
                 left[j["group"]] = left.get(j["group"], 0) + 1
         procs, failed, done, broken = set(), [], [0], set()
-        budget = memory_available_gb() - MEMORY_RESERVE_GB
+        spare = memory_spare_gb()
+        budget = memory_available_gb() - spare
         running = [0, 0.0]  # (jobs, their memory)
+        started = {}  # (id: a running job)
         cond = threading.Condition()
+
+        def free_now():
+            """What's free for another job now: the PC's free memory less the spare and what the running jobs may
+            still grow by (each up to its "mem"; one whose process hasn't started yet by all of it)"""
+            growth = sum(max(0.0, j.get("mem", 0) - process_memory_gb(j.get("proc"))) for j in started.values())
+            return memory_available_gb() - spare - growth
 
         def take():
             """The next job that can start (None: none left), waiting for one if they all wait for a group or for
             memory"""
             with cond:
                 while pending:
+                    free = None
                     for j in pending:
-                        if not left.get(j.get("after"), 0) and (not running[0] or running[1] + j.get("mem", 0) <= budget):
-                            pending.remove(j)
-                            running[0] += 1
-                            running[1] += j.get("mem", 0)
-                            return j
-                    cond.wait()
+                        if left.get(j.get("after"), 0):
+                            continue
+                        mem = j.get("mem", 0)
+                        if running[0]:  # (the first always starts)
+                            if running[1] + mem > budget:
+                                continue
+                            if free is None:
+                                free = free_now()
+                            if mem > free:
+                                continue
+                        pending.remove(j)
+                        running[0] += 1
+                        running[1] += mem
+                        started[id(j)] = j
+                        return j
+                    # (a job finishing wakes it; the PC's memory freeing up doesn't, so that's looked at each second)
+                    cond.wait(1.0)
                 return None
 
         def worker():
@@ -348,6 +414,8 @@ class Build:
                     done[0] += 1
                     running[0] -= 1
                     running[1] -= job.get("mem", 0)
+                    del started[id(job)]
+                    job.pop("proc", None)
                     if err:
                         failed.append(err)
                         if job.get("group"):
@@ -786,8 +854,9 @@ def run(b, first=None, only=None, progress=None):
               "survival", "survival_stage"):
         os.makedirs(b.ext(d), exist_ok=True)
     started = time.time()
-    b.log("(up to %d jobs at once exporting, %d packing, in %.1f GB of free memory)" % (
-        EXPORT_WORKERS, PACK_WORKERS, memory_available_gb()))
+    total, free = memory_status_gb()
+    b.log("(up to %d jobs at once exporting, %d packing, in %.1f GB of free memory of %.1f, keeping %.1f GB spare)" % (
+        EXPORT_WORKERS, PACK_WORKERS, free, total, memory_spare_gb()))
     for i, (key, title, fn) in enumerate(steps):
         if progress:
             progress(i, len(steps), title)

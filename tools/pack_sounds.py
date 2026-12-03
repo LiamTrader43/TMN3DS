@@ -44,6 +44,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 import numpy as np
 
@@ -231,26 +232,43 @@ def write_file(path, data):
     tmp = "%s.%d.tmp" % (path, os.getpid())
     with open(tmp, "wb") as f:
         f.write(data)
-    for attempt in range(20):
+    for attempt in range(100):
         try:
             os.replace(tmp, path)
             return
-        except PermissionError:  # (another process replacing it this instant)
-            import time
+        except PermissionError:  # (another process replacing it this instant, or a virus scanner looking at it)
             time.sleep(0.05)
     os.replace(tmp, path)
 
 
 def cached(key, make):
-    """make() -> bytes, kept in SOUND_CACHE under key (when it's set)"""
+    """make() -> bytes, kept in SOUND_CACHE under key (when it's set). Several processes pack at once and often need the
+    same sound (a boss's music, the shared sounds): one that finds it there reads it; the others make it and put it
+    there only if it isn't yet (never over another's copy: on Windows, opening a file while another process replaces
+    it fails, Errno 13, which stopped 1.0.1 builds). Same key, same bytes, so whichever copy is there will do."""
     if not CACHE:
         return make()
     path = os.path.join(CACHE, key)
-    if os.path.exists(path):
-        return open(path, "rb").read()
-    data = make()
+    for attempt in range(50):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            break
+        except PermissionError:  # (a virus scanner looking at it this instant: tried again for a few seconds)
+            time.sleep(0.1)
+    data = make()  # (not there, or it couldn't be read: made here)
     os.makedirs(CACHE, exist_ok=True)
-    write_file(path, data)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        os.rename(tmp, path)  # (on Windows only if it isn't there yet)
+    except OSError:  # (another process put it there first)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
     return data
 
 

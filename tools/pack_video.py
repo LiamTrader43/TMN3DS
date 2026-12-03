@@ -31,6 +31,7 @@ FRAME_BYTES = (WIDTH // 8) * (HEIGHT // 8) * TILE_BYTES
 MAGIC, VERSION = b"TETC", 1
 HEADER_BYTES = 32  # (VideoHeader: magic, then version, width, height, fps (u16), frame count, frame bytes (u32), reserved)
 BATCH = 64
+TEX3DS_AT_ONCE = 16  # (at most, fewer with fewer cores: each takes ~15 MB, and the build's other jobs run beside it)
 
 
 def frames(src):
@@ -72,7 +73,8 @@ def main():
     out = os.path.join(romfs_dir, "video", VIDEO + ".etc")
     tmp_out = "%s.%d.tmp" % (out, os.getpid())
     count = 0
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(os.cpu_count() or 4) as pool, open(tmp_out, "wb") as o:
+    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(min(os.cpu_count() or 4, TEX3DS_AT_ONCE)) as pool, \
+            open(tmp_out, "wb") as o:
         o.write(bytes(HEADER_BYTES))  # (the header once the frames are counted)
         batch = []
         for f in frames(src):  # (a batch at a time: not every frame in memory at once)
