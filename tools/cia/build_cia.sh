@@ -7,7 +7,7 @@
 # Another build's output by its name (make BUILD=build_playtest TARGET=TMN3DS_Playtest PLAYTEST=1, then
 # sh tools/cia/build_cia.sh TMN3DS_Playtest): its own title, installed beside the other.
 #
-# Its version (FBI shows it): VERSION, 1.0.1 unless set (VERSION=1.0.2 sh tools/cia/build_cia.sh).
+# Its version (FBI shows it): VERSION, 1.0.2 unless set (VERSION=1.0.3 sh tools/cia/build_cia.sh).
 #
 # Its HOME Menu banner: tools/cia/banner.cgfx, the picture tools/cia/banner.png (256x128, from docs/banner.png) as
 # tools/cia/make_banner_cgfx.py makes it (in RGB565: bannertool's own RGBA4 bands the dark shadows; run it again when
@@ -16,7 +16,7 @@ set -e
 export DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
 cd "$(dirname "$0")/../.."
 TARGET=${1:-TMN3DS}
-VERSION=${VERSION:-1.0.1}
+VERSION=${VERSION:-1.0.2}
 # (makerom's -ver: the title version, major << 10 | minor << 4 | micro)
 ver=$(echo "$VERSION" | awk -F. '{ printf "%d", ($1 * 1024) + ($2 * 16) + $3 }')
 TOOLS=$DEVKITPRO/tools/bin
