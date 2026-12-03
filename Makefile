@@ -89,8 +89,8 @@ ifneq ($(SURVIVAL_TEST),)
 CFLAGS	+=	-DSURVIVAL_TEST
 endif
 # VERSION: the port's version on the title screen and the main menu (tools/cia/build_cia.sh gives the CIA the same;
-# 1.0.0 unless set: make VERSION=1.0.1)
-VERSION	?=	1.0.0
+# 1.0.1 unless set: make VERSION=1.0.2)
+VERSION	?=	1.0.1
 CFLAGS	+=	-DTMN_VERSION=\"$(VERSION)\"
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11

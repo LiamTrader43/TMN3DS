@@ -171,7 +171,7 @@ from the PNG (run it again when the PNG changes). In devkitPro's shell:
 sh tools/cia/build_cia.sh
 ```
 
-This builds `TMN3DS.cia`, version 1.0.0 (`VERSION=x.y.z sh tools/cia/build_cia.sh` for another).
+This builds `TMN3DS.cia`, version 1.0.1 (`VERSION=x.y.z sh tools/cia/build_cia.sh` for another).
 
 ### The game data
 
