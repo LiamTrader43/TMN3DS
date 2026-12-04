@@ -401,6 +401,7 @@ def main():
             scene_obj = src_i - level["rooms"][scene_room]["first"]
             for o in pl["objects"]:
                 o["room"] = scene_room
+                o["copyOf"] = src_i  # (the scene object it's a copy of)
         pool_index[key] = len(pools)
         pools.append(lf.pack(lf.POOL_FIELDS, {"@key": key, "@firstObject": scene_count + len(pooled),
                                               "@count": len(pl["objects"]), "@sceneObject": scene_obj,
@@ -503,8 +504,8 @@ def main():
                 values["@ktGrudgeHitCountNormal"] = p["GrudgeHitCountNormal"]
                 values["@ktGrudgeHitCountEnraged"] = p["GrudgeHitCountEnraged"]
             if o["type"] == "MotherMouser":
-                values["@mouserSpawnMaxInstances"] = p["MouserSpawnMaxInstances"]["Values"][0]  # (MultiplayerInt.Get)
-                values["@mousersToSpawn"] = p["MousersToSpawn"]["Values"][0]
+                values["@mouserSpawnMaxInstances"] = p["MouserSpawnMaxInstances"]["Values"]  # (MultiplayerInt: 1 to 6 players)
+                values["@mousersToSpawn"] = p["MousersToSpawn"]["Values"]
                 values["@survivalLifetimeSpawnMaxInstances"] = p.get("SurvivalLifetimeSpawnMaxInstances", 20)
                 values["@mouserSpawnPool"] = pool_index.get(p.get("MouserSpawnPath") or "", -1)
             values["@slideAnim"] = p.get("SlideAnim") or "MotorcycleFall"
@@ -513,6 +514,9 @@ def main():
             assert not lanes or p.get("AimAtPlayer"), "FootMotorcycle LanesY isn't ported"
             values["@laneCount"] = len(lanes)
             values["@spawnCoordinator"] = name_index.get(o.get("spawnCoordinator"), -1) if o.get("spawnCoordinator") else -1
+            orig = level["objects"][o["copyOf"]] if "copyOf" in o else None
+            values["@spawnCoordinatorCopyOf"] = (name_index.get(orig.get("spawnCoordinator"), -1)
+                                                 if orig and orig.get("spawnCoordinator") else -1)
             values["@initialAnim"] = o.get("animatorAnim") or ""
             values["@rank2OverlayAnimSet"] = anim_or_empty(p.get("Rank2OverlayAnimationSet"))
             values["@rank3OverlayAnimSet"] = anim_or_empty(p.get("Rank3OverlayAnimationSet"))
@@ -538,7 +542,7 @@ def main():
                 for k in ("GrudgeHitCountNormal", "GrudgeHitCountEnraged", "GrudgeRememberDurationNormal",
                           "GrudgeRememberDurationEnraged"):
                     if k in p:  # (a BossHenchman's: not the statue's)
-                        bv["@" + k[0].lower() + k[1:]] = p[k]["Values"][0]  # (MultiplayerInt/Float.Get: one player)
+                        bv["@" + k[0].lower() + k[1:]] = p[k]["Values"]  # (MultiplayerInt/Float: 1 to 6 players)
                 bv["@bossPostDeathWaitDuration"] = level["gameSettings"]["BossPostDeathWaitDuration"]
                 bv["@blastFXAnimSet"] = anim_or_empty(p.get("BlastFXAnimationSet") or
                                                       (p.get("SpecialFXAnimationPath") if o["type"] == "Wingnut" else None))
@@ -553,7 +557,7 @@ def main():
                     bv["@ratPiedPiperPool"] = pool_index.get(p.get("RatPiedPiperTemplatePath") or "", -1)
                     bv["@ratOwnedPool"] = pool_index.get("Player0:" + (p.get("RatTemplatePath") or ""), -1)
                     bv["@fluteNotesFXPath"] = "FX\\FluteNotes"
-                    bv["@maxRatsSpawned"] = p["MaxRatsSpawned"]["Values"][0]  # (MultiplayerInt.Get)
+                    bv["@maxRatsSpawned"] = p["MaxRatsSpawned"]["Values"]  # (MultiplayerInt: 1 to 6 players)
                 if o["type"] == "Tokka":  # (its spinning shell, as Groundchuck's bull charge)
                     bv["BullChargeTurnSpeedFactor"] = p["SpinningShellTurnSpeedFactor"]
                     bv["BullChargeSpeedY"] = p["SpinningShellSpeedY"]
@@ -1055,7 +1059,7 @@ def main():
         values["@infoMenuStarAColor"] = info.get("MenuStarAColor", [255, 255, 255, 255])
         values["@infoSpawnIDBaseColor"] = info.get("PlayerSpawnIDBaseColor", [255, 255, 255, 255])
         values["@infoSpawnIDFlashColor"] = info.get("PlayerSpawnIDFlashColor", [255, 255, 255, 255])
-        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound', 'FallInManholeSound', 'BittenSound', 'SwangAroundSound', 'RevivingSound']:
+        for k in ['ShoulderThrowSound', 'ComboFinisherSound', 'SpawnSound', 'TauntSound', 'KOSound', 'VictorySound', 'KnockDown', 'LevelIntroSound', 'NinjaPowerDepletedSound', 'ActivateTrap', 'PizzaPickupSound', 'NinjaPowerPizzaPickupSound', 'SuperPizzaPickupSound', 'SushiPickupSound', 'FallInManholeSound', 'BittenSound', 'SwangAroundSound', 'RevivingSound', 'CoopAttackSound', 'CoopAttackReplySound']:
             values["@info" + k] = info.get(k) or ""
         values["@superJumpFXAnimation"] = info.get("SuperJumpFXAnimation", "")
         values["@specialFlashColor"] = info.get("SpecialFlashColor", [0, 0, 255, 255])

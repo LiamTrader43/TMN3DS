@@ -18,10 +18,11 @@
 #include "fx.h"
 #include "survival.h"
 
-// WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty).
+// WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty: PlayerManager's, in the scene yet
+// or not; survival's highest so far, the same while it's one player).
 static int currentDifficulty(const Scene* s)
 {
-	int n = s->playerCount;
+	int n = sceneSessionPlayers(s);
 	return n <= 1 ? 1 : n <= 3 ? 2 : 4;
 }
 

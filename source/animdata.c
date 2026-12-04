@@ -334,22 +334,29 @@ uint32_t animatorFrame(const Animator* a)
 	return a->set->anims[a->anim].firstFrame + a->frame;
 }
 
-float animTimeUntilMessage(const Animator* a, const char* message)
+float animTimeUntilMessageIn(const AnimSet* set, int anim, const char* message)
 {
-	const TanmAnim* an = &a->set->anims[a->anim];
+	if (!set || anim < 0 || anim >= (int)set->hdr->animCount)
+		return -1;
+	const TanmAnim* an = &set->anims[anim];
 	for (int f = 0; f < an->frameCount; f++) {
-		const TanmFrame* fr = &a->set->frames[an->firstFrame + f];
+		const TanmFrame* fr = &set->frames[an->firstFrame + f];
 		for (int i = 0; i < fr->msgCount; i++) {
-			const TanmMsg* m = &a->set->msgs[fr->msgFirst + i];
-			if (m->kind == TANM_MSG_EVENT && !strcmp(animString(a->set, m->data), message)) {
+			const TanmMsg* m = &set->msgs[fr->msgFirst + i];
+			if (m->kind == TANM_MSG_EVENT && !strcmp(animString(set, m->data), message)) {
 				float t = 0;
 				for (int k = 0; k < f; k++)
-					t += a->set->frames[an->firstFrame + k].duration;
+					t += set->frames[an->firstFrame + k].duration;
 				return t;
 			}
 		}
 	}
 	return -1;
+}
+
+float animTimeUntilMessage(const Animator* a, const char* message)
+{
+	return animTimeUntilMessageIn(a->set, a->anim, message);
 }
 
 float animCurrentDuration(const Animator* a)

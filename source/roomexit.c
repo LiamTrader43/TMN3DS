@@ -37,9 +37,13 @@ static void doRoomExit(RoomExit* x, Scene* s)
 {
 	Random r;
 	randomSeed(&r, (int)sceneRandomNext(s, "RoomExit.DoRoomExit")); // RoomExitExtraInfo.GeneratePlayerDelays
-	float delay0 = (float)randomDouble(&r);                           // (player 0's; the rest are other players')
-	for (int i = 0; i < s->playerCount; i++)
-		playerStartRoomExit(s->players[i], x->data, delay0);
+	float delays[ENGINE_MAX_PLAYERS];                                  // (one per player the game allows, PlayerID order)
+	for (int i = 0; i < ENGINE_MAX_PLAYERS; i++)
+		delays[i] = (float)randomDouble(&r);
+	// (MessageSystem.SendMessage goes through the links newest first: the players in reverse of their spawning, each
+	// drawing its own steps' spots)
+	for (int i = s->playerCount - 1; i >= 0; i--)
+		playerStartRoomExit(s->players[i], x->data, delays[s->players[i]->playerId % ENGINE_MAX_PLAYERS]);
 	for (int i = 0; i < s->objectCount; i++) // (Bumper.ProcessMessage 114: its body off, so everyone walks out)
 		if (s->objects[i]->kind == OBJ_BUMPER)
 			((Bumper*)s->objects[i])->bodyEnabled = false;

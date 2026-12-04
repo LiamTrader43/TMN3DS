@@ -15,6 +15,7 @@ typedef struct SlashState {
 	bool               checkGrab, hasGrabbedPlayer, grabSwingFaceUp, skipOutcome;
 	int                grabSwingCount, grabSwingMaxCount, shellDefenseBounceCount;
 	Player*            grabTarget;
+	Player*            playerToThrowTo; // (GetPlayerInCone's, at his grab's end)
 	float              deadlyCollapseSpawnTimer;
 	int                stalactitesToSpawn, stalactiteSpawnCount;
 	float              stalactitePositions[SLASH_MAX_STALACTITES][2];
@@ -306,8 +307,11 @@ static bool slashOnAnimationEvent(Enemy* e, Scene* s, const char* event)
 {
 	SlashState* sl = SL(e);
 	if (!strcmp(event, "ThrowPlayer")) {
-		if (sl->grabTarget) // (no one else in his cone to throw at: straight ahead)
-			slashThrowTarget(e, s, e->c.obj.flipped ? -1.0f : 1.0f, 0);
+		if (sl->grabTarget) { // (ahead, or at the player to throw to if it's still in his cone)
+			float dx, dy;
+			throwDirection(e, sl->playerToThrowTo, BD(e)->slashGrabThrowRange, BD(e)->slashGrabThrowAngle, &dx, &dy);
+			slashThrowTarget(e, s, dx, dy);
+		}
 		return true;
 	}
 	if (!strcmp(event, "Throw")) {
@@ -509,7 +513,8 @@ static void slashStateGrab(Enemy* e, Scene* s, int step, float dt)
 	}
 }
 
-// Slash.StateGrabEnd: he turns to throw toward the middle of the screen, and lets go (his ThrowPlayer)
+// Slash.StateGrabEnd: he turns to throw toward a player to throw at, or the middle of the screen, and lets go (his
+// ThrowPlayer)
 static void slashStateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 {
 	(void)dt;
@@ -518,12 +523,7 @@ static void slashStateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR: {
 		charResetSpeed(c);
-		float vx = s->camera->x + CAMERA_FRAME_W / 2.0f - pos(e).x; // (GetPlayerInCone: no other player)
-		if ((c->obj.flipped || !(vx > 0)) && (!c->obj.flipped || !(vx < 0))) {
-			charSetFlipped(c, !c->obj.flipped);
-			if (sl->grabTarget)
-				charSetFlipped(&sl->grabTarget->c, !sl->grabTarget->c.obj.flipped);
-		}
+		sl->playerToThrowTo = grabEndTurnToThrow(e, s, sl->grabTarget, BD(e)->slashGrabThrowRange, BD(e)->slashGrabThrowAngle);
 		if (sl->grabTarget)
 			playerPreEndRatKingGrab(sl->grabTarget);
 		c->hasArmorNoKO = true;

@@ -301,6 +301,15 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		if (bt && !strncmp(site, bt, strlen(bt)))
 			scnSiteBreak(site);
 	}
+	// "<site>|<caller>": the port says which caller this call came from (the one to take when the game's JIT
+	// inlined it there and two such callers draw the same frame)
+	char siteBuf[128];
+	const char* hint = strchr(site, '|');
+	if (hint) {
+		snprintf(siteBuf, sizeof(siteBuf), "%.*s", (int)(hint - site), site);
+		site = siteBuf;
+		hint++;
+	}
 	site = particleKey(site);
 	SiteQueue* q = queueFor(site, false);
 	q = q ? q : queueFor(site, true);
@@ -399,6 +408,13 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		{ "FX.Reset", "GameObjectPoolManager.SpawnObject" },
 		{ "Helpers.Shuffle", "Boss.UpdateSummons" }, // (its summons' shuffle, once inlined)
 	};
+	if (hint && (q->next >= q->count || q->frames[q->next] != gFrame)) {
+		SiteQueue* c = queueFor(hint, false);
+		if (c && c->next < c->count && c->frames[c->next] == gFrame) {
+			q->used = true;
+			q = c;
+		}
+	}
 	if (q->next >= q->count || q->frames[q->next] != gFrame)
 		for (unsigned i = 0; i < sizeof(kInlinedCallers) / sizeof(kInlinedCallers[0]); i++) {
 			SiteQueue* c = strcmp(site, kInlinedCallers[i].site) ? NULL : queueFor(kInlinedCallers[i].caller, false);
@@ -472,7 +488,8 @@ static const char* kCharColumns[C_COUNT] = { "id", "active", "x", "y", "z", "spe
 	"body", "mask", "localTimer", "target", "slot", "visible", "delay", "index" };
 
 typedef struct {
-	const float* head;
+	const float* in;       // (every player's input, P1 first: H_AX..H_PRESSED each)
+	const float* head;     // (H_AX..H_PRESSED: the last player's input; H_CAMX on: the camera and the rest)
 	int          nblocks;
 	const float* blocks;   // 4 per block
 	int          nwave;
@@ -484,6 +501,7 @@ typedef struct {
 } Row;
 
 typedef struct {
+	int     players;   // (v4: the co-op run's; v3: one)
 	int     frames;
 	Row*    rows;
 	char**  types;
@@ -494,11 +512,23 @@ static void loadTrace(const char* path, Trace* t)
 {
 	size_t size;
 	uint8_t* d = readAll(path, &size);
-	if (((uint32_t*)d)[0] != 0x4E435354u || ((int32_t*)d)[1] != 3) {
-		fprintf(stderr, "%s: not a TSCN v3 trace\n", path);
+	// (v4: a co-op run, its player count after the spawn, each row's input every player's)
+	int version = ((int32_t*)d)[1];
+	if (((uint32_t*)d)[0] != 0x4E435354u || (version != 3 && version != 4)) {
+		fprintf(stderr, "%s: not a TSCN v3 or v4 trace\n", path);
 		exit(2);
 	}
 	size_t p = 8 + 12;
+	t->players = 1;
+	if (version == 4) {
+		t->players = *(int32_t*)(d + p);
+		p += 4;
+		if (t->players < 1 || t->players > SCENE_MAX_PLAYERS) {
+			fprintf(stderr, "%s: %d players\n", path, t->players);
+			exit(2);
+		}
+	}
+	int extraIn = (t->players - 1) * H_CAMX; // (the other players' inputs before the camera)
 	t->frames = *(int32_t*)(d + p);
 	p += 4;
 	t->rows = calloc((size_t)t->frames, sizeof(Row));
@@ -508,8 +538,9 @@ static void loadTrace(const char* path, Trace* t)
 		const float* r = (const float*)(d + p);
 		p += (size_t)n * 4;
 		Row* row = &t->rows[f];
-		row->head = r;
-		int k = H_COUNT;
+		row->in = r;
+		row->head = r + extraIn;
+		int k = extraIn + H_COUNT;
 		row->nblocks = (int)r[k++];
 		row->blocks = r + k;
 		k += row->nblocks * 4;
@@ -612,12 +643,39 @@ static CameraObject gCamObjs[MAX_ROOMS];
 static CollisionMap gMaps[MAX_ROOMS];
 static int          gRoomCount, gRoomFirst[MAX_ROOMS], gRoomObjects[MAX_ROOMS];
 
-// The player, brought in by the intro cutscene (Scene2d.SpawnPlayer).
-static Player gPlayer;
-static bool gPlayerAdded;
-static const TchrCharacter* gChr;
+// The players (P1 first: the command line's character, then SCNCOOP's, as the oracle's co-op run joined them), each
+// brought in by the scene's spawner (Scene2d.SpawnPlayer by its PlayerID), with its info carried from room to room
+// (each room spawns its own player).
+typedef struct {
+	Player               p;
+	bool                 added;     // (in the scene: Scene2d._players has it)
+	const TchrCharacter* chr;
+	const AnimSet*       set;
+	bool                 carrying;
+	PlayerCarry          carry;
+	char                 tag[64];   // (the trace's "|POOLED_<character>_")
+	int                  traceIndex; // (its scene list index in the trace, from when it's there)
+	bool                 livesSet;
+} StagePlayer;
+static StagePlayer gPlayers[SCENE_MAX_PLAYERS];
+static int gPlayerTotal = 1;
+// (P1: the survival and How To Play runs' one player)
+#define gPlayer gPlayers[0].p
+#define gPlayerAdded gPlayers[0].added
+#define gChr gPlayers[0].chr
+#define gPlayerSet gPlayers[0].set
+#define gCarrying gPlayers[0].carrying
+#define gCarry gPlayers[0].carry
 static const TchrHeader* gChars;
-static const AnimSet* gPlayerSet;
+
+// (which of our players the trace's "<class>|POOLED_<character>_<n>" is: -1 for none)
+static int playerForType(const char* type)
+{
+	for (int i = 0; i < gPlayerTotal; i++)
+		if (gPlayers[i].tag[0] && strstr(type, gPlayers[i].tag))
+			return i;
+	return -1;
+}
 static const AttackList* gAttacks;
 static const uint8_t* gLvl;
 static const char* gRomfs;
@@ -632,7 +690,7 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
 	const LvlPool* pd = (const LvlPool*)(gLvl + lh->poolsOffset) + pool;
 	const LvlObject* t = (const LvlObject*)(gLvl + lh->objectsOffset) + pd->firstObject;
-	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX)
+	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX && t->kind != LVL_OBJ_ENEMY)
 		return 0;
 	size_t base = strlen(t->name);
 	const char* us = strrchr(t->name, '_');
@@ -650,6 +708,24 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 				o = &p->c.obj;
 			} else {
 				free(p);
+			}
+		} else if (t->kind == LVL_OBJ_ENEMY) { // (co-op: more spawned than one player's pool has, Mother Mouser's mousers)
+			const LvlEnemy* data = (const LvlEnemy*)(gLvl + lh->enemiesOffset) + t->data;
+			Enemy* en = calloc(1, sizeof(Enemy));
+			if (en && name) {
+				enemyInit(en, data, t, loadSet(gRomfs, data->e.animSet),
+				          data->e.equipmentAnimSet[0] ? loadSet(gRomfs, data->e.equipmentAnimSet) : NULL,
+				          (const LvlEquipPair*)(gLvl + lh->equipPairsOffset), gGrowAttacks, s);
+				if (data->e.shieldAnimSet[0])
+					enemyInitShield(en, loadSet(gRomfs, data->e.shieldAnimSet));
+				if (data->e.boss >= 0 && (uint32_t)data->e.boss < lh->bossCount) {
+					const LvlBoss* bd = (const LvlBoss*)(gLvl + lh->bossesOffset) + data->e.boss;
+					const char* overlay = bd->blastFXAnimSet[0] ? bd->blastFXAnimSet : bd->bxShieldAnimSet[0] ? bd->bxShieldAnimSet : bd->stSpecialFXAnimSet[0] ? bd->stSpecialFXAnimSet : bd->cdPOVAnimSet;
+					enemyInitBoss(en, bd, overlay[0] ? loadSet(gRomfs, overlay) : NULL, gGrowAttacks);
+				}
+				o = &en->c.obj;
+			} else {
+				free(en);
 			}
 		} else if (t->kind == LVL_OBJ_FX) {
 			const LvlFX* data = (const LvlFX*)(gLvl + lh->fxOffset) + t->data;
@@ -681,10 +757,8 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 	return made;
 }
 
-// The stage's rooms going from one to the next, and the player's info carried over (each room spawns its own player).
+// The stage's rooms going from one to the next (the players' infos carried over: StagePlayer).
 static StageRooms  gStage;
-static bool        gCarrying;
-static PlayerCarry gCarry;
 
 static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
 {
@@ -695,31 +769,34 @@ static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
 static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id != 0 || gPlayerAdded)
+	if (id < 0 || id >= gPlayerTotal || gPlayers[id].added)
 		return false;
-	if (gCarrying && gCarry.keepsPushback) // (the same pooled object: its factor as it is now, SetActiveModifier's)
-		gCarry.pushbackSpeedFactor = gPlayer.c.pbSpeedFactor;
+	StagePlayer* sp = &gPlayers[id];
+	Player* p = &sp->p;
+	if (sp->carrying && sp->carry.keepsPushback) // (the same pooled object: its factor as it is now, SetActiveModifier's)
+		sp->carry.pushbackSpeedFactor = p->c.pbSpeedFactor;
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
-	playerInit(&gPlayer, gChr, &gChars->settings, gPlayerSet, gAttacks, s, NULL, NULL);
+	playerInit(p, sp->chr, &gChars->settings, sp->set, gAttacks, s, NULL, NULL);
+	p->playerId = id;
 	const LvlPlayerClass* classes = (const LvlPlayerClass*)(gLvl + lh->playerClassesOffset);
 	for (uint32_t k = 0; k < lh->playerClassCount; k++)
-		if (!strcmp(classes[k].name, gChr->name))
-			playerSetClass(&gPlayer, &classes[k]);
+		if (!strcmp(classes[k].name, sp->chr->name))
+			playerSetClass(p, &classes[k]);
 	// (SCNSTORY: the hero's power level SCNPL and score SCNSCORE, as the oracle's save had them)
 	if (s->story)
-		playerSetStoryProgress(&gPlayer, getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0,
+		playerSetStoryProgress(p, getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0,
 		                       getenv("SCNSCORE") ? atoi(getenv("SCNSCORE")) : 0);
 	// (survival's start: the hero's crystals' bonuses, SCNCRYSTALS as the oracle's save had them: a fresh save's none)
-	if (gSurvival && !gCarrying)
-		playerSetSurvivalStats(&gPlayer, gSurvival->data, getenv("SCNCRYSTALS") ? atoi(getenv("SCNCRYSTALS")) : 0,
+	if (gSurvival && !sp->carrying)
+		playerSetSurvivalStats(p, gSurvival->data, getenv("SCNCRYSTALS") ? atoi(getenv("SCNCRYSTALS")) : 0,
 		                       gSurvival->info->kidsMode);
-	if (gCarrying)
-		playerApplyCarry(&gPlayer, &gCarry);
-	playerLinkMessages(&gPlayer);
-	playerSpawn(&gPlayer, pos.x, pos.y, pos.z, forced);
+	if (sp->carrying)
+		playerApplyCarry(p, &sp->carry);
+	playerLinkMessages(p);
+	playerSpawn(p, pos.x, pos.y, pos.z, forced);
 	if (gSurvival)
-		gPlayer.c.obj.pooled = true; // (survival: POOLED_<character>_000, despawned between arenas)
-	gPlayerAdded = true;
+		p->c.obj.pooled = true; // (survival: POOLED_<character>_000, despawned between arenas)
+	sp->added = true;
 	return true;
 }
 
@@ -1205,13 +1282,38 @@ reload:;
 	// Cutscene.Init: the casts find their objects.
 	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++)
 		cutscenePlayerResolve(&cutscenePlayers[i]);
-	// The intro brings the player in.
+	// The intro brings the player in (SCNCOOP=<characters, comma separated>: the oracle's co-op players after it, P2 on).
 	gChr = chr;
 	gChars = ch;
 	gPlayerSet = loadSet(romfs, chr->animSet);
+	snprintf(gPlayers[0].tag, sizeof(gPlayers[0].tag), "|POOLED_%s_", argv[4]);
+	gPlayerTotal = 1;
+	if (getenv("SCNCOOP") && getenv("SCNCOOP")[0]) {
+		char list[256];
+		snprintf(list, sizeof(list), "%s", getenv("SCNCOOP"));
+		for (char* name = strtok(list, ","); name; name = strtok(NULL, ",")) {
+			const TchrCharacter* c = NULL;
+			for (int i = 0; i < ch->count; i++)
+				if (!strcmp(((const TchrCharacter*)(ch + 1))[i].name, name))
+					c = &((const TchrCharacter*)(ch + 1))[i];
+			if (!c || gPlayerTotal >= SCENE_MAX_PLAYERS) {
+				fprintf(stderr, "SCNCOOP: no character %s (or too many players)\n", name);
+				return 2;
+			}
+			StagePlayer* sp = &gPlayers[gPlayerTotal++];
+			sp->chr = c;
+			sp->set = loadSet(romfs, c->animSet);
+			snprintf(sp->tag, sizeof(sp->tag), "|POOLED_%s_", name);
+		}
+	}
+	if (trace.players != gPlayerTotal) {
+		fprintf(stderr, "the trace has %d players, the run %d (SCNCOOP)\n", trace.players, gPlayerTotal);
+		return 2;
+	}
 	gAttacks = &attacks;
 	gLvl = lvl;
 	for (int rm = 0; rm < gRoomCount; rm++) {
+		gScenes[rm].sessionPlayerCount = gPlayerTotal;
 		gScenes[rm].spawnPlayer = spawnPlayer;
 		gScenes[rm].growPool = growPool;
 		gScenes[rm].roomExit = onRoomExit;
@@ -1247,7 +1349,9 @@ reload:;
 		sceneLoseFocus(&gScenes[0]);
 		sceneRegainFocus(&gScenes[0]);
 	} else if (htp) {
-		// (the How To Play's context: its scene loaded, Init, then Reset: the HUD's reset first, then the objects')
+		// (the How To Play's context: its scene loaded, Init, then Reset: the HUD's reset first, then the objects'. Its
+		// scene file has the spawner off, the only one: its sequences spawn their players themselves)
+		gScenes[0].spawnerOffOnStart = true;
 		howToPlayReset(&gHtp);
 		sceneReset(&gScenes[0]);
 	} else if (gRoomCount == 1) {
@@ -1293,16 +1397,18 @@ reload:;
 	}
 
 #define pl gPlayer
-	bool playerAdded = false, playerLive = false, cameraTargeted = false, livesSet = false;
+	bool playerLive = false; // (P1 in the scene; the others: gPlayers[i].added)
 
 	skipDrawsBefore(resumeFrame >= 0 ? resumeFrame : 0);
 	gInSetup = false;
 	const float dt = 1.0f / 60.0f;
 	int frames = maxFrames > 0 && maxFrames < trace.frames ? maxFrames : trace.frames;
-	int playerIndex = -1;
-	// The game's player in the trace: "<class>|POOLED_<character>_<n>".
-	char playerTag[64];
-	snprintf(playerTag, sizeof(playerTag), "|POOLED_%s_", argv[4]);
+	// The game's players in the trace: "<class>|POOLED_<character>_<n>" (StagePlayer.tag).
+	for (int i = 0; i < gPlayerTotal; i++) {
+		gPlayers[i].traceIndex = -1;
+		gPlayers[i].livesSet = false; // (SCNLIVES: again in a next dimension's run, as before co-op)
+	}
+	bool cameraTargetedBy[SCENE_MAX_PLAYERS] = { false };
 	for (int f = resumeFrame >= 0 ? resumeFrame : 0; f < frames; f++) {
 		gFrame = f;
 		{
@@ -1313,11 +1419,12 @@ reload:;
 		}
 		const Row* r = &trace.rows[f];
 		const Row* prev = f > 0 ? &trace.rows[f - 1] : r;
-		// The game's player in the trace (from when its cutscene spawns it).
+		// The game's players in the trace (from when its cutscene spawns them).
 		for (int k = 0; k < r->nchars; k++) {
 			const float* c = r->chars + k * C_COUNT;
-			if ((int)c[C_INDEX] >= gRoomObjects[room] && strstr(trace.types[(int)c[C_ID]], playerTag))
-				playerIndex = (int)c[C_INDEX];
+			int who = playerForType(trace.types[(int)c[C_ID]]);
+			if ((int)c[C_INDEX] >= gRoomObjects[room] && who >= 0)
+				gPlayers[who].traceIndex = (int)c[C_INDEX];
 		}
 		// Wave objects not ported: their state from the game (as of the previous frame).
 		for (int k = 0; !survival && k < prev->nwave; k++) {
@@ -1328,22 +1435,26 @@ reload:;
 				proxies[gi].blocking = w[2] != 0;
 			}
 		}
-		PlayerInput in = {
-			.analogX = r->head[H_AX], .analogY = r->head[H_AY], .digitalX = r->head[H_DX], .digitalY = r->head[H_DY],
-			.analogPressedX = r->head[H_APX], .analogPressedY = r->head[H_APY],
-			.digitalPressedX = r->head[H_DPX], .digitalPressedY = r->head[H_DPY],
-			.held = (uint8_t)r->head[H_HELD], .pressed = (uint8_t)r->head[H_PRESSED],
-		};
-		if (playerAdded)
-			playerSetInput(&pl, &in);
-
-		// SCNNP=1: always a ninja power stack, as the oracle run gave the game's player.
-		if (playerLive && getenv("SCNNP") && !strcmp(getenv("SCNNP"), "1") && pl.ninjaPowerStacks == 0)
-			pl.ninjaPowerStacks = 1;
-		// SCNLIVES=<n>: the player's lives set to n once it's there, as the oracle run did.
-		if (playerLive && !livesSet && getenv("SCNLIVES")) {
-			pl.lifeCount = atoi(getenv("SCNLIVES"));
-			livesSet = true;
+		static PlayerInput ins[SCENE_MAX_PLAYERS]; // (playerSetInput keeps a pointer: each player's own, for the frame)
+		for (int i = 0; i < gPlayerTotal; i++) {
+			StagePlayer* sp = &gPlayers[i];
+			const float* h = r->in + i * H_CAMX;
+			ins[i] = (PlayerInput){
+				.analogX = h[H_AX], .analogY = h[H_AY], .digitalX = h[H_DX], .digitalY = h[H_DY],
+				.analogPressedX = h[H_APX], .analogPressedY = h[H_APY],
+				.digitalPressedX = h[H_DPX], .digitalPressedY = h[H_DPY],
+				.held = (uint8_t)h[H_HELD], .pressed = (uint8_t)h[H_PRESSED],
+			};
+			if (sp->added)
+				playerSetInput(&sp->p, &ins[i]);
+			// SCNNP=1: always a ninja power stack, as the oracle run gave the game's players.
+			if (sp->added && getenv("SCNNP") && !strcmp(getenv("SCNNP"), "1") && sp->p.ninjaPowerStacks == 0)
+				sp->p.ninjaPowerStacks = 1;
+			// SCNLIVES=<n>: each player's lives set to n once it's there, as the oracle run did.
+			if (sp->added && !sp->livesSet && getenv("SCNLIVES")) {
+				sp->p.lifeCount = atoi(getenv("SCNLIVES"));
+				sp->livesSet = true;
+			}
 		}
 		beginFrameDraws();
 		if (survival) {
@@ -1389,10 +1500,10 @@ reload:;
 					gCarrying = true;
 					gPlayerAdded = false;
 				}
-				playerAdded = playerLive = gPlayerAdded;
+				playerLive = gPlayerAdded;
 				if (!sc->frozeThisFrame) {
 					sceneTickSpawner(sc, dt);
-					playerAdded = playerLive = gPlayerAdded;
+					playerLive = gPlayerAdded;
 				}
 				survivalTick(&gSurv, dt);
 			}
@@ -1402,17 +1513,27 @@ reload:;
 		contextFadeTick(dt); // (ContextManager.Tick's fade, before the game's frame)
 		stageRoomsTickBefore(&gStage, sc, dt);
 		sceneTick(sc, dt);
-		playerAdded = playerLive = gPlayerAdded;
-		// The camera follows the player from when it's spawned (before that, it's where the game's is).
-		if (playerAdded) {
-			if (!cameraTargeted) {
-				cameraAddTarget(cm, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight);
-				cameraTargeted = true;
-			}
+		playerLive = gPlayerAdded;
+		bool anyAdded = false;
+		for (int i = 0; i < gPlayerTotal; i++)
+			anyAdded |= gPlayers[i].added;
+		// The camera follows the players from when they're spawned (before that, it's where the game's is).
+		if (anyAdded) {
+			for (int i = 0; i < gPlayerTotal; i++)
+				if (gPlayers[i].added && !cameraTargetedBy[i]) {
+					const Player* p = &gPlayers[i].p;
+					cameraAddTarget(cm, p->c.obj.pos.x, p->c.obj.pos.y, p->c.floorHeight);
+					cameraTargetedBy[i] = true;
+				}
 			// (A freeze frame holds the cameras.)
 			if (!sc->frozeThisFrame) {
-				if (playerShouldCameraTarget(&pl))
-					cameraUpdate(cm, pl.c.obj.pos.x, pl.c.obj.pos.y, pl.c.floorHeight, dt);
+				float points[SCENE_MAX_PLAYERS][2];
+				int n = 0;
+				for (int i = 0; i < gPlayerTotal; i++)
+					if (gPlayers[i].added && playerCameraPoint(&gPlayers[i].p, &points[n][0], &points[n][1]))
+						n++;
+				if (n > 0)
+					cameraUpdateGroup(cm, (const float (*)[2])points, n, dt);
 				else
 					cameraUpdateNoTarget(cm, dt);
 			}
@@ -1437,7 +1558,7 @@ reload:;
 		}
 		if (!sc->frozeThisFrame) {
 			sceneTickSpawner(sc, dt); // (the player in, once the spawner's on)
-			playerAdded = playerLive = gPlayerAdded;
+			playerLive = gPlayerAdded;
 		}
 		if (htp)
 			howToPlayControllersTick(&gHtp, dt); // (PlayerManager.Tick, after the scene's)
@@ -1473,14 +1594,18 @@ reload:;
 			int to = stageRoomsTickAfter(&gStage, sc, dt, &entrance);
 			if (to >= 0 && to < gRoomCount) {
 				Scene* from = sc;
-				// (Player.LoseFocus: out of the old room; its player info's state goes on to the next room's player)
-				if (gPlayerAdded) {
-					gCarry = playerSaveCarry(&pl);
-					gCarrying = true;
-					sceneRemovePlayer(from, &pl);
+				// (Player.LoseFocus: out of the old room; each player info's state goes on to the next room's player)
+				for (int i = 0; i < gPlayerTotal; i++) {
+					StagePlayer* sp = &gPlayers[i];
+					if (sp->added) {
+						sp->carry = playerSaveCarry(&sp->p);
+						sp->carrying = true;
+						sceneRemovePlayer(from, &sp->p);
+					}
+					sp->added = false;
+					cameraTargetedBy[i] = false;
 				}
-				gPlayerAdded = false;
-				playerAdded = playerLive = cameraTargeted = false;
+				playerLive = false;
 				room = to;
 				sc = &gScenes[room], cm = &gCams[room], co = &gCamObjs[room], mp = &gMaps[room];
 				// StageRoom.Entrances by name, else its default (the last entrance or spawn point in its list)
@@ -1496,7 +1621,7 @@ reload:;
 						}
 					}
 				stageRoomsSwitch(from, sc, entrancePos);
-				playerAdded = playerLive = gPlayerAdded;
+				playerLive = gPlayerAdded;
 			}
 		}
 
@@ -1684,7 +1809,7 @@ reload:;
 					continue;
 				}
 				if (o && c[C_ACTIVE] && strcmp(bar ? bar + 1 : "", o->name ? o->name : "") != 0 &&
-				    !(o->kind == OBJ_PLAYER && strstr(trace.types[(int)c[C_ID]], playerTag))) {
+				    !(o->kind == OBJ_PLAYER && playerForType(trace.types[(int)c[C_ID]]) >= 0)) {
 					printf("  frame %d: game #%d is %s, ours %s\n", f, idx, trace.types[(int)c[C_ID]], o->name ? o->name : "?");
 					bad = true;
 					continue;
@@ -1701,15 +1826,23 @@ reload:;
 					continue;
 				}
 				o = &hc->p.c.obj;
-			} else if (idx == playerIndex && playerLive)
-				o = &pl.c.obj;
+			} else if (playerForType(trace.types[(int)c[C_ID]]) >= 0 &&
+			           idx == gPlayers[playerForType(trace.types[(int)c[C_ID]])].traceIndex &&
+			           gPlayers[playerForType(trace.types[(int)c[C_ID]])].added)
+				o = &gPlayers[playerForType(trace.types[(int)c[C_ID]])].p.c.obj;
 			else if (bar && !strncmp(bar + 1, "POOLED_", 7)) {
 				for (int k = nobj; k < nall && !o; k++)
 					if (objs[k].kind == LVL_OBJ_ENEMY && !strcmp(objs[k].name, bar + 1))
 						o = &enemyObjs[objs[k].data].c.obj;
 					else if (objs[k].kind == LVL_OBJ_BREAKABLE && !strcmp(objs[k].name, bar + 1))
 						o = &brkObjs[objs[k].data].c.obj;
-				if (!o && !strstr(bar, playerTag)) {
+				for (int pi = 0; pi < sc->poolCount && !o; pi++) // (a pool grown past its level's copies)
+					for (int k = 0; k < sc->pools[pi].count && !o; k++) {
+						SceneObject* po = sc->pools[pi].objects[k];
+						if ((po->kind == OBJ_ENEMY || po->kind == OBJ_BREAKABLE) && po->name && !strcmp(po->name, bar + 1))
+							o = po;
+					}
+				if (!o && playerForType(bar) < 0) {
 					printf("  frame %d: %s isn't in the port's pools\n", f, trace.types[(int)c[C_ID]]);
 					printf("FAIL at frame %d of %d\n", f, frames);
 					return 1;

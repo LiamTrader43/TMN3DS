@@ -20,7 +20,8 @@ SLOTS = ["_stationaryAttack", "_stationaryAttack2", "_stationaryAttack3", "_stat
          "_backKickAttack", "_shoulderBashAttack", "_specialAttack",
          "_heavySwingAttack", "_heavySwingSecondAttack", "_heavySwingAttackCharged", "_heavySwingSecondAttackCharged",
          "_diveKickAttack", "_superDiveKickAttack", "_risingKickAttack", "_flyingKickAttack", "_superFlyingKickAttack",
-         "_flyingGuillotineAttack", "_somersaultAttack", "_slidingKick", "_whirlwindAttack"]
+         "_flyingGuillotineAttack", "_somersaultAttack", "_slidingKick", "_whirlwindAttack",
+         "_homerunAttack", "_sandwichAttack", "_tubularSpin"]
 
 # Player.BaseStateAttack: the state a combo continues into, picked by the next attack's name.
 NEXT_STATES = [("StationaryAttack1", 6), ("StationaryAttack2", 7), ("StationaryAttack3", 8), ("StationaryAttack4", 9),
@@ -81,7 +82,7 @@ def main():
                             s["HeavyAttackHoldButtonDuration"], s["HeavyAttackTiggerDelay"],
                             s["SomersaultGravityAcceleration"], s["SomersaultGravityMaxSpeed"], s["SomersaultAttackMax"])
     assert len(settings) == 164, len(settings)
-    out = bytearray(struct.pack("<IHH", 0x52484354, 4, len(chars)) + settings)
+    out = bytearray(struct.pack("<IHH", 0x52484354, 5, len(chars)) + settings)
     for name, c in zip(names, chars):
         anm = "anim/" + c["animationSet"].replace("\\", "/").replace("2d/Animations/", "") + ".anm"
         rec = name_field(name, 16) + name_field(anm, 64)

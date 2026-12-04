@@ -123,6 +123,8 @@ uint32_t    animatorFrame(const Animator* a); // absolute index into set->frames
 // AnimatedObject2d.GetTimeUntilMessage for the current animation: the time from its start until the
 // frame carrying an event message; -1 if none.
 float       animTimeUntilMessage(const Animator* a, const char* message);
+// The same for a set's animation (GetTimeUntilMessage(animID, ...)): -1 if none, or no such animation.
+float       animTimeUntilMessageIn(const AnimSet* set, int anim, const char* message);
 // The current animation's total duration (CurrentAnimationDuration).
 float       animCurrentDuration(const Animator* a);
 // GetAnimationDuration(anim): an animation's whole duration (0: none); GetAnimationDuration(anim, lastFrame): its frames

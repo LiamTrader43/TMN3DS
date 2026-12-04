@@ -944,7 +944,7 @@ static bool allBossesDeathCompleted(const Scene* s)
 static void computeBossMaxHP(Enemy* e, Scene* s)
 {
 	int num = s->difficulty == 2 ? 1 : 0;
-	e->c.maxHP += (s->playerCount - 1 + num) * BD(e)->maxHPGainPerAdditionalPlayer;
+	e->c.maxHP += (sceneSessionPlayers(s) - 1 + num) * BD(e)->maxHPGainPerAdditionalPlayer; // (PlayerManager's players)
 	e->c.hp = e->c.maxHP;
 }
 
@@ -971,7 +971,10 @@ const char* enemyBossHUDName(const Enemy* e) { return e->boss ? e->boss->d->hudN
 
 // ---- BossHenchman: patterns and reactions ----
 
-static int grudgeHitCount(const Enemy* e) { return isEnraged(e) ? BD(e)->grudgeHitCountEnraged : BD(e)->grudgeHitCountNormal; }
+static int grudgeHitCount(const Enemy* e)
+{
+	return sceneMultiplayerInt(e->c.scene, isEnraged(e) ? BD(e)->grudgeHitCountEnraged : BD(e)->grudgeHitCountNormal);
+}
 
 static bool isGrudgeReactionAvailable(const Enemy* e)
 {
@@ -1014,7 +1017,7 @@ static int specialAttackRepeatCount(const Enemy* e)
 
 static bool isGrudgeAgainstMultiplePlayers(const Enemy* e, const Scene* s)
 {
-	return s->playerCount >= BD(e)->grudgeReactionSuperSpecialMinPlayers;
+	return sceneSessionPlayers(s) >= BD(e)->grudgeReactionSuperSpecialMinPlayers; // (PlayerManager's players)
 }
 
 static void changePattern(Enemy* e, int pattern)
@@ -2622,7 +2625,7 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 			// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the level complete message.
 			if (!gSurvival && !isSuperShredder(e)) { // (DelayLevelComplete: Super Shredder's outro cutscene sends it)
 				sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
-				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
+				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, sceneSessionPlayers(s) - 1); // (PlayerManager's players)
 				sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
 				challengesLevelCompleted(s); // (the stage's challenges hear it too, as from a cutscene's)
 			}
@@ -2896,7 +2899,8 @@ static void bossProcessAttackResult(Enemy* e, const AttackResult* r)
 	if (attackResultDidDamage(r)) {
 		b->grudgeHitReceivedCount++;
 		b->tauntReadyTimer = 0;
-		b->grudgeTimer = isEnraged(e) ? BD(e)->grudgeRememberDurationEnraged : BD(e)->grudgeRememberDurationNormal;
+		b->grudgeTimer = sceneMultiplayerFloat(e->c.scene, isEnraged(e) ? BD(e)->grudgeRememberDurationEnraged
+		                                                                 : BD(e)->grudgeRememberDurationNormal);
 	}
 }
 

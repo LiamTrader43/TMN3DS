@@ -1220,9 +1220,8 @@ static void updateClimbOutPosition(Ctx* c, float dt)
 	p->climbOutRepositionDelay = 0.1f;
 }
 
-// Player.TeleportToClimbOutPosition (for a single player): back to the climb-out position if it's on
-// screen, otherwise to the nearest floor around the camera path, searching outward from the screen's
-// center.
+// Player.TeleportToClimbOutPosition: back to the climb-out position if it's on screen, otherwise to another player's
+// on screen, otherwise to the nearest floor around the camera path, searching outward from the screen's center.
 static void teleportToClimbOutPosition(Ctx* c, bool forceGroundLevel, float additionalOffsetZ)
 {
 	Player* p = c->p;
@@ -1235,7 +1234,19 @@ static void teleportToClimbOutPosition(Ctx* c, bool forceGroundLevel, float addi
 	StageCamera* cam = c->cam;
 	if (climb.x + (float)p->c.box.x > cam->x && climb.x + (float)p->c.box.x + (float)p->c.box.w < cam->x + (float)CAMERA_FRAME_W)
 		return;
-	// (With more players, another player's climb-out position on screen comes first.)
+	// Another player's climb-out position on screen (PlayerManager's players in order: one in the scene with control)
+	Scene* s = S(p);
+	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+		Player* o = scenePlayerById(s, id);
+		if (!o || o == p || !playerHasControl(o) || !(o->climbOutPos.x + (float)o->c.box.x > cam->x &&
+		                                              o->climbOutPos.x + (float)o->c.box.x + (float)o->c.box.w < cam->x + (float)CAMERA_FRAME_W))
+			continue;
+		float oz = o->climbOutPos.z;
+		if (forceGroundLevel)
+			oz = fmaxf((float)physicsHeightAt(c->map, o->climbOutPos.x, o->climbOutPos.y, NULL), 0);
+		p->c.obj.pos = (Vec3){ o->climbOutPos.x, o->climbOutPos.y, oz + additionalOffsetZ };
+		return;
+	}
 	float centerX = cam->x + (float)CAMERA_FRAME_W / 2.0f, centerY = cam->y + (float)CAMERA_FRAME_H / 2.0f;
 	float ts = (float)c->map->tileSize;
 	for (float dx = (float)(p->c.box.w / 2); dx < (float)CAMERA_FRAME_W / 2.0f; dx += ts) {
@@ -1488,6 +1499,407 @@ static void onAnimationEvent(Character* ch, Scene* s, const char* event)
 	// (Sound events, and those of attacks not ported yet, aren't handled.)
 }
 
+static void stopTrail(Player* p);
+
+// ---- Co-op attacks: the homerun (hitting an enemy another player knocked down), the sandwich attack (two players
+// hitting an enemy between them at once) ----
+
+// (a stat for this console's own player's save only: IncrementStatForSave(CurrentSave))
+static void localStat(const Player* p, int stat, float n)
+{
+	if (p->playerId == S(p)->localPlayerId)
+		statIncrement(stat, n);
+}
+
+// Player.StartCoopAttack: this one's call; the partner's reply once the call has stopped (the tick plays it)
+static void startCoopAttack(Player* p, const Player* other)
+{
+	scenePlaySound(S(p), p->pf->infoCoopAttackSound);
+	if (other && other->pf && other->pf->infoCoopAttackReplySound[0]) // (SoundID.GetIndex: -1 for none)
+		p->coopAttackReplySound = other->pf->infoCoopAttackReplySound;
+}
+
+// Player.FindHomerunAttackVictim: an enemy another player knocked down, yet to bounce, one of whose boxes will be in
+// the homerun's reach as its antic ends (where its fall takes it by then)
+static Enemy* findHomerunAttackVictim(Player* p)
+{
+	const AttackStats* a = p->attackStats[TCHR_ATTACK_HOMERUN];
+	if (!a)
+		return NULL;
+	float t = animTimeUntilMessageIn(p->c.anim.set, animFind(p->c.anim.set, a->anim), "EndOfAntic");
+	if (t < 0)
+		return NULL;
+	Rect reach = charGetAttackReach(&p->c, a);
+	if (p->c.obj.flipped) // (OffsetExt(actor))
+		reach.x = -(reach.w + reach.x);
+	reach.x += (int)p->c.obj.pos.x;
+	reach.y += (int)p->c.obj.pos.y;
+	Scene* s = S(p);
+	for (int i = 0; i < s->objectCount; i++) {
+		if (sceneKindAt(s, i) != OBJ_ENEMY)
+			continue;
+		Character* e = (Character*)s->objects[i];
+		if (!e->obj.active || !e->cvt->isInStateKnockdown(e) || e->hasBounced || e->lastAttacker == &p->c.obj ||
+		    !e->lastAttacker || e->lastAttacker->kind != OBJ_PLAYER)
+			continue;
+		Vec3 acc = { e->accel.x, e->accel.y, -e->accel.z }; // (Acceleration * (1, 1, -1))
+		Vec3 at = { e->obj.pos.x + e->speed.x * t + 0.5f * acc.x * t * t, e->obj.pos.y + e->speed.y * t + 0.5f * acc.y * t * t,
+		            e->obj.pos.z + e->speed.z * t + 0.5f * acc.z * t * t };
+		int dx = (int)(at.x - e->obj.pos.x), dy = (int)((at.y - e->obj.pos.y) - (at.z - e->obj.pos.z)); // (To2D)
+		for (int b = 0; b < charVulnBoxCount(e); b++)
+			if (rectIntersects(rectOffset(charVulnBox(e, b, true), dx, dy), reach))
+				return (Enemy*)e;
+	}
+	return NULL;
+}
+
+// (List.Sort of the sandwich victims by distance: .NET's introsort, unstable, as camblock.c's)
+static void sandwichSwapIfGreater(PlayerSandwichInfo* k, int i, int j)
+{
+	if (i != j && k[i].distSqr > k[j].distSqr) {
+		PlayerSandwichInfo t = k[i];
+		k[i] = k[j];
+		k[j] = t;
+	}
+}
+
+static void sandwichSwap(PlayerSandwichInfo* k, int i, int j)
+{
+	PlayerSandwichInfo t = k[i];
+	k[i] = k[j];
+	k[j] = t;
+}
+
+static void sandwichDownHeap(PlayerSandwichInfo* k, int i, int n, int lo)
+{
+	PlayerSandwichInfo d = k[lo + i - 1];
+	while (i <= n / 2) {
+		int child = 2 * i;
+		if (child < n && k[lo + child - 1].distSqr < k[lo + child].distSqr)
+			child++;
+		if (!(d.distSqr < k[lo + child - 1].distSqr))
+			break;
+		k[lo + i - 1] = k[lo + child - 1];
+		i = child;
+	}
+	k[lo + i - 1] = d;
+}
+
+static void sandwichIntroSort(PlayerSandwichInfo* k, int lo, int hi, int depthLimit)
+{
+	while (hi > lo) {
+		int size = hi - lo + 1;
+		if (size <= 16) {
+			if (size == 2) {
+				sandwichSwapIfGreater(k, lo, hi);
+			} else if (size == 3) {
+				sandwichSwapIfGreater(k, lo, hi - 1);
+				sandwichSwapIfGreater(k, lo, hi);
+				sandwichSwapIfGreater(k, hi - 1, hi);
+			} else {
+				for (int i = lo; i < hi; i++) {
+					int j = i;
+					PlayerSandwichInfo t = k[i + 1];
+					while (j >= lo && t.distSqr < k[j].distSqr) {
+						k[j + 1] = k[j];
+						j--;
+					}
+					k[j + 1] = t;
+				}
+			}
+			return;
+		}
+		if (depthLimit == 0) {
+			for (int i = size / 2; i >= 1; i--)
+				sandwichDownHeap(k, i, size, lo);
+			for (int i = size; i > 1; i--) {
+				sandwichSwap(k, lo, lo + i - 1);
+				sandwichDownHeap(k, 1, i - 1, lo);
+			}
+			return;
+		}
+		depthLimit--;
+		int mid = lo + ((hi - lo) >> 1);
+		sandwichSwapIfGreater(k, lo, mid);
+		sandwichSwapIfGreater(k, lo, hi);
+		sandwichSwapIfGreater(k, mid, hi);
+		float pivot = k[mid].distSqr;
+		sandwichSwap(k, mid, hi - 1);
+		int left = lo, right = hi - 1;
+		while (left < right) {
+			while (k[++left].distSqr < pivot) {}
+			while (pivot < k[--right].distSqr) {}
+			if (left >= right)
+				break;
+			sandwichSwap(k, left, right);
+		}
+		if (left != hi - 1)
+			sandwichSwap(k, left, hi - 1);
+		sandwichIntroSort(k, left + 1, hi, depthLimit);
+		hi = left - 1;
+	}
+}
+
+// Player.FindSandwichAttackVictim (none in a network game, nor mutated): of the enemies it faces, on the ground at its
+// depth, with this one in the zone on one of their sides, the nearest with another player (facing it too, at its depth)
+// in the zone on its other side
+static bool findSandwichAttackVictim(Player* p, PlayerSandwichInfo* out)
+{
+	if (mutApplied(p))
+		return false;
+	enum { MAX_CANDIDATES = 64 };
+	PlayerSandwichInfo list[MAX_CANDIDATES];
+	int n = 0;
+	Scene* s = S(p);
+	Rect z = gSettings.sandwichAttackTriggerZone;
+	float px = p->c.obj.pos.x, py = p->c.obj.pos.y;
+	for (int i = 0; i < s->objectCount && n < MAX_CANDIDATES; i++) {
+		if (sceneKindAt(s, i) != OBJ_ENEMY)
+			continue;
+		Character* e = (Character*)s->objects[i];
+		if (!charIsFacing(&p->c, &e->obj) || !e->obj.active || charIsDead(e) || !e->bodyEnabled || !e->obj.visibleOnScreen ||
+		    !charIsOnGround(e) || e->cvt->isInStateKnockdown(e) || e->cvt->isInStateKO(e) || e->state == 8 || // (IsInStateTossed)
+		    (e->cvt->isInSynchronizedAttackAsVictim && e->cvt->isInSynchronizedAttackAsVictim(e)) ||
+		    e->obj.pos.z != p->c.obj.pos.z)
+			continue;
+		PlayerSandwichInfo in = { 0 };
+		in.victim = (Enemy*)e;
+		in.zoneLeft = rectOffset(rectOffset(z, -((z.x + z.w) + z.x), 0), (int)e->obj.pos.x, (int)e->obj.pos.y);
+		in.zoneRight = rectOffset(z, (int)e->obj.pos.x, (int)e->obj.pos.y);
+		float ddx = px - e->obj.pos.x, ddy = py - e->obj.pos.y;
+		in.distSqr = ddx * ddx + ddy * ddy; // (Vector2.DistanceSquared)
+		if (rectContainsPoint(in.zoneRight, px, py)) {
+			in.otherPlayerCheckLeft = true;
+			list[n++] = in;
+		} else if (rectContainsPoint(in.zoneLeft, px, py)) {
+			in.otherPlayerCheckLeft = false;
+			list[n++] = in;
+		}
+	}
+	if (n <= 0)
+		return false;
+	if (n > 1) {
+		int log2 = 0;
+		while ((2 << log2) <= n)
+			log2++;
+		sandwichIntroSort(list, 0, n - 1, 2 * (log2 + 1));
+	}
+	for (int i = 0; i < s->playerCount; i++) {
+		Player* o = s->players[i];
+		if (o == p || charIsDead(&o->c) || !o->c.obj.visibleOnScreen || !isOnGround(o) || !charIsFacing(&p->c, &o->c.obj) ||
+		    o->c.obj.pos.z != p->c.obj.pos.z)
+			continue;
+		for (int k = 0; k < n; k++)
+			if (rectContainsPoint(list[k].otherPlayerCheckLeft ? list[k].zoneLeft : list[k].zoneRight, o->c.obj.pos.x,
+			                      o->c.obj.pos.y)) {
+				*out = list[k];
+				out->otherPlayer = o;
+				return true;
+			}
+	}
+	return false;
+}
+
+// Player.CanOtherStartSandwichAttack: asked recently enough for the other to join in
+static bool canOtherStartSandwichAttack(const Player* p)
+{
+	return p->hasSandwich && p->sandwich.requestTimer <= gSettings.sandwichAttackInputWindow;
+}
+
+// Player.SetSandwichAttackInfo: told of `sender`'s victim info (NULL: its info gone)
+static void setSandwichAttackInfo(Player* p, const Player* sender, PlayerSandwichInfo* info)
+{
+	if (!info && p->otherSandwich && p->otherSandwich->otherPlayer == sender)
+		p->otherSandwich = NULL;
+	else
+		p->otherSandwich = info;
+}
+
+// Player.DoSandwichAttack: the other has joined in: this one's attack becomes the sandwich attack too
+static void doSandwichAttack(Player* p)
+{
+	if (p->hasSandwich)
+		p->sandwich.canStartAttack = true;
+}
+
+// ---- The tubular spin: a player starting its stationary attack throws a partner in its dive kick, who flies off
+// spinning ----
+
+// Rectangle.Raycast with a RayCastInfo's own tests: the edges that face the segment's way (the start inside doesn't
+// count); ParisMath.Intersects for each
+static bool segmentsIntersect(float a1x, float a1y, float a2x, float a2y, float b1x, float b1y, float b2x, float b2y)
+{
+	float vx = a2x - a1x, vy = a2y - a1y, wx = b2x - b1x, wy = b2y - b1y;
+	float num = vx * wy - vy * wx;
+	if (num == 0)
+		return false;
+	float dx = b1x - a1x, dy = b1y - a1y;
+	float t = (dx * wy - dy * wx) / num;
+	if (t < 0 || t > 1)
+		return false;
+	float u = (dx * vy - dy * vx) / num;
+	return !(u < 0 || u > 1);
+}
+
+static bool rectRaycast(Rect r, float x0, float y0, float x1, float y1)
+{
+	float left = (float)r.x, right = (float)(r.x + r.w);
+	float hi = (float)(r.y + r.h > r.y ? r.y + r.h : r.y), lo = (float)(r.y + r.h < r.y ? r.y + r.h : r.y);
+	float dx = x1 - x0, dy = y1 - y0;
+	if (dy != 0 && dy < 0 && segmentsIntersect(x0, y0, x1, y1, left, hi, right, hi)) // (Ceiling: the far edge)
+		return true;
+	if (dy != 0 && !(dy < 0) && segmentsIntersect(x0, y0, x1, y1, left, lo, right, lo)) // (Floor)
+		return true;
+	if (dx != 0 && !(dx < 0) && segmentsIntersect(x0, y0, x1, y1, left, lo, left, hi)) // (Left)
+		return true;
+	if (dx != 0 && dx < 0 && segmentsIntersect(x0, y0, x1, y1, right, lo, right, hi)) // (Right)
+		return true;
+	return false;
+}
+
+// Player.FindTubularSpinPlayerToThrow: another player in its dive kick (still catchable), on screen, the two facing each
+// other, within the trigger's depth of this one, whose path over the trigger window (its speed and acceleration, in X
+// and height) crosses the trigger zone in front of this one
+static Player* findTubularSpinPlayerToThrow(Player* p)
+{
+	Scene* s = S(p);
+	const Range d = gSettings.tubularSpinTriggerZoneDepth;
+	for (int i = 0; i < s->playerCount; i++) {
+		Player* o = s->players[i];
+		if (o == p || !playerIsInDiveKick(o) || !o->canDoTubularSpin || !o->c.obj.visibleOnScreen ||
+		    !charIsFacing(&p->c, &o->c.obj) || !charIsFacing(&o->c, &p->c.obj))
+			continue;
+		float lo = d.min + p->c.obj.pos.y, hi = d.max + p->c.obj.pos.y; // (Range.Offset, IsWithin)
+		if (!(o->c.obj.pos.y >= lo && o->c.obj.pos.y <= hi))
+			continue;
+		Rect r = gSettings.tubularSpinTriggerZone;
+		if (p->c.obj.flipped) // (Flip(IsFacingRight))
+			r.x = -(r.w + r.x);
+		r.x += (int)p->c.obj.pos.x; // (OffsetExt: X and height)
+		r.y += (int)p->c.obj.pos.z;
+		float ax = o->c.accel.x, az = 0.0f - o->c.accel.z;
+		if (o->c.speed.x == o->c.maxSpeed.x)
+			ax = 0;
+		float w = gSettings.tubularSpinTriggerWindow, w2 = (float)pow((double)w, 2.0);
+		float sx = o->c.obj.pos.x, sz = o->c.obj.pos.z;
+		float ex = sx + o->c.speed.x * w + 0.5f * ax * w2, ez = sz + o->c.speed.z * w + 0.5f * az * w2;
+		if (rectRaycast(r, sx, sz, ex, ez))
+			return o;
+	}
+	return NULL;
+}
+
+static void tubularSpinMessage(Player* p, Player* sender, int type);
+
+// (Character._delayedOutgoingMessages: sent as its next tick starts)
+static void queueMessage(Player* p, Player* to, uint8_t type)
+{
+	if (p->delayedMessageCount < sizeof(p->delayedMessages) / sizeof(p->delayedMessages[0])) {
+		p->delayedMessages[p->delayedMessageCount].to = to;
+		p->delayedMessages[p->delayedMessageCount++].type = type;
+	}
+}
+
+static void sendDelayedMessages(Player* p)
+{
+	for (int i = 0; i < p->delayedMessageCount; i++) {
+		Player* to = p->delayedMessages[i].to;
+		uint8_t type = p->delayedMessages[i].type;
+		if (to) // (SendMessageTo: none to nobody)
+			tubularSpinMessage(to, p, type);
+	}
+	p->delayedMessageCount = 0;
+}
+
+// Player.DoTubularSpinThrown: the thrower's call (NULL: it gave up); not in its dive kick any more, it tells the
+// thrower off
+static void doTubularSpinThrown(Player* p, Player* thrower)
+{
+	if (playerIsInDiveKick(p))
+		p->tubularSpinThrownPartner = thrower;
+	else
+		queueMessage(p, thrower, 102);
+}
+
+// Player.CancelTubularSpinThrower: the partner won't be thrown
+static void cancelTubularSpinThrower(Player* p, Player* thrown)
+{
+	(void)thrown;
+	p->tubularSpinPlayerToThrow = NULL;
+	if (p->c.state == PLAYER_STATE_TUBULAR_SPIN_THROWER) {
+		Ctx c = ctxOf(p);
+		changeState(&c, PLAYER_STATE_IDLE);
+	}
+}
+
+// Player.DoTubularSpinThrower: the partner has come down to it: the throw (else the other is told off)
+static void doTubularSpinThrower(Player* p, Player* thrown)
+{
+	if (p->tubularSpinPlayerToThrow == thrown) {
+		localStat(p, STAT_TEAM_ATTACKS_PERFORMED, 1);
+		playAnimation(p, "TubularspinThrowStartup", false, 1);
+	} else if (thrown) {
+		queueMessage(p, thrown, 101);
+	}
+}
+
+// Player.ProcessMessage 99-102, from the other player (GameObjectNetworkMessageExtraInfo: the sender)
+static void tubularSpinMessage(Player* p, Player* sender, int type)
+{
+	if (!sender)
+		return;
+	switch (type) {
+	case 99: // (the thrower's call)
+		doTubularSpinThrown(p, sender);
+		break;
+	case 100: // (the thrown, come down to the thrower)
+		doTubularSpinThrower(p, sender);
+		break;
+	case 101: // (the thrower gave up)
+		if (sender == p->tubularSpinThrownPartner)
+			doTubularSpinThrown(p, NULL);
+		break;
+	case 102: // (the thrown won't be)
+		cancelTubularSpinThrower(p, sender);
+		break;
+	}
+}
+
+bool playerSandwichOnlyHitsVictim(const Player* p, const Character* victim)
+{
+	return p->hasSandwich && p->c.state == PLAYER_STATE_SANDWICH_ATTACK && &p->sandwich.victim->c != victim;
+}
+
+// An attack opener's co-op check (Player's stationary and moving attacks, as they start): a sandwich attack if the
+// other player asked for one on the same enemy; else a homerun at a knocked-down enemy; else the opener, the other
+// player told of this one's sandwich victim. True if it went to the sandwich attack or the homerun.
+static bool startCoopOpener(Ctx* c, uint8_t openerState)
+{
+	Player* p = c->p;
+	p->hasSandwich = findSandwichAttackVictim(p, &p->sandwich);
+	if (p->hasSandwich && p->otherSandwich && p->otherSandwich->victim == p->sandwich.victim &&
+	    canOtherStartSandwichAttack(p->sandwich.otherPlayer)) {
+		doSandwichAttack(p->sandwich.otherPlayer);
+		changeState(c, PLAYER_STATE_SANDWICH_ATTACK);
+		return true;
+	}
+	// (the stationary opener: a tubular spin, throwing a partner in its dive kick)
+	if (openerState == PLAYER_STATE_STATIONARY_ATTACK && (p->tubularSpinPlayerToThrow = findTubularSpinPlayerToThrow(p))) {
+		p->hasSandwich = false;
+		changeState(c, PLAYER_STATE_TUBULAR_SPIN_THROWER);
+		return true;
+	}
+	if (findHomerunAttackVictim(p)) {
+		p->hasSandwich = false;
+		changeState(c, PLAYER_STATE_HOMERUN_ATTACK);
+		return true;
+	}
+	if (p->hasSandwich && p->sandwich.otherPlayer)
+		setSandwichAttackInfo(p->sandwich.otherPlayer, p, &p->sandwich);
+	changeState(c, openerState);
+	return false;
+}
+
 // ---- States ----
 
 static bool shouldRevive(Ctx* c);
@@ -1511,10 +1923,13 @@ static void checkIdleInputs(Ctx* c, float dt, bool canGoIdle)
 			startMutationAttack(p, p->mutation.standard);
 			return;
 		}
-		// (Sandwich, tubular spin and homerun attacks need other players or enemies.)
 		bool back = shouldDoBackKickAttack(p);
-		if (tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_STATIONARY1))
-			changeState(c, back ? PLAYER_STATE_BACK_KICK : PLAYER_STATE_STATIONARY_ATTACK);
+		if (!tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_STATIONARY1))
+			return;
+		if (back)
+			changeState(c, PLAYER_STATE_BACK_KICK);
+		else
+			startCoopOpener(c, PLAYER_STATE_STATIONARY_ATTACK); // (or a co-op attack)
 	} else if (shouldTaunt(p)) {
 		changeState(c, canUseRadicalMode(p) ? PLAYER_STATE_RADICAL_MODE_START : PLAYER_STATE_TAUNT);
 	} else if (shouldRevive(c)) {
@@ -1642,10 +2057,13 @@ static void stateWalk(Ctx* c, int step, float dt)
 				startMutationAttack(p, p->mutation.standardMoving ? p->mutation.standardMoving : p->mutation.standard);
 				return;
 			}
-			// (Sandwich and homerun attacks need other players.)
 			bool back = shouldDoBackKickAttack(p);
-			if (tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_MOVING1))
-				changeState(c, back ? PLAYER_STATE_BACK_KICK : PLAYER_STATE_MOVING_ATTACK);
+			if (tryStartAttack(p, back ? TCHR_ATTACK_BACK_KICK : TCHR_ATTACK_MOVING1)) {
+				if (back)
+					changeState(c, PLAYER_STATE_BACK_KICK);
+				else
+					startCoopOpener(c, PLAYER_STATE_MOVING_ATTACK); // (or a co-op attack; no tubular spin moving)
+			}
 			if (p->c.stateChanged)
 				return;
 			break;
@@ -2319,9 +2737,22 @@ static void stateComboAttack(Ctx* c, int step, float dt)
 			scenePlaySound(S(p), p->pf->infoComboFinisherSound);
 		if (state == PLAYER_STATE_STATIONARY_ATTACK)
 			p->c.localTimer = 0.02f;
+		if (state == PLAYER_STATE_STATIONARY_ATTACK || state == PLAYER_STATE_MOVING_ATTACK) {
+			p->otherSandwich = NULL; // (told anew)
+			p->c.wasStateInterrupted = true;
+		}
 		if (aerial)
 			p->isFullJump = true;
 	} else if (step == STEP_TICK) {
+		// (the openers: the other player joined this one's sandwich attack, the opener ends in one)
+		if ((state == PLAYER_STATE_STATIONARY_ATTACK || state == PLAYER_STATE_MOVING_ATTACK) && p->hasSandwich) {
+			p->sandwich.requestTimer += dt;
+			if (p->sandwich.canStartAttack) {
+				p->c.wasStateInterrupted = false;
+				changeState(c, PLAYER_STATE_SANDWICH_ATTACK);
+				return;
+			}
+		}
 		if (state == PLAYER_STATE_STATIONARY_ATTACK) {
 			// Jump right after the attack starts: a rising kick (the attack's own tick still runs on).
 			p->c.localTimer -= dt;
@@ -2338,8 +2769,94 @@ static void stateComboAttack(Ctx* c, int step, float dt)
 				}
 			}
 		}
+	} else if (step == STEP_DESTRUCTOR && (state == PLAYER_STATE_STATIONARY_ATTACK || state == PLAYER_STATE_MOVING_ATTACK)) {
+		// (the other player no longer told of this one's victim; left for something else, the request is gone)
+		if (p->hasSandwich && p->sandwich.otherPlayer)
+			setSandwichAttackInfo(p->sandwich.otherPlayer, p, NULL);
+		if (p->c.wasStateInterrupted) {
+			p->hasSandwich = false;
+			p->otherSandwich = NULL;
+		}
 	}
 	baseStateAttack(c, step, dt, true);
+}
+
+// Player.StateHomerunAttack (21): hitting an enemy another player knocked down, with the special's trail
+static void stateHomerunAttack(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	if (step == STEP_CONSTRUCTOR) {
+		setAttackSlot(p, TCHR_ATTACK_HOMERUN);
+		Enemy* e = findHomerunAttackVictim(p);
+		if (e && e->c.lastAttacker && e->c.lastAttacker->kind == OBJ_PLAYER)
+			startCoopAttack(p, (const Player*)e->c.lastAttacker);
+		localStat(p, STAT_TEAM_ATTACKS_PERFORMED, 1);
+		p->trailActive = true;
+	} else if (step == STEP_DESTRUCTOR) {
+		stopTrail(p);
+	}
+	baseStateAttack(c, step, dt, true);
+}
+
+// Player.StateSandwichAttack (78): both players hit the enemy between them, sliding in to meet halfway; the one who
+// asked first (the one the other joined: CanStartAttack) only makes it react (no damage, always hurt); then a jump back
+// out
+static void stateSandwichAttack(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		setAttackSlot(p, TCHR_ATTACK_SANDWICH);
+		p->c.hasAttackLoopTimer = false; // (_attackLoopTimer = null)
+		localStat(p, STAT_TEAM_ATTACKS_PERFORMED, 1);
+		if (p->hasSandwich) {
+			const Player* o = p->sandwich.otherPlayer;
+			if (o && o->playerId < p->playerId)
+				startCoopAttack(p, o);
+			float vx = p->sandwich.victim->c.obj.pos.x;
+			float value = p->c.obj.pos.x - vx, value2 = o->c.obj.pos.x - vx;
+			float num = (fabsf(value) + fabsf(value2)) * 0.5f;
+			p->sandwichInitialPosX = p->c.obj.pos.x;
+			p->sandwichDestinationPosX = vx + num * (float)((value > 0) - (value < 0)); // (Math.Sign)
+			p->c.localTimer = 0;
+		}
+		break;
+	case STEP_TICK: {
+		const AttackStats* a = p->c.currentAttack;
+		if (isOnGround(p) && a && animIs(p, a->animLoop)) { // (IsOnGround)
+			p->c.attackState = ATTACK_RECOVERY;
+			playAnimation(p, a->animRecovery, false, 1);
+		}
+		if (p->c.attackState == ATTACK_ANTIC) {
+			p->c.localTimer += dt;
+			float amount = p->c.localTimer / 0.11f;
+			amount = amount < 0 ? 0 : amount > 1 ? 1 : amount;
+			p->c.obj.pos.x = p->sandwichInitialPosX + (p->sandwichDestinationPosX - p->sandwichInitialPosX) * amount; // (Lerp)
+		} else if (p->c.attackState == ATTACK_RECOVERY) {
+			p->c.maxSpeed = (Vec3){ 0, 0, charGravityMax(&p->c) };
+			p->c.accel = (Vec3){ curWalkAccel(p).x, curWalkAccel(p).y, charGravityAccel(&p->c) };
+		}
+		if (a && p->c.anim.finished && animIs(p, a->anim)) {
+			const Impulse* h = &gSettings.sandwichAttackHorizontalImpulse, *v = &gSettings.sandwichAttackVerticalImpulse;
+			p->c.speed = (Vec3){ h->speed * (float)hValue(p), 0, v->speed };
+			p->c.maxSpeed = (Vec3){ 0, 0, charGravityMax(&p->c) };
+			p->c.accel = (Vec3){ h->deceleration, 0, v->deceleration };
+			if (p->c.vehicleType == VEHICLE_NONE)
+				spawnEnvFX(p, "Roundoffdust", 0.1f, p->c.obj.flipped);
+		}
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->hasSandwich = false;
+		p->otherSandwich = NULL;
+		break;
+	}
+	baseStateAttack(c, step, dt, true);
+	// (the one asked first: its hit makes the victim react, the other's deals the damage)
+	if (step == STEP_CONSTRUCTOR && p->hasSandwich && p->sandwich.canStartAttack && p->c.currentAttackDamage.valid) {
+		p->c.currentAttackDamage.damage = 0; // (SetDamage(victim, 0): an enemy's)
+		p->c.currentAttackDamage.damageProperties |= DAMAGE_FLAG_ALWAYS_HURT;
+	}
 }
 
 static void stateShoulderBash(Ctx* c, int step, float dt)
@@ -2569,6 +3086,120 @@ static void mondoDiveKickTail(Ctx* c)
 	playAnimation(p, "JumpRoll", false, 1);
 }
 
+// Player.StateTubularSpinThrower (79): ready to throw the partner diving at it; the throw once it's come down (message
+// 100: TubularspinThrowStartup), else back to idle (the partner gone or no longer catchable, 3 s)
+static void stateTubularSpinThrower(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	switch (step) {
+	case STEP_CONSTRUCTOR:
+		charResetSpeed(&p->c);
+		startCoopAttack(p, p->tubularSpinPlayerToThrow);
+		playAnimation(p, "TubularspinThrowReady", false, 1);
+		p->c.canBeHurt = false;
+		if (p->tubularSpinPlayerToThrow)
+			tubularSpinMessage(p->tubularSpinPlayerToThrow, p, 99);
+		p->c.localTimer = 3;
+		p->c.wasStateInterrupted = true;
+		break;
+	case STEP_TICK: {
+		p->c.localTimer -= dt;
+		bool startup = animIs(p, "TubularspinThrowStartup");
+		if (!startup && p->tubularSpinPlayerToThrow && !p->tubularSpinPlayerToThrow->canDoTubularSpin)
+			p->tubularSpinPlayerToThrow = NULL;
+		if (!p->tubularSpinPlayerToThrow || (p->c.anim.finished && startup) || p->c.localTimer <= 0) {
+			p->c.wasStateInterrupted = false;
+			changeState(c, PLAYER_STATE_IDLE);
+		}
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->c.canBeHurt = true;
+		if (p->c.wasStateInterrupted && p->tubularSpinPlayerToThrow) // (left for something else: the partner told)
+			tubularSpinMessage(p->tubularSpinPlayerToThrow, p, 101);
+		p->tubularSpinPlayerToThrow = NULL;
+		break;
+	}
+}
+
+// Player.StateTubularSpinThrown (80): held at the thrower (just in front of it, then behind on the throw's frames 1-2),
+// then off as a projectile from its delivery, landing in the flying guillotine's recovery; a wall or the screen's
+// edge (or stopping) bounces it back
+static void stateTubularSpinThrown(Ctx* c, int step, float dt)
+{
+	Player* p = c->p;
+	switch (step) {
+	case STEP_CONSTRUCTOR: {
+		charResetSpeed(&p->c);
+		p->c.canBeHurt = false;
+		setAttackSlot(p, TCHR_ATTACK_TUBULAR_SPIN);
+		startAttack(p, p->currentAttack);
+		const Player* o = p->tubularSpinThrownPartner;
+		if (o) {
+			p->c.obj.pos = (Vec3){ o->c.obj.pos.x, o->c.obj.pos.y + 0.1f, o->c.obj.pos.z };
+			p->c.obj.flipped = o->c.obj.flipped;
+			localStat(p, STAT_TEAM_ATTACKS_PERFORMED, 1); // (the partner's save not this one's: another console's)
+		}
+		p->c.hasAttackLoopTimer = false; // (_attackLoopTimer = null)
+		p->c.localTimer = 5;
+		break;
+	}
+	case STEP_TICK: {
+		p->c.localTimer -= dt;
+		if (!p->tubularSpinThrownPartner || p->c.localTimer <= 0) {
+			changeState(c, PLAYER_STATE_IDLE);
+			return;
+		}
+		bool antic = p->c.attackState == ATTACK_ANTIC;
+		updateAttack(p, dt, HOMING_NORMAL);
+		const TchrAttack* a = currentAttack(p);
+		const Player* o = p->tubularSpinThrownPartner;
+		if (animIs(p, a->anim) && o) {
+			unsigned f = (unsigned)(p->c.anim.frame - 1);
+			p->c.obj.pos = (Vec3){ o->c.obj.pos.x, f <= 1u ? o->c.obj.pos.y - 0.1f : o->c.obj.pos.y + 0.1f, o->c.obj.pos.z };
+		}
+		if (antic && p->c.attackState == ATTACK_DELIVERY) {
+			p->c.speed = (Vec3){ a->displacement[0] * (float)hValue(p), 0, 0 };
+			p->c.maxSpeed = a->displacement[1] == 0 ? p->c.speed : (Vec3){ 0, 0, 0 };
+			p->c.accel = (Vec3){ a->displacement[1], 0, 0 };
+			p->c.obj.pos.x = p->c.obj.pos.x + gSettings.tubularSpinProjectileOffsetX * (float)hValue(p);
+			if (S(p)->camera) {
+				charRepositionOutsideWalls(&p->c, S(p));
+				charDoCameraCollision(&p->c, S(p));
+			}
+		}
+		bool stopped = p->c.speed.x == 0 && p->c.speed.y == 0 && p->c.speed.z == 0 && p->c.maxSpeed.x == 0 &&
+		               p->c.maxSpeed.y == 0 && p->c.maxSpeed.z == 0;
+		if ((isOnGround(p) && (p->c.attackState == ATTACK_DELIVERY ||
+		                       (!p->tubularSpinThrownPartner && p->c.attackState == ATTACK_ANTIC))) ||
+		    (stopped && p->c.attackState == ATTACK_DELIVERY)) {
+			p->c.speed = (Vec3){ 0, 0, 0 };
+			p->c.accel = (Vec3){ 0, 0, charGravityAccel(&p->c) };
+			p->c.maxSpeed = (Vec3){ 0, 0, charGravityMax(&p->c) };
+			onAttackRecoveryStart(p);
+			playAnimation(p, "FlyingguillotineRecovery", false, 1);
+			spawnEnvFX(p, "DustJumpLanding", -0.1f, p->c.obj.flipped);
+		}
+		break;
+	}
+	case STEP_DESTRUCTOR:
+		p->c.canBeHurt = true;
+		p->tubularSpinThrownPartner = NULL;
+		break;
+	}
+	baseStateAttack(c, step, dt, true);
+	if (step == STEP_POSTTICK && !charIsFrozen(&p->c) &&
+	    (p->c.col.camera.x != 0 || p->c.col.correction.x != 0 ||
+	     (p->c.obj.pos.x == p->c.previousPos.x && p->c.obj.pos.y == p->c.previousPos.y && p->c.obj.pos.z == p->c.previousPos.z)) &&
+	    animIs(p, currentAttack(p)->animLoop)) {
+		playAnimation(p, "TubularspinThrownBouncebackloop", false, 1);
+		const Impulse* h = &gSettings.tubularSpinBounceHorizontalImpulse, *v = &gSettings.tubularSpinBounceVerticalImpulse;
+		p->c.speed = (Vec3){ h->speed * (float)-hValue(p), 0, v->speed };
+		p->c.maxSpeed = (Vec3){ h->deceleration == 0 ? p->c.speed.x : 0, 0, charGravityMax(&p->c) };
+		p->c.accel = (Vec3){ h->deceleration, 0, v->deceleration };
+	}
+}
+
 static void stateDiveKick(Ctx* c, int step, float dt)
 {
 	Player* p = c->p;
@@ -2581,7 +3212,9 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 		p->c.accel.z = playerDiveKickGravity(p);
 		setupCheckHeavyAttack(c);
 		startAttack(p, p->currentAttack);
+		p->canDoTubularSpin = true;
 		p->c.localTimer = 2;
+		p->c.wasStateInterrupted = true;
 		break;
 	}
 	case STEP_TICK:
@@ -2589,6 +3222,9 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 		updateAttack(p, dt, HOMING_NORMAL);
 		startSprintCheck(c);
 		updateSprintCheck(p, dt, !isZero(getDirection(c)));
+		// (a sandwich victim left from its last opener, the dive kick's hit gone or landed: no catching it any more)
+		if (p->hasSandwich && (!p->c.currentAttackDamage.valid || p->c.currentAttackDamage.hasHit))
+			p->canDoTubularSpin = false;
 		p->c.localTimer -= dt;
 		if (p->c.col.camera.x != 0 || p->c.col.correction.x != 0) {
 			p->c.speed.x = 0;
@@ -2598,23 +3234,32 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 			mondoDiveKickTail(c);
 			break;
 		}
-		// (No tubular spin partner: one player.) Bounced up off a hit: the hit's spent and it rolls (message 103,
-		// DiveBounce: JumpRoll); rolling, the attack button dives again.
-		if (p->c.speed.z > 0 && !charIsFrozen(&p->c) && !animIs(p, "JumpRoll") && p->c.currentAttackDamage.valid &&
-		    p->c.currentAttackDamage.hasHit) {
-			p->c.currentAttackDamage.hasHit = false;
-			playAnimation(p, "JumpRoll", false, 1);
-		} else if (shouldAttack(p) && animIs(p, "JumpRoll")) {
-			p->c.speed = (Vec3){ p->c.speed.x, 0, p->settings->diveKickInitialVerticalSpeed };
-			p->c.maxSpeed = (Vec3){ p->c.speed.x, p->c.speed.y, charGravityMax(&p->c) };
-			p->c.accel.z = playerDiveKickGravity(p);
-			playAnimation(p, currentAttack(p)->animLoop, false, 1);
+		// No tubular spin partner: bounced up off a hit, the hit's spent and it rolls (message 103, DiveBounce:
+		// JumpRoll); rolling, the attack button dives again.
+		if (!p->tubularSpinThrownPartner) {
+			if (p->c.speed.z > 0 && !charIsFrozen(&p->c) && !animIs(p, "JumpRoll") && p->c.currentAttackDamage.valid &&
+			    p->c.currentAttackDamage.hasHit) {
+				p->c.currentAttackDamage.hasHit = false;
+				playAnimation(p, "JumpRoll", false, 1);
+			} else if (shouldAttack(p) && animIs(p, "JumpRoll")) {
+				p->c.speed = (Vec3){ p->c.speed.x, 0, p->settings->diveKickInitialVerticalSpeed };
+				p->c.maxSpeed = (Vec3){ p->c.speed.x, p->c.speed.y, charGravityMax(&p->c) };
+				p->c.accel.z = playerDiveKickGravity(p);
+				playAnimation(p, currentAttack(p)->animLoop, false, 1);
+			}
+		}
+		// (a thrower waiting, and the dive kick hit something: the thrower is told off)
+		if (p->tubularSpinThrownPartner && p->c.currentAttackDamage.valid && p->c.currentAttackDamage.hasHit) {
+			tubularSpinMessage(p->tubularSpinThrownPartner, p, 102);
+			p->tubularSpinThrownPartner = NULL;
 		}
 		mondoDiveKickTail(c);
 		break;
 	case STEP_POSTTICK:
 		if (isOnGround(p) || hasCollidedWithPlayfieldOnZ(p) || p->c.localTimer <= 0) {
 			p->c.attackState = ATTACK_RECOVERY;
+			p->canDoTubularSpin = false;
+			p->c.wasStateInterrupted = false;
 			if (checkHeavyAttack(c, dt, false, false)) {
 				if (p->c.vehicleType == VEHICLE_NONE)
 					spawnEnvFX(p, "DustJumpLanding", -0.1f, p->c.obj.flipped);
@@ -2628,11 +3273,25 @@ static void stateDiveKick(Ctx* c, int step, float dt)
 			} else if (!doSprintCheck(c, !isZero(getDirection(c)))) {
 				checkIdleInputs(c, dt, p->c.anim.finished);
 			}
+		} else if (p->tubularSpinThrownPartner &&
+		           p->c.obj.pos.z < p->tubularSpinThrownPartner->c.obj.pos.z +
+		                                (float)(gSettings.tubularSpinTriggerZone.y + gSettings.tubularSpinTriggerZone.h)) {
+			// (down to the thrower's reach, the dive kick yet to hit: thrown)
+			if (!p->c.currentAttackDamage.valid || !p->c.currentAttackDamage.hasHit) {
+				tubularSpinMessage(p->tubularSpinThrownPartner, p, 100);
+				p->c.wasStateInterrupted = false;
+				changeState(c, PLAYER_STATE_TUBULAR_SPIN_THROWN);
+			}
 		}
 		break;
 	case STEP_DESTRUCTOR:
 		stopAttack(p, false);
 		p->wantsToJumpAfterDiveKick = false; // (Mondo's)
+		p->canDoTubularSpin = false;
+		if (p->c.wasStateInterrupted && p->tubularSpinThrownPartner) { // (left for something else: the thrower told off)
+			tubularSpinMessage(p->tubularSpinThrownPartner, p, 102);
+			p->tubularSpinThrownPartner = NULL;
+		}
 		break;
 	}
 }
@@ -6230,7 +6889,12 @@ static void cvtOnAttackOutcome(Character* ch, Scene* s, const AttackResult* r)
 {
 	(void)s;
 	Player* p = (Player*)ch;
-	// (A player thrown into another player: only with more players.)
+	// (thrown by an enemy into another player: it bounces back off them)
+	if (r->victim && r->victim->kind == OBJ_PLAYER && r->damage.valid && r->damage.attack && ch->thrownAttack &&
+	    !strcmp(r->damage.attack->name, ch->thrownAttack->name)) { // (GetAttackID: the attack's ID)
+		ch->speed.x = -ch->speed.x;
+		ch->maxSpeed.x = -ch->maxSpeed.x;
+	}
 	if (r->result == RESULT_BLOCKED && !isOnGround(p)) {
 		ch->speed.x = 0;
 		ch->maxSpeed.x = 0;
@@ -7993,6 +8657,10 @@ static void runState(Ctx* c, uint8_t state, int step, float dt)
 		stateComboAttack(c, step, dt);
 		break;
 	case PLAYER_STATE_SHOULDER_BASH:        stateShoulderBash(c, step, dt); break;
+	case PLAYER_STATE_HOMERUN_ATTACK:       stateHomerunAttack(c, step, dt); break;
+	case PLAYER_STATE_SANDWICH_ATTACK:      stateSandwichAttack(c, step, dt); break;
+	case PLAYER_STATE_TUBULAR_SPIN_THROWER: stateTubularSpinThrower(c, step, dt); break;
+	case PLAYER_STATE_TUBULAR_SPIN_THROWN:  stateTubularSpinThrown(c, step, dt); break;
 	case PLAYER_STATE_HEAVY_SWING_CHARGING: stateHeavySwingCharging(c, step, dt); break;
 	case PLAYER_STATE_HEAVY_SWING:
 		stateHeavySwing(c, step, dt);
@@ -9061,9 +9729,17 @@ void playerSpawn(Player* p, float x, float y, float z, bool forced)
 	p->hudSpawnIDShowTimer = 0; // (Player.JustSpawned)
 	// Player.SpawnIn at the start of a stage, then SelectStartState.
 	float ground = (float)physicsHeightAt(p->c.scene->map, x, y, NULL);
-	p->spawnDroppingIn = z > ground && !forced;
+	bool notAtStart = p->c.scene->spawningNotAtStart; // (a player joining or coming back mid-scene)
+	p->spawnDroppingIn = (notAtStart || z > ground) && !forced;
 	p->cutsceneCollisionsEnabled = true; // (Player.Reset)
+	p->hasSandwich = false;
+	p->otherSandwich = NULL;
+	p->tubularSpinPlayerToThrow = p->tubularSpinThrownPartner = NULL;
+	p->canDoTubularSpin = false;
+	p->delayedMessageCount = 0;
 	detectCutsceneLock(p);
+	if (notAtStart && !forced && !p->htp.active && p->pf) // (CharacterCommonInfo.SpawnSound)
+		scenePlaySound(p->c.scene, p->pf->infoSpawnSound);
 	Ctx c = ctxOf(p);
 	if (p->currentCutscene)
 		changeState(&c, PLAYER_STATE_CUTSCENE);
@@ -9154,6 +9830,11 @@ static void playerTick(Player* p, float dt)
 	// its character's)
 	if (p->vfxLayer.visible)
 		animatorTick(&p->vfxLayer, dt);
+	// (StartCoopAttack's partner reply, once this one's call has stopped)
+	if (p->coopAttackReplySound && !(gAudioHooks && gAudioHooks->isPlaying(gAudioHooks->find(p->pf->infoCoopAttackSound)))) {
+		scenePlaySound(S(p), p->coopAttackReplySound);
+		p->coopAttackReplySound = NULL;
+	}
 	uint8_t st = p->c.state;
 	if (playerHasControl(p) && st != 65)
 		updateClimbOutPosition(&c, dt); // (and in state 63 on a conveyor: one player, never)
@@ -9171,6 +9852,7 @@ static void playerTick(Player* p, float dt)
 		p->whirlwindFX = NULL;
 	}
 	mutPlayerTick(p, dt);
+	sendDelayedMessages(p); // (Character.Tick: the messages it held back)
 	charTick(&p->c, p->c.scene, dt);
 	if (!charIsFrozen(&p->c))
 		tickTrail(p, dt); // (Character.Tick)
@@ -9605,6 +10287,10 @@ const char* playerStateName(int state)
 	case 19:                                return "AerialAttackFinisher";
 	case 20:                                return "BackKickAttack";
 	case PLAYER_STATE_SPECIAL_ATTACK:       return "SpecialAttack";
+	case PLAYER_STATE_HOMERUN_ATTACK:       return "HomerunAttack";
+	case PLAYER_STATE_SANDWICH_ATTACK:      return "SandwichAttack";
+	case PLAYER_STATE_TUBULAR_SPIN_THROWER: return "TubularSpinThrower";
+	case PLAYER_STATE_TUBULAR_SPIN_THROWN:  return "TubularSpinThrown";
 	case PLAYER_STATE_TAUNT:                return "Taunt";
 	case PLAYER_STATE_RADICAL_MODE_START:   return "RadicalModeStart";
 	case PLAYER_STATE_SUPER_DIVE_KICK:      return "SuperDiveKick";

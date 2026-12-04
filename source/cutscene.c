@@ -225,12 +225,13 @@ static void setCastAlpha(CutsceneCast* c, float alpha)
 		basicOf(c->obj)->alpha = alpha;
 }
 
-// Player cast: PlayerCast.ResolvePlayer (this port has one player, PlayerID 0).
+// Player cast: PlayerCast.ResolvePlayer (its PlayerID's player in the scene, 0 = P1)
 static void resolvePlayer(CutscenePlayer* cp, CutsceneCast* c)
 {
 	c->obj = NULL;
-	if (c->data->playerId == 0 && cp->scene->playerCount > 0 && cp->scene->players[0]->c.obj.active)
-		c->obj = &cp->scene->players[0]->c.obj;
+	Player* p = scenePlayerById(cp->scene, c->data->playerId);
+	if (p && p->c.obj.active)
+		c->obj = &p->c.obj;
 }
 
 // CutsceneCast.Reset and its classes'
@@ -533,12 +534,14 @@ static void actionStart(CutscenePlayer* cp, int i)
 		Vec3 pos = st->overridePos ? st->overrideTarget : (Vec3){ a->pos[0], a->pos[1], a->pos[2] };
 		if (a->targetCast >= 0)
 			pos = castPosition(cp, &cp->casts[a->targetCast]);
-		// SpawnPlayerCutsceneAction: a player not in the scene yet comes in there (this port's one player)
-		if (cast && cast->data->kind == CS_CAST_PLAYER && cast->data->playerId == 0) {
+		// SpawnPlayerCutsceneAction: the cast's player (PlayerManager's with its PlayerID), not in the scene yet, comes in
+		// there
+		if (cast && cast->data->kind == CS_CAST_PLAYER && cast->data->playerId < sceneSessionPlayers(s)) {
 			resolvePlayer(cp, cast);
-			if (!cast->obj && s->spawnPlayer && s->spawnPlayer(s, 0, pos, true, s->spawnPlayerCtx)) {
+			if (!cast->obj && s->spawnPlayer &&
+			    s->spawnPlayer(s, cast->data->playerId, pos, true, s->spawnPlayerCtx)) {
 				resolvePlayer(cp, cast);
-				sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[0]); // (Scene2d.SpawnPlayer)
+				sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[s->playerCount - 1]); // (Scene2d.SpawnPlayer)
 			}
 		}
 		break;
@@ -658,7 +661,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 	if (a->kind == CS_LEVEL_COMPLETE) { // (DoLevelCompleteActionCutsceneAction: its animation, then message 74)
 		// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the message.
 		sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
-		sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, s->playerCount - 1);
+		sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, sceneSessionPlayers(s) - 1); // (PlayerManager's players)
 		sceneBroadcast(s, NULL, MSG_LEVEL_COMPLETE, NULL);
 		challengesLevelCompleted(s); // (and the stage's challenges)
 	}

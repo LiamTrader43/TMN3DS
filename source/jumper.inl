@@ -302,7 +302,7 @@ static void mouserStateSeeking(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	if (step == STEP_TICK && isMotherMouser(e)) {
 		e->spawnTimer -= dt;
-		if (e->spawnTimer <= 0 && animIs(e, getIdleAnim(c)) && e->spawnedMouserCount < F(e)->mouserSpawnMaxInstances &&
+		if (e->spawnTimer <= 0 && animIs(e, getIdleAnim(c)) && e->spawnedMouserCount < sceneMultiplayerInt(s, F(e)->mouserSpawnMaxInstances) &&
 		    (!gSurvival || e->lifetimeSpawnedMouserCount < F(e)->survivalLifetimeSpawnMaxInstances)) {
 			changeState(e, s, MOTHER_MOUSER_SPAWN_MOUSER);
 			e->spawnTimer = sceneRandomFloat(s, "MotherMouser.StateSeeking", F(e)->mouserSpawnDelay.min, F(e)->mouserSpawnDelay.max);
@@ -651,7 +651,7 @@ static void motherMouserStateSpawnMouser(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		e->mousersLeftToSpawn = F(e)->mousersToSpawn;
+		e->mousersLeftToSpawn = sceneMultiplayerInt(s, F(e)->mousersToSpawn);
 		play(e, "Spawn");
 		break;
 	case STEP_TICK:

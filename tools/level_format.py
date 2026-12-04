@@ -341,7 +341,7 @@ ENEMY_FIELDS = [
     ("chargeMinimumDistance", "ChargeMinimumDistance", "f"), ("chargeBiteJumpDistance", "ChargeBiteJumpDistance", "f"),
     ("chargeBiteJumpVerticalSpeed", "ChargeBiteJumpVerticalSpeed", "f"),
     # MotherMouser: the mousers it spawns (one player's numbers; the pool of MouserSpawnPath)
-    ("mouserSpawnMaxInstances", "@mouserSpawnMaxInstances", "i"), ("mousersToSpawn", "@mousersToSpawn", "i"),
+    ("mouserSpawnMaxInstances", "@mouserSpawnMaxInstances", "mpi"), ("mousersToSpawn", "@mousersToSpawn", "mpi"),
     ("mouserSpawnDelay", "MouserSpawnDelay", "rng"), ("mouserSpawnPool", "@mouserSpawnPool", "i"),
     # Rat: its stampede (its attack then: specialAttack3)
     ("stampedeSpeed", "StampedeSpeed", "f"), ("specialAttack3", "@specialAttack3", "attack"),
@@ -423,6 +423,9 @@ ENEMY_FIELDS = [
     ("shootRange", "ShootRange", "rng"), ("vulnerableDelay", "VulnerableDelay", "f"),
     # Its AnimatedSpawnCoordinator (the level object index: the scene's object made for it, -1 for none)
     ("spawnCoordinator", "@spawnCoordinator", "i"),
+    # (a pooled copy of an enemy that has one (a camera block's repeated wave): the original's, which the copy's own,
+    # made at its first reset, copies)
+    ("spawnCoordinatorCopyOf", "@spawnCoordinatorCopyOf", "i"),
     # Survival: its ranks 2 and 3 (Enemy.SetRank: max HP (0: the class's), aggressiveness, damage, speed and cooldown
     # factors, palette, an overlay set and its palette), the faster enemies modifier's speed factor, whether it can be an
     # exploding enemy and drops crystal shards
@@ -448,7 +451,7 @@ ENEMY_FIELDS = [
     ("rank2VulnerableDelay", "Rank2VulnerableDelay", "f"), ("rank3VulnerableDelay", "Rank3VulnerableDelay", "f"),
 ]
 
-# Boss, BossHenchman and Bebop: a boss's own settings (one-player values of the multiplayer ones).
+# Boss, BossHenchman and Bebop: a boss's own settings (the multiplayer ones for 1 to 6 players).
 BOSS_FIELDS = [
     ("standardAttack", "@standardAttack", "attack"), ("chargeAttack", "@chargeAttack", "attack"),
     ("blastAttack", "@blastAttack", "attack"), ("laserFrenzyAttack", "@laserFrenzyAttack", "attack"),
@@ -493,10 +496,10 @@ BOSS_FIELDS = [
     ("roamRetargetPlayerDelay", "RoamRetargetPlayerDelay", "f"), ("roamRetargetSlotDelay", "RoamRetargetSlotDelay", "f"),
     ("roamRetargetPositionDelay", "RoamRetargetPositionDelay", "f"),
     ("roamAttackCountBeforeSpecial", "RoamAttackCountBeforeSpecial", "i"), ("roamPacingArea", "RoamPacingArea", "rect"),
-    ("grudgeHitCountNormal", "@grudgeHitCountNormal", "i"), ("grudgeHitCountEnraged", "@grudgeHitCountEnraged", "i"),
+    ("grudgeHitCountNormal", "@grudgeHitCountNormal", "mpi"), ("grudgeHitCountEnraged", "@grudgeHitCountEnraged", "mpi"),
     ("grudgeReactionSuperSpecialMinPlayers", "GrudgeReactionSuperSpecialMinPlayers", "i"),
-    ("grudgeRememberDurationNormal", "@grudgeRememberDurationNormal", "f"),
-    ("grudgeRememberDurationEnraged", "@grudgeRememberDurationEnraged", "f"),
+    ("grudgeRememberDurationNormal", "@grudgeRememberDurationNormal", "mpf"),
+    ("grudgeRememberDurationEnraged", "@grudgeRememberDurationEnraged", "mpf"),
     ("proximityReactionZone", "ProximityReactionZone", "rect"),
     ("proximityReactionActivateDelay", "ProximityReactionActivateDelay", "f"),
     ("proximityClearDelay", "ProximityClearDelay", "f"), ("reactionCooldown", "ReactionCooldown", "f"),
@@ -606,7 +609,7 @@ BOSS_FIELDS = [
     ("ratPool", "@ratPool", "i"), ("ratPiedPiperPool", "@ratPiedPiperPool", "i"), ("ratOwnedPool", "@ratOwnedPool", "i"),
     ("fluteNotesFXPath", "@fluteNotesFXPath", "s48"),
     ("ratSpawnFrequencyNormal", "RatSpawnFrequencyNormal", "f"), ("ratSpawnFrequencyEnraged", "RatSpawnFrequencyEnraged", "f"),
-    ("ratSpawnRecoveryTime", "RatSpawnRecoveryTime", "f"), ("maxRatsSpawned", "@maxRatsSpawned", "i"),
+    ("ratSpawnRecoveryTime", "RatSpawnRecoveryTime", "f"), ("maxRatsSpawned", "@maxRatsSpawned", "mpi"),
     ("piedPiperDuration", "PiedPiperDuration", "f"), ("piedPiperSpawnFrequency", "PiedPiperSpawnFrequency", "f"),
     ("piedPiperRatCountPerWave", "PiedPiperRatCountPerWave", "i"),
     ("piedPiperTimeBetweenBands", "PiedPiperTimeBetweenBands", "f"),
@@ -716,7 +719,9 @@ BOSS_FIELDS = [
     ("slashShellDefenseAttack", "@slashShellDefenseAttack", "attack"),
     ("slashBoulderThrowAttack", "@slashBoulderThrowAttack", "attack"), ("slashSpikeFallAttack", "@slashSpikeFallAttack", "attack"),
     ("slashThrowablePool", "@slashThrowablePool", "i"), ("slashThrowHorizontalSpeed", "ThrowHorizontalSpeed", "f"),
-    ("slashThrowVerticalSpeed", "ThrowVerticalSpeed", "f"), ("grabSwingTurnSpeedFactor", "GrabSwingTurnSpeedFactor", "f2"),
+    ("slashThrowVerticalSpeed", "ThrowVerticalSpeed", "f"),
+    ("slashGrabThrowRange", "GrabThrowRange", "f"), ("slashGrabThrowAngle", "GrabThrowAngle", "f"), # (GetPlayerInCone)
+    ("grabSwingTurnSpeedFactor", "GrabSwingTurnSpeedFactor", "f2"),
     ("grabSwingSpeedY", "GrabSwingSpeedY", "f"), ("grabSwingDuration", "GrabSwingDuration", "f"),
     ("spinningStrikeDistance", "SpinningStrikeDistance", "f"),
     ("shellDefenseHorizontalBounce", "ShellDefenseHorizontalBounce", "imp"),
@@ -1129,6 +1134,8 @@ PLAYER_FIELDS = [
     ("infoRevivingSound", "@infoRevivingSound", "s48"),
     # (and what it shows over itself, RenderOverlay's: a downed player's revive bubble, a reviver's button and gauge)
     ("reviveAnimOffset", "ReviveAnimOffset", "f2"), ("reviveInstigatorHUDOffset", "ReviveInstigatorHUDOffset", "f2"),
+    # Co-op attacks (StartCoopAttack): the character's call as it starts one, and its reply when it's the partner
+    ("infoCoopAttackSound", "@infoCoopAttackSound", "s48"), ("infoCoopAttackReplySound", "@infoCoopAttackReplySound", "s48"),
 ]
 
 # Object pools (GameObjectPoolManager): pooled objects sit after the scene's objects in the object table.
@@ -2030,10 +2037,22 @@ SETTINGS_FIELDS = [
     ("cheerUpHPTransfered", "CheerUpHPTransfered", "i"), ("revivedHP", "RevivedHP", "i"),
     ("reviveInstigatorHoldDuration", "ReviveInstigatorHoldDuration", "f"), ("koBNODuration", "KO_BNO_Duration", "f"),
     ("cheerUpFXPath", "CheerUpFXPath", "s32"), ("reviveFXPath", "ReviveFXPath", "s32"),
+    # Co-op attacks: the sandwich attack's zone beside its victim (the other side's mirrored), the time the other
+    # player has to join in, its jump back out; the tubular spin's zone ahead of the thrower (x along, z up), its depth
+    # (y) range, the time ahead its partner's dive kick is looked at, the thrown partner's bounce and where it starts
+    ("sandwichAttackTriggerZone", "SandwichAttackTriggerZone", "rect"),
+    ("sandwichAttackInputWindow", "SandwichAttackInputWindow", "f"),
+    ("sandwichAttackHorizontalImpulse", "SandwichAttackHorizontalImpulse", "imp"),
+    ("sandwichAttackVerticalImpulse", "SandwichAttackVerticalImpulse", "imp"),
+    ("tubularSpinTriggerZone", "TubularSpinTriggerZone", "rect"), ("tubularSpinTriggerZoneDepth", "TubularSpinTriggerZoneDepth", "rng"),
+    ("tubularSpinTriggerWindow", "TubularSpinTriggerWindow", "f"),
+    ("tubularSpinBounceHorizontalImpulse", "TubularSpinBounceHorizontalImpulse", "imp"),
+    ("tubularSpinBounceVerticalImpulse", "TubularSpinBounceVerticalImpulse", "imp"),
+    ("tubularSpinProjectileOffsetX", "TubularSpinProjectileOffsetX", "f"),
 ]
 
 SIZES = {"flash": 12 + 256 * 4, "ap": 8, "plist": 4 + 8 * 32, "rgba": 4, "difi": 12, "f": 4, "i": 4, "b": 4, "f2": 8, "f3": 12, "imp": 8, "rng": 8, "dif": 12, "rect": 16, "s16": 16, "s32": 32, "s48": 48,
-         "s64": 64, "s96": 96, "attack": 4, "guid": 16, "f11": 44}
+         "s64": 64, "s96": 96, "attack": 4, "guid": 16, "f11": 44, "mpi": 24, "mpf": 24}
 
 
 def size_of(t):
@@ -2055,6 +2074,10 @@ def c_decl(name, t):
         return f"int32_t  {name};"
     if t == "difi":
         return f"int32_t  {name}[3];"
+    if t == "mpi":  # (MultiplayerInt: 1 to 6 players)
+        return f"int32_t  {name}[6];"
+    if t == "mpf":  # (MultiplayerFloat)
+        return f"float    {name}[6];"
     if t == "rgba":
         return f"uint8_t  {name}[4];"
     if t == "ap":
@@ -2134,6 +2157,10 @@ def pack(fields, values, attack_index):
         elif t in ("f3", "dif"):
             v = v or [0, 0, 0]
             out += struct.pack("<3f", *v[:3])
+        elif t in ("mpi", "mpf"):  # (MultiplayerInt/Float: its Values, 1 to 6 players)
+            v = list((v or {}).get("Values", []) if isinstance(v, dict) else (v or [])) or [0] * 6  # (none: zeros)
+            assert len(v) == 6, f"{name}: {len(v)} values"
+            out += struct.pack("<6i" if t == "mpi" else "<6f", *v)
         elif t == "difi":
             v = v or {"Easy": 0, "Normal": 0, "Hard": 0}
             out += struct.pack("<3i", v["Easy"], v["Normal"], v["Hard"])
@@ -2178,7 +2205,7 @@ def pack(fields, values, attack_index):
 
 # The format's version: the header's LVL_VERSION, and what tools/pack_level.py writes in each level (the game won't read
 # a level of another)
-LVL_VERSION = 16
+LVL_VERSION = 17
 
 HEADER = """// GENERATED by tools/level_format.py: the level data format (romfs:/tmn3ds/levels/*.lvl). Don't edit.
 #pragma once
@@ -2396,7 +2423,7 @@ def gen_header():
     parts.append(gen_struct("LvlBreakableFields", BREAKABLE_FIELDS))
     parts.append("typedef struct {\n\tLvlCharClass       cls;\n\tLvlBreakableFields b;\n} LvlBreakable;")
     for e, members in ENUMS.items():
-        if e in ("DamageType", "HitDirectionReaction", "AttackerEffectType", "EasingDirection", "EasingType"):
+        if e in ("DamageType", "HitDirectionReaction", "AttackerEffectType", "EasingDirection", "EasingType", "ShadowTypes"):
             continue
         prefix = {"SpawnStrategy": "STRAT_", "SpawnTrigger": "TRIG_", "SpecificBehaviorType": "BEHAVIOR_",
                   "TriggeredAt": "TRIGGERED_AT_", "AttackClass": "LVL_ATTACK_CLASS_", "EnemyKind": "ENEMY_", "UTurnMovementTypes": "UTURN_", "PickupKind": "PICKUP_",

@@ -534,6 +534,7 @@ void charUpdateGrabReaction(Character* c, Scene* s, float dt);
 void charStartSyncedAnimSync(Character* c);
 void charUpdateSyncedAnimSync(Character* c, Character* instigator, float dt);
 void charRepositionOutsideWalls(Character* c, Scene* s);
+void charDoCameraCollision(Character* c, Scene* s);
 Vec3 charGrabVictimPosition(const Character* c);
 bool charIsGrabVictimInRange(const Character* c, const Character* victim);
 // The equipment animator (set up after charInit).

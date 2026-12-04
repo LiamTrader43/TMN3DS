@@ -34,6 +34,7 @@ enum {
 	PLAYER_STATE_AERIAL_ATTACK            = 16, // ...17-18, 19 finisher (double jumpers)
 	PLAYER_STATE_AERIAL_ATTACK_FINISHER   = 19,
 	PLAYER_STATE_BACK_KICK                = 20,
+	PLAYER_STATE_HOMERUN_ATTACK           = 21, // (co-op: an enemy another player knocked down)
 	PLAYER_STATE_SPECIAL_ATTACK           = 22,
 	PLAYER_STATE_SHOULDER_BASH            = 23,
 	PLAYER_STATE_HEAVY_SWING_CHARGING     = 24,
@@ -67,6 +68,9 @@ enum {
 	PLAYER_STATE_FROZEN_REACTION          = 75,
 	PLAYER_STATE_BURNT_REACTION           = 76,
 	PLAYER_STATE_ELECTROCUTED_REACTION    = 77,
+	PLAYER_STATE_SANDWICH_ATTACK          = 78, // (co-op: two players, an enemy between them)
+	PLAYER_STATE_TUBULAR_SPIN_THROWER     = 79, // (co-op: throwing a partner in its dive kick)
+	PLAYER_STATE_TUBULAR_SPIN_THROWN      = 80, // (co-op: thrown, spinning)
 	PLAYER_STATE_SQUISHED                 = 81,
 	PLAYER_STATE_FALL_IN_HOLE             = 65,
 	PLAYER_STATE_GET_UP                   = 52,
@@ -167,6 +171,15 @@ typedef struct PlayerMutation {
 	int                 trailCount, trailFirst;
 	float               trailTimer;
 } PlayerMutation;
+
+// Player.SandwichAttackVictimInfo
+typedef struct PlayerSandwichInfo {
+	struct Enemy*  victim;
+	Rect           zoneLeft, zoneRight;
+	bool           otherPlayerCheckLeft, canStartAttack;
+	struct Player* otherPlayer;
+	float          requestTimer, distSqr;
+} PlayerSandwichInfo;
 
 // Player.Render's mutation part (PlayerMutation.Render, BebopMutation.Render), for drawing: the mutation's animator drawn
 // instead of the player's (ShouldRenderMutation), its tinted flash, its outline's color now, its outline trail's
@@ -376,6 +389,7 @@ typedef struct Player {
 	int                  enemiesThrown;
 	float                grabReactionDuration;
 	int                  lifeCount;           // the player info's lives (an arcade game starts with the game's)
+	int                  playerId;            // the player info's PlayerID (0 = P1; the host sets it as it spawns)
 	bool                 isKOAtRest;          // out of lives, down for good
 	// Story mode: the hero's power level (GamePlayerInfo.PowerLevel), GamePlayerInfo.MaxNPStacks, and the specials it
 	// has unlocked (Player.LoadPlayerInfo: arcade has the air and dodge ones, not radical mode)
@@ -470,6 +484,24 @@ typedef struct Player {
 	bool    cheerUpFXHasPlayed, reviveSuccess, isAcknowledgedReviveInstigator, isMyReviveInstigatorAcknowledged;
 	bool    reviveAnimVisible, reviveAnimPaused, reviveAnimWasPaused;
 	bool    showReviveInstigatorHUD; // (its button and gauge over it: someone down in its reach, or reviving them)
+	// Co-op attacks. The sandwich attack: its own victim info (_currentSandwichAttackInfo: the enemy, the zones on its
+	// sides, the other player and which side it's looked for on, whether the other has joined in, the time since this
+	// one asked), and the other player's that it was told of (_otherPlayerSandwichAttackInfo: points at the other's
+	// own); where it slides to (the attack state left by something else: the character's wasStateInterrupted).
+	// StartCoopAttack: the partner's reply, played once this one's call has stopped (_coopAttackReplySnd).
+	PlayerSandwichInfo  sandwich;
+	bool                hasSandwich;
+	PlayerSandwichInfo* otherSandwich;
+	float   sandwichInitialPosX, sandwichDestinationPosX;
+	const char* coopAttackReplySound;
+	// The tubular spin: the partner in its dive kick this one throws (_tubularSpinPlayerToThrow), the one throwing this
+	// one (_tubularSpinThrownPartner), whether its dive kick can still be caught (CanDoTubularSpin); and the messages
+	// it sends the other as its next tick starts (Character._delayedOutgoingMessages: 101/102)
+	struct Player* tubularSpinPlayerToThrow;
+	struct Player* tubularSpinThrownPartner;
+	bool    canDoTubularSpin;
+	uint8_t delayedMessageCount;
+	struct { struct Player* to; uint8_t type; } delayedMessages[4];
 	// Its input read anew as its tick starts (a scripted controller's, the How To Play's); NULL: none
 	void (*inputRefresh)(void* ctx);
 	void*  inputRefreshCtx;
@@ -529,6 +561,8 @@ bool playerShouldCameraTarget(const Player* p);
 // The point a GameCamera2d follows the player at (GetAverageTargetsPosition's: its Position plus its collision
 // rectangle's center, less its floor height); false if it isn't to follow it (inactive, or ShouldCameraTarget false)
 bool playerCameraPoint(const Player* p, float* x, float* y);
+// (ProcessAttackBoxCollisionsDetected: in its sandwich attack, only the enemy it's for can be hit)
+bool playerSandwichOnlyHitsVictim(const Player* p, const Character* victim);
 // Player.HasControl: in play (alive, not waiting, not in a cutscene or celebrating).
 bool playerHasControl(const Player* p);
 // Player.ProcessMessage 114 (RoomExit): off along the exit's steps after its delay (delay01: this player's share of

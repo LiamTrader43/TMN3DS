@@ -55,6 +55,8 @@ void cameraAddTarget(StageCamera* c, float x, float y, float floorHeight);
 // GameCamera2d with no target to follow (GetAverageTargetsPosition): it aims at its own centre.
 void cameraUpdateNoTarget(StageCamera* c, float dt);
 void cameraUpdate(StageCamera* c, float x, float y, float floorHeight, float dt);
+// Following several targets (n >= 1): their points (x, y less the floor), the middle of the box around them
+void cameraUpdateGroup(StageCamera* c, const float (*points)[2], int n, float dt);
 
 // Sets the frame's position (GameCamera2d.Position: a cutscene moving the camera as its cast).
 void cameraSetPosition(StageCamera* c, float x, float y);

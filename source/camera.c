@@ -253,6 +253,20 @@ void cameraUpdate(StageCamera* c, float x, float y, float floorHeight, float dt)
 	update(c, dt);
 }
 
+// GameCamera2d.GetAverageTargetsPosition (UseLegacyCameraAveraging: the beat 'em up camera's line drag): the middle
+// of the box around the targets' points (playerCameraPoint's; one target: its point, exactly)
+void cameraUpdateGroup(StageCamera* c, const float (*points)[2], int n, float dt)
+{
+	float minX = points[0][0], minY = points[0][1], maxX = minX, maxY = minY;
+	for (int i = 1; i < n; i++) {
+		minX = fminf(minX, points[i][0]), minY = fminf(minY, points[i][1]);
+		maxX = fmaxf(maxX, points[i][0]), maxY = fmaxf(maxY, points[i][1]);
+	}
+	c->targetX = (maxX + minX) / 2.0f;
+	c->targetY = (maxY + minY) / 2.0f;
+	update(c, dt);
+}
+
 void cameraUpdateNoPlayer(StageCamera* c)
 {
 	c->forceReset = false; // (UpdatePosition with no targets: it stays where it is, its force reset spent)

@@ -13,6 +13,7 @@
 #include "spawner.h"
 #include "particles.h"
 #include "enemy.h"
+#include "player.h"
 #include "settings.h"
 #ifdef __3DS__
 #include <malloc.h>
@@ -209,9 +210,22 @@ void sceneStopRequestSpawnerDisabled(Scene* s, SceneObject* o)
 // Scene2d.SpawnerEnabled (SpawnerEnabledOnStart: on)
 static bool spawnerEnabled(const Scene* s) { return !s->spawnerOff && s->spawnDisablerCount == 0 && s->delayEnableSpawn <= 0; }
 
-// Scene2d.GetSpawnPosition: the first spawn point, or the player's own, where it is (or on screen). (Without
-// any: where the other players are, or a floor found from the screen's bottom; not with one player spawning
-// at its point first.)
+// Playfield.GetPlayfieldFlagAtPos: the flag of the cell under a point (its own, no diagonal split), the cell clamped
+// into the map; FLOOR with no heightmap
+static uint16_t playfieldFlagAt(const CollisionMap* m, float x, float y)
+{
+	if (!m || !m->width || !m->height)
+		return 0x0100;
+	int ty = (int)y / m->tileSize, tx = (int)x / m->tileSize;
+	ty = ty < 0 ? 0 : ty > m->height - 1 ? m->height - 1 : ty;
+	tx = tx < 0 ? 0 : tx > m->width - 1 ? m->width - 1 : tx;
+	return mapFlags(m, ty * m->width + tx);
+}
+
+// Scene2d.GetSpawnPosition: the first spawn point, or the player's own, where it is (or on screen); else where the
+// first player in the scene is; with no one there either, a floor found from the screen's bottom up. Not at a spawn
+// point (a player joining or coming back once the scene has spawned its players), a screen's height above the floor
+// there: they drop in.
 static bool spawnPosition(const Scene* s, int index, bool atSpawnPoint, Vec3* out)
 {
 	Rect z = sceneScreenZone(s);
@@ -227,18 +241,70 @@ static bool spawnPosition(const Scene* s, int index, bool atSpawnPoint, Vec3* ou
 			}
 		}
 	}
+	if (!found && s->playerCount > 0) { // (_players' first: the one spawned first)
+		*out = ((const SceneObject*)s->players[0])->pos;
+		found = true;
+	}
+	if (!found && s->map && s->map->width && s->map->height) {
+		// (from the camera's center column, the screen's bottom edge upwards a cell at a time: a floor cell with floor
+		// a cell above and below it; once one is found, on up to the screen's middle, the last found kept; off the
+		// map's top, the column a cell to the left)
+		const float tile = (float)s->map->tileSize; // (Playfield.CollisionLayer.TileScale)
+		const uint16_t want = s->allowSpawningOverPits ? 0x0300 : 0x0100; // FLOOR (and PIT)
+		const float centerY = s->camera->y + (float)CAMERA_FRAME_H / 2.0f;
+		float px = s->camera->x + (float)CAMERA_FRAME_W / 2.0f, py = s->camera->y + (float)z.h;
+		bool floor = false;
+		while (!floor || py > centerY) {
+			if ((playfieldFlagAt(s->map, px, py) & want) && (playfieldFlagAt(s->map, px, py + 16.0f) & want) &&
+			    (playfieldFlagAt(s->map, px, py - 16.0f) & want)) {
+				float h = fmaxf((float)physicsHeightAt(s->map, px, py, NULL), 0.0f);
+				if (h < 32767.0f) {
+					floor = true;
+					*out = (Vec3){ px, py, h + (float)z.h };
+				}
+			}
+			py -= tile;
+			if (py < 0.0f) {
+				px -= tile;
+				py = s->camera->y + (float)z.h;
+				if (px < 0.0f && !floor) // (the game would look on forever)
+					break;
+			}
+		}
+		found = floor;
+	}
+	if (found && !atSpawnPoint && s->map)
+		out->z = fmaxf((float)physicsHeightAt(s->map, out->x, out->y, NULL), 0.0f) + 270.0f; // (+ GameResolution.Y)
 	return found;
 }
 
-// Scene2d.SpawnPlayers / SpawnPlayer (this port's one player)
+struct Player* scenePlayerById(const Scene* s, int id)
+{
+	for (int i = 0; i < s->playerCount; i++)
+		if (s->players[i]->playerId == id)
+			return s->players[i];
+	return NULL;
+}
+
+static bool hasPlayerId(const Scene* s, int id) { return scenePlayerById(s, id) != NULL; }
+
+// Scene2d.SpawnPlayers / SpawnPlayer: each of PlayerManager's players (PlayerIDs in join order) not in the scene yet,
+// if the host has it spawn (its CanCurrentlySpawn)
 static void spawnPlayers(Scene* s, bool atSpawnPoint);
 void sceneSpawnPlayers(Scene* s, bool atSpawnPoint) { spawnPlayers(s, atSpawnPoint); }
 static void spawnPlayers(Scene* s, bool atSpawnPoint)
 {
-	if (spawnerEnabled(s) && s->playerCount == 0 && s->spawnPlayer) {
+	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+		if (!spawnerEnabled(s) || !s->spawnPlayer || hasPlayerId(s, id))
+			continue;
 		Vec3 pos;
-		if (spawnPosition(s, 0, atSpawnPoint, &pos) && s->spawnPlayer(s, 0, pos, false, s->spawnPlayerCtx))
-			sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[0]);
+		if (!spawnPosition(s, id, atSpawnPoint, &pos))
+			continue;
+		s->spawningNotAtStart = !atSpawnPoint;
+		bool spawned = s->spawnPlayer(s, id, pos, false, s->spawnPlayerCtx);
+		s->spawningNotAtStart = false;
+		if (spawned)
+			sceneBroadcast(s, NULL, MSG_PLAYER_SPAWNED, s->players[s->playerCount - 1]);
 	}
 	if (spawnerEnabled(s))
 		s->attemptedToSpawnPlayersOnce = true;
@@ -767,6 +833,9 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 		// ProcessAttackBoxCollisionsDetected (JumperGrabber's: its bite only touches its target)
 		if (attacker->obj.kind == OBJ_ENEMY && enemyMeleeOnlyHitsTarget((const Enemy*)attacker, victim))
 			continue;
+		// (Player's: a sandwich attack only touches its victim)
+		if (attacker->obj.kind == OBJ_PLAYER && playerSandwichOnlyHitsVictim((const Player*)attacker, victim))
+			continue;
 		gVulnSerial++; // (the hits change what they hit, and more)
 		DamageInfo dmg = *dmgRef;
 		charFilterVulnerabilityHits(victim, &dmg, hits, nhits);
@@ -1021,14 +1090,8 @@ void sceneTick(Scene* s, float dt)
 		if (info & INFO_BODY) {
 			SceneObject* o = s->objects[i];
 			charCollide((Character*)o, s, dt);
-			// (a player's body, moved, touches the room exits' triggers: where it is now)
-			if (kind == OBJ_PLAYER) {
-				for (int k = 0; k < s->objectCount; k++)
-					if (sceneKindAt(s, k) == OBJ_ROOM_EXIT)
-						roomExitCollide((RoomExit*)s->objects[k], s, (struct Player*)o);
-				if (s->staticBodies)
-					checkStaticBodies(s, s->staticBodies, s->staticBodyCount);
-			}
+			if (kind == OBJ_PLAYER && s->staticBodies)
+				checkStaticBodies(s, s->staticBodies, s->staticBodyCount);
 			// (a body's collision moves only itself: a static one may have)
 			if (kind == OBJ_BREAKABLE && s->staticBodies)
 				recheckStaticBody(s, o);
@@ -1037,6 +1100,13 @@ void sceneTick(Scene* s, float dt)
 		}
 	}
 	s->staticBodies = NULL;
+	// (TestBodyCollisions, once every body has moved: a player's body touches the room exits' triggers, where they
+	// all are now; the exit's players set off from there)
+	for (int i = 0; i < s->objectCount; i++)
+		if ((s->objectInfo[i] & INFO_BODY) && (ObjectKind)(s->objectInfo[i] & SCENE_INFO_KIND) == OBJ_PLAYER)
+			for (int k = 0; k < s->objectCount; k++)
+				if (sceneKindAt(s, k) == OBJ_ROOM_EXIT)
+					roomExitCollide((RoomExit*)s->objects[k], s, (struct Player*)s->objects[i]);
 	doAttackBoxCollision(s);
 	if (s->hudTick)
 		s->hudTick(s, dt, s->hudTickCtx);

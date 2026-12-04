@@ -33,6 +33,8 @@ static class SceneTrace
     static object _contextFade; // (ContextManager._fadeFX)
     static string _emWatchLast; // (SCNEMWATCH)
     static readonly Dictionary<object, string> _chgState = new Dictionary<object, string>(); // (SCNCHG)
+    // (a stage run's players, P1 first: SetupStage's, SCNCOOP's)
+    static readonly List<(PlayerTrace.ScriptedController controller, Paris.Game.System.GamePlayerInfo info)> _players = new();
 
     public static void Run(string contentDir, int stageIndex, string character, float spawnX, float spawnY, float spawnZ,
         string outPath, int frames, int seed) => RunInner(contentDir, stageIndex, character, new Vector3(spawnX, spawnY, spawnZ),
@@ -165,7 +167,34 @@ static class SceneTrace
         }
         info.StartGame();
         var pm = Paris.Engine.System.PlayerManager.Singleton;
-        ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);
+        var playerInfos = (IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm);
+        playerInfos.Add(info);
+        _players.Clear();
+        _players.Add((controller, info));
+        // SCNCOOP=<characters, comma separated>: more players (P2, P3...), each on the next controller with its own bot,
+        // joined after the first as character select leaves them (PlayerManager.AddPlayer: the next free PlayerID).
+        // Arcade only so far.
+        if (Environment.GetEnvironmentVariable("SCNCOOP") is string coop && coop != "")
+        {
+            if (gameInfo.GameMode != Paris.Game.GameMode.Arcade)
+                throw new InvalidOperationException("SCNCOOP: arcade only so far");
+            foreach (string extra in coop.Split(','))
+            {
+                byte id = (byte)_players.Count;
+                var c = new PlayerTrace.ScriptedController();
+                c.Reset();
+                var extraInfo = new Paris.Game.System.GamePlayerInfo((ParisInputType)id, id, c, null);
+                extraInfo.Reset();
+                int pick = characters.FindIndex(ch => string.Equals(ch.ActorTemplate, @"Player\" + extra, StringComparison.OrdinalIgnoreCase));
+                if (pick < 0)
+                    throw new ArgumentException("SCNCOOP: no character " + extra);
+                extraInfo.SelectedCharacter = (byte)pick;
+                extraInfo.StartGame();
+                playerInfos.Add(extraInfo);
+                _players.Add((c, extraInfo));
+            }
+            Console.WriteLine($"co-op: {string.Join(", ", _players.Select(p => characters[p.info.SelectedCharacter].ActorTemplate))} (EngineSettings.MaxPlayers {Paris.Engine.Data.EngineSettings.Singleton.MaxPlayers})");
+        }
 
         // The stage context, current as the game makes it.
         Scene2d.ForcedSpawnPos = forcedSpawn;
@@ -754,12 +783,13 @@ static class SceneTrace
         var stage = SetupStage(stageIndex, character, forcedSpawn, seed, out var controller, out var inputActions);
 
         const float dt = 1f / 60f;
-        var bot = new Bot(seed);
+        // (a bot per player: P1's on the run's seed, as before co-op; each other one on its own)
+        var bots = _players.Select((p, i) => new Bot(i == 0 ? seed : seed + 7919 * i)).ToList();
         var recorder = new Recorder();
-        int prevHeld = 0;
-        Vector2 prevDigital = Vector2.Zero;
+        var prevHeld = new int[_players.Count];
+        var prevDigital = new Vector2[_players.Count];
         bool flick = Environment.GetEnvironmentVariable("SCNFLICK") == "1";
-        bool livesSet = false;
+        var livesSet = new bool[_players.Count];
         // (SCNCHG: f -1 is the state the frames start from)
         void LogChanges(int f)
         {
@@ -799,40 +829,51 @@ static class SceneTrace
         for (int f = 0; f < frames; f++)
         {
             var scene = Scene2d.Active;
-            var player = scene.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault();
-            // SCNNP=1: the player always has a ninja power stack (set straight in its player info; the port's
-            // scene test does the same), to exercise specials.
-            if (Environment.GetEnvironmentVariable("SCNNP") == "1" && player?.GamePInfo != null && player.GamePInfo.NPStacks == 0)
-                player.GamePInfo.NPStacks = 1;
-            // SCNLIVES=<n>: the player's lives set to n once it's there (the port's scene test does the same), so
-            // a weak bot still reaches the end of a hard stage.
-            if (!livesSet && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int lives) && player?.GamePInfo != null)
+            // (each player's object: one player, the first player object, as before co-op; with more, its info's)
+            Paris.Game.Actor.Player PlayerOf(int i) => _players.Count == 1
+                ? scene.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault()
+                : scene.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>()
+                    .FirstOrDefault(p => p.GamePInfo == _players[i].info);
+            var player = PlayerOf(0);
+            for (int i = 0; i < _players.Count; i++)
             {
-                player.GamePInfo.Lives = lives;
-                livesSet = true;
+                var pi = i == 0 ? player : PlayerOf(i);
+                var c = _players[i].controller;
+                // SCNNP=1: the player always has a ninja power stack (set straight in its player info; the port's
+                // scene test does the same), to exercise specials.
+                if (Environment.GetEnvironmentVariable("SCNNP") == "1" && pi?.GamePInfo != null && pi.GamePInfo.NPStacks == 0)
+                    pi.GamePInfo.NPStacks = 1;
+                // SCNLIVES=<n>: the player's lives set to n once it's there (the port's scene test does the same), so
+                // a weak bot still reaches the end of a hard stage.
+                if (!livesSet[i] && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int lives) && pi?.GamePInfo != null)
+                {
+                    pi.GamePInfo.Lives = lives;
+                    livesSet[i] = true;
+                }
+                var (dir, held) = bots[i].Next(scene, pi);
+                // (SCNFLICK: every 2 s while moving across, the stick let go for a frame, pushed 3 and let go again: a flick)
+                if (flick && dir.X != 0 && (f % 120 == 0 || f % 120 == 4))
+                    dir = Vector2.Zero;
+                var dirPressed = new Vector2(dir.X != 0 && dir.X != prevDigital[i].X ? dir.X : 0,
+                                             dir.Y != 0 && dir.Y != prevDigital[i].Y ? dir.Y : 0);
+                if (flick) // (SCNFLICK=1: the moves on the circle pad)
+                {
+                    c.Digital = c.DigitalPressed = Vector2.Zero;
+                    c.Analog = dir;
+                    c.AnalogPressed = dirPressed;
+                }
+                else
+                {
+                    c.Analog = c.AnalogPressed = Vector2.Zero;
+                    c.Digital = dir;
+                    c.DigitalPressed = dirPressed;
+                }
+                c.Held = held;
+                c.Pressed = held & ~prevHeld[i];
+                prevHeld[i] = held;
+                prevDigital[i] = dir;
             }
-            var (dir, held) = bot.Next(scene, player);
-            // (SCNFLICK: every 2 s while moving across, the stick let go for a frame, pushed 3 and let go again: a flick)
-            if (flick && dir.X != 0 && (f % 120 == 0 || f % 120 == 4))
-                dir = Vector2.Zero;
-            var dirPressed = new Vector2(dir.X != 0 && dir.X != prevDigital.X ? dir.X : 0,
-                                         dir.Y != 0 && dir.Y != prevDigital.Y ? dir.Y : 0);
-            if (flick) // (SCNFLICK=1: the moves on the circle pad)
-            {
-                controller.Digital = controller.DigitalPressed = Vector2.Zero;
-                controller.Analog = dir;
-                controller.AnalogPressed = dirPressed;
-            }
-            else
-            {
-                controller.Analog = controller.AnalogPressed = Vector2.Zero;
-                controller.Digital = dir;
-                controller.DigitalPressed = dirPressed;
-            }
-            controller.Held = held;
-            controller.Pressed = held & ~prevHeld;
-            prevHeld = held;
-            prevDigital = dir;
+            VehProbe(f, "start");
             // One fixed step of the game's main loop (Paris.Tick), in its order.
             Paris.System.Input.InputManager.Singleton.Tick(dt);
             inputActions.Tick(dt);
@@ -872,7 +913,8 @@ static class SceneTrace
                         var off = (Vector2)t.GetField("_firstPersonPunchOffset", All).GetValue(cd);
                         punch.SetPosition(cd.Scene.CurrentCamera.GetRenderPosition() + new Vector3(-64f, -48f, 0f) + new Vector3(off, 0f));
                     }
-            recorder.Record(Scene2d.Active, controller);
+            recorder.Record(Scene2d.Active, _players.Select(p => p.controller).ToList());
+            VehProbe(f, "end");
             // SCNSCOREWATCH=1: each change of the player's score, as it happens (the port's scene test prints the same)
             if (Environment.GetEnvironmentVariable("SCNSCOREWATCH") == "1" && player != null && player.Score != _lastScore)
             {
@@ -1035,6 +1077,25 @@ static class SceneTrace
         }
         recorder.Write(outPath, forcedSpawn);
         TracingTwister.Close();
+    }
+
+    // SCNVEHOBJ=<name part> SCNVEHF=<frame> [SCNVEHN=<frames>]: those characters' board state (when), the active ones: on the
+    // ground, visible on screen, the board's animator shown, its idle dust on, the body's z, the vehicle type
+    static void VehProbe(int f, string when)
+    {
+        if (!(Environment.GetEnvironmentVariable("SCNVEHOBJ") is string part && part != "" &&
+              int.TryParse(Environment.GetEnvironmentVariable("SCNVEHF"), out int vf) && f >= vf &&
+              f < vf + (int.TryParse(Environment.GetEnvironmentVariable("SCNVEHN"), out int vn) ? vn : 3)))
+            return;
+        var t = typeof(Paris.Game.Actor.Character);
+        foreach (var g in Scene2d.Active.GameObject2dList)
+            if (g.GameObject is Paris.Game.Actor.Character ch && ch.Name != null && ch.Name.Contains(part) && ch.Active)
+            {
+                var va = t.GetField("_vehicleAnimator", All)?.GetValue(ch) as Paris.Engine.Graphics.Animations.AnimatedObject2d;
+                Console.WriteLine($"VEH f{f} {when} {ch.Name} active {ch.Active} onGround {ch.IsOnGround} vis {ch.IsVisibleOnScreen} " +
+                    $"vehAnim {(va == null ? "none" : va.Visible.ToString())} dust {t.GetField("_vehicleIdleParticleActive", All)?.GetValue(ch)} " +
+                    $"z {ch.Position.Z} bodyZ {ch.BodyComponent?.Position.Z} type {ch.VehicleType}");
+            }
     }
 
     // The scripted player: fights whatever is on screen, otherwise heads right. Recorded input is what the
@@ -1285,7 +1346,7 @@ static class SceneTrace
         }
     }
 
-    // TSCN v3 (v2 plus wave objects and scene list indices). Per frame: the input; the camera (position, path ratio, active block, cutscene); the scene's
+    // TSCN v3 (v2 plus wave objects and scene list indices; v4: several players' inputs, see Write). Per frame: the input; the camera (position, path ratio, active block, cutscene); the scene's
     // freeze-frame time; the game's random draws so far; every camera block's state and wave; and every
     // character (enemies, breakables and players), in the scene's order. Objects are numbered in the order
     // first seen; their types and names are listed at the end. Random draws themselves go to a separate
@@ -1315,10 +1376,18 @@ static class SceneTrace
             return id;
         }
 
-        public void Record(Scene2d scene, PlayerTrace.ScriptedController c)
+        public void Record(Scene2d scene, PlayerTrace.ScriptedController c) => Record(scene, new[] { c });
+
+        // (every player's input, P1 first: more than one makes the trace a TSCN v4)
+        int _players = 1;
+
+        public void Record(Scene2d scene, IList<PlayerTrace.ScriptedController> controllers)
         {
-            var row = new List<float> { c.Analog.X, c.Analog.Y, c.Digital.X, c.Digital.Y, c.AnalogPressed.X, c.AnalogPressed.Y,
-                c.DigitalPressed.X, c.DigitalPressed.Y, c.Held, c.Pressed };
+            _players = controllers.Count;
+            var row = new List<float>();
+            foreach (var c in controllers)
+                row.AddRange(new float[] { c.Analog.X, c.Analog.Y, c.Digital.X, c.Digital.Y, c.AnalogPressed.X,
+                    c.AnalogPressed.Y, c.DigitalPressed.X, c.DigitalPressed.Y, c.Held, c.Pressed });
             var cam = scene.CurrentCamera;
             row.Add(cam.Position.X); row.Add(cam.Position.Y);
             var bc = cam as Paris.Game.Actor.Camera.BeatEmUpCamera;
@@ -1398,8 +1467,12 @@ static class SceneTrace
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             using var w = new BinaryWriter(File.Create(path));
             w.Write(0x4E435354u); // "TSCN"
-            w.Write(3);
+            // (v4 = v3 with more than one player: their count after the spawn, and each row's input is theirs, P1 first,
+            // 10 values each)
+            w.Write(_players > 1 ? 4 : 3);
             w.Write(spawn.X); w.Write(spawn.Y); w.Write(spawn.Z);
+            if (_players > 1)
+                w.Write(_players);
             w.Write(_frames.Count);
             foreach (var row in _frames)
             {

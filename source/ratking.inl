@@ -47,7 +47,7 @@ bool enemyRatKingCanSpawnRat(Enemy* e)
 		if (!B(e)->ratSnapshot[i]->locallyControlled) {
 			n++;
 		}
-	return n < BD(e)->maxRatsSpawned;
+	return n < sceneMultiplayerInt(s, BD(e)->maxRatsSpawned);
 }
 
 // Its animation's anchor by name, global (AnimatedObject2d.TryGetAnchorPointByName: zero when it has none)
@@ -423,8 +423,11 @@ static bool ratKingOnAnimationEvent(Enemy* e, Scene* s, const char* event)
 {
 	struct BossState* b = B(e);
 	if (!strcmp(event, "ThrowPlayer")) {
-		if (b->ratGrabTarget) // (no one in its cone to throw at: straight ahead)
-			ratKingThrowTarget(e, s, e->c.obj.flipped ? -1.0f : 1.0f, 0);
+		if (b->ratGrabTarget) { // (ahead, or at the player to throw to if it's still in the cone)
+			float dx, dy;
+			throwDirection(e, b->playerToThrowTo, BD(e)->throwRange, BD(e)->throwAngle, &dx, &dy);
+			ratKingThrowTarget(e, s, dx, dy);
+		}
 		return true;
 	}
 	if (!strcmp(event, "SpawnRat")) {
@@ -641,7 +644,8 @@ static void ratKingStateGrab(Enemy* e, Scene* s, int step, float dt)
 	}
 }
 
-// RatKing.StateGrabEnd: it turns to throw toward the middle of the screen, and lets go (its ThrowPlayer)
+// RatKing.StateGrabEnd: it turns to throw toward a player to throw at, or the middle of the screen, and lets go (its
+// ThrowPlayer)
 static void ratKingStateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 {
 	(void)dt;
@@ -649,13 +653,7 @@ static void ratKingStateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 	Character* c = C(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR: {
-		b->playerToThrowTo = NULL; // (GetPlayerInCone: no other player)
-		float vx = s->camera->x + CAMERA_FRAME_W / 2.0f - pos(e).x; // (CenterPos - Position2D)
-		if ((c->obj.flipped || !(vx > 0)) && (!c->obj.flipped || !(vx < 0))) {
-			charSetFlipped(c, !c->obj.flipped);
-			if (b->ratGrabTarget)
-				charSetFlipped(&b->ratGrabTarget->c, !b->ratGrabTarget->c.obj.flipped);
-		}
+		b->playerToThrowTo = grabEndTurnToThrow(e, s, b->ratGrabTarget, BD(e)->throwRange, BD(e)->throwAngle);
 		if (b->ratGrabTarget)
 			playerPreEndRatKingGrab(b->ratGrabTarget);
 		c->hasArmorNoKO = true;

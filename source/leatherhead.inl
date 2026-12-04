@@ -35,7 +35,10 @@ static const AttackStats* lhBigBite(const Enemy* e) { return e->boss->chargeAtta
 static const AttackStats* lhBigBiteGrab(const Enemy* e) { return e->boss->blastAttack; }
 static const AttackStats* lhWhackAMole(const Enemy* e) { return e->boss->laserFrenzyAttack; }
 
-static int lhGrudgeHitCountCurrent(const Enemy* e) { return isEnraged(e) ? BD(e)->grudgeHitCountEnraged : BD(e)->grudgeHitCountNormal; }
+static int lhGrudgeHitCountCurrent(const Enemy* e)
+{
+	return sceneMultiplayerInt(e->c.scene, isEnraged(e) ? BD(e)->grudgeHitCountEnraged : BD(e)->grudgeHitCountNormal);
+}
 
 // Leatherhead.IsGrudgeReactionAvailable: enough hits taken and the grudge's memory run out, its cooldown over
 static bool lhIsGrudgeReactionAvailable(const Enemy* e)
@@ -165,7 +168,8 @@ static void lhStartGrudgeReaction(Enemy* e, Scene* s)
 	lhSelectNextAction(e, s);
 	b->reactionCooldownTimer = BD(e)->reactionCooldown;
 	b->grudgeHitReceivedCount = 0;
-	b->grudgeTimer = isEnraged(e) ? BD(e)->grudgeRememberDurationEnraged : BD(e)->grudgeRememberDurationNormal;
+	b->grudgeTimer = sceneMultiplayerFloat(s, isEnraged(e) ? BD(e)->grudgeRememberDurationEnraged
+	                                                     : BD(e)->grudgeRememberDurationNormal);
 	b->grudgeReactionActive = true;
 	lhStartAction(e, s, LH(e)->actionNext);
 }

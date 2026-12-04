@@ -60,7 +60,7 @@ static void shredderReset(Enemy* e, Scene* s)
 	sh->grudgeCounterCount = 0;
 	if (isShredderClone(e)) {
 		Character* c = C(e);
-		c->maxHP = d->shCloneHP + (s->playerCount - 1) * d->shCloneHPGainPerAdditionalPlayer;
+		c->maxHP = d->shCloneHP + (sceneSessionPlayers(s) - 1) * d->shCloneHPGainPerAdditionalPlayer;
 		c->hp = c->maxHP;
 		charSetState(c, s, SHRED_APPEAR);
 	}
@@ -141,7 +141,7 @@ static void shredderStartCounterAttack(Enemy* e, Scene* s)
 	float num = (float)sceneRandomDouble(s, "Shredder.StartCounterAttack");
 	float num2 = fmaxf((float)(d->shCounterLightningRandomWeight + d->shCounterSlashRandomWeight), 2.0f);
 	sh->counterActivated = true;
-	if (num < (float)d->shCounterLightningRandomWeight / num2 || s->playerCount > d->grudgeReactionSuperSpecialMinPlayers)
+	if (num < (float)d->shCounterLightningRandomWeight / num2 || sceneSessionPlayers(s) > d->grudgeReactionSuperSpecialMinPlayers)
 		shredderStartAction(e, s, SHRED_ACTION_THUNDER);
 	else
 		shredderStartAction(e, s, ACTION_STANDARD_ATTACK);
@@ -252,7 +252,7 @@ static void shredderAfterProcessAttackResult(Enemy* e, Scene* s, const AttackRes
 	const LvlBoss* d = BD(e);
 	if (sh->cloneCount > 0 && attackResultDidDamage(r)) {
 		sh->damageSinceCloned += (int)fmaxf(r->damage.damage, 1.0f);
-		if (sh->damageSinceCloned >= d->shCloneDisappearDamage + (s->playerCount - 1) * d->shCloneDisappearDamagePerAdditionalPlayer)
+		if (sh->damageSinceCloned >= d->shCloneDisappearDamage + (sceneSessionPlayers(s) - 1) * d->shCloneDisappearDamagePerAdditionalPlayer)
 			shredderCleanupClones(e, s, true);
 	}
 }

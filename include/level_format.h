@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 16
+#define LVL_VERSION 17
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -491,8 +491,8 @@ typedef struct {
 	float    chargeMinimumDistance;
 	float    chargeBiteJumpDistance;
 	float    chargeBiteJumpVerticalSpeed;
-	int32_t  mouserSpawnMaxInstances;
-	int32_t  mousersToSpawn;
+	int32_t  mouserSpawnMaxInstances[6];
+	int32_t  mousersToSpawn[6];
 	Range    mouserSpawnDelay;
 	int32_t  mouserSpawnPool;
 	float    stampedeSpeed;
@@ -593,6 +593,7 @@ typedef struct {
 	Range    shootRange;
 	float    vulnerableDelay;
 	int32_t  spawnCoordinator;
+	int32_t  spawnCoordinatorCopyOf;
 	int32_t  rank2MaxHP;
 	int32_t  rank3MaxHP;
 	int32_t  rank2IsAggressive;
@@ -622,7 +623,7 @@ typedef struct {
 	float    rank2VulnerableDelay;
 	float    rank3VulnerableDelay;
 } LvlEnemyFields;
-_Static_assert(sizeof(LvlEnemyFields) == 3932, "LvlEnemyFields layout");
+_Static_assert(sizeof(LvlEnemyFields) == 3976, "LvlEnemyFields layout");
 
 typedef struct {
 	char     ninjaPowerBar1FilledSound[32];
@@ -756,8 +757,10 @@ typedef struct {
 	char     infoRevivingSound[48];
 	float    reviveAnimOffset[2];
 	float    reviveInstigatorHUDOffset[2];
+	char     infoCoopAttackSound[48];
+	char     infoCoopAttackReplySound[48];
 } LvlPlayerFields;
-_Static_assert(sizeof(LvlPlayerFields) == 7152, "LvlPlayerFields layout");
+_Static_assert(sizeof(LvlPlayerFields) == 7248, "LvlPlayerFields layout");
 
 typedef struct {
 	char           name[32];
@@ -1093,8 +1096,18 @@ typedef struct {
 	float    koBNODuration;
 	char     cheerUpFXPath[32];
 	char     reviveFXPath[32];
+	Rect     sandwichAttackTriggerZone;
+	float    sandwichAttackInputWindow;
+	Impulse  sandwichAttackHorizontalImpulse;
+	Impulse  sandwichAttackVerticalImpulse;
+	Rect     tubularSpinTriggerZone;
+	Range    tubularSpinTriggerZoneDepth;
+	float    tubularSpinTriggerWindow;
+	Impulse  tubularSpinBounceHorizontalImpulse;
+	Impulse  tubularSpinBounceVerticalImpulse;
+	float    tubularSpinProjectileOffsetX;
 } LvlSettings;
-_Static_assert(sizeof(LvlSettings) == 23572, "LvlSettings layout");
+_Static_assert(sizeof(LvlSettings) == 23656, "LvlSettings layout");
 
 typedef struct {
 	char     animSet[96];
@@ -1316,11 +1329,11 @@ typedef struct {
 	float    roamRetargetPositionDelay;
 	int32_t  roamAttackCountBeforeSpecial;
 	Rect     roamPacingArea;
-	int32_t  grudgeHitCountNormal;
-	int32_t  grudgeHitCountEnraged;
+	int32_t  grudgeHitCountNormal[6];
+	int32_t  grudgeHitCountEnraged[6];
 	int32_t  grudgeReactionSuperSpecialMinPlayers;
-	float    grudgeRememberDurationNormal;
-	float    grudgeRememberDurationEnraged;
+	float    grudgeRememberDurationNormal[6];
+	float    grudgeRememberDurationEnraged[6];
 	Rect     proximityReactionZone;
 	float    proximityReactionActivateDelay;
 	float    proximityClearDelay;
@@ -1471,7 +1484,7 @@ typedef struct {
 	float    ratSpawnFrequencyNormal;
 	float    ratSpawnFrequencyEnraged;
 	float    ratSpawnRecoveryTime;
-	int32_t  maxRatsSpawned;
+	int32_t  maxRatsSpawned[6];
 	float    piedPiperDuration;
 	float    piedPiperSpawnFrequency;
 	int32_t  piedPiperRatCountPerWave;
@@ -1614,6 +1627,8 @@ typedef struct {
 	int32_t  slashThrowablePool;
 	float    slashThrowHorizontalSpeed;
 	float    slashThrowVerticalSpeed;
+	float    slashGrabThrowRange;
+	float    slashGrabThrowAngle;
 	float    grabSwingTurnSpeedFactor[2];
 	float    grabSwingSpeedY;
 	float    grabSwingDuration;
@@ -1807,7 +1822,7 @@ typedef struct {
 	float    shCloneSpawn2[3];
 	float    shCloneSpawn3[3];
 } LvlBoss;
-_Static_assert(sizeof(LvlBoss) == 6676, "LvlBoss layout");
+_Static_assert(sizeof(LvlBoss) == 6784, "LvlBoss layout");
 
 typedef struct {
 	int32_t  kind;

@@ -168,6 +168,33 @@ void spawnCoordinatorInit(SpawnCoordinator* sc, const LvlSpawnCoordinator* data,
 	sceneAdd(s, &sc->obj);
 }
 
+SpawnCoordinator* spawnCoordinatorMakeCopy(SpawnCoordinator* reuse, const SpawnCoordinator* tmpl, Scene* s)
+{
+	SpawnCoordinator* sc = reuse ? reuse : sceneObjectsAlloc(1, sizeof(SpawnCoordinator));
+	if (!sc)
+		return NULL;
+	memset(sc, 0, sizeof(*sc));
+	sc->obj.vt = &coordVT;
+	sc->obj.kind = OBJ_SPAWN_COORDINATOR;
+	sc->obj.name = tmpl->obj.name;
+	sc->obj.startActive = sc->obj.active = tmpl->obj.startActive;
+	sc->obj.initialPos = sc->obj.pos = tmpl->obj.initialPos;
+	sc->obj.initialized = true;
+	sc->data = tmpl->data;
+	if (tmpl->anim.set) {
+		animatorInit(&sc->anim, tmpl->anim.set);
+		animatorInit(&sc->overlay, tmpl->anim.set);
+		sc->anim.audible = &sc->obj.animAudible;
+		sc->overlay.audible = NULL;
+		sc->anim.onEvent = coordAnimEvent;
+		sc->anim.eventCtx = sc;
+	}
+	sc->scene = s;
+	sceneAdd(s, &sc->obj);
+	sc->obj.transient = true; // (unsaved: the scene's reset takes it out)
+	return sc;
+}
+
 void spawnCoordinatorSetup(SpawnCoordinator* sc, struct Enemy* owner, Scene* s)
 {
 	coordReset(&sc->obj, s);

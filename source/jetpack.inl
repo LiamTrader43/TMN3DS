@@ -86,7 +86,9 @@ static void jetpackReset(Enemy* e)
 }
 
 // FootJetpack.StartIdleMovement: stopped; a new orbit round where it is (unless it's still where the last began)
-static void jetpackStartIdleMovement(Enemy* e)
+// (site: the draw's name for the trace test, with the state that started it after a '|', as the game's JIT
+// inlines this into its callers)
+static void jetpackStartIdleMovement(Enemy* e, const char* site)
 {
 	Character* c = C(e);
 	resetSpeed(c);
@@ -94,7 +96,7 @@ static void jetpackStartIdleMovement(Enemy* e)
 	if (e->idleOrigin[0] != p.x || e->idleOrigin[1] != p.y || e->shouldResetIdleOrbit) {
 		e->idleOrigin[0] = p.x;
 		e->idleOrigin[1] = p.y;
-		e->idleOrbitAngle = (float)(sceneRandomDouble(c->scene, "FootJetpack.StartIdleMovement") * JETPACK_PI * 2.0);
+		e->idleOrbitAngle = (float)(sceneRandomDouble(c->scene, site) * JETPACK_PI * 2.0);
 		e->idleOrbitRadius = 0;
 		e->idleOrbitDirection = !e->idleOrbitDirection;
 		e->shouldResetIdleOrbit = false;

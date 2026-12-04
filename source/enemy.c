@@ -340,7 +340,7 @@ static void whipOnSpecialGrabVictimInterrupt(Enemy* e, Scene* s, struct Player* 
 static bool jetpackRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt);
 static void jetpackReset(Enemy* e);
 static void jetpackTick(Enemy* e, float dt);
-static void jetpackStartIdleMovement(Enemy* e);
+static void jetpackStartIdleMovement(Enemy* e, const char* site);
 static void jetpackTickIdleMovement(Enemy* e, float dt);
 static void jetpackHandleSeekMovement(Enemy* e, float* outX, float* outY);
 static void jetpackStartAttackDrop(Enemy* e);
@@ -824,17 +824,20 @@ static void handleSeekMovement(Enemy* e, Scene* s, float dt, float* outX, float*
 }
 
 static bool isWingnut(const Enemy* e);
-static void startIdleMovement(Enemy* e)
+// (site: FootJetpack's draw, naming the state that called it for the trace test; see jetpackStartIdleMovement)
+static void startIdleMovementAt(Enemy* e, const char* site)
 {
 	if (isWingnut(e)) { // (Wingnut.StartIdleMovement: it just stops)
 		charResetSpeed(&e->c);
 		return;
 	}
 	if (isJetpack(e))
-		jetpackStartIdleMovement(e);
+		jetpackStartIdleMovement(e, site);
 	else if (!isBuzzer(e)) // (Buzzer: none)
 		charStartIdleMovement(&e->c);
 }
+
+static void startIdleMovement(Enemy* e) { startIdleMovementAt(e, "FootJetpack.StartIdleMovement"); }
 
 static void tickIdleMovement(Enemy* e, float dt)
 {
@@ -1069,7 +1072,7 @@ static void baseStateIdle(Enemy* e, Scene* s, int step, float dt)
 	(void)dt;
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		startIdleMovement(e);
+		startIdleMovementAt(e, "FootJetpack.StartIdleMovement|Enemy.StateIdle");
 		charStartHandleRunToIdle(&e->c, getIdleAnim(&e->c));
 		if (gSurvival)
 			e->c.collisionMask |= COL_CAMERA;
@@ -1832,7 +1835,7 @@ static void statePending(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR:
 		charStartHandleRunToIdle(&e->c, getIdleAnim(&e->c));
 		setTarget(e, s, NULL);
-		startIdleMovement(e);
+		startIdleMovementAt(e, "FootJetpack.StartIdleMovement|EnemySpawn.StatePending");
 		break;
 	case STEP_TICK:
 		if (charUpdateHandleRunToIdle(&e->c, getIdleAnim(&e->c)))
@@ -1857,7 +1860,7 @@ static void stateRoaming(Enemy* e, Scene* s, int step, float dt)
 	switch (step) {
 	case STEP_CONSTRUCTOR:
 		charTurnToFace(&e->c, e->target ? &e->target->c.obj : NULL);
-		startIdleMovement(e);
+		startIdleMovementAt(e, "FootJetpack.StartIdleMovement|EnemySpawn.StateRoaming");
 		play(e, getIdleAnim(&e->c));
 		break;
 	case STEP_TICK:
@@ -3780,7 +3783,7 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 	} else if (gSurvival && !strcmp(event, "SpawnDrop")) { // (CheckSpawnEnemyPickup: a crystal shard now and then)
 		Enemy* e = (Enemy*)c;
 		// (by CameraBlockTrigger.GetCurrentDifficulty: one player, two or three, four or more)
-		int dn = s->playerCount <= 1 ? 0 : s->playerCount <= 3 ? 1 : 2;
+		int np = sceneSessionPlayers(s), dn = np <= 1 ? 0 : np <= 3 ? 1 : 2;
 		if (!gSurvival->info->kidsMode && F(e)->checkSurvivalPickupDrop &&
 		    sceneRandomDouble(s, "Enemy.CheckSpawnEnemyPickup") < (double)gSurvival->data->crystalShardDropChance[dn].v)
 			sceneSpawnPooled(s, gSurvival->data->crystalShardPickupPool, c->obj.pos);
@@ -4785,6 +4788,10 @@ static void enemyReset(SceneObject* o, Scene* s)
 	if (isArbalest(e))
 		arbalestPreReset(e);
 	c->maxHP = c->cls->maxHP; // (Enemy.Reset's ComputeMaxHP: its own again, a boss's player and difficulty gain gone)
+	// (GameObject2d.Reset's Active = StartActive, first: Character's part of the setter stops its board's dust and sparks
+	// before Character.Reset lets go of them; a wave's reset of one still active (co-op's waves) leaves them stopped)
+	if (!c->obj.startActive)
+		charVehicleOnDeactivated(c);
 	charReset(c, s);
 	// (SetRank(0): no rank, its own palette)
 	e->rank = 0;
@@ -4845,6 +4852,11 @@ static void enemyReset(SceneObject* o, Scene* s)
 	if (F(e)->spawnCoordinator >= 0 && !e->coordinator) {
 		SceneObject* co = sceneLevelObject(s, F(e)->spawnCoordinator);
 		e->coordinator = co && co->kind == OBJ_SPAWN_COORDINATOR ? (SpawnCoordinator*)co : NULL;
+	} else if (F(e)->spawnCoordinatorCopyOf >= 0 && (!e->coordinator || e->coordinator->obj.index < 0)) {
+		// (a pooled copy: its own, made now from the original's; again once the scene's reset has taken it out)
+		SceneObject* co = sceneLevelObject(s, F(e)->spawnCoordinatorCopyOf);
+		if (co && co->kind == OBJ_SPAWN_COORDINATOR)
+			e->coordinator = spawnCoordinatorMakeCopy(e->coordinator, (const SpawnCoordinator*)co, s);
 	}
 	if (e->coordinator)
 		spawnCoordinatorSetup(e->coordinator, e, s);
@@ -5351,6 +5363,68 @@ static void teleporterStateIn(Enemy* e, Scene* s, int step, const char* inAnim, 
 		c->anim.reversed = false;
 	} else {
 		play(e, inAnim);
+	}
+}
+
+// Enemy.IsPositionInCone: within `distance` of it (Position2D), and within half `angle` (degrees) of the direction
+static bool positionInCone(const Enemy* e, float px, float py, float dirX, float dirY, float distance, float angle)
+{
+	float vx = px - pos(e).x, vy = py - pos(e).y;
+	if (!(vx * vx + vy * vy < distance * distance))
+		return false;
+	if (vx == 0 && vy == 0) // (NormalizedOrZero: zero, never in it)
+		return false;
+	float inv = 1.0f / (float)sqrt((double)(vx * vx + vy * vy)); // (Vector2.Normalize)
+	vx *= inv;
+	vy *= inv;
+	return acos((double)(vx * dirX + vy * dirY)) < (double)(3.14159265f / 180.0f * (angle / 2.0f)); // (DegreeToRadian)
+}
+
+// Enemy.GetPlayerInCone: of PlayerManager's players in the scene (but `exclude`) in the cone ahead of it or behind, one
+// at random; NULL if none (one player alone, grabbed: never a draw)
+static Player* playerInCone(const Enemy* e, Scene* s, float distance, float angle, const Player* exclude)
+{
+	Player* list[SCENE_MAX_PLAYERS];
+	int n = 0;
+	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+		Player* p = scenePlayerById(s, id);
+		if (p && p != exclude && (positionInCone(e, p->c.obj.pos.x, p->c.obj.pos.y, -1, 0, distance, angle) ||
+		                          positionInCone(e, p->c.obj.pos.x, p->c.obj.pos.y, 1, 0, distance, angle)))
+			list[n++] = p;
+	}
+	return n > 0 ? list[sceneRandomInt(s, "Enemy.GetPlayerInCone", 0, n - 1)] : NULL;
+}
+
+// A grab's end (MouserModel3's, RatKing's, Slash's StateGrabEnd): the player to throw the grabbed one at, in the cone;
+// it turns toward that player, or the middle of the screen, the grabbed one with it
+static Player* grabEndTurnToThrow(Enemy* e, Scene* s, Player* grabbed, float range, float angle)
+{
+	Character* c = C(e);
+	Player* to = playerInCone(e, s, range, angle, grabbed);
+	float vx = to ? to->c.obj.pos.x - pos(e).x : s->camera->x + CAMERA_FRAME_W / 2.0f - pos(e).x; // (CenterPos - Position2D)
+	if ((c->obj.flipped || !(vx > 0)) && (!c->obj.flipped || !(vx < 0))) {
+		charSetFlipped(c, !c->obj.flipped);
+		if (grabbed)
+			charSetFlipped(&grabbed->c, !grabbed->c.obj.flipped);
+	}
+	return to;
+}
+
+// Their ThrowPlayer: ahead, or at the player to throw to if it's still in the cone ahead (the way normalized)
+static void throwDirection(const Enemy* e, const Player* to, float range, float angle, float* dx, float* dy)
+{
+	float fx = e->c.obj.flipped ? -1.0f : 1.0f;
+	*dx = fx;
+	*dy = 0;
+	if (to && positionInCone(e, to->c.obj.pos.x, to->c.obj.pos.y, fx, 0, range, angle)) {
+		float vx = to->c.obj.pos.x - pos(e).x, vy = to->c.obj.pos.y - pos(e).y;
+		if (vx != 0 || vy != 0) {
+			float inv = 1.0f / (float)sqrt((double)(vx * vx + vy * vy));
+			vx *= inv;
+			vy *= inv;
+		}
+		*dx = vx;
+		*dy = vy;
 	}
 }
 

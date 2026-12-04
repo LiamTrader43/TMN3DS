@@ -878,6 +878,9 @@ static void levelFree(Level* L)
 		if (o->kind == OBJ_PROJECTILE) {
 			free(((Projectile*)o)->c.hits);
 			projectileFree((Projectile*)o);
+		} else if (o->kind == OBJ_ENEMY) {
+			free(((Enemy*)o)->c.hits);
+			enemyFreeBoss((Enemy*)o);
 		} else if (o->kind == OBJ_PARTICLEFX) {
 			particleFXFree((ParticleFX*)o);
 		}
@@ -891,20 +894,45 @@ static void levelFree(Level* L)
 }
 
 // GameObjectPoolManager.AddPoolInternal for a pool that's run out: new copies of its first object, named on from
-// the pool's last (POOLED_<name>_<index>). (Projectiles, effects and particle effects: the pools seen running out.)
+// the pool's last (POOLED_<name>_<index>). (Projectiles, effects and particle effects: the pools seen running out;
+// enemies too in co-op, more spawned than one player's pool has: Mother Mouser's mousers. A copy shares the first
+// object's sets, whose sheets the level load preloaded.)
 static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 {
 	Level* L = ctx;
 	const uint8_t* lvl = L->blob;
 	const LvlPool* pd = (const LvlPool*)(lvl + L->lh->poolsOffset) + pool;
 	const LvlObject* t = (const LvlObject*)(lvl + L->lh->objectsOffset) + pd->firstObject;
-	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX)
+	if (t->kind != LVL_OBJ_PROJECTILE && t->kind != LVL_OBJ_FX && t->kind != LVL_OBJ_PARTICLEFX &&
+	    t->kind != LVL_OBJ_ENEMY)
 		return 0;
 	const AnimSet* set = NULL;
+	const LvlEnemy* ed = NULL;
+	const LvlBoss* bd = NULL;
+	const AnimSet* equip = NULL;   // (an enemy's weapons)
+	const AnimSet* shield = NULL;  // (its EnforcerShield)
+	const AnimSet* overlay = NULL; // (a boss's: Bebop's blast charging, Baxter's shield, ...)
+	const AnimSet* krang = NULL;   // (the Statue of Tyranny's Krang and antenna)
+	const AnimSet* antenna = NULL;
 	if (t->kind == LVL_OBJ_PROJECTILE)
 		set = dataSet(((const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data)->animSet);
 	else if (t->kind == LVL_OBJ_FX)
 		set = dataSet(((const LvlFX*)(lvl + L->lh->fxOffset) + t->data)->animSet);
+	else if (t->kind == LVL_OBJ_ENEMY) { // (as levelLoad sets them up)
+		ed = (const LvlEnemy*)(lvl + L->lh->enemiesOffset) + t->data;
+		set = dataSet(ed->e.animSet);
+		if (ed->e.equipmentAnimSet[0] && !(equip = dataSet(ed->e.equipmentAnimSet)))
+			return 0;
+		if (ed->e.shieldAnimSet[0])
+			shield = dataSet(ed->e.shieldAnimSet);
+		if (ed->e.boss >= 0 && (uint32_t)ed->e.boss < L->lh->bossCount) {
+			bd = (const LvlBoss*)(lvl + L->lh->bossesOffset) + ed->e.boss;
+			const char* path = bd->blastFXAnimSet[0] ? bd->blastFXAnimSet : bd->bxShieldAnimSet[0] ? bd->bxShieldAnimSet : bd->stSpecialFXAnimSet[0] ? bd->stSpecialFXAnimSet : bd->cdPOVAnimSet;
+			overlay = path[0] ? dataSet(path) : NULL;
+			krang = bd->stKrangAnimSet[0] ? dataSet(bd->stKrangAnimSet) : NULL;
+			antenna = bd->stAntennaAnimSet[0] ? dataSet(bd->stAntennaAnimSet) : NULL;
+		}
+	}
 	SceneObject** grown = realloc(L->grown, (size_t)(L->grownCount + count) * sizeof(SceneObject*));
 	if ((t->kind != LVL_OBJ_PARTICLEFX && !set) || !grown)
 		return 0;
@@ -925,6 +953,21 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 				o = &p->c.obj;
 			} else {
 				free(p);
+			}
+		} else if (t->kind == LVL_OBJ_ENEMY) {
+			Enemy* en = sceneObjectsAlloc(1, sizeof(Enemy));
+			if (en && name) {
+				enemyInit(en, ed, t, set, equip, (const LvlEquipPair*)(lvl + L->lh->equipPairsOffset), s->attacks, s);
+				if (shield)
+					enemyInitShield(en, shield);
+				if (bd) {
+					enemyInitBoss(en, bd, overlay, s->attacks);
+					if (krang || antenna)
+						enemyStatueSetLayers(en, krang, antenna);
+				}
+				o = &en->c.obj;
+			} else {
+				free(en);
 			}
 		} else if (t->kind == LVL_OBJ_FX) {
 			FX* fx = calloc(1, sizeof(FX));
@@ -1566,7 +1609,9 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	for (uint32_t i = 0; i < lh->cutscenePlayerCount; i++)
 		cutscenePlayerResolve(&L->cutscenePlayers[i]);
 	if (lh->howToPlayCount > 0) {
-		// (the How To Play's scene is its context: Init, then Reset, its HUD's first; gameHowToPlay's)
+		// (the How To Play's scene is its context: Init, then Reset, its HUD's first; gameHowToPlay's. Its scene file
+		// has the spawner off, the only one: its sequences spawn their players themselves)
+		scenes[0].spawnerOffOnStart = true;
 	} else if (lh->survivalOffset) {
 		// A survival dimension's: SurvivalManager.LoadDimension's scene (its spawner off, Init's reset and its own,
 		// then SwitchToScene: the new scene's already the active one, so it loses focus and regains it)

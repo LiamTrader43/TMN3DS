@@ -137,6 +137,8 @@ static inline bool sceneHasBody(const SceneObject* o)
 
 #define SCENE_MAX_OBJECTS 1536 // (a survival dimension: ~1100 level objects, its pools' spawned ones)
 #define SCENE_MAX_PLAYERS 4
+// EngineSettings.MaxPlayers, the game's data's (MultiplayerInt's 6 too): what some per-player tables are sized by
+#define ENGINE_MAX_PLAYERS 6
 
 // Scene.objectInfo: an object's kind in its low bits (above them: scene.c's passes)
 #define SCENE_INFO_KIND 0x3F
@@ -221,6 +223,11 @@ struct Scene {
 	// scene's players stand in)
 	const char*         sessionCharacters[SCENE_MAX_PLAYERS];
 	int                 sessionCharacterCount;
+	// PlayerManager.Players.Count: the players in the game, in the scene yet or not (0: one, as before co-op). The
+	// spawner brings in PlayerIDs 0 to this - 1; what scales with the number of players reads it (sceneSessionPlayers).
+	int                 sessionPlayerCount;
+	// The PlayerID of this console's own player (its save's stats count its moves only; 0 until co-op sets it)
+	int                 localPlayerId;
 	// (GetGameObjectsOfType<Player>'s cache for this tick: the players in the list as the tick began, kept even if
 	// one leaves it later in the frame)
 	struct Player*      tickPlayers[SCENE_MAX_PLAYERS];
@@ -243,6 +250,8 @@ struct Scene {
 	// Scene2d.SpawnPlayer, for cutscenes that bring the players in (the game sets it up): true if it did.
 	bool              (*spawnPlayer)(Scene* s, int playerId, Vec3 pos, bool forced, void* ctx);
 	void*               spawnPlayerCtx;
+	// (set while Scene2d.SpawnPlayers spawns players after its first try: SpawnIn's spawnAtStart false, they drop in)
+	bool                spawningNotAtStart;
 	// The scene's own HUD ticking with it (Scene2d.Tick's HUD.Tick: after the objects and the collisions): the How To
 	// Play's, survival's MainHUD parts. NULL: none (a stage's MainHUD ticks outside). In a freeze frame, only a HUD with
 	// IgnoreFreezeFrame (the How To Play's: hudTickInFreezeFrame) ticks, after the objects' freeze-frame tick.
@@ -422,6 +431,21 @@ void sceneLoseFocus(Scene* s);
 void sceneRegainFocus(Scene* s);
 // Scene2d.RemovePlayer: a player out of this scene's list
 void sceneRemovePlayer(Scene* s, struct Player* p);
+// Scene2d.GetPlayer of the player info with that PlayerID: the scene's player (NULL: not in the scene)
+struct Player* scenePlayerById(const Scene* s, int id);
+// PlayerManager.Players.Count (sessionPlayerCount, one when the host hasn't set it)
+static inline int sceneSessionPlayers(const Scene* s) { return s->sessionPlayerCount > 0 ? s->sessionPlayerCount : 1; }
+// MultiplayerInt/Float.Get: a level value's for PlayerManager's player count (1 to 6; more: 0)
+static inline int sceneMultiplayerInt(const Scene* s, const int32_t v[6])
+{
+	int n = sceneSessionPlayers(s);
+	return n <= 6 ? v[n - 1] : 0;
+}
+static inline float sceneMultiplayerFloat(const Scene* s, const float v[6])
+{
+	int n = sceneSessionPlayers(s);
+	return n <= 6 ? v[n - 1] : 0;
+}
 // Scene2d.SpawnPlayers (at their spawn point, or where the camera is)
 void sceneSpawnPlayers(Scene* s, bool atSpawnPoint);
 

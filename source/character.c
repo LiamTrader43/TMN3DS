@@ -3163,6 +3163,20 @@ static bool cameraBounds(const Character* c, const Scene* s, CameraBounds* out)
 	return true;
 }
 
+// RigidBody.DoCameraCollision on its own (outside the collision tick): held inside the camera's bounds now, its
+// CameraCollision set; the owner follows only when it was moved (as the tubular spin's thrown player has it)
+void charDoCameraCollision(Character* c, Scene* s)
+{
+	c->col.camera = (Vec3){ 0, 0, 0 };
+	c->colIsStill = false; // (its col no longer the last collision's)
+	CameraBounds bounds;
+	if (!(c->collisionMask & COL_CAMERA) || !cameraBounds(c, s, &bounds))
+		return;
+	Vec3 pos = physicsCameraCollision(c->box, c->obj.pos, c->floorHeight, c->obj.pos.z, &bounds, &c->col);
+	if (c->col.camera.x != 0 || c->col.camera.y != 0 || c->col.camera.z != 0)
+		c->obj.pos = pos;
+}
+
 // ParisMath.GetMinimumIntersectionDepth (one axis)
 static float intersectionDepth(float posA, float widthA, float posB, float widthB)
 {

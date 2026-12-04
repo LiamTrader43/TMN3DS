@@ -27,6 +27,10 @@ typedef struct SpawnCoordinator {
 
 void spawnCoordinatorInit(SpawnCoordinator* sc, const LvlSpawnCoordinator* data, const LvlObject* obj, const AnimSet* set,
                           Scene* s);
+// EnemySpawn.Reset of a pooled copy of an enemy with one (a camera block's repeated wave): its own, made now from the
+// original's (`reuse`: the memory of the one the scene's last reset took out, or NULL), at the end of the scene's
+// objects, unsaved (the scene's next reset takes it out again)
+SpawnCoordinator* spawnCoordinatorMakeCopy(SpawnCoordinator* reuse, const SpawnCoordinator* tmpl, Scene* s);
 // The owner's Reset: the coordinator resets and moves to it (Setup: the owner's position plus its offset).
 void spawnCoordinatorSetup(SpawnCoordinator* sc, struct Enemy* owner, Scene* s);
 // The owner's wave started (message 33): it spawns, if it hasn't.

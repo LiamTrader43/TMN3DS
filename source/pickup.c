@@ -420,8 +420,8 @@ static void partyStateIdle(Pickup* p, int step, float dt)
 	(void)dt;
 	switch (step) {
 	case STEP_CONSTRUCTOR:
-		p->previousPlayerCount = p->scene->playerCount;
-		p->isPartyForm = p->scene->playerCount > 1;
+		p->previousPlayerCount = sceneSessionPlayers(p->scene); // (PlayerManager's players)
+		p->isPartyForm = sceneSessionPlayers(p->scene) > 1;
 		if (p->isPartyForm)
 			setAnim(&p->anim, "PartypizzaIdle");
 		break;
@@ -612,8 +612,8 @@ static void runState(Pickup* p, uint8_t st, int step, float dt)
 			p->visible = false;
 			p->steam.visible = false;
 		} else if (step == STEP_TICK) { // (PlayerManager is synched, with its players)
-			p->previousPlayerCount = p->scene->playerCount;
-			p->isPartyForm = p->scene->playerCount > 1;
+			p->previousPlayerCount = sceneSessionPlayers(p->scene);
+			p->isPartyForm = sceneSessionPlayers(p->scene) > 1;
 			changeState(p, PICKUP_IDLE);
 		} else if (step == STEP_DESTRUCTOR) {
 			p->visible = true;

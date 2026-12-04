@@ -66,9 +66,9 @@ bool charIsVehicleDestroyed(const Character* c)
 {
 	if (c->vehicleType == VEHICLE_NONE)
 		return false;
-	// Player's: down and no one to revive them (one player: always)
+	// Player's: down and not waiting for a revive (KO_BNO, 63: its CanBeRevived)
 	if (c->obj.kind == OBJ_PLAYER)
-		return c->cvt->isInStateKO(c);
+		return c->cvt->isInStateKO(c) && c->state != 63;
 	return charIsDead(c);
 }
 

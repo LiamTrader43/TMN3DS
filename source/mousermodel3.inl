@@ -26,6 +26,7 @@ typedef struct MouserModel3State {
 	bool     hasGrabbedPlayer, hasThrownPlayer;
 	int      swingCount;
 	Player*  grabTarget;
+	Player*  playerToThrowTo; // (GetPlayerInCone's, at its grab's end)
 	// Its jump attack's Trail (Trail(2, 0.05, 1): drawing only): on, its extra time, MotionTrail's items (oldest first)
 	bool     trailActive;
 	float    trailExtraTimer, trailTimer;
@@ -244,11 +245,14 @@ static void mm3ThrowTarget(Enemy* e, float dirX, float dirY)
 	playerEndMouserModel3Grab(t, &dmg);
 }
 
-// MouserModel3.ThrowPlayer: straight ahead (no other player to throw at)
+// MouserModel3.ThrowPlayer: ahead, or at the player to throw to if it's still in the cone
 static void mm3ThrowPlayer(Enemy* e)
 {
-	if (MM3(e)->grabTarget)
-		mm3ThrowTarget(e, C(e)->obj.flipped ? -1.0f : 1.0f, 0);
+	if (!MM3(e)->grabTarget)
+		return;
+	float dx, dy;
+	throwDirection(e, MM3(e)->playerToThrowTo, F(e)->mm3ThrowRange, F(e)->mm3ThrowAngle, &dx, &dy);
+	mm3ThrowTarget(e, dx, dy);
 }
 
 // MouserModel3.SpawnMouser: one of the mousers out of its wreck, jumping off its way (into the camera's wave)
@@ -491,13 +495,8 @@ static void mm3StateGrabEnd(Enemy* e, Scene* s, int step, float dt)
 	MouserModel3State* m = MM3(e);
 	switch (step) {
 	case STEP_CONSTRUCTOR: {
-		// (no other player to throw at: toward the middle of the screen)
-		float vx = s->camera->x + CAMERA_FRAME_W / 2.0f - pos(e).x;
-		if ((c->obj.flipped || !(vx > 0)) && (!c->obj.flipped || !(vx < 0))) {
-			charSetFlipped(c, !c->obj.flipped);
-			if (m->grabTarget)
-				charSetFlipped(&m->grabTarget->c, !m->grabTarget->c.obj.flipped);
-		}
+		// (toward a player to throw at, or the middle of the screen)
+		m->playerToThrowTo = grabEndTurnToThrow(e, s, m->grabTarget, F(e)->mm3ThrowRange, F(e)->mm3ThrowAngle);
 		if (m->grabTarget)
 			playerPreEndMouserModel3Grab(m->grabTarget);
 		c->hasArmor = true;
