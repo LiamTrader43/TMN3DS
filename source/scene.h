@@ -136,7 +136,9 @@ static inline bool sceneHasBody(const SceneObject* o)
 }
 
 #define SCENE_MAX_OBJECTS 1536 // (a survival dimension: ~1100 level objects, its pools' spawned ones)
-#define SCENE_MAX_PLAYERS 4
+// The port's player cap, the same on both systems (the game allows 6; the Old 3DS has memory for 2 at most).
+// How To Play never has more than 2 in the scene: a sequence's player + second player, despawned before the next.
+#define SCENE_MAX_PLAYERS 2
 // EngineSettings.MaxPlayers, the game's data's (MultiplayerInt's 6 too): what some per-player tables are sized by
 #define ENGINE_MAX_PLAYERS 6
 
