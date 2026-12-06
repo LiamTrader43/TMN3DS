@@ -42,7 +42,7 @@ bool storyRun(C3D_RenderTarget* top, FrontendChoice* choice)
 		snprintf(name, sizeof(name), "Stage%02d", stage);
 		GameStory gs = { .stage = stage, .intro = intro, .secrets = worldMapStageSecrets(name) };
 		intro = false;
-		gameRun(top, choice->animProject, choice->palette, choice->difficulty, &gs);
+		gameRun(top, choice->animProject, choice->palette, choice->difficulty, &gs, NULL);
 		switch (gs.ended) {
 		case STORY_END_COMPLETED: // (GameInfo.HasJustCompletedCurrentLevel: the map reveals what a first completion unlocks)
 			justCompleted = stage;

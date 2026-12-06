@@ -1,6 +1,7 @@
 // Modes reachable from the main menu. Each returns when START is pressed.
 #pragma once
 #include <citro2d.h>
+#include "netplay.h"
 
 void animViewerRun(C3D_RenderTarget* top);
 void stageViewerRun(C3D_RenderTarget* top);
@@ -21,11 +22,44 @@ typedef struct {
 	int  ended;  // out: STORY_END_*
 } GameStory;
 
+// Local wireless co-op (the lobby's game: every 3DS in it plays the same arcade game, each one of its players): the
+// players' characters (animation folders) and palettes, which player is this 3DS's, the stage to start at, the
+// difficulty and the camera shake option (the host's), the random generator's seed, the link the inputs go over; and
+// how it ended
+enum {
+	COOP_END_TITLE,  // the game over or the credits (the title screen next)
+	COOP_END_MENU,   // the pause menu's return to the main menu
+	COOP_END_LEFT,   // the other 3DS left the game (or this one did, START + SELECT while waiting for it)
+	COOP_END_LOST,   // the other 3DS stopped answering
+	COOP_END_DESYNC, // the 3DSes' games went different ways
+	COOP_END_QUIT,   // the app is closing
+};
+typedef struct {
+	int      players, local;
+	char     animProject[NET_MAX_PLAYERS][32];
+	int      palette[NET_MAX_PLAYERS];
+	int      stage;        // the arcade stage to start at (its StageData number)
+	int      difficulty;
+	bool     disableShake;
+	uint32_t seed;         // (each stage's start: the generator seeded with it and the stage's load's number)
+	NetLink  link;
+	int      ended;        // out: COOP_END_*
+	int64_t  desyncFrame;  // out (COOP_END_DESYNC): the first frame whose fingerprints differed
+} GameCoop;
+
+#ifdef COOP_SELFTEST
+// The self-test build's player 1, for each frame (a fixed pattern); player 2 copies it COOP_SELFTEST_LAG frames late
+#define COOP_SELFTEST_LAG 30
+NetInput coopSelftestInput(uint32_t frame);
+#endif
+
 // The game: from the story intro and the first stage, as the character with that animation folder (NULL: the
 // first) in that palette (its texture row), on that difficulty (0 easy, 1 normal, 2 hard). True: the game's over
 // (a game over, or the credits) and the title screen's next. With `story`, that story mode stage instead (the
-// hero's progress from the save, and back to it), story->ended saying how it ended.
-bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story);
+// hero's progress from the save, and back to it), story->ended saying how it ended. With `coop`, a local wireless
+// co-op game instead (its own characters, palettes, difficulty and first stage), coop->ended saying how it ended.
+bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story,
+             GameCoop* coop);
 // The How To Play (GameSettings.GameContextHowToPlay: its scene with its HowToPlay HUD) on that difficulty, story
 // mode's (every sequence) or the arcade's, until its sequences are over or it's skipped (START held a second), then a
 // second's black with the music fading out (Exit's switch to the character select). False if the app is closing.

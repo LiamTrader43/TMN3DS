@@ -10,6 +10,7 @@
 #include "crash.h"
 #include "data.h"
 #include "frontend.h"
+#include "lobby.h"
 #include "pal.h"
 #include "save.h"
 #include "saveicon.h"
@@ -64,6 +65,7 @@ static void printMenu(void)
 	printf("  A      Play (title screen)\n");
 	printf("  X      Stage viewer\n");
 	printf("  B      Animation viewer\n");
+	printf("  Y      Local wireless co-op (test)\n");
 	printf("  START  Exit\n\n");
 	printf("Data is read from\n" TMN_DATA_ROOT "\n\n");
 	dataPrintMemoryFree();
@@ -76,6 +78,12 @@ static bool play(C3D_RenderTarget* top)
 {
 	FrontendChoice choice = { 0 };
 	while (frontendRun(top, &choice)) {
+		if (choice.coopLobby) { // (the title's SELECT: local wireless co-op's lobby, then the title again)
+			choice.coopLobby = false;
+			if (!lobbyRun(top))
+				break;
+			continue;
+		}
 		if (choice.howToPlay) { // (the How To Play's context, then the character select's, or the main menu's)
 			if (!gameHowToPlay(top, choice.difficulty, choice.story))
 				break;
@@ -96,7 +104,7 @@ static bool play(C3D_RenderTarget* top)
 			continue;
 		}
 		if (choice.story ? !storyRun(top, &choice)
-		                 : !gameRun(top, choice.animProject, choice.palette, choice.difficulty, NULL))
+		                 : !gameRun(top, choice.animProject, choice.palette, choice.difficulty, NULL, NULL))
 			break;
 	}
 	return !choice.exitGame;
@@ -127,6 +135,13 @@ int main(void)
 	audioSetVolumes(0, 0, 0, 0); // (the self-running test: silent)
 #endif
 	achievementsBind(saveGet()); // (AchievementManager.Init: the achievements and stats in the save)
+#ifdef COOP_SELFTEST
+	lobbySelfTest(top); // (the self-test build: straight into its game, then closing)
+	C2D_Fini();
+	C3D_Fini();
+	gfxExit();
+	return 0;
+#endif
 	// (the logos and the opening video, then straight into the title screen: frontendRun's first time; leaving it shows
 	// this menu)
 	bool closing = !play(top);
@@ -137,9 +152,12 @@ int main(void)
 		u32 down = hidKeysDown();
 		if (down & KEY_START)
 			break;
-		if (down & (KEY_A | KEY_B | KEY_X)) {
+		if (down & (KEY_A | KEY_B | KEY_X | KEY_Y)) {
 			if (down & KEY_A) {
 				if (!play(top))
+					break;
+			} else if (down & KEY_Y) {
+				if (!lobbyRun(top))
 					break;
 			} else if (down & KEY_X)
 				stageViewerRun(top);

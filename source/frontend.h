@@ -23,6 +23,7 @@ typedef struct {
 	bool mainMenu;        // in: start at the main menu (back from its How To Play)
 	bool survival;        // survival mode (the main menu's Survival, its Start Game)
 	int  skipToLevel;     // ...the dimension skip's level (SurvivalInfo.SkipToLevel; 0 none)
+	bool coopLobby;       // the title screen's SELECT: local wireless co-op's lobby (the port's own), then the title
 } FrontendChoice;
 
 // Runs the title screen, the main menu (Story; Arcade: the difficulty select; How To Play; Options; Exit; cancelling it

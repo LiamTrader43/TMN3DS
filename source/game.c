@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#ifdef COOP_SELFTEST
+#include <sys/stat.h>
+#endif
 
 #include "anim.h"
 #include "audio.h"
@@ -75,8 +78,21 @@
 
 // GamePlayerInfo.SelectedPalette starts at 1 (row 0 is the editor's debug palette).
 #define DEFAULT_PALETTE 1
-// The player's palette (GamePlayerInfo.SelectedPalette: its texture row, picked at the character select)
-static int gPlayerPalette = DEFAULT_PALETTE;
+// Each player's palette (GamePlayerInfo.SelectedPalette: its texture row, picked at the character select); P1's is the
+// one player's (and the How To Play's and survival's players')
+static int gPlayerPalettes[SCENE_MAX_PLAYERS] = { DEFAULT_PALETTE, DEFAULT_PALETTE };
+#define gPlayerPalette gPlayerPalettes[0]
+// The game's players (P1 first; local wireless co-op: one per 3DS, the same on every one of them)
+static Player gPlayers[SCENE_MAX_PLAYERS];
+#define gPlayer gPlayers[0]
+static int gPlayerCount = 1;
+static GameCoop*   gCoop;            // (a local wireless co-op game's; NULL: one player on this 3DS)
+static const char* gSecondPlayerSet; // (co-op: P2's animation set, its sound bank loaded beside P1's)
+// A player's palette: its own (a co-op game's players), else P1's
+static int paletteOf(const Player* p)
+{
+	return p >= gPlayers && p < gPlayers + gPlayerCount ? gPlayerPalettes[p - gPlayers] : gPlayerPalette;
+}
 // GameInfo.DifficultySetting (picked at the main menu): 0 easy, 1 normal, 2 hard
 static int gDifficulty = 1;
 // GameInfo.GameMode: Story (a stage from the world map), else Arcade
@@ -249,11 +265,9 @@ static void storyLevelCompleted(int stageNumber, float time)
 
 static float signf(float v) { return (float)((v > 0) - (v < 0)); }
 
-static void readStick(float* x, float* y)
+static void stickFromCircle(int dx, int dy, float* x, float* y)
 {
-	circlePosition cp;
-	hidCircleRead(&cp);
-	float sx = cp.dx / STICK_RANGE, sy = cp.dy / STICK_RANGE;
+	float sx = dx / STICK_RANGE, sy = dy / STICK_RANGE;
 	float len = sqrtf(sx * sx + sy * sy);
 	if (len <= FNA_STICK_DEAD_ZONE) {
 		*x = *y = 0;
@@ -262,6 +276,13 @@ static void readStick(float* x, float* y)
 	float k = fminf((len - FNA_STICK_DEAD_ZONE) / (1 - FNA_STICK_DEAD_ZONE), 1) / len;
 	*x = sx * k;
 	*y = sy * k;
+}
+
+static void readStick(float* x, float* y)
+{
+	circlePosition cp;
+	hidCircleRead(&cp);
+	stickFromCircle(cp.dx, cp.dy, x, y);
 }
 
 // InputManagerBase.GetDirectionFromStick for one axis.
@@ -1921,8 +1942,8 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 // from the others), and what it draws besides itself, in its palette row
 static void preloadPlayer(Level* L, Scene* scene, const Player* pl, const AnimSet* playerSet, bool coop)
 {
-	preloadPlayerSheets(playerSet, gPlayerPalette);
-	AnimSet* v = coop ? (AnimSet*)sheetSet(playerSet, gPlayerPalette) : NULL;
+	preloadPlayerSheets(playerSet, paletteOf(pl));
+	AnimSet* v = coop ? (AnimSet*)sheetSet(playerSet, paletteOf(pl)) : NULL;
 	for (int i = 0; v && i < v->hdr->animCount; i++) {
 		const char* name = animString(v, v->anims[i].name);
 		if (!strncasecmp(name, "revive", 6) || !strncasecmp(name, "radicalmode", 11))
@@ -1942,9 +1963,9 @@ static void preloadPlayer(Level* L, Scene* scene, const Player* pl, const AnimSe
 		preloadFX(L, scene, gSettings.superDiveKickImpactCaseyDunkFXPath);
 	// Its other layers, the effects its animations spawn, and its own effects set (if it has one).
 	if (pl->underlay.set) // (the player's own set, in its row: no copy of it)
-		preloadPlayerSheets(pl->underlay.set, gPlayerPalette);
+		preloadPlayerSheets(pl->underlay.set, paletteOf(pl));
 	if (pl->vfxLayer.set)
-		preloadPlayerSheets(pl->vfxLayer.set, gPlayerPalette);
+		preloadPlayerSheets(pl->vfxLayer.set, paletteOf(pl));
 	preloadAnimEventFX(L, scene, playerSet);
 	char ownFX[64];
 	snprintf(ownFX, sizeof(ownFX), "FX\\%sFX", pl->pf->internalName);
@@ -2727,7 +2748,7 @@ static int gStageTotal; // (StageList's stages: CompleteSeason's "All")
 // stage; any other load starts a new game.
 static struct {
 	bool carry;
-	int  score, lives;
+	int  score[SCENE_MAX_PLAYERS], lives[SCENE_MAX_PLAYERS]; // (each player's)
 } gArcadeInfo;
 // GameInfo.ArcadeContinuesLeft (ResetArcade: ArcadeStartingContinueCount for the difficulty, set with the first
 // stage's settings; -1 until then)
@@ -3061,6 +3082,15 @@ static void loadLevelBanks(const char* levelPath, const char* charAnimSet)
 	audioLoadBank(name);
 	if (folder[0])
 		audioLoadBank(folder);
+	// (co-op: P2's character's too, another character's)
+	p = gSecondPlayerSet ? strstr(gSecondPlayerSet, "Players/") : NULL;
+	if (p) {
+		char second[64];
+		p += 8;
+		snprintf(second, sizeof(second), "%.*s", (int)strcspn(p, "/"), p);
+		if (strcmp(second, folder))
+			audioLoadBank(second);
+	}
 }
 
 static void startLevelAudio(Scene* s, const char* levelPath, const char* charAnimSet)
@@ -3497,7 +3527,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			// Player.RenderSurvivalGameOver: survival's game over lightmote (its overlay animator, where the mote is, in
 			// its palette), at its priority less 1e-5 (just in front of it)
 			if (p->survivalGameOverActive && p->lightmote.set && p->lightmote.visible && n + 1 < max) {
-				const AnimSet* ls = sheetSet(p->lightmote.set, gPlayerPalette);
+				const AnimSet* ls = sheetSet(p->lightmote.set, paletteOf(p));
 				if (ls) {
 					float sy = p->c.obj.pos.y + 0.001f;
 					out[n++] = (StageActor){ .set = ls, .frame = animatorFrame(&p->lightmote), .x = p->lightmotePos.x,
@@ -3511,7 +3541,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if (playerIsMutationApplied(p) && mutationActor(p, a, &glow, &hasGlow)) {
 				// (drawn as its mutation; its VFX layer still drawn where it is, in its palette: Player.Render)
 				ok = a->set != NULL;
-				if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette))) {
+				if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, paletteOf(p)))) {
 					a->vfxFrame = animatorFrame(&p->vfxLayer);
 					a->vfxBehind = p->vfxBehind;
 				}
@@ -3522,7 +3552,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 				}
 				break;
 			}
-			ok = characterActor(&p->c, gPlayerPalette, true, a);
+			ok = characterActor(&p->c, paletteOf(p), true, a);
 			if (ok && playerIsMutationApplied(p)) // (ShouldRenderPrimaryShadow: none while mutated, the morph's frames)
 				a->shadow = false;
 			// (squished, state 81: AnimatorOrientation Flat, drawn in the flat pass at _squishedRenderPriority, the
@@ -3532,7 +3562,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			if (ok)
 				boardActor((Character*)&p->c, DEFAULT_PALETTE, a);
 			// (OverlayComponent.Render: the player's texture, its palette row: Mondo's skateboard in his costume)
-			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, gPlayerPalette))) {
+			if (ok && p->underlayVisible && (a->underlaySet = sheetSet(p->underlay.set, paletteOf(p)))) {
 				a->underlayFrame = animatorFrame(&p->underlay);
 				a->underlayOver = p->underlayOver;
 			}
@@ -3547,7 +3577,7 @@ static int sceneActors(const Scene* s, StageActor* out, int max)
 			}
 			// Player.Render: the VFX layer, at the player's animation position and palette.
 			// (Player.Render: the VFX layer in the player's texture too)
-			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, gPlayerPalette))) {
+			if (ok && p->vfxLayer.visible && (a->vfxSet = sheetSet(p->vfxLayer.set, paletteOf(p)))) {
 				a->vfxFrame = animatorFrame(&p->vfxLayer);
 				a->vfxBehind = p->vfxBehind;
 				// (in the infinite ninja power flash, the flash's own draw of it)
@@ -4487,8 +4517,8 @@ static void recLoadStart(int* stageIndex, int* character)
 		gDifficulty = t->difficulty;
 		gContinuesLeft = t->continuesLeft;
 		gArcadeInfo.carry = t->carry;
-		gArcadeInfo.score = t->score;
-		gArcadeInfo.lives = t->lives;
+		gArcadeInfo.score[0] = t->score;
+		gArcadeInfo.lives[0] = t->lives;
 		gDisableCameraShake = t->disableShake;
 		gRandom = t->rngAtLoad;
 		if (gStory)
@@ -4507,8 +4537,8 @@ static void recLoadStart(int* stageIndex, int* character)
 		s->difficulty = gDifficulty;
 		s->continuesLeft = gContinuesLeft;
 		s->carry = gArcadeInfo.carry;
-		s->score = gArcadeInfo.score;
-		s->lives = gArcadeInfo.lives;
+		s->score = gArcadeInfo.score[0];
+		s->lives = gArcadeInfo.lives[0];
 		s->disableShake = gDisableCameraShake;
 		s->rngAtLoad = gRandom;
 		if (gStory)
@@ -4904,7 +4934,6 @@ static StageCamera  gCams[LEVEL_MAX_ROOMS];
 static Stage        gStages[LEVEL_MAX_ROOMS]; // (every room's data; only the current room's graphics)
 static CollisionMap gMaps[LEVEL_MAX_ROOMS];
 static StageRooms   gStageRooms;
-static Player     gPlayer;
 static Level      gLevel;
 #define STAGE_MAX_ACTORS 512 // (what's drawn at once: the scene's active objects, not its whole list)
 static StageActor gActors[STAGE_MAX_ACTORS];
@@ -4935,7 +4964,21 @@ static void playlogOtherMemory(void)
 	playlogNote("memory: heap %.1f MB in use, %.1f MB at most, of %.1f MB (%s)", mi.uordblks / 1048576.0f,
 	            mi.arena / 1048576.0f, envGetHeapSize() / 1048576.0f, dataIsNew3DS() ? "New 3DS" : "Old 3DS");
 }
-static bool       gPlayerIn; // the player has joined the scene (the intro brings it in)
+// Each player has joined the scene (the intro or the spawner brings it in)
+static bool       gPlayersIn[SCENE_MAX_PLAYERS];
+#define gPlayerIn gPlayersIn[0]
+
+// The player the 3DS's view keeps on screen (drawing only): this 3DS's once it's in, else the first one in
+static const Player* viewPlayer(void)
+{
+	int local = gCoop ? gCoop->local : 0;
+	if (gPlayersIn[local])
+		return &gPlayers[local];
+	for (int k = 0; k < gPlayerCount; k++)
+		if (gPlayersIn[k])
+			return &gPlayers[k];
+	return NULL;
+}
 
 static int gRoomsLoaded; // the rooms with their stage's data loaded and their scene set up
 
@@ -5062,19 +5105,38 @@ static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
 	stageRoomsOnRoomExit(&gStageRooms, s, exit);
 }
 
-// Scene2d.SpawnPlayer for the intro cutscene: the player (set up with the level) joins the scene there, and the
-// camera starts following it.
+// Scene2d.SpawnPlayer for the intro cutscene and the spawner: a player (set up with the level) joins the scene there,
+// and the camera starts following it too.
 static bool gameSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id != 0 || gPlayerIn)
+	if (id < 0 || id >= gPlayerCount || gPlayersIn[id])
 		return false;
-	sceneAdd(s, &gPlayer.c.obj);
-	playerLinkMessages(&gPlayer);
-	playerSpawn(&gPlayer, pos.x, pos.y, pos.z, forced);
-	cameraAddTarget(s->camera, gPlayer.c.obj.pos.x, gPlayer.c.obj.pos.y, gPlayer.c.floorHeight);
-	gPlayerIn = true;
+	Player* p = &gPlayers[id];
+	sceneAdd(s, &p->c.obj);
+	playerLinkMessages(p);
+	playerSpawn(p, pos.x, pos.y, pos.z, forced);
+	cameraAddTarget(s->camera, p->c.obj.pos.x, p->c.obj.pos.y, p->c.floorHeight);
+	gPlayersIn[id] = true;
 	return true;
+}
+
+// Whether any player's in the scene
+static bool anyPlayerIn(void)
+{
+	for (int i = 0; i < gPlayerCount; i++)
+		if (gPlayersIn[i])
+			return true;
+	return false;
+}
+
+// Out of the scene, the last objects added to it (a player just set up, before its intro or the spawner brings it in)
+static void sceneTakeBackLast(Scene* s)
+{
+	s->objectCount--;
+	s->playerCount--;
+	if (!s->started)
+		s->levelCount--;
 }
 
 // Whether the level starts with a cutscene that brings the player in: one that spawns it, or one that holds the
@@ -5359,17 +5421,205 @@ static PauseInfo pauseInfo(const Scene* scene, const Player* pl, const GameStory
 // frame's, after the objects and the HUD; a pause's resume's, held back from the frame that paused.
 static void stageCameraTick(Scene* scene, StageCamera* cam, Stage* st, Player* pl)
 {
-	if (!gPlayerIn)
+	(void)pl;
+	if (!anyPlayerIn()) {
 		cameraUpdateNoPlayer(cam); // (no one to follow yet: the camera holds)
-	else if (playerShouldCameraTarget(pl))
-		cameraUpdate(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight, FRAME_TIME);
-	else
-		cameraUpdateNoTarget(cam, FRAME_TIME);
+	} else if (gPlayerCount == 1) {
+		if (playerShouldCameraTarget(pl))
+			cameraUpdate(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight, FRAME_TIME);
+		else
+			cameraUpdateNoTarget(cam, FRAME_TIME);
+	} else { // (GameCamera2d's targets: the players it follows, their box's middle)
+		float points[SCENE_MAX_PLAYERS][2];
+		int n = 0;
+		for (int i = 0; i < gPlayerCount; i++)
+			if (gPlayersIn[i] && playerCameraPoint(&gPlayers[i], &points[n][0], &points[n][1]))
+				n++;
+		if (n > 0)
+			cameraUpdateGroup(cam, (const float (*)[2])points, n, FRAME_TIME);
+		else
+			cameraUpdateNoTarget(cam, FRAME_TIME);
+	}
 	stageUpdate(st, FRAME_TIME); // (the camera's shake: the camera object's PostTick)
 	sceneTickSpawner(scene, FRAME_TIME); // (the player in, once the spawner's on)
 }
 
 static bool gPauseResumePending; // (the frame that paused: its PostTick and cameras still to come, at the resume)
+
+// ---- Local wireless co-op: the lockstep (netplay.c) ----
+
+static Netplay  gNet;
+static uint32_t gNetSession; // (each stage load's number: another's packets dropped)
+static u32      gNetDown;    // (hidKeysDown since this 3DS's last input went)
+static int      gNetWaiting; // (frames waited for the others' inputs)
+static uint32_t gNetWaitedTotal; // (all this game's)
+static int      gPausedBy;   // (co-op: the player whose START paused the game: the pause menu is theirs)
+static float    gNetOldX[SCENE_MAX_PLAYERS], gNetOldY[SCENE_MAX_PLAYERS]; // (each player's stick the frame before)
+
+static uint32_t netNowMs(void) { return (uint32_t)osGetTime(); }
+
+// The game's state in a number: the random generator's place, every object's kind, place and activity, every
+// player's numbers. Compared between the 3DSes every NET_PRINT_EVERY frames.
+static uint32_t coopFingerprint(const Scene* s)
+{
+	uint32_t h = 2166136261u;
+#define NET_MIX(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+	NET_MIX(gRandom.mti);
+	NET_MIX(gRandom.mt[gRandom.mti % 624]);
+	NET_MIX(s->objectCount);
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		uint32_t p[3];
+		memcpy(p, &o->pos, sizeof(p));
+		NET_MIX(o->kind);
+		NET_MIX(o->active);
+		NET_MIX(p[0]);
+		NET_MIX(p[1]);
+		NET_MIX(p[2]);
+	}
+	for (int k = 0; k < gPlayerCount; k++) {
+		const Player* pl = &gPlayers[k];
+		NET_MIX(gPlayersIn[k]);
+		NET_MIX(pl->c.hp);
+		NET_MIX(pl->c.state);
+		NET_MIX(pl->score);
+		NET_MIX(pl->lifeCount);
+	}
+#undef NET_MIX
+	return h;
+}
+
+// The random generator at a stage load's start and end: seeded alike on every 3DS (what each one's menus and loading
+// drew from it before isn't the others')
+static void coopSeed(const GameCoop* coop, uint32_t salt)
+{
+	randomSeed(&gRandom, (int)(coop->seed ^ (gNetSession * 2654435761u) ^ salt));
+}
+
+// The stage loaded: its lockstep from its first frame (every 3DS's first inputs empty)
+static void coopLoadDone(GameCoop* coop)
+{
+	coopSeed(coop, 0x5BD1E995u);
+	netplayStart(&gNet, &coop->link, gNetSession, coop->local, coop->players, netNowMs());
+	gNetDown = 0;
+	gNetWaiting = 0;
+	gPausedBy = 0;
+	memset(gNetOldX, 0, sizeof(gNetOldX));
+	memset(gNetOldY, 0, sizeof(gNetOldY));
+}
+
+#ifdef COOP_SELFTEST
+// The self-test build's (make COOP_SELFTEST=<frames>) player 1: a fixed pattern for each frame, not the buttons (walking
+// right, back now and then, across the lanes, attacks, jumps, a special)
+static u32 selftestHeld(uint32_t f)
+{
+	u32 held = 0;
+	if (f % 24 < 2)
+		held |= KEY_Y;
+	if (f % 170 < 3)
+		held |= KEY_B;
+	if (f % 1000 == 500)
+		held |= KEY_X;
+	return held;
+}
+NetInput coopSelftestInput(uint32_t f)
+{
+	uint32_t t = f % 600;
+	NetInput in = { selftestHeld(f), f ? selftestHeld(f) & ~selftestHeld(f - 1) : 0, 0, 0 };
+	in.cx = (int16_t)(t < 420 ? 150 : t < 520 ? -150 : 0);
+	in.cy = (int16_t)((f / 600) % 2 ? 90 : -90);
+	return in;
+}
+static FILE* gSelftestCapture; // (the top screen every 300 frames: demo/coop_capture.raw, the demo build's records)
+#endif
+
+// The next frame's inputs, every player's (this 3DS's read and sent): 1 once they're all in, 0 waiting for them, -1
+// the game's over (coop->ended says why)
+static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
+{
+	gNetDown |= hidKeysDown();
+	if (netplayWantsLocal(&gNet)) {
+		circlePosition cp;
+		hidCircleRead(&cp);
+		NetInput in = { hidKeysHeld(), gNetDown, cp.dx, cp.dy };
+#ifdef COOP_SELFTEST
+		{ // (P1 the pattern; P2, the guest's, P1's half a second late, as the loopback's would be)
+			uint32_t f = gNet.have[gNet.local];
+			in = (NetInput){ 0 };
+			if (gNet.local == 0)
+				in = coopSelftestInput(f);
+			else if (f >= COOP_SELFTEST_LAG + NET_INPUT_DELAY && f - COOP_SELFTEST_LAG < gNet.have[0])
+				in = gNet.in[0][(f - COOP_SELFTEST_LAG) % NET_RING];
+		}
+#endif
+		gNetDown = 0;
+		netplayAddLocal(&gNet, &in);
+	}
+#ifdef COOP_SELFTEST
+	if (gNet.frame >= COOP_SELFTEST) { // (its frames done)
+		coop->ended = COOP_END_MENU;
+		playlogNote("coop selftest: done, %u frames, %u stalls", (unsigned)gNet.frame, (unsigned)gNetWaitedTotal);
+		return -1;
+	}
+#endif
+	netplayPump(&gNet, netNowMs());
+	if (gNet.desyncFrame >= 0) {
+		coop->ended = COOP_END_DESYNC;
+		coop->desyncFrame = gNet.desyncFrame;
+		playlogNote("co-op: desync, the fingerprints differ at frame %lld", (long long)gNet.desyncFrame);
+		return -1;
+	}
+	if (netplayPeerQuit(&gNet)) {
+		coop->ended = COOP_END_LEFT;
+		return -1;
+	}
+	if (netplayReady(&gNet)) {
+		netplayTake(&gNet, out);
+		if (gNetWaiting >= 30)
+			printf("\x1b[30;1H\x1b[K");
+		gNetWaiting = 0;
+		return 1;
+	}
+	// (a while without a word from the other 3DS: gone. Before its first one this stage, it may still be loading.)
+	if (netplaySilentMs(&gNet) > (gNet.packetsIn ? 8000u : 60000u)) {
+		coop->ended = COOP_END_LOST;
+		playlogNote("co-op: the other 3DS stopped answering at frame %u", (unsigned)gNet.frame);
+		return -1;
+	}
+	if ((hidKeysHeld() & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
+		netplaySendQuit(&gNet);
+		coop->ended = COOP_END_LEFT;
+		return -1;
+	}
+	gNetWaitedTotal++;
+	if (++gNetWaiting == 30)
+		printf("\x1b[30;1HWaiting for the other 3DS (START+SELECT: leave)\x1b[K");
+	return 0;
+}
+
+// Every player out (MainHUD.ShouldGameOver): each one in the scene KO'd with no lives left, none still to come in with
+// lives (the spawner's yet to bring it in)
+static bool playersOut(void)
+{
+	bool any = false;
+	for (int k = 0; k < gPlayerCount; k++) {
+		const Player* p = &gPlayers[k];
+		bool ko = p->c.state == PLAYER_STATE_KO || p->c.state == 63;
+		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : p->lifeCount > 0)
+			return false;
+		any |= gPlayersIn[k];
+	}
+	return any;
+}
+
+// The players' buttons together (co-op: what's the game's, not one player's: the completion screen, the HUD)
+static u32 netAll(const NetInput* in, bool held)
+{
+	u32 all = 0;
+	for (int k = 0; k < gPlayerCount; k++)
+		all |= held ? in[k].held : in[k].down;
+	return all;
+}
 
 // MainHUD.Paused = true: the pause menu open
 static bool openPause(const Scene* scene, const Player* pl, const GameStory* story,
@@ -5394,9 +5644,15 @@ static bool openPause(const Scene* scene, const Player* pl, const GameStory* sto
 	return open;
 }
 
-bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story)
+bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story,
+             GameCoop* coop)
 {
 	gStory = story != NULL;
+	gCoop = coop;
+	gPlayerCount = coop ? coop->players : 1;
+	if (coop)
+		coop->ended = COOP_END_QUIT;
+	const int local = coop ? coop->local : 0; // (this 3DS's player)
 	if (story)
 		story->ended = STORY_END_QUIT;
 	gPickupStoryFound = story ? storyPickupFound : NULL; // (the save's cameos and collectibles)
@@ -5442,25 +5698,37 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		stageIndex = findStageIndex(stagePaths, stageCount, want);
 		if (story->intro)
 			playStoryIntro(top);
+	} else if (coop) { // (the lobby's stage; no story intro: each 3DS's would end when its player skipped it)
+		char want[16];
+		snprintf(want, sizeof(want), "Stage_%02d/", coop->stage);
+		stageIndex = findStageIndex(stagePaths, stageCount, want);
 	} else {
 		stageIndex = findStageIndex(stagePaths, stageCount, "Stage_01/");
 		playStoryIntro(top); // (a new arcade game: the story intro first)
 	}
 #endif
-	// The character picked (its animation folder, anim/Players/<animProject>/), in its palette
-	int character = 0;
-	char folder[40];
-	snprintf(folder, sizeof(folder), "/%s/", animProject ? animProject : "");
-	for (int i = 0; animProject && i < chars.hdr->count; i++)
-		if (strstr(chars.chars[i].animSet, folder))
-			character = i;
-	gPlayerPalette = palette > 0 ? palette : DEFAULT_PALETTE;
+	// The characters picked (their animation folders, anim/Players/<animProject>/), each in its palette
+	int characters[SCENE_MAX_PLAYERS] = { 0 };
+	for (int k = 0; k < gPlayerCount; k++) {
+		const char* project = coop ? coop->animProject[k] : animProject;
+		char folder[40];
+		snprintf(folder, sizeof(folder), "/%s/", project ? project : "");
+		for (int i = 0; project && i < chars.hdr->count; i++)
+			if (strstr(chars.chars[i].animSet, folder))
+				characters[k] = i;
+		int pal = coop ? coop->palette[k] : palette;
+		gPlayerPalettes[k] = pal > 0 ? pal : DEFAULT_PALETTE;
+	}
+	int character = characters[0]; // (P1's: the debug menu's and the recorder's)
+	if (coop)
+		difficulty = coop->difficulty;
 	gDifficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
 	gContinuesLeft = -1;
 	gArcadeInfo.carry = false;
 	gArcadeSessionTime = 0;
-	gDisableCameraShake = !frontendShakingEnabled();
-	gCharShakingEnabled = frontendShakingEnabled();
+	// (co-op: the host's option on every 3DS, the camera's shake being part of the game)
+	gDisableCameraShake = coop ? coop->disableShake : !frontendShakingEnabled();
+	gCharShakingEnabled = !gDisableCameraShake;
 	bool toTitle = false; // (the game over or the credits: back to the title screen)
 
 	Stage* st = &gStages[0]; // (the current room's)
@@ -5512,6 +5780,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			lateLogStage = false;
 			animSetLateLogging(false);
 			playlogFlush();
+			if (coop) { // (the load's own draws alike on every 3DS)
+				gNetSession++;
+				coopSeed(coop, 0);
+			}
 			hudState = 0;
 			gCalledGameOver = false;
 			gDelayGameOver = 0;
@@ -5552,6 +5824,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				printf("\x1b[31mNo stages found.\x1b[0m START for the menu.\n");
 			} else {
 				const TchrCharacter* chr = &chars.chars[character];
+				gSecondPlayerSet = gPlayerCount > 1 ? chars.chars[characters[1]].animSet : NULL; // (its sounds too)
 				// (black while it loads: the title card comes after. After a switch the screen's black already)
 				if (switchFrame == 0) {
 					frameBegin2D();
@@ -5577,7 +5850,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				hasLevel = blob != NULL;
 				if (!blob && !levelThere) // (a stage without a level of its own: the settings' only)
 					blob = readLevel(SETTINGS_LEVEL, NULL);
-				const AnimSet* playerSet = dataSet(chr->animSet);
+				const AnimSet* playerSets[SCENE_MAX_PLAYERS];
+				for (int k = 0; k < gPlayerCount; k++)
+					playerSets[k] = dataSet(chars.chars[characters[k]].animSet);
 				const char* failed = NULL;
 				// The level's rooms' stages (most levels have one: the stage picked): the first room's whole, the
 				// others' data until they're the current room
@@ -5625,30 +5900,38 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				gContextSkips = 0;
 				if (!stageLoaded) {
 					// (failed: the level, or the room's stage, that didn't load)
-				} else if (!playerSet) {
-					failed = chr->animSet;
+				} else if (!playerSets[0] || (gPlayerCount > 1 && !playerSets[1])) {
+					failed = !playerSets[0] ? chr->animSet : chars.chars[characters[1]].animSet;
 				} else {
 					enemyResetWanderSpots();
 					if (levelLoad(&gLevel, blob, hasLevel, gScenes, &attacks, &failed)) {
-						playerInit(pl, chr, &chars.hdr->settings, playerSet, &attacks, scene, NULL, NULL);
-						if (!strcmp(chr->name, "Casey")) // (Player.LoadPlayerInfo)
-							achievementUnlock(ACH_BEWARE_LAWBREAKERS);
-						const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
-						if (cls)
-							playerSetClass(pl, cls);
-						// (PlayerManager's player, for every room: its character, in the scene yet or not)
+						for (int k = 0; k < gPlayerCount; k++) {
+							Player* p = &gPlayers[k];
+							const TchrCharacter* kc = &chars.chars[characters[k]];
+							playerInit(p, kc, &chars.hdr->settings, playerSets[k], &attacks, scene, NULL, NULL);
+							p->playerId = k;
+							if (!strcmp(kc->name, "Casey") && k == local) // (Player.LoadPlayerInfo: this 3DS's player's)
+								achievementUnlock(ACH_BEWARE_LAWBREAKERS);
+							const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
+							if (cls)
+								playerSetClass(p, cls);
+						}
+						// (PlayerManager's players, for every room: their characters, in the scene yet or not)
 						for (int r = 0; r < gRoomsLoaded; r++) {
-							gScenes[r].sessionCharacters[0] = pl->pf ? pl->pf->internalName : NULL;
-							gScenes[r].sessionCharacterCount = 1;
+							for (int k = 0; k < gPlayerCount; k++)
+								gScenes[r].sessionCharacters[k] = gPlayers[k].pf ? gPlayers[k].pf->internalName : NULL;
+							gScenes[r].sessionCharacterCount = gPlayerCount;
+							if (gPlayerCount > 1)
+								gScenes[r].sessionPlayerCount = gPlayerCount;
 						}
 						if (gStory) { // (the hero's power level and score: the save's)
 							SaveHero* h = saveHero(saveGet(), chr->name);
 							playerSetStoryProgress(pl, h ? h->powerLevel : 0, h ? h->score : 0);
 							gStoryHero = h;
 						}
-						if (gArcadeInfo.carry) {
-							pl->score = gArcadeInfo.score;
-							pl->lifeCount = gArcadeInfo.lives;
+						for (int k = 0; gArcadeInfo.carry && k < gPlayerCount; k++) {
+							gPlayers[k].score = gArcadeInfo.score[k];
+							gPlayers[k].lifeCount = gArcadeInfo.lives[k];
 						}
 						gArcadeInfo.carry = false;
 						if (gContinuesLeft < 0)
@@ -5657,15 +5940,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						float bossX = 0, bossY = 0;
 						bool bossTest = hasLevel && bossTestSetup(&gLevel, scene, &bossX, &bossY);
 #endif
-						gPlayerIn = !hasLevel || !levelIntroSpawnsPlayer(&gLevel);
-						if (!gPlayerIn) {
-							// The intro brings it in: out of the scene until then (it joined it last).
-							scene->objectCount--;
-							scene->playerCount--;
-							if (!scene->started)
-								scene->levelCount--;
-							scene->spawnPlayer = gameSpawnPlayer;
+						// (the players after P1: the intro or the spawner brings them in, out of the scene until then; they
+						// joined it last)
+						for (int k = gPlayerCount - 1; k >= 1; k--) {
+							sceneTakeBackLast(scene);
+							gPlayersIn[k] = false;
 						}
+						gPlayerIn = !hasLevel || !levelIntroSpawnsPlayer(&gLevel);
+						if (!gPlayerIn) // The intro brings it in: out of the scene until then.
+							sceneTakeBackLast(scene);
+						if (!gPlayerIn || gPlayerCount > 1)
+							scene->spawnPlayer = gameSpawnPlayer;
 						for (int r = 0; hasLevel && r < gLevel.roomCount; r++)
 							linkStageAnims(&gLevel, &gStages[r], r);
 						for (uint32_t b = 0; hasLevel && b < gLevel.lh->basicAnimCount; b++)
@@ -5686,12 +5971,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 #endif
 							cameraStart(cam, pl->c.obj.pos.x, pl->c.obj.pos.y, pl->c.floorHeight);
 						}
-						viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
-						preloadPlayer(&gLevel, scene, pl, playerSet, false);
+						viewUpdate(&view, cam, st, viewPlayer(), true);
+						for (int k = 0; k < gPlayerCount; k++) // (co-op: the revive animations too)
+							preloadPlayer(&gLevel, scene, &gPlayers[k], playerSets[k], gPlayerCount > 1);
 						// The stage's animated scenery.
 						stageLoadAnimSets(st);
 						startLevelAudio(scene, levelPath, chr->animSet);
-						audioSetWakeVoice(chr->name); // (the lid opened: the player's character select line)
+						audioSetWakeVoice(chars.chars[characters[local]].name); // (the lid opened: the player's character
+						                                                        // select line)
 						goArrowReset(gScenes, gRoomsLoaded);
 						{
 							// (StageData.Index: the stage's number)
@@ -5795,6 +6082,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			recLoadDone(loaded);
 #endif
 			statusTimer = 0;
+			if (coop && loaded) {
+				coopLoadDone(coop);
+			} else if (coop) { // (the other 3DS's waiting for this one: it's told)
+				netplayStart(&gNet, &coop->link, gNetSession, coop->local, coop->players, netNowMs());
+				netplaySendQuit(&gNet);
+				coop->ended = COOP_END_LEFT;
+				quit = true;
+				continue;
+			}
 		}
 
 		hidScanInput();
@@ -5802,6 +6098,21 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 #ifdef INPUT_RECORDER
 		down = recLoopDown(down); // (a replay's: the player's START only, which stops it)
 #endif
+		// Co-op: the frame's inputs, every player's (this 3DS's sent); the game holds until they're all in, the screen
+		// as it was
+		static NetInput netIn[NET_MAX_PLAYERS];
+		if (coop && loaded) {
+			int r = coopStep(coop, netIn);
+			if (r < 0) {
+				quit = true;
+				continue;
+			}
+			if (r == 0) {
+				gspWaitForVBlank();
+				continue;
+			}
+			down = netAll(netIn, false); // (START from anyone pauses)
+		}
 		// (ContextManager.Tick: the stage start's updates that don't tick the stage, and its fade; not with the debug
 		// menu open, the port's own, which halts everything)
 		bool contextSkip = loaded && !menu.open && stageContextTick();
@@ -5948,11 +6259,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
 			PauseInfo info = pauseInfo(scene, pl, story);
-			int r = pauseUpdate(down, &info);
+			int r = pauseUpdate(coop ? netIn[gPausedBy].down : down, &info);
 			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
-			gDisableCameraShake = !frontendShakingEnabled();
-			gCharShakingEnabled = frontendShakingEnabled();
+			if (!coop) { // (co-op: the host's, as the game started)
+				gDisableCameraShake = !frontendShakingEnabled();
+				gCharShakingEnabled = frontendShakingEnabled();
+			}
 			scene->disableCameraShake = gDisableCameraShake;
 			if (r == PAUSE_RESUME) {
 				pauseClose();
@@ -5963,6 +6276,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				quitFade = 0;
 				quitToMap = r == PAUSE_MAP;
 				stageSwitchToContext(1);
+				if (coop)
+					coop->ended = COOP_END_MENU;
 			} else if (r == PAUSE_DEBUG) {
 				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 				                    .difficulty = gDifficulty };
@@ -6019,10 +6334,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		// MainHUD.CanMenuPause (playing, the level not completed): START pauses in this frame's HUD tick
 		bool pauseRequest = !halted && (down & KEY_START) && hudState == 0 && !scene->levelCompletionRequested &&
 							!contextSkip;
+		if (coop && pauseRequest) // (the first player whose START it was)
+			for (int k = gPlayerCount - 1; k >= 0; k--)
+				if (netIn[k].down & KEY_START)
+					gPausedBy = k;
 		if (!halted && contextSkip) {
 			// (ContextManager returned before the stage's tick: only the sounds' clock on, above)
 		} else if (!halted && hudState >= 6) {
-			u32 simDown = down, simHeld = hidKeysHeld(); // (the frame's buttons for the game)
+			u32 simDown = down, simHeld = coop ? netAll(netIn, true) : hidKeysHeld(); // (the frame's buttons for the game)
 #ifdef INPUT_RECORDER
 			{
 				RecInput rin = { simHeld, simDown, 0, 0 };
@@ -6061,6 +6380,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
+				if (coop)
+					coop->ended = COOP_END_TITLE;
 				if (story) { // (CreditsMenu in story mode: the statue ending with every side mission completed, a hero
 				             // just unlocked's CharacterUnlockMenu, then the main menu)
 					if (saveGet()->completedSideCount >= 5)
@@ -6100,12 +6421,18 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					continue;
 				}
 				saveWriteLater(); // (Stage.Uninit's)
+				if (coop) { // (each 3DS's own menu would part them: the game's over for both)
+					coop->ended = COOP_END_TITLE;
+					quit = true;
+					toTitle = true;
+					continue;
+				}
 				int r = frontendGameOver(top, &gContinuesLeft); // (its switch's last update: the next context's to finish)
 				if (r == 1) {
 					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
 					gArcadeInfo.carry = true;
-					gArcadeInfo.score = pl->score;
-					gArcadeInfo.lives = lives;
+					gArcadeInfo.score[0] = pl->score;
+					gArcadeInfo.lives[0] = lives;
 					needLoad = true;
 				} else {
 					quit = true;
@@ -6120,8 +6447,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				hudState = 7;
 				gArcadeSessionTime += scene->timeInStage; // (ApplyLevelEndArcadeStats)
 				gArcadeInfo.carry = true;
-				gArcadeInfo.score = pl->score;
-				gArcadeInfo.lives = pl->lifeCount;
+				for (int k = 0; k < gPlayerCount; k++) {
+					gArcadeInfo.score[k] = gPlayers[k].score;
+					gArcadeInfo.lives[k] = gPlayers[k].lifeCount;
+				}
 				gArcadeSaveAfterLoad = true; // (Stage.Uninit's save)
 				char want[16];
 				snprintf(want, sizeof(want), "Stage_%02d", gNextStage);
@@ -6151,6 +6480,17 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
 			playerSetInput(pl, &in);
+			if (coop) { // (each player's own; the completion screen's and the HUD's buttons everyone's)
+				static PlayerInput ins[SCENE_MAX_PLAYERS]; // (playerSetInput keeps a pointer)
+				for (int k = 0; k < gPlayerCount; k++) {
+					float kx, ky;
+					stickFromCircle(netIn[k].cx, netIn[k].cy, &kx, &ky);
+					ins[k] = inputFrom(netIn[k].held, netIn[k].down, kx, ky, &gNetOldX[k], &gNetOldY[k]);
+					playerSetInput(&gPlayers[k], &ins[k]);
+				}
+				simDown = down;
+				simHeld = netAll(netIn, true);
+			}
 			u64 tickStart = svcGetSystemTick();
 			// (the playfield's color overlays: first in its object list, freeze frames or not)
 			sceneTickColorOverlays(scene, FRAME_TIME);
@@ -6205,10 +6545,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			int to = stageRoomsTickAfter(&gStageRooms, scene, FRAME_TIME, &entrance);
 			if (to >= 0 && to < gLevel.roomCount) {
 				Scene* from = scene;
-				// (Player.LoseFocus: out of the old room; its player info goes on to the next room's player)
-				PlayerCarry carry = playerSaveCarry(pl);
-				if (gPlayerIn)
-					sceneRemovePlayer(from, pl);
+				// (Player.LoseFocus: out of the old room; each player info goes on to the next room's player)
+				PlayerCarry carries[SCENE_MAX_PLAYERS];
+				for (int k = 0; k < gPlayerCount; k++) {
+					carries[k] = playerSaveCarry(&gPlayers[k]);
+					if (gPlayersIn[k])
+						sceneRemovePlayer(from, &gPlayers[k]);
+				}
 				// The next room's stage graphics in place of this one's (the screen's black meanwhile)
 				stageFreeGraphics(st);
 				scene = &gScenes[to];
@@ -6220,19 +6563,21 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				stageLoadAnimSets(st);
 				dataDecodeEnd();
 				scene->timeInStage = from->timeInStage; // (Stage.Tick's time: the stage's, not the room's)
-				// Its player (the pool's next one), set up as the first one was, out of the scene until it's spawned
-				const TchrCharacter* chr = &chars.chars[character];
-				playerInit(pl, chr, &chars.hdr->settings, dataSet(chr->animSet), &attacks, scene, NULL, NULL);
-				const LvlPlayerClass* cls = levelPlayerClass(&gLevel, chr->name);
-				if (cls)
-					playerSetClass(pl, cls);
-				playerApplyCarry(pl, &carry);
-				scene->objectCount--;
-				scene->playerCount--;
-				if (!scene->started)
-					scene->levelCount--;
+				// Its players (the pools' next ones), set up as the first ones were, out of the scene until they're spawned
+				for (int k = 0; k < gPlayerCount; k++) {
+					const TchrCharacter* kc = &chars.chars[characters[k]];
+					playerInit(&gPlayers[k], kc, &chars.hdr->settings, dataSet(kc->animSet), &attacks, scene, NULL, NULL);
+					gPlayers[k].playerId = k;
+					const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
+					if (cls)
+						playerSetClass(&gPlayers[k], cls);
+					playerApplyCarry(&gPlayers[k], &carries[k]);
+				}
+				for (int k = 0; k < gPlayerCount; k++) {
+					sceneTakeBackLast(scene);
+					gPlayersIn[k] = false;
+				}
 				scene->spawnPlayer = gameSpawnPlayer;
-				gPlayerIn = false;
 				// StageRoom.Entrances by name, else its default (the last entrance or spawn point in its list)
 				const LvlObject* objs = (const LvlObject*)((const uint8_t*)gLevel.blob + gLevel.lh->objectsOffset);
 				Vec3 entrancePos = { 0, 0, 0 };
@@ -6248,7 +6593,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					}
 				stageRoomsSwitch(from, scene, entrancePos);
 				hudRoomChanged(hud);
-				viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, true);
+				viewUpdate(&view, cam, st, viewPlayer(), true);
 				{
 					char context[32];
 					const char* n = strstr(stagePaths[stageIndex], "Stage_");
@@ -6257,7 +6602,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					playlogNote("room %d", to + 1);
 				}
 			}
-			viewUpdate(&view, cam, st, gPlayerIn ? pl : NULL, false);
+			viewUpdate(&view, cam, st, viewPlayer(), false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
 			playerMutationRender(scene);
 			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
@@ -6267,11 +6612,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (pl->lifeCount < 3)
 				pl->lifeCount = 9;
 #endif
-			// MainHUD.ShouldGameOver (one player in arcade): KO with no lives left; 2 s on, OnGameOver (MainHUD.Tick's,
+			// MainHUD.ShouldGameOver (arcade): every player KO with no lives left; 2 s on, OnGameOver (MainHUD.Tick's,
 			// like the GO arrow's: not in a freeze frame)
-			if (!scene->frozeThisFrame && hudState == 0 && !gCalledGameOver && gPlayerIn &&
-			    (pl->c.state == PLAYER_STATE_KO || pl->c.state == 63) &&
-			    pl->lifeCount <= 0) {
+			if (!scene->frozeThisFrame && hudState == 0 && !gCalledGameOver && playersOut()) {
 				gCalledGameOver = true;
 				gDelayGameOver = 2;
 			}
@@ -6305,6 +6648,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			recFrameDone(scene, pl);
 #endif
 		}
+		// (co-op: every NET_PRINT_EVERY frames, the game's fingerprint, checked against the other 3DS's)
+		if (coop && loaded && gNet.frame > 0 && (gNet.frame - 1) % NET_PRINT_EVERY == 0) {
+			netplayPrint(&gNet, gNet.frame - 1, coopFingerprint(scene));
+#ifdef COOP_SELFTEST
+			playlogNote("coop print %u %08lx players %d in %d%d p1 %.1f,%.1f p2 %.1f,%.1f", (unsigned)(gNet.frame - 1),
+			            (unsigned long)coopFingerprint(scene), scene->playerCount, gPlayersIn[0], gPlayersIn[1],
+			            gPlayers[0].c.obj.pos.x, gPlayers[0].c.obj.pos.y, gPlayers[1].c.obj.pos.x, gPlayers[1].c.obj.pos.y);
+#endif
+		}
 #ifdef INPUT_RECORDER
 		if (gRec.state == REC_FAST && !halted) {
 			// (getting to the recording: nothing drawn, no waiting for the screen; but the frame's actors still made, as
@@ -6331,6 +6683,20 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		float bottomOut = -1; // (the bottom screen's picture at the stage's end: its shade, written after the frame)
 		bool  bottomCutscene = false;
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+#ifdef COOP_SELFTEST
+		// (the last frame's picture, the GPU done with it: every 300 frames)
+		if (coop && gNet.frame > 1 && (gNet.frame - 1) % 300 == 0) {
+			if (!gSelftestCapture) {
+				mkdir(TMN_DATA_ROOT "demo", 0777);
+				gSelftestCapture = fopen(TMN_DATA_ROOT "demo/coop_capture.raw", "wb");
+			}
+			if (gSelftestCapture) {
+				uint32_t hdr[4] = { 0x304D5246u, gNet.frame - 1, top->frameBuf.width, top->frameBuf.height };
+				fwrite(hdr, 4, 4, gSelftestCapture);
+				fwrite(top->frameBuf.colorBuf, 4, (size_t)top->frameBuf.width * top->frameBuf.height, gSelftestCapture);
+			}
+		}
+#endif
 		gfxSet3D(stereo);
 		for (int eye = 0; eye < (stereo ? 2 : 1); eye++) {
 			C3D_RenderTarget* target = eye ? gTopRight : top;
@@ -6505,6 +6871,19 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (paused)
 		pauseClose();
+	if (coop) { // (the other 3DS told, if it's still there)
+		netplaySendQuit(&gNet);
+		playlogNote("co-op: over (%d) at frame %u, packets %u in, %u out", coop->ended, (unsigned)gNet.frame,
+		            (unsigned)gNet.packetsIn, (unsigned)gNet.packetsOut);
+	}
+	gCoop = NULL;
+	gPlayerCount = 1;
+	gSecondPlayerSet = NULL;
+#ifdef COOP_SELFTEST
+	if (gSelftestCapture)
+		fclose(gSelftestCapture);
+	gSelftestCapture = NULL;
+#endif
 #ifdef INPUT_RECORDER
 	recFree(); // (a recording's only for the game it was made in)
 #endif

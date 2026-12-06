@@ -1241,7 +1241,7 @@ static void showVersionNumber(FeMenu* m)
 }
 
 // true: a button was pressed (the press start), false: the app is closing
-enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
+enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE, TITLE_COOP }; // (TITLE_COOP: SELECT, the port's co-op lobby)
 
 // The title screen: TITLE_PRESSED (to the main menu), TITLE_IDLE (left alone 30 s: to the logo screen) or
 // TITLE_CLOSING (the app is closing)
@@ -1365,6 +1365,10 @@ static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 			if (banner >= 0)
 				m->ctl[banner].color = withAlpha(C2D_Color32(255, 255, 255, 255), a2);
 			timer += FRAME_TIME;
+			if (down & KEY_SELECT) { // (the port's own: local wireless co-op's lobby)
+				result = TITLE_COOP;
+				break;
+			}
 			if (down & ANY_BUTTON) { // (any time it ticks: the context's fade in too)
 				if (label >= 0) {
 					m->ctl[label].textColor |= 0xFF000000;
@@ -2233,6 +2237,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		if (title) {
 			int t = runTitle(top, titleFromMenu);
 			titleFromMenu = false;
+			if (t == TITLE_COOP) {
+				out->coopLobby = ok = true;
+				break;
+			}
 			if (t == TITLE_IDLE) { // (the logo screen, then the opening video, then the title again)
 				videoPreload();
 				if (!logosRun(top) || !videoPlayIntro(top))
@@ -2321,7 +2329,8 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		}
 	}
 	audioStopMusic(0);
-	if (!ok || out->howToPlay) { // (no game to play it in, or not yet: its intro, banks and songs with it)
+	if (!ok || out->howToPlay || out->coopLobby) { // (no game to play it in, or not yet: its intro, banks and songs
+	                                               // with it)
 		audioExit();
 		endingDestroy(gIntro);
 		gIntro = NULL;

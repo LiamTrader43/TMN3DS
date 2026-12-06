@@ -88,6 +88,11 @@ endif
 ifneq ($(SURVIVAL_TEST),)
 CFLAGS	+=	-DSURVIVAL_TEST
 endif
+# COOP_SELFTEST=<frames>: the app plays a local wireless co-op game against an in-memory 3DS for that many frames, then
+# closes (source/lobby.h: lobbySelfTest; its fingerprints in playtest.log)
+ifneq ($(COOP_SELFTEST),)
+CFLAGS	+=	-DCOOP_SELFTEST=$(COOP_SELFTEST)
+endif
 # VERSION: the port's version on the title screen and the main menu (tools/cia/build_cia.sh gives the CIA the same;
 # 1.0.2 unless set: make VERSION=1.0.3)
 VERSION	?=	1.0.2
