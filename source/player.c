@@ -91,6 +91,8 @@ static void mutOnStateHurt(Player* p, int step);
 static void mutOnStateIdleAnim(Player* p, int step);
 static void mutOnStateCelebration(Player* p, int step);
 static bool sprintOnAnalogFlick(const Player* p);
+static bool autoBackAttack(const Player* p) { return p->controls ? p->controls->autoBackAttack != 0 : gAutoBackAttack; }
+static bool grabEscapeMash(const Player* p) { return p->controls ? p->controls->grabEscapeMash != 0 : gGrabEscapeMash; }
 static bool shouldDoBackKickAttack(Player* p);
 #define ATTACK_SLOT_MUTATION (-2) // (CurrentPlayerAttack: a mutation's attack, in c.currentAttack)
 static Ctx ctxOf(Player* p) { return (Ctx){ p, p->in, p->c.scene->map, p->c.scene->camera }; }
@@ -2605,7 +2607,7 @@ static void baseStateAttack(Ctx* c, int step, float dt, bool enableInterruptWith
 			const AttackStats* ca = p->c.currentAttack;
 			mutNext = ca ? attackAt(mutAttacks(p), dirSign == (float)hValue(p) ? ca->nextMovingAttack : ca->nextStationaryAttack) : NULL;
 			next = mutNext ? 0 : TCHR_NO_STATE;
-		} else if (!gAutoBackAttack && p->currentAttack != TCHR_ATTACK_BACK_KICK && dirSign > 0 && dirSign != (float)hValue(p) &&
+		} else if (!autoBackAttack(p) && p->currentAttack != TCHR_ATTACK_BACK_KICK && dirSign > 0 && dirSign != (float)hValue(p) &&
 		           onGround(p)) {
 			next = slotAttack(p, TCHR_ATTACK_BACK_KICK) ? PLAYER_STATE_BACK_KICK : TCHR_NO_STATE;
 		}
@@ -6980,6 +6982,8 @@ int  gSprintOnAnalogFlickOverride = -1; // (StaticSprintOnAnalogFlick from the o
 // (SettingsSaveGame.StaticSprintOnAnalogFlick)
 static bool sprintOnAnalogFlick(const Player* p)
 {
+	if (p->controls)
+		return p->controls->sprintOnFlick != 0;
 	return gSprintOnAnalogFlickOverride >= 0 ? gSprintOnAnalogFlickOverride != 0 : p->settings->sprintOnAnalogFlick != 0;
 }
 
@@ -6996,7 +7000,7 @@ static bool backKickTarget(const Enemy* e)
 // (GameSettings' values, every level's)
 static bool shouldDoBackKickAttack(Player* p)
 {
-	if (!gAutoBackAttack || !onGround(p) || mutApplied(p))
+	if (!autoBackAttack(p) || !onGround(p) || mutApplied(p))
 		return false;
 	const Scene* s = S(p);
 	Vec3 P = p->c.obj.pos;
@@ -7022,7 +7026,7 @@ static bool shouldDoBackKickAttack(Player* p)
 void playerShowButtonMash(Player* p)
 {
 	p->buttonMashVisible = true;
-	p->buttonMashHold = !gGrabEscapeMash;
+	p->buttonMashHold = !grabEscapeMash(p);
 	p->buttonMashSerial++;
 }
 
@@ -7189,7 +7193,7 @@ static int updateRecurringDamage(Ctx* c, float dt, bool doDamage)
 			p->grabReactionDuration -= gSettings.grabReactionLengthReductionPerInput;
 		}
 	}
-	if (!gGrabEscapeMash && !isinf(p->grabReactionDuration) && p->grabReactionAlternateAnimTimer < 9999 &&
+	if (!grabEscapeMash(p) && !isinf(p->grabReactionDuration) && p->grabReactionAlternateAnimTimer < 9999 &&
 	    (held(c, PLAYER_BUTTON_ATTACK) || held(c, PLAYER_BUTTON_JUMP) || held(c, PLAYER_BUTTON_SPECIAL) ||
 	     held(c, PLAYER_BUTTON_BACKFLIP))) {
 		p->grabReactionAlternateAnimTimer += dt;
@@ -7833,7 +7837,7 @@ static void stateLassoGrabReaction(Ctx* c, int step, float dt)
 						p->grabReactionDuration -= gSettings.grabReactionLengthReductionPerInput;
 					}
 				}
-				if (!gGrabEscapeMash && p->grabReactionAlternateAnimTimer < 9999 &&
+				if (!grabEscapeMash(p) && p->grabReactionAlternateAnimTimer < 9999 &&
 				    (held(c, PLAYER_BUTTON_ATTACK) || held(c, PLAYER_BUTTON_JUMP) || held(c, PLAYER_BUTTON_SPECIAL) ||
 				     held(c, PLAYER_BUTTON_BACKFLIP))) {
 					p->grabReactionAlternateAnimTimer += dt;

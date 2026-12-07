@@ -5489,6 +5489,66 @@ static uint32_t coopFingerprint(const Scene* s)
 	return h;
 }
 
+// What each of the last frames was (PERF_LOG builds), written to playtest.log when the 3DSes part: the two logs side by
+// side give the first frame that differs, and whether it's the inputs, the random generator, a player or an object.
+#define NET_TRACE 256
+typedef struct {
+	uint32_t frame, objects, held[NET_MAX_PLAYERS];
+	int16_t  mti, count, state[NET_MAX_PLAYERS], hp[NET_MAX_PLAYERS], cx[NET_MAX_PLAYERS], cy[NET_MAX_PLAYERS];
+	float    x[NET_MAX_PLAYERS], y[NET_MAX_PLAYERS];
+	bool     paused;
+} NetTrace;
+static NetTrace gNetTrace[NET_TRACE];
+static uint32_t gNetTraced;
+
+static void coopTraceReset(void) { gNetTraced = 0; }
+
+static void coopTraceFrame(const Scene* s, const NetInput* in, uint32_t frame, bool paused)
+{
+#ifdef PERF_LOG
+	NetTrace* t = &gNetTrace[gNetTraced++ % NET_TRACE];
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < s->objectCount; i++) {
+		const SceneObject* o = s->objects[i];
+		uint32_t p[3];
+		memcpy(p, &o->pos, sizeof(p));
+		h = (h ^ ((uint32_t)o->kind << 1 | o->active)) * 16777619u;
+		for (int k = 0; k < 3; k++)
+			h = (h ^ p[k]) * 16777619u;
+	}
+	*t = (NetTrace){ .frame = frame, .objects = h, .mti = (int16_t)gRandom.mti, .count = (int16_t)s->objectCount, .paused = paused };
+	for (int k = 0; k < gPlayerCount; k++) {
+		const Character* c = &gPlayers[k].c;
+		t->held[k] = in[k].held;
+		t->cx[k] = in[k].cx;
+		t->cy[k] = in[k].cy;
+		t->state[k] = (int16_t)c->state;
+		t->hp[k] = (int16_t)c->hp;
+		t->x[k] = c->obj.pos.x;
+		t->y[k] = c->obj.pos.y;
+	}
+#else
+	(void)s, (void)in, (void)frame, (void)paused;
+#endif
+}
+
+static void coopTraceWrite(void)
+{
+#ifdef PERF_LOG
+	uint32_t n = gNetTraced < NET_TRACE ? gNetTraced : NET_TRACE;
+	for (uint32_t i = gNetTraced - n; i < gNetTraced; i++) {
+		const NetTrace* t = &gNetTrace[i % NET_TRACE];
+		playlogNote("T %u%s rng %d obj %d %08lx | %lx %d,%d st %d hp %d %.3f,%.3f | %lx %d,%d st %d hp %d %.3f,%.3f", (unsigned)t->frame,
+		            t->paused ? "p" : "", t->mti, t->count, (unsigned long)t->objects, (unsigned long)t->held[0], t->cx[0], t->cy[0],
+		            t->state[0], t->hp[0], t->x[0], t->y[0], (unsigned long)t->held[1], t->cx[1], t->cy[1], t->state[1], t->hp[1],
+		            t->x[1], t->y[1]);
+		if (i % 16 == 0)
+			playlogFlush();
+	}
+	playlogFlush();
+#endif
+}
+
 // The random generator at a stage load's start and end: seeded alike on every 3DS (what each one's menus and loading
 // drew from it before isn't the others')
 static void coopSeed(const GameCoop* coop, uint32_t salt)
@@ -5566,11 +5626,19 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 	if (gNet.desyncFrame >= 0) {
 		coop->ended = COOP_END_DESYNC;
 		coop->desyncFrame = gNet.desyncFrame;
-		playlogNote("co-op: desync, the fingerprints differ at frame %lld", (long long)gNet.desyncFrame);
+		playlogNote("co-op: desync, the fingerprints differ at frame %lld (player %d here)", (long long)gNet.desyncFrame,
+		            coop->local + 1);
+		coopTraceWrite();
 		return -1;
 	}
 	if (netplayPeerQuit(&gNet)) {
 		coop->ended = COOP_END_LEFT;
+		if (gNet.quitDesync) { // (it saw the games part before this one did: its record here too)
+			coop->ended = COOP_END_DESYNC;
+			coop->desyncFrame = gNet.frame;
+			playlogNote("co-op: desync, seen by the other 3DS; at frame %u here (player %d)", (unsigned)gNet.frame, coop->local + 1);
+			coopTraceWrite();
+		}
 		return -1;
 	}
 	if (netplayReady(&gNet)) {
@@ -5653,6 +5721,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	if (coop)
 		coop->ended = COOP_END_QUIT;
 	const int local = coop ? coop->local : 0; // (this 3DS's player)
+	if (coop) { // (nothing left from what this 3DS played before: the other's is another)
+		gNetSession = 0;
+		gNetWaitedTotal = 0;
+		gPauseResumePending = false;
+		fxForgetRandomized();
+		coopTraceReset();
+	}
 	if (story)
 		story->ended = STORY_END_QUIT;
 	gPickupStoryFound = story ? storyPickupFound : NULL; // (the save's cameos and collectibles)
@@ -5910,6 +5985,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							const TchrCharacter* kc = &chars.chars[characters[k]];
 							playerInit(p, kc, &chars.hdr->settings, playerSets[k], &attacks, scene, NULL, NULL);
 							p->playerId = k;
+							p->controls = coop ? &coop->controls[k] : NULL;
 							if (!strcmp(kc->name, "Casey") && k == local) // (Player.LoadPlayerInfo: this 3DS's player's)
 								achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 							const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
@@ -6259,6 +6335,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
 			PauseInfo info = pauseInfo(scene, pl, story);
+			pauseSetWhose(!coop ? PAUSE_ALONE : gPausedBy == local ? PAUSE_OURS : PAUSE_THEIRS);
 			int r = pauseUpdate(coop ? netIn[gPausedBy].down : down, &info);
 			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
 			// (ShakingChanged: the active scene's DisableCameraShake, and every scene's at its reset)
@@ -6568,6 +6645,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					const TchrCharacter* kc = &chars.chars[characters[k]];
 					playerInit(&gPlayers[k], kc, &chars.hdr->settings, dataSet(kc->animSet), &attacks, scene, NULL, NULL);
 					gPlayers[k].playerId = k;
+					gPlayers[k].controls = coop ? &coop->controls[k] : NULL;
 					const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
 					if (cls)
 						playerSetClass(&gPlayers[k], cls);
@@ -6648,6 +6726,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			recFrameDone(scene, pl);
 #endif
 		}
+		if (coop && loaded && gNet.frame > 0)
+			coopTraceFrame(scene, netIn, gNet.frame - 1, paused);
 		// (co-op: every NET_PRINT_EVERY frames, the game's fingerprint, checked against the other 3DS's)
 		if (coop && loaded && gNet.frame > 0 && (gNet.frame - 1) % NET_PRINT_EVERY == 0) {
 			netplayPrint(&gNet, gNet.frame - 1, coopFingerprint(scene));
@@ -6876,6 +6956,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		playlogNote("co-op: over (%d) at frame %u, packets %u in, %u out", coop->ended, (unsigned)gNet.frame,
 		            (unsigned)gNet.packetsIn, (unsigned)gNet.packetsOut);
 	}
+	pauseSetWhose(PAUSE_ALONE);
 	gCoop = NULL;
 	gPlayerCount = 1;
 	gSecondPlayerSet = NULL;

@@ -3714,10 +3714,20 @@ void pauseFree(void)
 
 // OptionSelectionItem.PressedLeft / PressedRight: the volumes held at their ends, the others wrapping (Reset to
 // defaults, a TextSelectionItem: nothing)
+static int gPauseWhose; // (PAUSE_ALONE, PAUSE_OURS, PAUSE_THEIRS)
+void pauseSetWhose(int whose) { gPauseWhose = whose; }
+
 static void changeOption(int k, int dir)
 {
 	if (k == OPTION_RESET)
 		return;
+	bool sounds = k != OPTION_TRACK && k != OPTION_MASTER && k != OPTION_MUSIC && k != OPTION_VOICE;
+	if (gPauseWhose != PAUSE_ALONE) { // (its sound, a random draw, whatever this 3DS's own value is)
+		if (sounds)
+			playSound("Menus\\MainMenu_Move");
+		if (gPauseWhose == PAUSE_THEIRS)
+			return;
+	}
 	int max = optionIsVolume(k) ? 20 : 1, v = gOptions[k] + dir;
 	if (v < 0 || v > max) {
 		if (optionIsVolume(k))
@@ -3729,7 +3739,7 @@ static void changeOption(int k, int dir)
 	applyOptions();
 	if (k == OPTION_TRACK) // (TrackSelectionChanged: the menu's music again, from the track's start)
 		audioPlayMusic("MISC_Menu_Loop", "MISC_Menu_Intro", true, false, 1);
-	else if (k != OPTION_MASTER && k != OPTION_MUSIC && k != OPTION_VOICE) // (the others' MenuSounds.Select)
+	else if (sounds && gPauseWhose == PAUSE_ALONE) // (the others' MenuSounds.Select)
 		playSound("Menus\\MainMenu_Move");
 }
 

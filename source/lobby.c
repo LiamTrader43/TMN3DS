@@ -13,6 +13,7 @@
 #include "viewers.h"
 
 #define LOBBY_MAGIC     0x4C4E4D54u // "TMNL"
+#define COOP_BUILD      TMN_VERSION " c2" // (raised when what the 3DSes send each other changes: both need the same)
 #define LOBBY_STATE     1           // a 3DS's choices, sent every frame
 #define LOBBY_START     2           // the host's game: every 3DS starts it
 #define MAX_LOBBY_CHARS 16
@@ -31,6 +32,8 @@ typedef struct {
 	uint32_t seed, startGen;        // (a start's; a state's: the start it's starting)
 	char     projects[NET_MAX_PLAYERS][24]; // (a start: every player's character and palette, as the host has them)
 	uint8_t  palettes[NET_MAX_PLAYERS];
+	PlayerControls own;             // (this 3DS's control options)
+	PlayerControls controls[NET_MAX_PLAYERS]; // (a start: every player's)
 } LobbyMsg;
 
 typedef struct {
@@ -56,7 +59,7 @@ static uint32_t nowMs(void) { return (uint32_t)osGetTime(); }
 static void loadLobbyData(void)
 {
 	gLCharCount = 0;
-	gDataHash = fnv(2166136261u, TMN_VERSION, strlen(TMN_VERSION));
+	gDataHash = fnv(2166136261u, COOP_BUILD, strlen(COOP_BUILD));
 	size_t size;
 	char* raw = dataReadFile("menu/Frontend.txt", &size);
 	if (raw) {
@@ -102,6 +105,12 @@ static void loadLobbyData(void)
 			free(raw);
 		}
 	}
+}
+
+// This 3DS's control options (the options menu's)
+static PlayerControls ownControls(void)
+{
+	return (PlayerControls){ gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
 }
 
 static const char* charName(const char* project)
@@ -249,6 +258,7 @@ static GameCoop runSolo(C3D_RenderTarget* top, int stage, const char* p1, const 
 	snprintf(coop.animProject[0], sizeof(coop.animProject[0]), "%s", p1);
 	snprintf(coop.animProject[1], sizeof(coop.animProject[1]), "%s", p2);
 	coop.palette[0] = coop.palette[1] = 1;
+	coop.controls[0] = coop.controls[1] = ownControls();
 	coop.disableShake = !frontendShakingEnabled();
 	coop.link = (NetLink){ NULL, loopSend, loopRecv };
 	gameRun(top, NULL, 0, 0, NULL, &coop);
@@ -299,7 +309,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 	bool ready = false, closing = false, done = false, redraw = true;
 	LobbyMsg other = { 0 };
 	bool otherHeard = false;
-	uint32_t otherHeardMs = 0, startGen = 0, startedGen = 0;
+	uint32_t otherHeardMs = 0, startedGen = 0;
 	while (!done) {
 		if (!aptMainLoop()) {
 			closing = true;
@@ -318,6 +328,10 @@ bool lobbyRun(C3D_RenderTarget* top)
 		LobbyMsg start = { 0 };
 		bool startHeard = false;
 		while (state == L_ROOM && (n = link.recv(link.ctx, &in, sizeof(in))) > 0) {
+			if (n >= 4 && n != sizeof(in) && in.magic == LOBBY_MAGIC && !note[0]) { // (another build's lobby)
+				snprintf(note, sizeof(note), "The other 3DS has another co-op build.");
+				redraw = true;
+			}
 			if (n != sizeof(in) || in.magic != LOBBY_MAGIC || in.player == me)
 				continue; // (another kind of packet: an earlier game's inputs)
 			if (in.kind == LOBBY_START && !host) {
@@ -339,7 +353,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 			topLine = "Y: host a game   X: join a game   B: back";
 			if (down & KEY_Y) {
 				uint8_t appdata[16] = { 'T', 'M', 'N', 'L' };
-				memcpy(appdata + 4, TMN_VERSION, strlen(TMN_VERSION) < 12 ? strlen(TMN_VERSION) : 12);
+				memcpy(appdata + 4, COOP_BUILD, strlen(COOP_BUILD) < 12 ? strlen(COOP_BUILD) : 12);
 				if (netlinkHost(appdata, sizeof(appdata))) {
 					state = L_HOSTING;
 					note[0] = 0;
@@ -464,6 +478,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 			m.stage = (uint8_t)stage;
 			m.difficulty = (uint8_t)difficulty;
 			m.startGen = startedGen;
+			m.own = ownControls();
 			sendMsg(&m);
 			// The game: the host's START once the other's ready (with a character of its own)
 			GameCoop coop = { .players = 2, .link = netlinkLink() };
@@ -473,7 +488,9 @@ bool lobbyRun(C3D_RenderTarget* top)
 				s.kind = LOBBY_START;
 				s.shake = !frontendShakingEnabled(); // (the host's option: the camera's shake is the game's)
 				s.seed = (uint32_t)svcGetSystemTick() ^ nowMs();
-				s.startGen = ++startGen;
+				s.startGen = s.seed | 1; // (this start's own number: a lobby left and entered again can't repeat one)
+				s.controls[0] = m.own;
+				s.controls[1] = other.own;
 				snprintf(s.projects[0], sizeof(s.projects[0]), "%s", gLChars[myChar].project);
 				snprintf(s.projects[1], sizeof(s.projects[1]), "%s", other.animProject);
 				s.palettes[0] = s.palettes[1] = 1;
@@ -506,6 +523,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 				for (int k = 0; k < NET_MAX_PLAYERS; k++) {
 					snprintf(coop.animProject[k], sizeof(coop.animProject[k]), "%s", start.projects[k]);
 					coop.palette[k] = start.palettes[k];
+					coop.controls[k] = start.controls[k];
 				}
 				coop.stage = start.stage;
 				coop.difficulty = start.difficulty;
@@ -536,7 +554,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 			printf("\x1b[1;1HLocal wireless co-op (test)\n\n");
 			if (state == L_MENU) {
 				printf("  Y  Host a game\n  X  Join a game\n  SELECT  Solo test (P2 copies you)\n  B  Back\n\n");
-				printf("Both 3DSes need this version (%s)\nand data built from the same game.\n", TMN_VERSION);
+				printf("Both 3DSes need this version (%s)\nand data built from the same game.\n", COOP_BUILD);
 			} else if (state == L_HOSTING) {
 				printf("Hosting as %s.\nWaiting for another 3DS to join...\n\n  B  Stop\n", own);
 			} else if (state == L_SEARCHING) {
@@ -548,7 +566,7 @@ bool lobbyRun(C3D_RenderTarget* top)
 					if (found[i].appdataSize >= 16 && !memcmp(found[i].appdata, "TMNL", 4))
 						memcpy(ver, found[i].appdata + 4, 12);
 					printf("%s %-20s %s%s\n", i == sel ? ">" : " ", found[i].host, ver,
-					       strcmp(ver, TMN_VERSION) ? " (other version)" : "");
+					       strcmp(ver, COOP_BUILD) ? " (other version)" : "");
 				}
 				printf("\n  A  Join   B  Back\n");
 			} else {

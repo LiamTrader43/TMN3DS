@@ -182,6 +182,8 @@ SceneObject* sceneSpawnByPath(Scene* s, const char* path, Vec3 pos)
 static RandomizedFX gRandomizedFX[SCENE_MAX_RANDOMIZED_FX];
 static int          gRandomizedFXCount;
 
+void fxForgetRandomized(void) { gRandomizedFXCount = 0; }
+
 const char* sceneSelectRandomizedFX(Scene* s, const LvlPathList* list)
 {
 	if (list->count <= 0)

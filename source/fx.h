@@ -86,6 +86,10 @@ SceneObject* sceneSpawnByPath(Scene* s, const char* path, Vec3 pos);
 void sceneSetObjectFlipped(SceneObject* o, bool flipped);
 // GameAnimationMessageHandler.HandleMessage: a "SpawnFX:" animation event spawns its FX at the animator's anchor
 // (from spawnPos, the object's GetSpawnFXPosition); NULL for other events.
+// The randomized effects' shuffled orders (GameInfo._randomizedFXSequences, kept as long as the game runs) forgotten: a
+// co-op game's start, so that what either 3DS played before it doesn't reach its random draws
+void fxForgetRandomized(void);
+
 SceneObject* fxSpawnFromMessage(Scene* s, const char* message, Vec3 spawnPos, const Animator* animator, bool animatorFlipped,
                                 bool parentFlipped);
 // AttackResultEx.SpawnHitFX

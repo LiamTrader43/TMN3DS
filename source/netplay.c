@@ -5,6 +5,7 @@
 #define NET_PKT_INPUT 1
 #define NET_PKT_QUIT  2
 #define NET_FLAG_PRINT 1
+#define NET_FLAG_DESYNC 2 // (a quit's: the games parted)
 
 // A packet: the header, then its inputs (little-endian, packed; the 3DS and the PC test both are)
 //   magic u32, type u8, player u8, count u8, flags u8, session u32, first u32, acks u32[NET_MAX_PLAYERS],
@@ -110,6 +111,7 @@ static void receive(Netplay* np, const uint8_t* buf, size_t size)
 	np->lastHeardMs[from] = np->nowMs;
 	if (type == NET_PKT_QUIT) {
 		np->quit[from] = true;
+		np->quitDesync |= (flags & NET_FLAG_DESYNC) != 0;
 		return;
 	}
 	if (type != NET_PKT_INPUT || size < NET_HEADER_SIZE + count * NET_INPUT_SIZE)
@@ -199,7 +201,7 @@ void netplaySendQuit(Netplay* np)
 	*p++ = NET_PKT_QUIT;
 	*p++ = (uint8_t)np->local;
 	*p++ = 0;
-	*p++ = 0;
+	*p++ = np->desyncFrame >= 0 || np->quitDesync ? NET_FLAG_DESYNC : 0;
 	put32(&p, np->session);
 	for (int i = 0; i < 4; i++) // (lost ones: said again)
 		np->link.send(np->link.ctx, buf, sizeof(buf));

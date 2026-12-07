@@ -123,6 +123,12 @@ typedef struct {
 	uint8_t held, pressed;                // PLAYER_BUTTON_*
 } PlayerInput;
 
+// The options that change how a player plays (the options menu's Grab escape, Automatic back attacks, Sprint on analog
+// flick). Co-op: each player's come with it from its own 3DS, the same on both.
+typedef struct {
+	uint8_t grabEscapeMash, autoBackAttack, sprintOnFlick;
+} PlayerControls;
+
 // Picks a random float in [min, max] (the game's Range.GetRandomFloat), for the idle variations. Tests
 // may supply recorded values; by default the scene's random generator is used.
 typedef float (*PlayerRandomFn)(void* ctx, float min, float max);
@@ -390,6 +396,7 @@ typedef struct Player {
 	float                grabReactionDuration;
 	int                  lifeCount;           // the player info's lives (an arcade game starts with the game's)
 	int                  playerId;            // the player info's PlayerID (0 = P1; the host sets it as it spawns)
+	const PlayerControls* controls;           // its own control options (co-op); NULL: this 3DS's (the globals below)
 	bool                 isKOAtRest;          // out of lives, down for good
 	// Story mode: the hero's power level (GamePlayerInfo.PowerLevel), GamePlayerInfo.MaxNPStacks, and the specials it
 	// has unlocked (Player.LoadPlayerInfo: arcade has the air and dodge ones, not radical mode)

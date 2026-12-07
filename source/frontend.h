@@ -123,6 +123,10 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 // A frame's input: PAUSE_OPEN (still open), PAUSE_RESUME (unpaused), PAUSE_QUIT (the return to the main menu
 // confirmed) or PAUSE_DEBUG (the debug menu picked; the menu stays open). It doesn't close itself.
 int  pauseUpdate(u32 down, const PauseInfo* info);
+// Co-op: whose pause menu it is (PAUSE_OURS: this 3DS's player paused; PAUSE_THEIRS: the other's, this one only following
+// it: its Options change nothing here; PAUSE_ALONE: no co-op). The menu's sounds are the same on both either way.
+enum { PAUSE_ALONE, PAUSE_OURS, PAUSE_THEIRS };
+void pauseSetWhose(int whose);
 // Over the game's frame, before C3D_FrameEnd
 void pauseDraw(void);
 // Open in MainHUD's Paused state (not the options, the move list or the popup)

@@ -47,6 +47,7 @@ typedef struct {
 	int64_t  desyncFrame;                 // the first frame whose fingerprints differed (-1: none)
 	uint32_t nowMs, lastHeardMs[NET_MAX_PLAYERS];
 	bool     quit[NET_MAX_PLAYERS];       // a console said it's leaving
+	bool     quitDesync;                  // ...because the games parted (it saw the fingerprints differ first)
 	uint32_t packetsIn, packetsOut, dropped; // (for the bottom screen's numbers)
 } Netplay;
 
@@ -65,5 +66,5 @@ void netplayPrint(Netplay* np, uint32_t frame, uint32_t print);
 // The longest any other console's been silent (ms)
 uint32_t netplaySilentMs(const Netplay* np);
 // Leaving: said a few times (the others then stop waiting for this console)
-void netplaySendQuit(Netplay* np);
+void netplaySendQuit(Netplay* np);    // (with desyncFrame set: says so)
 bool netplayPeerQuit(const Netplay* np);

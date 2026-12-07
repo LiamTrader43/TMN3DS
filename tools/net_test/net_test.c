@@ -185,6 +185,10 @@ static int runCase(const Case* k)
 			       (long long)wantDesync);
 			bad++;
 		}
+	if (k->quitA && con[1].np.quitDesync) {
+		printf("  a plain quit taken for a desync's\n");
+		bad++;
+	}
 	if (k->quitA && !con[1].sawQuit) {
 		printf("  console 2 didn't see console 1 leave\n");
 		bad++;

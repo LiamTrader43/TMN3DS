@@ -2,6 +2,7 @@
 #pragma once
 #include <citro2d.h>
 #include "netplay.h"
+#include "player.h"
 
 void animViewerRun(C3D_RenderTarget* top);
 void stageViewerRun(C3D_RenderTarget* top);
@@ -38,6 +39,7 @@ typedef struct {
 	int      players, local;
 	char     animProject[NET_MAX_PLAYERS][32];
 	int      palette[NET_MAX_PLAYERS];
+	PlayerControls controls[NET_MAX_PLAYERS]; // (each player's control options, its own 3DS's)
 	int      stage;        // the arcade stage to start at (its StageData number)
 	int      difficulty;
 	bool     disableShake;
