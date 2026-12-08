@@ -5593,6 +5593,29 @@ NetInput coopSelftestInput(uint32_t f)
 static FILE* gSelftestCapture; // (the top screen every 300 frames: demo/coop_capture.raw, the demo build's records)
 #endif
 
+// The line shown while waiting for the other 3DS, on the bottom screen's last two rows over the stage's picture: what's
+// under it kept, and put back once it's done; the console's cursor home after it, so its own every-so-often clear, for
+// when something's been printed, leaves the picture be
+#define WAIT_LINE_H 16
+static void coopWaitLine(bool show)
+{
+	static u16 under[GSP_SCREEN_HEIGHT_BOTTOM][WAIT_LINE_H]; // (the screen's columns from its left, each from its bottom)
+	u16 fbW, fbH;
+	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &fbW, &fbH);
+	if (!fb || fbH != GSP_SCREEN_HEIGHT_BOTTOM || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+		return;
+	for (int x = 0; x < fbH; x++) {
+		if (show)
+			memcpy(under[x], fb + x * fbW, sizeof(under[x]));
+		else
+			memcpy(fb + x * fbW, under[x], sizeof(under[x]));
+	}
+	if (show) // (40 columns: a longer line would go on to a next row, and scroll the screen)
+		printf("\x1b[29;1HWaiting for the other 3DS...\x1b[K\x1b[30;1HSTART+SELECT: leave\x1b[K\x1b[1;1H");
+	else
+		GSPGPU_FlushDataCache(fb, (u32)fbW * fbH * 2);
+}
+
 // The next frame's inputs, every player's (this 3DS's read and sent): 1 once they're all in, 0 waiting for them, -1
 // the game's over (coop->ended says why)
 static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
@@ -5644,7 +5667,7 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 	if (netplayReady(&gNet)) {
 		netplayTake(&gNet, out);
 		if (gNetWaiting >= 30)
-			printf("\x1b[30;1H\x1b[K");
+			coopWaitLine(false);
 		gNetWaiting = 0;
 		return 1;
 	}
@@ -5661,7 +5684,7 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 	}
 	gNetWaitedTotal++;
 	if (++gNetWaiting == 30)
-		printf("\x1b[30;1HWaiting for the other 3DS (START+SELECT: leave)\x1b[K");
+		coopWaitLine(true);
 	return 0;
 }
 
