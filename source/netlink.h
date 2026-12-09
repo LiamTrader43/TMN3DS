@@ -25,6 +25,9 @@ bool netlinkHost(const void* appdata, size_t size);
 int  netlinkScan(NetFound* out, int max);
 bool netlinkJoin(int index);
 void netlinkLeave(void); // (the network gone, or left)
+// The host's: its beacon's appdata changed, and every other 3DS put out of its network
+bool netlinkSetAppdata(const void* appdata, size_t size);
+void netlinkEject(void);
 bool netlinkIsHost(void);
 int  netlinkOthers(void); // the other 3DSes connected now (-1: not in a network any more)
 // This 3DS's name in the network (its profile name)

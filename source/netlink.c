@@ -50,6 +50,17 @@ bool netlinkHost(const void* appdata, size_t size)
 	return true;
 }
 
+bool netlinkSetAppdata(const void* appdata, size_t size)
+{
+	return N.inNetwork && N.host && R_SUCCEEDED(udsSetApplicationData(appdata, size > NETLINK_APPDATA ? NETLINK_APPDATA : size));
+}
+
+void netlinkEject(void)
+{
+	if (N.inNetwork && N.host)
+		udsEjectClient(UDS_BROADCAST_NETWORKNODEID);
+}
+
 int netlinkScan(NetFound* out, int max)
 {
 	N.foundCount = 0;

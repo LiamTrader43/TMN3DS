@@ -2822,7 +2822,7 @@ static void stageSwitchToContext(float duration);
 static void cutsceneContextDoneLoading(void);
 
 static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD* hud, int state, bool* postCreditStarted,
-                        u32 down, u32 held, int stageIndex, char* const* stagePaths)
+                        bool accept, u32 held, int stageIndex, char* const* stagePaths)
 {
 	// (message 74 comes once: not again after the screen has gone, which clears its tally)
 	if (s->levelCompleted && !hud->hasInfo && state == 0) {
@@ -2851,8 +2851,8 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 		s->levelCompletionRequested = false;
 	}
 	if (state == 4 && !justShown) {
-		if (down & KEY_A)
-			completionConfirm(hud); // (MainHUD.Accept)
+		// (GameHUD.Tick: its state's tick first, then the buttons, unless the state's changed: an accepted screen still
+		// shows that frame and goes the next)
 		completionTick(hud, FRAME_TIME, completionShake, s);
 		if (completionIsDisappearing(hud)) {
 			// MainHUD.StateCompletionHUD's destructor resets the screen: it's gone at once (its own disappearing,
@@ -2860,6 +2860,8 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 			completionReset(hud);
 			state = 5;
 			*postCreditStarted = false;
+		} else if (accept) {
+			completionConfirm(hud); // (MainHUD.Accept)
 		}
 	} else if (state == 5) {
 		completionTick(hud, FRAME_TIME, completionShake, s);
@@ -5679,7 +5681,7 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 	}
 	if ((hidKeysHeld() & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
 		netplaySendQuit(&gNet);
-		coop->ended = COOP_END_LEFT;
+		coop->ended = COOP_END_GAVE_UP;
 		return -1;
 	}
 	gNetWaitedTotal++;
@@ -5796,7 +5798,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		stageIndex = findStageIndex(stagePaths, stageCount, want);
 		if (story->intro)
 			playStoryIntro(top);
-	} else if (coop) { // (the lobby's stage; no story intro: each 3DS's would end when its player skipped it)
+	} else if (coop) { // (the party's stage; no story intro: each 3DS's would end when its player skipped it)
 		char want[16];
 		snprintf(want, sizeof(want), "Stage_%02d/", coop->stage);
 		stageIndex = findStageIndex(stagePaths, stageCount, want);
@@ -6441,16 +6443,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		if (!halted && contextSkip) {
 			// (ContextManager returned before the stage's tick: only the sounds' clock on, above)
 		} else if (!halted && hudState >= 6) {
-			u32 simDown = down, simHeld = coop ? netAll(netIn, true) : hidKeysHeld(); // (the frame's buttons for the game)
+			u32 simHeld = coop ? netAll(netIn, true) : hidKeysHeld(); // (the frame's buttons for the game)
 #ifdef INPUT_RECORDER
 			{
-				RecInput rin = { simHeld, simDown, 0, 0 };
+				RecInput rin = { simHeld, down, 0, 0 };
 				recFrameInput(&rin, scene);
-				simDown = rin.down;
 				simHeld = rin.held;
 			}
 #endif
-			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
+			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, false, simHeld,
 			                        stageIndex, stagePaths);
 			// (AudioManager.Tick: after the context's tick; a switch's last update handed over to the next context, its
 			// audio tick and frame after that one's load)
@@ -6580,7 +6581,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
 			playerSetInput(pl, &in);
-			if (coop) { // (each player's own; the completion screen's and the HUD's buttons everyone's)
+			if (coop) { // (each player's own; the HUD's buttons everyone's, the completion screen's the host's)
 				static PlayerInput ins[SCENE_MAX_PLAYERS]; // (playerSetInput keeps a pointer)
 				for (int k = 0; k < gPlayerCount; k++) {
 					float kx, ky;
@@ -6706,8 +6707,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			viewUpdate(&view, cam, st, viewPlayer(), false);
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
 			playerMutationRender(scene);
-			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, simDown, simHeld,
-			                        stageIndex, stagePaths);
+			// (MainHUD.ShowCompletionHUD: the screen's PauseOwner is the host's player, the only one whose A it takes)
+			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted,
+			                        ((coop ? netIn[0].down : simDown) & KEY_A) != 0, simHeld, stageIndex, stagePaths);
 #ifdef PLAYTEST
 			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
 			if (pl->lifeCount < 3)
@@ -6845,7 +6847,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// Under ContextManager's fade, as all of MainHUD (only RenderOverFade's survival messages go over it).
 			completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
 			// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
-			if (completionIsIdle(&completionHUD))
+			// (CompletionHUD.StateActiveIdle: the host's only)
+			if (completionIsIdle(&completionHUD) && local == 0)
 				drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
 			// (the stage gone from the stage's end on, its switch's fade out done: black under the cutscenes)
 			if (hudState >= 7 && hudState != 14 && !gEnding)

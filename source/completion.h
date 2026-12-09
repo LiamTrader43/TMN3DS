@@ -44,7 +44,7 @@ void completionReset(CompletionHUD* h);
 void completionSetInfo(CompletionHUD* h, const LevelCompleteInfo* info, int stageIndex);
 // CompletionHUD.Show (from MainHUD.StateCompletionHUD).
 void completionShow(CompletionHUD* h);
-// CompletionHUD.Confirm: once the tally is done and the player accepts.
+// CompletionHUD.Confirm: the player accepts, the tally done or not (nothing before the screen starts to darken).
 void completionConfirm(CompletionHUD* h);
 // CompletionHUD.Tick. shake: the camera's shake for the screen shake (x, y, duration), may be NULL.
 void completionTick(CompletionHUD* h, float dt, void (*shake)(void* ctx, float x, float y, float duration), void* ctx);

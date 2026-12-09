@@ -34,13 +34,15 @@ BUTTONS = {n: "Global\\Controller\\Switch\\" + n for n in ("ButtonA", "ButtonA_S
                                                            "ButtonArrowRight_Selected", "ButtonArrowUp_Selected",
                                                            "ButtonArrowDown_Selected")}
 # The move list's icons between buttons, the options' value arrows, the popups' window (a nine-patch)
-BUTTONS.update({n: "Menu\\Icons\\" + n for n in ("Comma", "Dash", "Plus", "PwrLvl3", "PwrLvl6", "PwrLvl8")})
+BUTTONS.update({n: "Menu\\Icons\\" + n for n in ("Comma", "Dash", "Plus", "PwrLvl3", "PwrLvl6", "PwrLvl8",
+                                                # (co-op's: the party's players, the search again)
+                                                "Party", "Refresh")})
 BUTTONS.update({n: "HUD\\" + n for n in ("ArrowLeft", "ArrowRight")})
 BUTTONS["WindowNinePatch"] = "Menu\\Window\\WindowNinePatch"
 # SpeechBubbleFX's bubble (a nine-patch) and its tip
 BUTTONS.update({n: "Menu\\SpeechBubbleRounded\\" + n for n in ("BubbleRoundedNinePatch", "BubbleRoundedTip")})
-# The side mission menu's speech bubble (a nine-patch) and its tip
-BUTTONS.update({n: "Menu\\SpeechBubble\\" + n for n in ("BubbleNinePatch", "BubbleTip_Bottom")})
+# The side mission menu's speech bubble (a nine-patch) and its tip, and the multiplayer dash's tooltip's
+BUTTONS.update({n: "Menu\\SpeechBubble\\" + n for n in ("BubbleNinePatch", "BubbleTip_Bottom", "BubbleTip_Left")})
 # A reviver's gauge (ReviveInstigator's GaugeBar: its background, its bar)
 BUTTONS.update({"FillGaugeEmpty": "Menu\\FillGauge\\empty", "FillGaugeFull": "Menu\\FillGauge\\fullbar"})
 

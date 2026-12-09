@@ -24,6 +24,8 @@
 #include "howtoplay.h"
 #include "logos.h"
 #include "menu.h"
+#include "netlink.h"
+#include "party.h"
 #include "playlog.h"
 #include "saveicon.h"
 #include "scene.h" // (gContextFade: the contexts' fade)
@@ -47,7 +49,7 @@ extern int  gSprintOnAnalogFlickOverride;
                        // collection's faces, palette squares and hero sprites)
 #define MAX_FONTS  10
 #define MAX_CHARS  16
-#define MAX_STRINGS 384 // (the menus', the pause menu's and story mode's)
+#define MAX_STRINGS 512 // (the menus', the pause menu's and story mode's)
 #define MAX_DIALOGS 24
 #define MAX_PANELS 6
 
@@ -203,12 +205,45 @@ static bool survivalThere(void)
 	return true;
 }
 
+// What two 3DSes' game data have to share to play together: the menus' texts and the characters (Frontend.txt, the ones
+// there), the characters' and the attacks' data
+static uint32_t gTextHash;
+
+static uint32_t hashMore(uint32_t h, const void* data, size_t n)
+{
+	const uint8_t* p = data;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+
+static void setPartyData(void)
+{
+	static uint32_t files; // (read once: they don't change while the app runs)
+	if (!files) {
+		files = 2166136261u;
+		static const char* const kFiles[] = { "characters.bin", "attacks.bin" };
+		for (int i = 0; i < 2; i++) {
+			size_t size;
+			void* raw = dataReadFile(kFiles[i], &size);
+			if (raw)
+				files = hashMore(files, raw, size);
+			free(raw);
+		}
+	}
+	uint32_t h = hashMore(files, &gTextHash, sizeof(gTextHash));
+	for (int i = 0; i < gCharCount; i++)
+		h = hashMore(h, gChars[i].animProject, strlen(gChars[i].animProject));
+	partySetData(h);
+}
+
 static bool loadFrontendData(void)
 {
 	size_t size;
 	char* raw = dataReadFile("menu/Frontend.txt", &size);
 	if (!raw)
 		return false;
+	gTextHash = hashMore(2166136261u, raw, size);
 	char* t = realloc(raw, size + 1);
 	if (!t) {
 		free(raw);
@@ -339,10 +374,10 @@ typedef struct FeMenu {
 	FeCtl* ctl;
 	int    count;
 	char   name[24];
-	// (the character select on the 3DS: only the player's panel, moved to the screen's middle)
-	int    shiftRoot, shiftOk; // its panel and its OK bubble: drawn shiftX further right, shiftY lower
-	int    clipA, clipB;       // the empty panels' strip and their intro: only the player's slanted panel of them
-	float  shiftX, shiftY;
+	// (the character select on the 3DS: only the player's panel, or a party's two, moved to the screen's middle)
+	int    shiftRoot[2], shiftOk[2]; // the panels and their OK bubbles: each drawn its shiftX further right, shiftY lower
+	int    clipA, clipB;       // the empty panels' strip and their intro: only those slanted panels of them, moved the same
+	float  shiftX[2], shiftY[2];
 	// (a SelectionMenuControl: drawn by the screen that runs it, at its place)
 	void (*drawSelection)(struct FeMenu* m, int i, float x, float y);
 	// (a NinePatchControl: the same, with the window's texture it has)
@@ -354,7 +389,9 @@ typedef struct FeMenu {
 	bool   floatText; // (its FloatTextControls drawn as their text: the screen sets it; else they're drawn by hand)
 } FeMenu;
 
-static FeMenu* gMenus[3]; // (the screen's, a popup's, the side mission menu's over the world map)
+#define MAX_MENUS 5
+static FeMenu* gMenus[MAX_MENUS]; // (the screen's, a popup's, the side mission menu's over the world map, the multiplayer
+                                  // dash, its popup's)
 
 static void freeUnusedSets(void)
 {
@@ -365,7 +402,7 @@ static void freeUnusedSets(void)
 		    !strcmp(gSets[s].path, "anim/Menu/Common/Stripes/Stripes.anm"))
 			continue;
 		bool used = false;
-		for (int m = 0; m < 3 && !used; m++)
+		for (int m = 0; m < MAX_MENUS && !used; m++)
 			for (int i = 0; gMenus[m] && i < gMenus[m]->count && !used; i++)
 				used = gMenus[m]->ctl[i].set == s;
 		if (used)
@@ -538,7 +575,7 @@ static FeMenu* menuOpen(const char* name, const char* keep) { return menuOpenEx(
 static void menuSetup(FeMenu* m, const char* keep, const char* skip)
 {
 	const char* name = m->name;
-	m->shiftRoot = m->shiftOk = m->clipA = m->clipB = -1;
+	m->shiftRoot[0] = m->shiftRoot[1] = m->shiftOk[0] = m->shiftOk[1] = m->clipA = m->clipB = -1;
 	for (int i = 0; i < m->count; i++) {
 		const MenuControlData* d = &m->menu.controls[i];
 		const MenuControlExt* x = m->menu.ext ? &m->menu.ext[i] : NULL;
@@ -675,7 +712,8 @@ static void menuReset(FeMenu* m, const char* keep, const char* skip)
 	for (int i = 0; i < m->count; i++)
 		free(m->ctl[i].dialog);
 	memset(m->ctl, 0, (size_t)(m->count ? m->count : 1) * sizeof(FeCtl));
-	m->shiftX = m->shiftY = 0;
+	memset(m->shiftX, 0, sizeof(m->shiftX));
+	memset(m->shiftY, 0, sizeof(m->shiftY));
 	m->drawSelection = NULL;
 	m->drawNinePatch = NULL;
 	m->drawTexture = NULL;
@@ -722,11 +760,13 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 		const MenuControlData* d = &m->menu.controls[i];
 		FeCtl* c = &m->ctl[i];
 		float x = ox + d->x + c->dx, y = oy + d->y + c->dy;
-		bool shifted = m->shiftRoot >= 0 && (i == m->shiftRoot || i == m->shiftOk || menuIsInside(&m->menu, i, m->shiftRoot));
-		if (shifted) {
-			x += m->shiftX;
-			y += m->shiftY;
-		}
+		for (int k = 0; k < 2; k++)
+			if (m->shiftRoot[k] >= 0 &&
+			    (i == m->shiftRoot[k] || i == m->shiftOk[k] || menuIsInside(&m->menu, i, m->shiftRoot[k]))) {
+				x += m->shiftX[k];
+				y += m->shiftY[k];
+				break;
+			}
 		if (m->drawControl && m->drawControl(m, i, x, y))
 			continue;
 		if (m->drawSelection && !strcmp(d->type, "SelectionMenuControl")) {
@@ -742,14 +782,20 @@ static void menuDraw(FeMenu* m, float ox, float oy)
 			continue;
 		}
 		if (c->set >= 0 && (i == m->clipA || i == m->clipB)) {
-			// The first of the slanted panels only (the empty panels' strip at (9, 28) in the game's coordinates: its
-			// rows 28 to 204, its right edge at 116.5 - (row - 28) / 4, mid-gap to the next one), in bands of 4
-			// rows, moved over by shiftX
+			// The panels shown only, each moved over by its shift (the empty panels' strip at (9, 28) in the game's
+			// coordinates: the first one's rows 28 to 204, its right edge at 116.5 - (row - 28) / 4, mid-gap to the next
+			// one; the second one 67 to the right and 20 lower), in bands of 4 rows
 			const AnimSet* v = &gSets[c->set].view;
-			for (int row = 28; row < 204; row += 4) {
-				float right = 116.5f - (float)(row + 3 - 28) / 4.0f;
-				animDrawFrameRect(v, animatorFrame(&c->anim), floorf(x + m->shiftX), floorf(y + m->shiftY), DEPTH, -1000,
-				                  oy + m->shiftY + (float)row, ox + m->shiftX + right, oy + m->shiftY + (float)(row + 4));
+			for (int k = 0; k < 2; k++) {
+				if (m->shiftRoot[k] < 0)
+					continue;
+				float sx = m->shiftX[k], sy = m->shiftY[k];
+				for (int row = 28 + 20 * k; row < 204 + 20 * k; row += 4) {
+					float left = k ? ox + sx + 116.5f - (float)(row - 28) / 4.0f : -1000;
+					float right = k ? 183.5f - (float)(row + 3 - 48) / 4.0f : 116.5f - (float)(row + 3 - 28) / 4.0f;
+					animDrawFrameRect(v, animatorFrame(&c->anim), floorf(x + sx), floorf(y + sy), DEPTH, left, oy + sy + (float)row,
+					                  ox + sx + right, oy + sy + (float)(row + 4));
+				}
 			}
 			continue;
 		}
@@ -1241,7 +1287,7 @@ static void showVersionNumber(FeMenu* m)
 }
 
 // true: a button was pressed (the press start), false: the app is closing
-enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE, TITLE_COOP }; // (TITLE_COOP: SELECT, the port's co-op lobby)
+enum { TITLE_CLOSING, TITLE_PRESSED, TITLE_IDLE };
 
 // The title screen: TITLE_PRESSED (to the main menu), TITLE_IDLE (left alone 30 s: to the logo screen) or
 // TITLE_CLOSING (the app is closing)
@@ -1365,10 +1411,6 @@ static int runTitle(C3D_RenderTarget* top, bool fromMenu)
 			if (banner >= 0)
 				m->ctl[banner].color = withAlpha(C2D_Color32(255, 255, 255, 255), a2);
 			timer += FRAME_TIME;
-			if (down & KEY_SELECT) { // (the port's own: local wireless co-op's lobby)
-				result = TITLE_COOP;
-				break;
-			}
 			if (down & ANY_BUTTON) { // (any time it ticks: the context's fade in too)
 				if (label >= 0) {
 					m->ctl[label].textColor |= 0xFF000000;
@@ -1453,7 +1495,23 @@ static bool survDimensionSkipOpen(const FeChar* ch);
 static bool gMainMenuStoryNew; // (story mode picked: a new story, else Continue)
 static void drawMenuItem(const char* text, float x, float y, int alignment, bool selected);
 
-// ---- The character select (CharacterSelect, its panel 0: the player's CharacterSelectionPanel) ----
+// ---- The multiplayer dash (frontend_party.inl) ----
+
+static void dashLoad(void);
+static void dashFree(void);
+static bool dashThere(void);
+static void dashShow(bool visible, bool canCreate, int difficulty);
+static bool dashHasFocus(void);
+static void dashFindPlayers(void);
+static void dashLeaving(void);
+static bool dashTick(u32 down, bool active);
+static void dashDraw(void);
+static void partyName(const char* in, char* out, size_t size);
+static void drawButtonText(const ButtonGlyph* g, const char* text, float x, float y, int alignment, u32 outline);
+static const ButtonGlyph* dashGlyphL(void);
+
+// ---- The character select (CharacterSelect: the player's CharacterSelectionPanel, panel 0; in a party, the host's panel
+// 0 and the guest's panel 1) ----
 
 enum { PANEL_PRESS_TO_JOIN, PANEL_SELECT_CHARACTER, PANEL_SELECT_PALETTE, PANEL_WAIT_SPAWN, PANEL_READY };
 enum { INTRO_NOT_STARTED, INTRO_FLASH_WHITE, INTRO_SELECT_HERO, INTRO_FADE_OUT_SELECT_HERO, INTRO_ANIMATE_PANELS, INTRO_DONE };
@@ -1465,6 +1523,8 @@ typedef struct {
 	int  current;        // CurrentSelection
 	int  currentPalette; // CurrentPalette
 	int  selected;       // GamePlayerInfo.SelectedCharacter (-1: none)
+	int  index;
+	bool remote;         // the other 3DS's player's
 } Panel;
 
 static const u32 kSelectHeroText[3] = { 0xFFFFFFFF, 0xFF9EFDFF, 0xFF40FBFF }; // (ABGR: C2D_Color32's)
@@ -1576,8 +1636,14 @@ static bool checkNewUnlocks(void)
 	return result;
 }
 
+// The hero the other member of the party's picked (-1: none, or no party)
+static int heroTaken(void)
+{
+	return partyCount() == 2 ? partyMember(1 - partyLocal())->selected : -1;
+}
+
 // CharacterManager.GetNextAvailableCharacterIndex (dir 1) / GetPreviousAvailableCharacterIndex (-1): from the one after
-// (before) start, the first not locked (the 3DS's one player takes none; the DLCs' characters are there); 0 for none
+// (before) start, the first not locked or picked by another player (the DLCs' characters are there); 0 for none
 static int availableCharacter(int start, int dir)
 {
 	int n = gCharCount;
@@ -1585,7 +1651,7 @@ static int availableCharacter(int start, int dir)
 		return 0;
 	int num = dir > 0 ? (start + 1) % n : start - 1 < 0 ? n - 1 : start - 1, first = num;
 	do {
-		if (heroLock(&gChars[num]) != HERO_LOCKED)
+		if (heroLock(&gChars[num]) != HERO_LOCKED && num != heroTaken())
 			return num;
 		num = dir > 0 ? (num + 1) % n : num - 1 < 0 ? n - 1 : num - 1;
 	} while (num != first);
@@ -1595,6 +1661,7 @@ static int availableCharacter(int start, int dir)
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
 static bool gSelectStory;
 static bool gSelectSurvival; // (GameMode Survival: the panels' crystal power level)
+static bool gSelectParty;    // (a party can be made and joined: arcade's, the mode co-op has so far)
 
 // CharacterSelectionPanel.UpdateCharacterSelection (the menu's mode)
 static void panelUpdateSelection(FeMenu* m, Panel* p)
@@ -1665,6 +1732,13 @@ static void panelChangeState(FeMenu* m, Panel* p, int state)
 	const FeChar* ch = charAt(p->current);
 	char name[48];
 	switch (state) {
+	case PANEL_PRESS_TO_JOIN:
+		c[p->pressToJoin].visible = p->remote; // (the party's free place: "Waiting for players")
+		c[p->group].visible = false;
+		c[p->ok].visible = false;
+		p->selected = -1;
+		p->currentPalette = 1;
+		break;
 	case PANEL_SELECT_CHARACTER:
 		checkNewUnlocks();
 		c[p->pressToJoin].visible = false;
@@ -1674,8 +1748,8 @@ static void panelChangeState(FeMenu* m, Panel* p, int state)
 		c[p->arrow].visible = true;
 		c[p->palette].visible = false;
 		c[p->paletteArrows].visible = false;
-		if (previous != PANEL_READY && previous != PANEL_SELECT_PALETTE) // (the first one free after its index, 0's)
-			panelSetCurrent(m, p, availableCharacter(-1, 1));
+		if (previous != PANEL_READY && previous != PANEL_SELECT_PALETTE && !p->remote) // (the first one free after its index)
+			panelSetCurrent(m, p, availableCharacter(p->index - 1, 1));
 		break;
 	case PANEL_SELECT_PALETTE:
 		c[p->ok].visible = false;
@@ -1744,7 +1818,7 @@ static void panelTick(FeMenu* m, Panel* p, u32 down, bool inputEnabled)
 		} else if (down & KEY_DOWN) {
 			panelSetCurrent(m, p, availableCharacter(p->current, 1));
 			playSound("Menus\\CharacterSelection_Move");
-		} else if (down & KEY_A) {
+		} else if ((down & KEY_A) && p->current != heroTaken()) {
 			panelChangeState(m, p, PANEL_SELECT_PALETTE);
 			p->selected = p->current; // (ConfirmCharacter(index, 1))
 			p->currentPalette = 1;
@@ -1786,9 +1860,47 @@ static void panelTick(FeMenu* m, Panel* p, u32 down, bool inputEnabled)
 	}
 }
 
+// The other 3DS's player's panel, from its party's news (CharacterSelectionContainer.ReadContextMessage, then the
+// states' ticks). `denied`: a hero its pick of which doesn't count (the host's own, picked first).
+static void panelTickRemote(FeMenu* m, Panel* p, const PartyMember* o, int denied)
+{
+	if (!o->here) {
+		if (p->state != PANEL_PRESS_TO_JOIN)
+			panelChangeState(m, p, PANEL_PRESS_TO_JOIN);
+		return;
+	}
+	int hero = o->hero >= 0 && o->hero < gCharCount ? o->hero : 0;
+	int selected = o->selected == denied || o->selected >= gCharCount ? -1 : o->selected;
+	if (p->state == PANEL_PRESS_TO_JOIN) {
+		panelSetCurrent(m, p, hero);
+		panelChangeState(m, p, PANEL_SELECT_CHARACTER);
+		panelSetCurrent(m, p, hero); // (the group's shown now)
+	} else if (p->current != hero) {
+		panelSetCurrent(m, p, hero);
+	}
+	p->selected = selected;
+	int palette = gForceClassicPalette || o->palette < 1 || selected < 0 ? 1 : o->palette;
+	if (p->currentPalette != palette) {
+		p->currentPalette = palette;
+		panelUpdatePalette(m, p);
+	}
+	if (p->state == PANEL_SELECT_CHARACTER) {
+		if (selected >= 0)
+			panelChangeState(m, p, PANEL_SELECT_PALETTE);
+	} else if (selected < 0) {
+		panelChangeState(m, p, PANEL_SELECT_CHARACTER);
+	} else if (p->state == PANEL_SELECT_PALETTE && o->ready) {
+		panelChangeState(m, p, PANEL_READY);
+	} else if (p->state == PANEL_READY && !o->ready) {
+		panelChangeState(m, p, PANEL_SELECT_PALETTE);
+	}
+}
+
 static void panelFind(FeMenu* m, Panel* p, int index)
 {
 	char name[16];
+	p->index = index;
+	p->remote = false;
 	snprintf(name, sizeof(name), "Panel%d", index);
 	int panel = find(m, name, -1);
 	p->pressToJoin = find(m, "PressToJoin", panel);
@@ -1821,9 +1933,89 @@ static bool panelValid(const Panel* p)
 	       p->paletteArrows >= 0 && p->statsBg >= 0 && p->name >= 0 && p->stars[2][2] >= 0;
 }
 
-// 1: started (out filled), 0: cancelled (back to the title), -1: the app is closing
+// The panels on the 3DS's screen: the player's alone in its middle, or a party's two side by side
+#define PANEL_APART    120.0f
+#define PANEL_NAMES_UP 7.0f
+static void panelLayout(FeMenu* m, const Panel* panels, int count)
+{
+	for (int k = 0; k < MAX_PANELS; k++) {
+		char name[16];
+		snprintf(name, sizeof(name), "Panel%d", k);
+		int root = find(m, name, -1);
+		if (root >= 0)
+			m->ctl[root].visible = k < count;
+		if (k < 2) {
+			m->shiftRoot[k] = k < count ? root : -1;
+			m->shiftOk[k] = k < count ? panels[k].ok : -1;
+		}
+	}
+	// (the game's screen middle less the first panel's, 62, and its height's: its name at 12 down to its frame's bottom at
+	// 204. Two: both as high as that, PANEL_APART from each other; the game has the second one 67 to the right and 20 lower,
+	// its names under it: too high for the 3DS's screen, so it's brought up beside the first, its names over it alike)
+	m->shiftX[0] = 240.0f - 62.0f - (count == 2 ? PANEL_APART / 2 : 0);
+	m->shiftY[0] = m->shiftY[1] = 135.0f - (12.0f + 204.0f) / 2.0f;
+	m->shiftX[1] = m->shiftX[0] + PANEL_APART - 67.0f;
+	m->shiftY[1] -= 20.0f;
+	// (two: all their names PANEL_NAMES_UP, clear of the arrow bouncing over the hero)
+	const float up = count == 2 ? PANEL_NAMES_UP : 0;
+	const int pairs[2][2] = { { panels[0].name, panels[1].name }, { panels[0].onlineName, panels[1].onlineName } };
+	for (int k = 0; k < 2; k++)
+		if (pairs[k][0] >= 0 && pairs[k][1] >= 0) {
+			const MenuControlData *a = &m->menu.controls[pairs[k][0]], *b = &m->menu.controls[pairs[k][1]];
+			m->ctl[pairs[k][1]].dx = a->x + 67 - b->x;
+			m->ctl[pairs[k][1]].dy = a->y + 20 - b->y - up;
+			m->ctl[pairs[k][0]].dy = -up;
+		}
+}
+
+// A panel's player moved to another (a guest whose party's gone: the first panel's again), nothing played again
+static void panelMove(FeMenu* m, Panel* from, Panel* to)
+{
+	FeCtl* c = m->ctl;
+	int state = from->state, selected = from->selected, palette = from->currentPalette;
+	to->remote = false;
+	to->state = state;
+	to->selected = selected;
+	to->currentPalette = palette;
+	c[to->pressToJoin].visible = false;
+	c[to->group].visible = true;
+	c[to->ok].visible = state == PANEL_READY;
+	c[to->arrow].visible = state == PANEL_SELECT_CHARACTER;
+	c[to->palette].visible = c[to->paletteArrows].visible = state == PANEL_SELECT_PALETTE && !gForceClassicPalette;
+	panelSetCurrent(m, to, from->current);
+	panelUpdatePalette(m, to);
+	ctlPlay(&c[to->portrait], charAt(to->current)->internalName);
+}
+
+// The game a party starts: every player's hero and palette, as both 3DSes have them (the arcade's from its first stage)
+static void partyToGame(GameCoop* g)
+{
+	const PartyGame* p = partyGame();
+	memset(g, 0, sizeof(*g));
+	g->players = PARTY_MAX;
+	g->local = p->local;
+	g->stage = 1;
+	g->difficulty = p->difficulty;
+	g->disableShake = p->disableShake;
+	g->seed = p->seed;
+	g->link = netlinkLink();
+	for (int k = 0; k < PARTY_MAX; k++) {
+		snprintf(g->animProject[k], sizeof(g->animProject[k]), "%s", charAt(p->hero[k])->animProject);
+		g->palette[k] = gForceClassicPalette ? 1 : p->palette[k]; // (how this 3DS draws them: its own option)
+		g->controls[k] = p->controls[k];
+	}
+}
+
+// 1: started (out filled), 0: cancelled (back to the title), 3: joined a party (its host's character select next), 4: the
+// party's game started (out's coop), -1: the app is closing
 static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 {
+	const bool party = gSelectParty && dashThere();
+	bool online = party && partyState() == PARTY_ONLINE;
+	int me = online ? partyLocal() : 0; // (this 3DS's player's panel)
+	if (online)
+		out->difficulty = partyDifficulty();
+	dashShow(party, true, out->difficulty);
 	FeMenu* m = menuOpen("CharacterSelect", NULL);
 	gMenus[0] = m;
 	if (!m)
@@ -1831,8 +2023,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	Panel panels[MAX_PANELS];
 	for (int i = 0; i < MAX_PANELS; i++)
 		panelFind(m, &panels[i], i);
-	Panel* p = &panels[0];
-	if (!panelValid(p)) {
+	Panel* p = &panels[me];
+	if (!panelValid(&panels[0]) || !panelValid(&panels[1])) {
 		gMenus[0] = NULL;
 		menuClose(m);
 		return 0;
@@ -1849,7 +2041,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	if (waiting >= 0)
 		c[waiting].visible = false;
 	if (findPlayers >= 0)
-		c[findPlayers].visible = false; // (Find Players: online only)
+		c[findPlayers].visible = false; // (Find Players: drawn at the 3DS screen's bottom, with a party to find)
 	c[panelAnim].visible = false;
 	c[selectHero].visible = false;
 	c[bg].visible = false;
@@ -1861,35 +2053,26 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		c[q->ok].visible = false;
 		c[q->group].visible = false;
 		c[q->lock].visible = false;
-		c[q->pressToJoin].visible = false; // (no one else can join on the 3DS: no "press start to join")
+		c[q->pressToJoin].visible = false; // (no one else can join on this 3DS: no "press start to join")
 		if (q->onlineName >= 0)
 			c[q->onlineName].visible = false;
 		q->state = PANEL_PRESS_TO_JOIN;
 		q->selected = -1;
 		q->current = 0;
 		q->currentPalette = 1;
-		if (q->pressToJoin >= 0)
-			setDialogText(m, q->pressToJoin, str("mnuPressToJoin"));
+		if (q->pressToJoin >= 0) // (a party's free place's)
+			setDialogText(m, q->pressToJoin, str("mnuWaitingForPlayers"));
 	}
-	// (the 3DS has one player: only panel 0, moved to the middle of the screen, the other panels gone)
-	m->shiftRoot = find(m, "Panel0", -1);
-	m->shiftOk = p->ok;
+	// (a 3DS has one player: only its panel, moved to the middle of the screen, or a party's two; the other panels gone)
 	m->clipA = bg;
 	m->clipB = panelAnim;
-	m->shiftX = 240.0f - 62.0f; // (the game's screen middle less the first panel's)
-	m->shiftY = 135.0f - (12.0f + 204.0f) / 2.0f; // (and its height's: its name at 12 down to its frame's bottom at 204)
-	for (int i = 1; i < MAX_PANELS; i++) {
-		char name[16];
-		snprintf(name, sizeof(name), "Panel%d", i);
-		int k = find(m, name, -1);
-		if (k >= 0)
-			c[k].visible = false;
-		if (panels[i].ok >= 0)
-			c[panels[i].ok].visible = false;
-	}
-	// (the player who pressed at the title: panel 0's, picking a character from its first one)
+	panelLayout(m, panels, online ? 2 : 1);
+	// (the player who pressed at the title, or joined: its panel's, picking a character from its first one)
 	p->current = 0;
 	panelChangeState(m, p, PANEL_SELECT_CHARACTER);
+	Panel* o = &panels[1 - me]; // (the other 3DS's player's)
+	o->remote = true;
+	panelChangeState(m, o, PANEL_PRESS_TO_JOIN);
 	if (selectHero >= 0)
 		snprintf(c[selectHero].text, sizeof(c[0].text), "%s", str("mnuSelectCharacter"));
 
@@ -1971,8 +2154,19 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		// Cancel); then CharacterSelect's panels)
 		if (ticked)
 			menuTick(m, FRAME_TIME);
-		bool inputEnabled = ticked && intro == INTRO_DONE && !gCtx.switching && !toDimensionSkip;
-		if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: Accept)
+		bool dashFocus = party && dashHasFocus();
+		bool inputEnabled = ticked && intro == INTRO_DONE && !gCtx.switching && !toDimensionSkip && !dashFocus &&
+		                    !(party && partyStarting());
+		// (CharacterSelect.Tick: the Find Players button, with no party; StateSelect: LB)
+		bool canFind = party && partyState() == PARTY_OFFLINE && inputEnabled;
+		if (canFind && (down & KEY_L)) {
+			dashFindPlayers();
+		} else if (inputEnabled && online && (down & KEY_A) && p->state == PANEL_READY) {
+			// (Accept: the host's, everyone ready. The game would start with the party's places still free, others joining
+			// later; here it's played by the ones who are in it as it starts, so it waits for them)
+			if (partyIsHost() && partyCount() == 2 && o->state == PANEL_READY && partyMember(1)->ready)
+				partyStart(!frontendShakingEnabled());
+		} else if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: Accept)
 			if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
 				// (the hero's crystals open the dimension skip: Show (the Turtle Lair's music, at once), then
 				// StateFadeToSection: RequestFadeOut(0.5), the music left on, the panels' input off)
@@ -1987,17 +2181,79 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 				ctxSwitch(1, true);
 			}
 		} else if (inputEnabled && (down & KEY_B) && p->state == PANEL_SELECT_CHARACTER) { // (back to the main menu)
+			partyLeave(); // (NetworkManager.Disconnect)
 			leaveResult = 0;
 			ctxSwitch(1, true);
 		} else if (ticked) {
 			panelTick(m, p, down, inputEnabled);
 		}
+		if (party) {
+			// (GameContextManager.Tick: the dash after the context; a party joined: to its host's character select)
+			bool switching = gCtx.switching || gCtx.switched;
+			if (dashTick(down, ticked && !switching) && !switching) {
+				leaveResult = 3;
+				ctxSwitch(1, true);
+				switching = true;
+			}
+			if (!switching && partyStarted()) { // (LaunchGame, on both 3DSes)
+				leaveResult = 4;
+				ctxSwitch(1, true);
+				dashLeaving();
+				switching = true;
+			}
+			if (!switching) {
+				// The party made or gone: its two panels, or the player's alone (a guest's player the first panel's again)
+				bool in = partyState() == PARTY_ONLINE;
+				if (in != online) {
+					online = in;
+					int seat = online ? partyLocal() : 0;
+					if (seat != me) {
+						panelMove(m, p, &panels[seat]);
+						me = seat;
+						p = &panels[me];
+						o = &panels[1 - me];
+						o->remote = true;
+					}
+					panelChangeState(m, o, PANEL_PRESS_TO_JOIN);
+					panelLayout(m, panels, online ? 2 : 1);
+				}
+				if (online) {
+					const PartyMember* other = partyMember(1 - me);
+					// (both picked the same hero at once: the host's counts (ConfirmCharacterSelection), the guest's is undone)
+					if (!partyIsHost() && p->selected >= 0 && other->selected == p->selected) {
+						p->selected = -1;
+						panelChangeState(m, p, PANEL_SELECT_CHARACTER);
+					}
+					panelTickRemote(m, o, other, partyIsHost() ? p->selected : -1);
+					// (ValidateCharacterChanges: a hero the other's just picked, left for the next one)
+					if (p->state == PANEL_SELECT_CHARACTER && p->current == heroTaken())
+						panelSetCurrent(m, p, availableCharacter(p->current, 1));
+				}
+			}
+			if (online)
+				for (int k = 0; k < 2; k++) { // (OnlineName: the members' names over their panels)
+					if (panels[k].onlineName < 0)
+						continue;
+					c[panels[k].onlineName].visible = partyMember(k)->here;
+					partyName(partyMember(k)->name, c[panels[k].onlineName].text, sizeof(c[0].text));
+				}
+			else if (p->onlineName >= 0)
+				c[p->onlineName].visible = false;
+			if (partyState() != PARTY_JOINING && leaveResult != 3) { // (joined: the host's character select picks, not this one)
+				PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+				partySetOwn(p->current, p->selected, p->selected >= 0 ? p->currentPalette : 1, p->state == PANEL_READY, &own);
+			}
+		}
 		ctxAudioTick();
 		float ox = (float)(SCREEN_W - HUD_W) / 2, oy = (float)(SCREEN_H - HUD_H) / 2;
 		frameBegin(top);
 		menuDraw(m, ox, oy);
-		if (intro == INTRO_DONE) // (ButtonDisplay.ActiveButtons: Accept and Cancel from the panels' arrival on)
+		if (intro == INTRO_DONE && !dashFocus) // (ButtonDisplay.ActiveButtons: Accept and Cancel from the panels' arrival on)
 			drawButtonPrompts(true);
+		if (canFind) // (ButtonFindPlayers, at the bottom of the 3DS's screen as it's at the game's)
+			drawButtonText(dashGlyphL(), str("mnuFindPlayers"), (float)SCREEN_W / 2, (float)SCREEN_H - 9, 1, C2D_Color32(0, 80, 208, 255));
+		if (party)
+			dashDraw();
 		if (intro == INTRO_FLASH_WHITE) // (CharacterSelect.Render: the white flash)
 			C2D_DrawRectSolid(0, 0, DEPTH, SCREEN_W, SCREEN_H, C2D_Color32(255, 255, 255, 255));
 		frameEndCtx();
@@ -2008,6 +2264,11 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	}
 	ctxEnd();
 	bottomPictureDone();
+	if (result == 4) {
+		out->coop = true;
+		partyToGame(&gPartyCoop);
+	}
+	dashShow(false, false, 1);
 	if (result == 1 || result == 2) {
 		const FeChar* ch = charAt(p->selected);
 		snprintf(out->animProject, sizeof(out->animProject), "%s", ch->animProject);
@@ -2125,7 +2386,11 @@ static void preloadMenus(void)
 	u32 freeBefore = linearSpaceFree();
 	size_t heapBefore = mallinfo().uordblks;
 #endif
-	// The crystal collection's (with survival in the data), after the intro's check: what's left after it
+	// The multiplayer dash, and the crystal collection's (with survival in the data), after the intro's check: what's left
+	// after it
+	if (!preloadAnswer())
+		return;
+	dashLoad();
 	if (!preloadAnswer())
 		return;
 	crystalsPreload();
@@ -2199,6 +2464,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		freeFrontendData();
 		return aptMainLoop();
 	}
+	setPartyData();
 	srand((unsigned)svcGetSystemTick()); // (the portraits' delays)
 	audioInit();
 	audioLoadBank("Menu");
@@ -2220,7 +2486,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	bool ok = false;
 	bool resume = out->characterSelect; // (back from the How To Play: its character select, the mode as picked)
 	bool toMenu = out->mainMenu;        // (back from the main menu's How To Play: MainMenuSaveState's main menu)
-	out->characterSelect = out->mainMenu = out->howToPlay = out->howToPlayToMenu = false;
+	out->characterSelect = out->mainMenu = out->howToPlay = out->howToPlayToMenu = out->coop = false;
 	if (!resume) {
 		if (!toMenu)
 			out->difficulty = 1;
@@ -2237,10 +2503,6 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		if (title) {
 			int t = runTitle(top, titleFromMenu);
 			titleFromMenu = false;
-			if (t == TITLE_COOP) {
-				out->coopLobby = ok = true;
-				break;
-			}
 			if (t == TITLE_IDLE) { // (the logo screen, then the opening video, then the title again)
 				videoPreload();
 				if (!logosRun(top) || !videoPlayIntro(top))
@@ -2270,6 +2532,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			titleFromMenu = true;
 			continue;
 		}
+		bool joined = r == 6; // (a party joined from the main menu's dash: straight to its host's character select)
+		if (joined)
+			r = 1;
+		gSelectParty = false;
 		if (r == 5 || (resume && out->survival)) { // (survival's Start Game: its character select, then maybe the
 			                                       // dimension skip)
 			out->survival = true;
@@ -2304,7 +2570,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		out->storyNew = out->story && gMainMenuStoryNew;
 		// (MainMenu's difficulty accepted for a new game: the How To Play's context instead of the character select's if
 		// the save hasn't had this mode's shown, its flag set then)
-		if (!resume && (!out->story || out->storyNew)) {
+		if (!resume && !joined && (!out->story || out->storyNew)) {
 			SaveGame* save = saveGet();
 			bool seen = out->story ? save->hasSeenHowToPlayStory != 0 : save->hasSeenHowToPlayArcade != 0;
 			if (!seen) {
@@ -2320,17 +2586,21 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		resume = false;
 		// (the character select's cancel: back to the main menu's context, its difficulty list)
 		gSelectStory = out->story;
-		r = runCharacterSelect(top, out);
+		gSelectParty = !out->story;
+		do
+			r = runCharacterSelect(top, out);
+		while (r == 3); // (a party joined there: its host's character select, the context again)
+		gSelectParty = false;
 		if (r < 0)
 			break;
-		if (r == 1) {
+		if (r == 1 || r == 4) {
 			ok = true;
 			break;
 		}
 	}
 	audioStopMusic(0);
-	if (!ok || out->howToPlay || out->coopLobby) { // (no game to play it in, or not yet: its intro, banks and songs
-	                                               // with it)
+	// (no game to play it in, or not yet, or a party's, which has no story intro: its intro, banks and songs with it)
+	if (!ok || out->howToPlay || out->coop) {
 		audioExit();
 		endingDestroy(gIntro);
 		gIntro = NULL;
@@ -2340,6 +2610,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
 	crystalsFreePreload();
+	dashFree();
 	menuKeptFree();
 	freeAllSets();
 	freeFrontendData();
@@ -4044,6 +4315,7 @@ typedef struct {
 	ButtonGlyph window;
 	int         dialog, box, titleSection, titleText;
 	int         forWhat; // (POPUP_FOR_*; -1: none shown)
+	int         slot;    // (its menu's in gMenus; 0: 1, the screen's popup's)
 } MainPopup;
 static bool gShowedArcadePopup, gShowedSurvivalPopup;
 
@@ -4051,7 +4323,7 @@ static bool gShowedArcadePopup, gShowedSurvivalPopup;
 static void mainPopupShow(MainPopup* p, const char* title, const char* text, int forWhat)
 {
 	if (!p->m) {
-		p->m = gMenus[1] = menuOpenEx("Popup", NULL, NULL);
+		p->m = gMenus[p->slot ? p->slot : 1] = menuOpenEx("Popup", NULL, NULL);
 		loadGlyph(&p->window, "WindowNinePatch");
 		p->dialog = p->m ? find(p->m, "DialogControl", -1) : -1;
 		p->box = p->m ? find(p->m, "ColoredBoxControl", -1) : -1;
@@ -4102,7 +4374,7 @@ static void mainPopupDraw(MainPopup* p, float ox, float oy)
 }
 
 // 1: picked (*difficulty), 0: back to the title, 2: Exit (ContextManager.Exit), 4: How To Play (the main menu's: story
-// mode's, then back to the main menu), -1: the app is closing. Achievements: its Turtle Lair, the Dojo only, there and
+// mode's, then back to the main menu), 6: joined a party (the dash's), -1: the app is closing. Achievements: its Turtle Lair, the Dojo only, there and
 // back through StateFadeToSection (0.5 s out, the section switched, 0.5 s in). From the title
 // (StateFadeToSection: the portraits sliding in under a 0.5 s fade in, the music once it's done) or back from the
 // character select (the main menu's context again: a second's fade in, the music at once).
@@ -4187,6 +4459,11 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			down = ticked && !exiting ? hidKeysDown() : 0;
 		}
 		continuing = false;
+		// (the multiplayer dash over the menu: its buttons while it's in)
+		u32 dashDown = down;
+		bool dashFocus = dashHasFocus(), popupUp = popup.forWhat >= 0;
+		if (dashFocus)
+			down = 0;
 		bool toTitle = false;
 		if (ticked && sectionPhase == SECTION_OUT && gContextFade.state == FADER_FADED_OUT) {
 			// (StateFadeToSection, faded out: the next section's parts shown, the others hidden; the main menu's
@@ -4419,6 +4696,17 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 			}
 			menuTick(m, FRAME_TIME);
 		}
+		// (ToggleMenuActions: the dash with the menu's buttons, not over the lair's or the crystal collection's; no party made
+		// from here (DisableGameCreation: there's no mode yet), one joined)
+		bool dashOver = sectionPhase == SECTION_NONE && gMainMenu.state != MAIN_MENU_ACHIEVEMENTS && gMainMenu.state != MAIN_MENU_CRYSTALS;
+		dashShow(dashOver, false, 1);
+		bool leaving = gCtx.switching || gCtx.switched || exiting;
+		if (leaving)
+			dashLeaving();
+		if (dashTick(dashDown, input && dashOver && !popupUp && popup.forWhat < 0 && !leaving) && !leaving) {
+			leaveResult = 6; // (its host's character select)
+			ctxSwitch(1, true);
+		}
 		ctxAudioTick();
 		frameBegin(top);
 		menuDraw(m, ox, oy);
@@ -4430,9 +4718,10 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 		// (ToggleMenuActions; ButtonDisplay drawn unless DisableInput: StateFadeToSection's; the options: Cancel only,
 		// Accept too on an item with a SelectCallback: Reset to defaults)
 		// (TurtleLair.Show: Cancel only, in the main menu locked in its dojo: no LB / RB)
-		if (gMainMenu.state != MAIN_MENU_CRYSTALS && sectionPhase == SECTION_NONE)
+		if (gMainMenu.state != MAIN_MENU_CRYSTALS && sectionPhase == SECTION_NONE && !dashHasFocus())
 			drawPrompts(gMainMenu.state != MAIN_MENU_ACHIEVEMENTS &&
 			            (gMainMenu.state != MAIN_MENU_OPTIONS || mainOptionIsReset()), true);
+		dashDraw();
 		frameEndCtx();
 		if (gCtx.switched) {
 			result = leaveResult;
@@ -4445,6 +4734,7 @@ static int runMainMenu(C3D_RenderTarget* top, int* difficulty, int state, bool f
 	}
 	ctxEnd();
 	bottomPictureDone();
+	dashShow(false, false, 1);
 	mainMenuChangeState(m, MAIN_MENU_MAIN); // (the options saved, if left by closing)
 	lairClose();
 	crystalsClose();
@@ -4842,6 +5132,8 @@ static void format1(char* out, size_t max, const char* fmt, const char* arg)
 	else
 		snprintf(out, max, "%s", fmt);
 }
+
+#include "frontend_party.inl"
 
 static void sideText(int i, const char* text)
 {

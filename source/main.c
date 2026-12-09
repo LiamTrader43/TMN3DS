@@ -10,7 +10,8 @@
 #include "crash.h"
 #include "data.h"
 #include "frontend.h"
-#include "lobby.h"
+#include "cooptest.h"
+#include "party.h"
 #include "pal.h"
 #include "save.h"
 #include "saveicon.h"
@@ -65,7 +66,6 @@ static void printMenu(void)
 	printf("  A      Play (title screen)\n");
 	printf("  X      Stage viewer\n");
 	printf("  B      Animation viewer\n");
-	printf("  Y      Local wireless co-op (test)\n");
 	printf("  START  Exit\n\n");
 	printf("Data is read from\n" TMN_DATA_ROOT "\n\n");
 	dataPrintMemoryFree();
@@ -78,10 +78,18 @@ static bool play(C3D_RenderTarget* top)
 {
 	FrontendChoice choice = { 0 };
 	while (frontendRun(top, &choice)) {
-		if (choice.coopLobby) { // (the title's SELECT: local wireless co-op's lobby, then the title again)
-			choice.coopLobby = false;
-			if (!lobbyRun(top))
+		if (choice.coop) { // (a party's game; then the party's over: the title, or the main menu with what happened)
+			GameCoop game = gPartyCoop;
+			gameRun(top, NULL, 0, 0, NULL, &game);
+			partyLeave();
+			if (game.ended == COOP_END_QUIT)
 				break;
+			if (game.ended == COOP_END_LEFT || game.ended == COOP_END_LOST || game.ended == COOP_END_DESYNC) {
+				partyGiveNote(game.ended == COOP_END_DESYNC ? PARTY_NOTE_DESYNC : game.ended == COOP_END_LEFT ? PARTY_NOTE_LEFT : PARTY_NOTE_DISCONNECTED);
+				choice.mainMenu = true;
+			} else if (game.ended == COOP_END_GAVE_UP) {
+				choice.mainMenu = true;
+			}
 			continue;
 		}
 		if (choice.howToPlay) { // (the How To Play's context, then the character select's, or the main menu's)
@@ -136,7 +144,7 @@ int main(void)
 #endif
 	achievementsBind(saveGet()); // (AchievementManager.Init: the achievements and stats in the save)
 #ifdef COOP_SELFTEST
-	lobbySelfTest(top); // (the self-test build: straight into its game, then closing)
+	coopSelfTest(top); // (the self-test build: straight into its game, then closing)
 	C2D_Fini();
 	C3D_Fini();
 	gfxExit();
@@ -152,12 +160,9 @@ int main(void)
 		u32 down = hidKeysDown();
 		if (down & KEY_START)
 			break;
-		if (down & (KEY_A | KEY_B | KEY_X | KEY_Y)) {
+		if (down & (KEY_A | KEY_B | KEY_X)) {
 			if (down & KEY_A) {
 				if (!play(top))
-					break;
-			} else if (down & KEY_Y) {
-				if (!lobbyRun(top))
 					break;
 			} else if (down & KEY_X)
 				stageViewerRun(top);
@@ -170,6 +175,7 @@ int main(void)
 		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
 		C3D_FrameEnd(0);
 	}
+	partyExit();
 
 	C2D_Fini();
 	C3D_Fini();

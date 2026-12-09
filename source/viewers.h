@@ -23,14 +23,15 @@ typedef struct {
 	int  ended;  // out: STORY_END_*
 } GameStory;
 
-// Local wireless co-op (the lobby's game: every 3DS in it plays the same arcade game, each one of its players): the
+// Local wireless co-op (a party's game: every 3DS in it plays the same arcade game, each one of its players): the
 // players' characters (animation folders) and palettes, which player is this 3DS's, the stage to start at, the
 // difficulty and the camera shake option (the host's), the random generator's seed, the link the inputs go over; and
 // how it ended
 enum {
 	COOP_END_TITLE,  // the game over or the credits (the title screen next)
 	COOP_END_MENU,   // the pause menu's return to the main menu
-	COOP_END_LEFT,   // the other 3DS left the game (or this one did, START + SELECT while waiting for it)
+	COOP_END_LEFT,   // the other 3DS left the game
+	COOP_END_GAVE_UP, // this one did (START + SELECT while waiting for the other)
 	COOP_END_LOST,   // the other 3DS stopped answering
 	COOP_END_DESYNC, // the 3DSes' games went different ways
 	COOP_END_QUIT,   // the app is closing

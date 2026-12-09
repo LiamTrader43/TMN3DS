@@ -139,7 +139,8 @@ FONTS = ["AverageJoe", "BigAppleEmboss", "BigAppleOutline", "HamatoYoshiOutline"
          "NutshellNewsOutline"]
 MENUS = ["MainMenu", "CharacterSelect", "GameOver", "HUD", "CompletionHUD", "TitleCard", "GrabReaction",
          "SavingHUD", "SpecialAttackReminder", "Popup", "Credits", "WorldMap", "SideMission", "HowToPlayBG",
-         "HowToPlayFG", "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
+         "HowToPlayFG", "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults",
+         "MultiplayerDash"]
 # Survival's dimensions (SurvivalDimensionList's names: their title cards, their names' strings)
 SURVIVAL_DIMENSION_NAMES = ["Usagi", "Comics", "Future", "Gaming", "Aftermath", "Paradox"]
 # tools/pack_menu.py's arguments: each menu, only the top-level controls the port shows (Out=Name: a part on its own)
@@ -150,7 +151,8 @@ MENU_PACKS = ["MainMenu:Background,Header,MainMenuGroup,DifficultyGroup,OptionsG
               "TitleCard:" + ",".join("Stage_%02d" % n for n in range(1, 17)) + ",Header," +
               ",".join("SurvivalDimension" + d for d in SURVIVAL_DIMENSION_NAMES), "GrabReaction",
               "SpecialAttackReminder", "WorldMap:Overlay,AcceptGroup", "SideMission", "HowToPlayBG", "HowToPlayFG",
-              "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults"]
+              "TurtleLair", "CharacterUnlocked", "CrystalCollection", "DimensionSkip", "SurvivalResults",
+              "MultiplayerDash"]
 CHARACTERS = ["Leo", "Michelangelo", "Raphael", "Donatello", "April", "Splinter", "Casey", "Usagi", "Karai", "Mondo",
               "Mona"]
 # The DLCs' characters (CharacterInfo.DLCRequirement). Their files come with the game on Steam, owned or not (the game
@@ -205,7 +207,12 @@ STRINGS = {
     "FrontendStrings": ["chr" + c for c in CHARACTERS] + [
         "mnuPressAnyButton", "mnuTitleLegal", "mnuSelectCharacter", "mnuPressToJoin", "mnuEasy", "mnuNormal", "mnuHard",
         "mnuContinueTitle", "mnuGameOver", "mnuContinueContinue", "mnuContinueAbandon", "mnuContinueRemainingContinues",
-        "mnuArcadeMode", "mnuExit", "mnuArcadeTutorialTitle", "mnuArcadeTutorial"],
+        "mnuArcadeMode", "mnuExit", "mnuArcadeTutorialTitle", "mnuArcadeTutorial",
+        # (co-op's: MultiplayerDash's and the character select's, NetworkManager's popups)
+        "mnuNetStateOffline", "mnuNetStateOnline", "mnuNetStateJoining", "mnuNetStateCreatingGame",
+        "mnuOnlineModeCreateLobby", "mnuOnlineModeJoinFriends", "mnuFindPlayers", "mnuNoGamesFound", "mnuDisconnect",
+        "mnuNetworkKick", "mnuNetworkKickWarning", "mnuNetworkKickedFromGame", "mnuNetworkDisconnected",
+        "mnuNetworkGameFull", "mnuTipDisabledCreateGame", "mnuWaitingForPlayers"],
     "PauseStrings": [
         "mnuPaused", "mnuResume", "mnuOptions", "mnuMoveList", "mnuReturnToMainMenu", "mnuReturnToMainMenuWarning",
         "pauseTime", "mnuFilterDifficulty", "optnMasterVolume", "mnuMusicVolume", "mnuSoundVolume", "mnuVoiceOverVolume",
