@@ -5780,6 +5780,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	loadSpeechBubbles();
 	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory };
 	Hud* hud = hudCreate(&hudEnv);
+	// (co-op: the other players' HUDs, each its player's panel and what shows over it; MainHUD's own parts are P1's)
+	Hud* hudOthers[SCENE_MAX_PLAYERS] = { NULL };
+	for (int k = 1; k < gPlayerCount; k++)
+		hudOthers[k] = hudCreate(&hudEnv);
 	audioInit(); // (without the DSP firmware the sounds' logic still runs, silently)
 	gPlaySoundHook = playSoundHook;
 	gPlayerSetLoader = dataSet; // (radical mode's flash)
@@ -6098,6 +6102,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							}
 						}
 						hudStart(hud, scene, pl);
+						if (coop) { // (each player's panel: its own HUD's, ready once the player's in the scene)
+							hudCoopStart(hud);
+							for (int k = 1; k < gPlayerCount; k++)
+								hudPanelStart(hudOthers[k], &gPlayers[k]);
+						}
 						if (pl && pl->pf)
 							hudPreloadPowerLevelUp(hud, pl->pf->internalName, gPlayerPalette);
 						// The pause menu, its move list's too, so pausing loads nothing (in the linear heap: the
@@ -6737,8 +6746,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				storyPowerLevelUps(pl, hud);
 			// MainHUD.Tick: not in a freeze frame (Scene2d.TickFreezeFrame returns before the HUD's tick)
 			if (!scene->frozeThisFrame) {
-				hudButtonsPressed(hud, (simDown & KEY_A) != 0, (simDown & KEY_X) != 0, (simDown & KEY_L) != 0);
+				u32 p1Down = coop ? netIn[0].down : simDown; // (each HUD's prompts flash with its own player's buttons)
+				hudButtonsPressed(hud, (p1Down & KEY_A) != 0, (p1Down & KEY_X) != 0, (p1Down & KEY_L) != 0);
 				hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
+				for (int k = 1; k < gPlayerCount && coop; k++) {
+					hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
+					                  (netIn[k].down & KEY_L) != 0);
+					hudPlayerTick(hudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
+				}
 			}
 			if (pausing) { // (MainHUD.Paused: the pause menu; the frame's PostTick and cameras held for the resume)
 				paused = openPause(scene, pl, story, fontNamed, &logWriteIn);
@@ -6825,10 +6840,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// minigame's title; the pause menu in it)
 			if (gPlayerIn)
 				hudDrawOverlay(hud, scene, pl, drawX, drawY);
+			for (int k = 1; k < gPlayerCount; k++)
+				if (gPlayersIn[k])
+					hudDrawOverlay(hudOthers[k], scene, &gPlayers[k], drawX, drawY);
 			drawCameraFader(scene);
 			drawObjectHUDs(scene, drawX, drawY);
-			if (gPlayerIn)
-				drawRadicalModeHUD(pl, drawX, drawY, 0.9f);
+			for (int k = 0; k < gPlayerCount; k++)
+				if (gPlayersIn[k])
+					drawRadicalModeHUD(&gPlayers[k], drawX, drawY, 0.9f);
 			// The HUD menu's UnpausedGroup first (its go arrow; under the panels' and popups' groups and the RadicalMode
 			// group after it). The go arrow keeps to the screen's top right corner: the 3DS screen's, as the game's sits on
 			// its own.
@@ -6836,8 +6855,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				goArrowDraw(&gGo[scene - gScenes], 400.0f - CAMERA_FRAME_W, 0);
 			if (loaded) {
 				hudDraw(hud, scene, pl);
-				if (gPlayerIn)
-					drawRadicalModeGroup(pl, drawX, drawY, 0.9f);
+				for (int k = 1; k < gPlayerCount; k++) // (the panels in a row, P1's first: each in its place already)
+					hudPanelDraw(hudOthers[k], 0, 0);
+				for (int k = 0; k < gPlayerCount; k++)
+					if (gPlayersIn[k])
+						drawRadicalModeGroup(&gPlayers[k], drawX, drawY, 0.9f);
 				hudDrawTop(hud);
 			}
 			if (paused)
@@ -7008,6 +7030,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		fontFree(&gFonts[i]);
 	completionFree(&completionHUD);
 	hudDestroy(hud);
+	for (int k = 1; k < SCENE_MAX_PLAYERS; k++)
+		hudDestroy(hudOthers[k]);
 	freeButtonGlyphs();
 	freeSpeechBubbles();
 	gPlaySoundHook = NULL;

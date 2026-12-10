@@ -30,6 +30,12 @@ void hudDestroy(Hud* h);
 // MainHUD.Reset and the panel's StateReady, at a level's start: everything as the menus have it, the panel for
 // the player's character, the boss bars hidden.
 void hudStart(Hud* h, Scene* s, struct Player* pl);
+// Co-op: the HUD of a player after the first (a panel-only one, hudPanelStart): its panel at (x, y) on the game's
+// 480x270 screen (CharacterSelectionContainer: each player's 80 px right of the one before), its button flashes and
+// what animates over it (its revive bubble, 1-UP and button mash prompt). Draw its panel with hudPanelDraw(h, 0, 0).
+void hudPlayerTick(Hud* h, struct Player* pl, float x, float y, float dt);
+// Co-op: what shows over a player in a co-op game (its revive bubble, the reviver's button and gauge), loaded now
+void hudCoopStart(Hud* h);
 // MainHUD.Tick (unpaused): the panel, the go arrow (not while `busy`: the completion screen), the boss bars; story
 // mode's popups (the challenges' reminder half a second into the stage, out of a cutscene).
 void hudTick(Hud* h, Scene* s, struct Player* pl, const StageCamera* cam, bool busy, float dt);

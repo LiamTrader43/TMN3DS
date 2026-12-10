@@ -1566,6 +1566,46 @@ static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
 	}
 }
 
+// ButtonRender.Tick: the flashes fade
+static void flashesTick(Hud* h, float dt)
+{
+	if (h->flashA > 0)
+		h->flashA -= dt;
+	if (h->flashX > 0)
+		h->flashX -= dt;
+	if (h->flashL > 0)
+		h->flashL -= dt;
+}
+
+// What animates over the player (Player.Tick's): its revive bubble (co-op), the 1-UP, the button mash prompt
+static void overPlayerTick(Hud* h, Player* pl, float dt)
+{
+	// The revive bubble, from its start each time it shows, held while the player's being revived
+	if (h->reviveSet && pl->reviveAnimVisible) {
+		if (!h->reviveShown)
+			animatorReset(&h->revive);
+		h->revive.paused = pl->reviveAnimPaused;
+		animatorTick(&h->revive, dt);
+	}
+	h->reviveShown = pl->reviveAnimVisible;
+	// The 1-UP animates while it shows
+	if (h->oneUpSet && pl->hudOneUpTimer > 0)
+		animatorTick(&h->oneUp, dt);
+	// The button mash prompt, from its start at each Play, while it shows
+	if (h->buttonMashSet) {
+		if (pl->buttonMashSerial != h->buttonMashSerial) {
+			h->buttonMashSerial = pl->buttonMashSerial;
+			int a = animFind(h->buttonMashSet, pl->buttonMashHold ? "Buttonhold" : "Buttonmash");
+			if (a >= 0) {
+				animatorSetAnim(&h->buttonMash, a);
+				animatorReplay(&h->buttonMash);
+			}
+		}
+		if (pl->buttonMashVisible)
+			animatorTick(&h->buttonMash, dt);
+	}
+}
+
 void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, float dt)
 {
 	(void)cam;
@@ -1606,29 +1646,17 @@ void hudTick(Hud* h, Scene* s, Player* pl, const StageCamera* cam, bool busy, fl
 			h->boss[b].flashTimer -= dt;
 		updateBossBarPosition(h);
 	}
-	// ButtonRender.Tick: the flashes fade
-	if (h->flashA > 0)
-		h->flashA -= dt;
-	if (h->flashX > 0)
-		h->flashX -= dt;
-	if (h->flashL > 0)
-		h->flashL -= dt;
-	// Over the player: the 1-UP animates while it shows
-	if (h->oneUpSet && pl->hudOneUpTimer > 0)
-		animatorTick(&h->oneUp, dt);
-	// ...the button mash prompt, from its start at each Play, while it shows
-	if (h->buttonMashSet) {
-		if (pl->buttonMashSerial != h->buttonMashSerial) {
-			h->buttonMashSerial = pl->buttonMashSerial;
-			int a = animFind(h->buttonMashSet, pl->buttonMashHold ? "Buttonhold" : "Buttonmash");
-			if (a >= 0) {
-				animatorSetAnim(&h->buttonMash, a);
-				animatorReplay(&h->buttonMash);
-			}
-		}
-		if (pl->buttonMashVisible)
-			animatorTick(&h->buttonMash, dt);
-	}
+	flashesTick(h, dt);
+	overPlayerTick(h, pl, dt);
+}
+
+void hudPlayerTick(Hud* h, Player* pl, float x, float y, float dt)
+{
+	if (!h || !h->ok || !pl)
+		return;
+	panelTick(h, pl, x, y, dt);
+	flashesTick(h, dt);
+	overPlayerTick(h, pl, dt);
 }
 
 void hudButtonsPressed(Hud* h, bool a, bool x, bool l)
@@ -2146,6 +2174,11 @@ void hudDrawTop(Hud* h)
 void hudPanelStart(Hud* h, Player* pl)
 {
 	hudStart(h, NULL, pl);
+	hudCoopStart(h);
+}
+
+void hudCoopStart(Hud* h)
+{
 	if (!h || !h->ok)
 		return;
 	// (the co-op overlays over the player: its revive bubble, the reviver's button and gauge)
@@ -2327,7 +2360,9 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 			bool flash = fmodf(pl->hudSpawnIDShowTimer, 0.4f) < 0.2f;
 			u32 base = settingColor(pl->pf->infoSpawnIDBaseColor), fl = settingColor(pl->pf->infoSpawnIDFlashColor);
 			u32 c1 = flash ? base : kBlack, c2 = flash ? fl : base;
-			const char* anims[3] = { "Bubbleunderlay", "Bubbleframe", "Bubbleoverlayp1" };
+			char overlay[24]; // (its number: "Bubbleoverlayp" + PlayerID + 1)
+			snprintf(overlay, sizeof(overlay), "Bubbleoverlayp%d", pl->playerId + 1);
+			const char* anims[3] = { "Bubbleunderlay", "Bubbleframe", overlay };
 			u32 colors[3] = { c1, kWhite, c2 };
 			float x = px + (pl->c.obj.flipped ? -spawnIDOffset[0] : spawnIDOffset[0]), y = py + spawnIDOffset[1];
 			for (int k = 0; k < 3 && sheet; k++) {
