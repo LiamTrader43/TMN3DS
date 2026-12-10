@@ -301,8 +301,16 @@ struct Scene {
 	bool                disablePitRendering;         // GameObjectLayer.DisablePitRendering (hover board stages)
 	bool                disableCameraShake;          // Scene2d.DisableCameraShake (the Shaking Effects option off)
 	SpeechBubble        bubbles[SCENE_MAX_BUBBLES];  // the SpeechBubbleFX pool's
+	// GameInfo.CreateLevelCompleteInfo's (Game.LevelCompletedExtraInfo), made as the level complete message goes out
+	// (levelCompleteInfo; survival's message has none): the stage's time, the award (Game.AwardType, AWARD_COUNT: none)
+	// and its winner's PlayerID (-1: none), every player's hits, the longest hit streak and who had it (a bit per
+	// PlayerID), each PlayerID's KOs (-1: not in the scene)
+	bool                levelCompleteInfo;
 	float               levelCompleteTime;
-	int                 levelCompleteHits, levelCompleteStreak, levelCompleteKOs;
+	int                 levelCompleteAward, levelCompleteAwardWinner;
+	int                 levelCompleteHits, levelCompleteStreak;
+	uint8_t             levelCompleteStreakWinners;
+	int                 levelCompleteKOs[SCENE_MAX_PLAYERS];
 	// Message links, in registration order (MessageSystem.Link); broadcasts go to them last first.
 	SceneObject**       links[256];
 	int                 linkCount[256], linkCap[256];

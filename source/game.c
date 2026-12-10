@@ -2061,8 +2061,8 @@ typedef struct {
 } Glyph;
 
 static Glyph gBubble, gBubbleTip;
-// menu/GameStrings.txt: the lines the game shows (id, text)
-static struct { char id[48]; char text[96]; } gGameStrings[32];
+// menu/GameStrings.txt: the lines the game shows (id, text): the speech bubbles', the level complete's awards
+static struct { char id[64]; char text[96]; } gGameStrings[48];
 static int gGameStringCount;
 
 static void loadGlyphNamed(Glyph* g, const char* name)
@@ -2100,7 +2100,8 @@ static void loadSpeechBubbles(void)
 		return;
 	}
 	t[size] = 0;
-	for (char* line = strtok(t, "\n"); line && gGameStringCount < 32; line = strtok(NULL, "\n")) {
+	for (char* line = strtok(t, "\n"); line && gGameStringCount < (int)(sizeof(gGameStrings) / sizeof(gGameStrings[0]));
+	     line = strtok(NULL, "\n")) {
 		char* tab = strchr(line, '\t');
 		if (!tab)
 			continue;
@@ -2821,12 +2822,44 @@ static Ending* nextEnding(void)
 static void stageSwitchToContext(float duration);
 static void cutsceneContextDoneLoading(void);
 
+// What the level complete screen shows of each of PlayerManager's players (the first n): its character, palette and
+// colors (CharacterInfo.InternalName, MenuColor, MenuStarAColor; GamePlayerInfo.SelectedPalette)
+static void completionPlayers(LevelCompleteInfo* info, int n)
+{
+	info->players = n;
+	for (int k = 0; k < COMPLETION_PLAYERS; k++) {
+		info->character[k][0] = 0;
+		info->palette[k] = 1;
+		memset(info->menuColor[k], 255, 4);
+		memset(info->menuStarAColor[k], 255, 4);
+	}
+	for (int k = 0; k < n && k < SCENE_MAX_PLAYERS; k++) {
+		const Player* p = &gPlayers[k];
+		if (!p->pf)
+			continue;
+		snprintf(info->character[k], sizeof(info->character[k]), "%s", p->pf->internalName);
+		info->palette[k] = paletteOf(p);
+		memcpy(info->menuStarAColor[k], p->pf->infoMenuStarAColor, 4);
+		frontendCharMenuColor(p->pf->internalName, info->menuColor[k]);
+	}
+}
+
 static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD* hud, int state, bool* postCreditStarted,
                         bool accept, u32 held, int stageIndex, char* const* stagePaths)
 {
 	// (message 74 comes once: not again after the screen has gone, which clears its tally)
 	if (s->levelCompleted && !hud->hasInfo && state == 0) {
-		LevelCompleteInfo info = { s->levelCompleteTime, s->levelCompleteHits, s->levelCompleteStreak, s->levelCompleteKOs };
+		// (GameInfo.CreateLevelCompleteInfo's: the scene's levelComplete* fields)
+		LevelCompleteInfo info = { 0 };
+		info.timeInStage = s->levelCompleteTime;
+		info.totalHitCount = s->levelCompleteHits;
+		info.longestHitStreak = s->levelCompleteStreak;
+		info.award = s->levelCompleteInfo ? s->levelCompleteAward : COMPLETION_AWARD_NONE;
+		info.awardWinner = s->levelCompleteInfo ? s->levelCompleteAwardWinner : -1;
+		info.longestHitStreakWinners = s->levelCompleteStreakWinners;
+		for (int k = 0; k < COMPLETION_PLAYERS; k++)
+			info.totalKOs[k] = s->levelCompleteInfo && k < SCENE_MAX_PLAYERS ? s->levelCompleteKOs[k] : -1;
+		completionPlayers(&info, sceneSessionPlayers(s));
 		// (GameInfo.CurrentStageData.Index: the stage's number)
 		const char* n = strstr(stagePaths[stageIndex], "Stage_");
 		completionSetInfo(hud, &info, n ? atoi(n + 6) : 1);
@@ -5775,7 +5808,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		if (gStory || strcmp(kFontNames[i], "NutshellNewsEmboss"))
 			fontLoad(&gFonts[i], kFontNames[i]);
 	static CompletionHUD completionHUD;
-	completionLoad(&completionHUD);
+	const CompletionEnv completionEnv = { dataSet, sheetSet, preloadAllSheets, gameString, fontNamed };
+	completionLoad(&completionHUD, &completionEnv);
 	loadButtonGlyphs();
 	loadSpeechBubbles();
 	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory };
@@ -6106,6 +6140,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							hudCoopStart(hud);
 							for (int k = 1; k < gPlayerCount; k++)
 								hudPanelStart(hudOthers[k], &gPlayers[k]);
+							// (the level complete screen's portraits, star and banner)
+							LevelCompleteInfo players;
+							completionPlayers(&players, sceneSessionPlayers(scene));
+							completionCoopStart(&completionHUD, &players);
 						}
 						if (pl && pl->pf)
 							hudPreloadPowerLevelUp(hud, pl->pf->internalName, gPlayerPalette);

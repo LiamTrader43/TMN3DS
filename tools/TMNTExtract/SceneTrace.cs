@@ -826,8 +826,10 @@ static class SceneTrace
             }
         }
         LogChanges(-1);
+        AwardProbe.Install();
         for (int f = 0; f < frames; f++)
         {
+            AwardProbe.Frame = f;
             var scene = Scene2d.Active;
             // (each player's object: one player, the first player object, as before co-op; with more, its info's)
             Paris.Game.Actor.Player PlayerOf(int i) => _players.Count == 1

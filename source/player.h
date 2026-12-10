@@ -512,6 +512,13 @@ typedef struct Player {
 	// Its input read anew as its tick starts (a scripted controller's, the How To Play's); NULL: none
 	void (*inputRefresh)(void* ctx);
 	void*  inputRefreshCtx;
+	// GamePlayerInfo's other stats the level complete's award ranks players by (GameInfo.AWARD_RANK_INFO), from the
+	// level's start (with enemiesDefeated, timeInAir, timeSprinting, enemiesThrown): whether it finished a boss
+	// (Boss.StateOutro), the damage it took, the pickups it got, its time idle out of cutscenes, the breakables it
+	// destroyed. (TimeDodging: nothing adds to it, never a valid rank.)
+	bool  finalHitOnBoss;
+	int   totalDamageTaken, totalPickupsCollected, totalDestroyedObjects;
+	float totalTimeIdle;
 
 	PlayerRandomFn random;
 	void*          randomCtx;
@@ -588,6 +595,10 @@ typedef struct {
 	// (GamePlayerInfo.MaxNPStacks, and the PowerLevel it reads from the save's hero in story mode: the next room's player
 	// starts with the level the last one had reached, its unlocks Player.LoadPlayerInfo's)
 	int   maxNPStacks, powerLevel;
+	// (the award's stats)
+	int   enemiesThrown, totalDamageTaken, totalPickupsCollected, totalDestroyedObjects;
+	float totalTimeIdle;
+	bool  finalHitOnBoss;
 } PlayerCarry;
 PlayerCarry playerSaveCarry(const Player* p);
 void playerApplyCarry(Player* p, const PlayerCarry* k);
@@ -736,6 +747,19 @@ bool playerIsSurvivalGameOverActive(const Player* p);
 void playerStartSpitOutFlash(Player* p);
 // GamePlayerInfo.AddSurvivalCrystals(1, dimension): the host's (the save's hero); NULL: nothing
 extern void (*gSurvivalCrystalHook)(Player* p, int dimension);
+
+// Game.AwardType: the level complete's award
+enum {
+	AWARD_MOST_ENEMIES_DEFEATED, AWARD_FINAL_HIT_ON_BOSS, AWARD_MOST_TIME_IN_AIR, AWARD_MOST_TIME_SPRINTING,
+	AWARD_MOST_TIME_DODGING, AWARD_MOST_ENEMIES_THROWN, AWARD_MOST_DAMAGE_TAKEN, AWARD_MOST_PICKUPS_COLLECTED,
+	AWARD_MOST_TIME_SPENT_MEDITATING, AWARD_MOST_PACIFIST_TEAMMATE, AWARD_MOST_OBJECTS_BROKEN, AWARD_COUNT
+};
+// GameInfo.CreateLevelCompleteInfo, as the level complete message (74) goes out with it: the award (a random number,
+// the valid award nearest it) and its winner (another, the tie-breaker), the hits, the longest streak, the KOs, into
+// the scene's levelComplete* fields.
+void playersCreateLevelCompleteInfo(Scene* s);
+// (scene_test: told of each level complete info as it's made, the players' stats as they were)
+extern void (*gLevelCompleteInfoHook)(const Scene* s);
 void playerAddSurvivalCrystal(Player* p, int dimension);
 // Player.StartReviveFlashFX: the flash over a player healed by a pizza (or revived).
 void playerStartReviveFlashFX(Player* p);

@@ -927,9 +927,49 @@ static const char* kExtraColumns[X_COUNT] = { "state", "waves", "arenas", "cryst
 static long gWaveDraws;
 static int  gLastWaveMti = -1;
 
+// A float as C#'s "R" writes it: the fewest digits that read back as the same float
+static const char* fmtR(char* out, size_t size, float v)
+{
+	for (int prec = 1; prec <= 9; prec++) {
+		snprintf(out, size, "%.*g", prec, (double)v);
+		if (strtof(out, NULL) == v)
+			break;
+	}
+	return out;
+}
+
+// The level complete info as it's made, and each player's stats then: the oracle's AwardProbe lines
+static void printLevelCompleteInfo(const Scene* s)
+{
+	char t[32], winners[32] = "", kos[64] = "";
+	for (int id = 0; id < SCENE_MAX_PLAYERS; id++) {
+		if (s->levelCompleteStreakWinners & (1u << id))
+			snprintf(winners + strlen(winners), sizeof(winners) - strlen(winners), "%s%d", winners[0] ? "," : "", id);
+		if (s->levelCompleteKOs[id] != -1)
+			snprintf(kos + strlen(kos), sizeof(kos) - strlen(kos), "%s%d:%d", kos[0] ? " " : "", id, s->levelCompleteKOs[id]);
+	}
+	printf("  f%d LEVELCOMPLETE award %d winner %d time %s hits %d streak %d winners %s kos %s\n", gFrame,
+	       s->levelCompleteAward == AWARD_COUNT ? 11 : s->levelCompleteAward, s->levelCompleteAwardWinner,
+	       fmtR(t, sizeof(t), s->levelCompleteTime), s->levelCompleteHits, s->levelCompleteStreak,
+	       winners[0] ? winners : "-", kos);
+	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+		const Player* p = scenePlayerById(s, id);
+		if (!p) {
+			printf("  player %d: not in the scene\n", id);
+			continue;
+		}
+		char a[32], b[32], c[32];
+		printf("  player %d: defeated %d finalhit %d air %s sprint %s dodge 0 thrown %d damage %d pickups %d idle %s broken %d "
+		       "score %d\n", id, p->enemiesDefeated, p->finalHitOnBoss ? 1 : 0, fmtR(a, sizeof(a), p->timeInAir),
+		       fmtR(b, sizeof(b), p->timeSprinting), p->enemiesThrown, p->totalDamageTaken, p->totalPickupsCollected,
+		       fmtR(c, sizeof(c), p->totalTimeIdle), p->totalDestroyedObjects, p->score);
+	}
+}
+
 int main(int argc, char** argv)
 {
 	gPlayerSetLoader = loadSetForCutscene; // (radical mode's flash)
+	gLevelCompleteInfoHook = printLevelCompleteInfo;
 	if (argc < 7) {
 		fprintf(stderr, "usage: scene_test <romfsDir> <stage.stg> <level.lvl> <character> <trace.scn> <trace.rng> [frames] [-v]\n");
 		return 2;
@@ -1931,8 +1971,8 @@ reload:;
 		}
 	}
 	if (sc->levelCompleted)
-		printf("stats: hits %d streak %d kos %d score %d lives %d\n", sc->levelCompleteHits, sc->levelCompleteStreak,
-		       sc->levelCompleteKOs, pl.score, pl.lifeCount);
+		printf("stats: hits %d streak %d kos %d score %d lives %d\n", pl.totalHitCount, pl.longestStreak,
+		       pl.enemiesDefeated, pl.score, pl.lifeCount); // (P1's, as the oracle's line)
 	printf("ok: %d frames exact\n", frames);
 	return 0;
 }

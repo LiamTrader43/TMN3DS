@@ -2360,7 +2360,7 @@ void hudDrawOverlay(Hud* h, Scene* s, Player* pl, float drawX, float drawY)
 			bool flash = fmodf(pl->hudSpawnIDShowTimer, 0.4f) < 0.2f;
 			u32 base = settingColor(pl->pf->infoSpawnIDBaseColor), fl = settingColor(pl->pf->infoSpawnIDFlashColor);
 			u32 c1 = flash ? base : kBlack, c2 = flash ? fl : base;
-			char overlay[24]; // (its number: "Bubbleoverlayp" + PlayerID + 1)
+			char overlay[32]; // (its number: "Bubbleoverlayp" + PlayerID + 1)
 			snprintf(overlay, sizeof(overlay), "Bubbleoverlayp%d", pl->playerId + 1);
 			const char* anims[3] = { "Bubbleunderlay", "Bubbleframe", overlay };
 			u32 colors[3] = { c1, kWhite, c2 };

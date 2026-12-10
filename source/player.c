@@ -149,7 +149,9 @@ PlayerCarry playerSaveCarry(const Player* p)
 	                      p->score, p->comboPoints, p->totalHitCount, p->longestStreak, p->enemiesDefeated,
 	                      p->comboPointsExpirationTimer, p->timeInAir, p->timeSprinting, p->loadedMutationIndex,
 	                      p->activeMutationIndex, m ? p->c.hp : p->mutationHP, m ? p->c.maxHP : p->mutationMaxHP,
-	                      false, p->c.pbSpeedFactor, p->isDoingQuickStand, p->maxNPStacks, p->powerLevel };
+	                      false, p->c.pbSpeedFactor, p->isDoingQuickStand, p->maxNPStacks, p->powerLevel,
+	                      p->enemiesThrown, p->totalDamageTaken, p->totalPickupsCollected, p->totalDestroyedObjects,
+	                      p->totalTimeIdle, p->finalHitOnBoss };
 }
 
 // Player.LoadPlayerInfo in story mode: the unlocks of the power levels the hero has (else its arcade ones)
@@ -187,6 +189,12 @@ void playerApplyCarry(Player* p, const PlayerCarry* k)
 	p->comboPointsExpirationTimer = k->comboPointsExpirationTimer;
 	p->timeInAir = k->timeInAir;
 	p->timeSprinting = k->timeSprinting;
+	p->enemiesThrown = k->enemiesThrown;
+	p->totalDamageTaken = k->totalDamageTaken;
+	p->totalPickupsCollected = k->totalPickupsCollected;
+	p->totalDestroyedObjects = k->totalDestroyedObjects;
+	p->totalTimeIdle = k->totalTimeIdle;
+	p->finalHitOnBoss = k->finalHitOnBoss;
 	if (k->keepsPushback) {
 		p->c.pbSpeedFactor = k->pushbackSpeedFactor;
 		p->isDoingQuickStand = k->isDoingQuickStand;
@@ -1985,6 +1993,8 @@ static void stateIdle(Ctx* c, int step, float dt)
 	}
 	case STEP_TICK:
 		charUpdateHandleRunToIdle(&p->c, ch->idleAnim);
+		if (!p->currentCutscene)
+			p->totalTimeIdle += dt;
 		if (!p->htp.active && !mutApplied(p)) { // (not a How To Play's player, not mutated)
 			p->idleWaitTimer -= dt;
 			if (p->idleWaitTimer <= 0) {
@@ -4246,6 +4256,9 @@ void playerStartGame(Player* p)
 	p->comboPoints = 0;
 	p->comboPointsExpirationTimer = 0;
 	p->totalHitCount = p->longestStreak = p->enemiesDefeated = 0;
+	p->finalHitOnBoss = false;
+	p->timeInAir = p->timeSprinting = p->totalTimeIdle = 0;
+	p->enemiesThrown = p->totalDamageTaken = p->totalPickupsCollected = p->totalDestroyedObjects = 0;
 }
 
 // State 73: the level is complete; it celebrates (its body out of the way) until the level ends.
@@ -9353,6 +9366,10 @@ static bool cvtHurt(Character* ch, Scene* s, const DamageInfo* d)
 		if (s->difficulty != 0) // (kept on easy)
 			setNP(p, 0);
 		p->htp.hasBeenHurt = true;
+		if (d && d->valid) { // (a DamageInfoEx's: GetDamage, the setter clamping the total to 0..999999)
+			int total = p->totalDamageTaken + (int)charGetDamage(d, ch);
+			p->totalDamageTaken = total < 0 ? 0 : total > 999999 ? 999999 : total;
+		}
 		if (ch->state == PLAYER_STATE_TAUNT) // (still in it: the hurt state comes next)
 			achievementUnlock(ACH_COME_ON);
 		if (playerHasStatusEffect(p, PLAYER_STATUS_ULTRA_RAD)) { // (message 143: hurt, the Ultra Rad perk is lost)
@@ -9423,17 +9440,149 @@ static void objPostTick(SceneObject* o, Scene* s, float dt);
 static void objVisibility(SceneObject* o, Scene* s);
 static void objTickFreezeFrame(SceneObject* o, Scene* s, float dt);
 
-// Player.OnLevelCompleted (arcade mode): the level's reward for the difficulty, the award's bonus to its winner,
-// then celebrate. (Alone, the award winner is the player whenever an award is valid: here, having defeated enemies;
-// level 1 can't be completed without.)
+// ---- The level complete's award (GameInfo) ----
+
+void (*gLevelCompleteInfoHook)(const Scene* s);
+
+// GameInfo.AWARD_RANK_INFO: the stat each award ranks players by (an int, a float or a bool), the greatest's (the
+// pacifist teammate's: the least's)
+typedef struct {
+	enum { RANK_INT, RANK_FLOAT, RANK_BOOL } kind;
+	int   i;
+	float f;
+} AwardRank;
+
+static AwardRank awardRank(const Player* p, int type)
+{
+	switch (type) {
+	case AWARD_MOST_ENEMIES_DEFEATED:
+	case AWARD_MOST_PACIFIST_TEAMMATE:     return (AwardRank){ RANK_INT, p->enemiesDefeated, 0 };
+	case AWARD_FINAL_HIT_ON_BOSS:          return (AwardRank){ RANK_BOOL, p->finalHitOnBoss, 0 };
+	case AWARD_MOST_TIME_IN_AIR:           return (AwardRank){ RANK_FLOAT, 0, p->timeInAir };
+	case AWARD_MOST_TIME_SPRINTING:        return (AwardRank){ RANK_FLOAT, 0, p->timeSprinting };
+	case AWARD_MOST_TIME_DODGING:          return (AwardRank){ RANK_FLOAT, 0, 0 }; // (TimeDodging: nothing adds to it)
+	case AWARD_MOST_ENEMIES_THROWN:        return (AwardRank){ RANK_INT, p->enemiesThrown, 0 };
+	case AWARD_MOST_DAMAGE_TAKEN:          return (AwardRank){ RANK_INT, p->totalDamageTaken, 0 };
+	case AWARD_MOST_PICKUPS_COLLECTED:     return (AwardRank){ RANK_INT, p->totalPickupsCollected, 0 };
+	case AWARD_MOST_TIME_SPENT_MEDITATING: return (AwardRank){ RANK_FLOAT, 0, p->totalTimeIdle };
+	default:                               return (AwardRank){ RANK_INT, p->totalDestroyedObjects, 0 };
+	}
+}
+
+// GameInfo.IsValidAwardRank: the greatest's needs more than 0 (true); the least's, any
+static bool awardRankValid(int type, const Player* p)
+{
+	if (!p)
+		return false;
+	if (type == AWARD_MOST_PACIFIST_TEAMMATE)
+		return true;
+	AwardRank r = awardRank(p, type);
+	return r.kind == RANK_FLOAT ? r.f > 0 : r.i > 0;
+}
+
+// IComparable.CompareTo (int's, bool's, float's: NaN below everything)
+static int rankCompareTo(AwardRank a, AwardRank b)
+{
+	if (a.kind == RANK_FLOAT) {
+		if (a.f < b.f)
+			return -1;
+		if (a.f > b.f)
+			return 1;
+		if (a.f == b.f)
+			return 0;
+		return isnan(a.f) ? (isnan(b.f) ? 0 : -1) : 1;
+	}
+	return a.i < b.i ? -1 : a.i > b.i ? 1 : 0;
+}
+
+// GameInfo.CompareAwardRank
+static int compareAwardRank(int type, const Player* a, const Player* b)
+{
+	if (!a || !b)
+		return -1;
+	int c = rankCompareTo(awardRank(a, type), awardRank(b, type));
+	return type == AWARD_MOST_PACIFIST_TEAMMATE ? -c : c;
+}
+
+// GameInfo.IsValidAwardType: some player in the scene can have it
+static bool awardTypeValid(const Scene* s, int type)
+{
+	for (int id = 0; id < sceneSessionPlayers(s); id++) // (PlayerManager's players)
+		if (awardRankValid(type, scenePlayerById(s, id)))
+			return true;
+	return false;
+}
+
+void playersCreateLevelCompleteInfo(Scene* s)
+{
+	int n = sceneSessionPlayers(s);
+	// PickAward: the valid award nearest a random number (an earlier one on a tie)
+	int random = sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
+	int award = AWARD_COUNT;
+	for (int t = 0; t < AWARD_COUNT; t++)
+		if (awardTypeValid(s, t) && (award == AWARD_COUNT || abs(t - random) < abs(award - random)))
+			award = t;
+	// PickAwardWinner: the best rank; a tie goes against the winner so far when it's nearer the tie-breaker's index
+	int winner = -1;
+	if (award != AWARD_COUNT) {
+		int tieBreaker = sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, n - 1);
+		const Player* best = NULL;
+		int bestIndex = -1;
+		for (int i = 0; i < n; i++) {
+			const Player* p = scenePlayerById(s, i);
+			if (!p || !awardRankValid(award, p))
+				continue;
+			bool take = true;
+			if (best) {
+				int c = compareAwardRank(award, best, p);
+				if (c == 0) {
+					int a = abs(bestIndex - tieBreaker), b = abs(i - tieBreaker);
+					c = a < b ? -1 : a > b ? 1 : 0;
+				}
+				take = c < 0;
+			}
+			if (take) {
+				best = p;
+				bestIndex = i;
+			}
+		}
+		winner = best ? best->playerId : -1;
+	}
+	// GetTotalHitCount, GetLongestHitStreakInfo, and each player's KOs
+	s->levelCompleteInfo = true;
+	s->levelCompleteTime = s->timeInStage;
+	s->levelCompleteAward = award;
+	s->levelCompleteAwardWinner = winner;
+	s->levelCompleteHits = 0;
+	s->levelCompleteStreak = 0;
+	s->levelCompleteStreakWinners = 0;
+	for (int i = 0; i < SCENE_MAX_PLAYERS; i++)
+		s->levelCompleteKOs[i] = -1;
+	for (int id = 0; id < n; id++) {
+		const Player* p = scenePlayerById(s, id);
+		if (!p)
+			continue;
+		s->levelCompleteHits += p->totalHitCount;
+		if (p->longestStreak > s->levelCompleteStreak) {
+			s->levelCompleteStreak = p->longestStreak;
+			s->levelCompleteStreakWinners = (uint8_t)(1u << id);
+		} else if (p->longestStreak == s->levelCompleteStreak && s->levelCompleteStreak > 0) {
+			s->levelCompleteStreakWinners |= (uint8_t)(1u << id);
+		}
+		if (id < SCENE_MAX_PLAYERS)
+			s->levelCompleteKOs[id] = p->enemiesDefeated;
+	}
+	if (gLevelCompleteInfoHook)
+		gLevelCompleteInfoHook(s);
+}
+
+// Player.OnLevelCompleted: the level's reward (story: for each life left; arcade: the difficulty's), the award's bonus
+// to its winner, then celebrate (with the voice: the award's winner; no award, the local host player).
 static void onLevelCompleted(Player* p, Scene* s)
 {
-	// (GameInfo.CreateLevelCompleteInfo, made just before)
 	s->levelCompleted = true;
-	s->levelCompleteTime = s->timeInStage;
-	s->levelCompleteHits = p->totalHitCount;
-	s->levelCompleteStreak = p->longestStreak;
-	s->levelCompleteKOs = p->enemiesDefeated;
+	if (!s->levelCompleteInfo) // (survival's message: none made)
+		s->levelCompleteTime = s->timeInStage;
 	int difficulty = s->difficulty < 0 ? 0 : s->difficulty > 2 ? 2 : s->difficulty;
 	// (survival: GameMode.Survival has no level reward, and SurvivalManager sends message 74 without the info, so no
 	// award either: an arena's clear scores nothing)
@@ -9442,11 +9591,14 @@ static void onLevelCompleted(Player* p, Scene* s)
 			playerIncrementScore(p, gSettings.levelCompleteScorePerLifeReward * p->lifeCount);
 		else
 			playerIncrementScore(p, gSettings.arcadeLevelCompleteScoreReward[difficulty]);
-		if (p->enemiesDefeated > 0)
-			playerIncrementScore(p, gSettings.specialRewardScoreBonus);
 	}
+	if (s->levelCompleteInfo && s->levelCompleteAward != AWARD_COUNT && s->levelCompleteAwardWinner == p->playerId)
+		playerIncrementScore(p, gSettings.specialRewardScoreBonus);
 	p->shouldCelebrate = true;
-	p->shouldCelebrateWithVO = true; // (the local host player: there are no award winners alone)
+	if (s->levelCompleteInfo && s->levelCompleteAwardWinner >= 0)
+		p->shouldCelebrateWithVO = p->playerId == s->levelCompleteAwardWinner;
+	else
+		p->shouldCelebrateWithVO = p->playerId == 0; // (PlayerManager.LocalHostPlayer: P1's, on both systems)
 }
 
 // The HUD over the player, as Player.Tick keeps it: the 1-UP's time, the special attack reminder (stage 1 and 2's:

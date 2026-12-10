@@ -659,9 +659,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 	if (a->kind == CS_SURVIVAL_GENERATE_PORTALS && gSurvival) // (message 128)
 		survivalMessage(gSurvival, 128, 0);
 	if (a->kind == CS_LEVEL_COMPLETE) { // (DoLevelCompleteActionCutsceneAction: its animation, then message 74)
-		// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the message.
-		sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
-		sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, sceneSessionPlayers(s) - 1); // (PlayerManager's players)
+		playersCreateLevelCompleteInfo(s); // (GameInfo.CreateLevelCompleteInfo: the award, its winner, for the message)
 		sceneBroadcast(s, NULL, MSG_LEVEL_COMPLETE, NULL);
 		challengesLevelCompleted(s); // (and the stage's challenges)
 	}

@@ -536,7 +536,15 @@ static void statePreDeath(Breakable* b, Scene* s, int step, float dt)
 		}
 		charStartPreDeath(c, s);
 		b->deathInstigator = c->currentHit.valid ? attackResultInstigator(&c->currentHit) : NULL;
-		// (The player's destroyed-objects count only feeds the stats.)
+		{ // (the player who broke it, or behind the projectile that did: whoever deflected it, else its owner)
+			SceneObject* by = b->deathInstigator;
+			if (by && by->kind == OBJ_PROJECTILE) {
+				const Projectile* pr = (const Projectile*)by;
+				by = pr->deflector && pr->deflector->kind == OBJ_PLAYER ? pr->deflector : pr->owner;
+			}
+			if (by && by->kind == OBJ_PLAYER)
+				((Player*)by)->totalDestroyedObjects++;
+		}
 		processPickup(b, s, BREAKABLE_EVENT_PRE_DEATH);
 		processAttackOnDeath(b, s, BREAKABLE_EVENT_PRE_DEATH);
 		processAttack2(b, s, BREAKABLE_EVENT_PRE_DEATH);

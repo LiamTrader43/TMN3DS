@@ -1957,6 +1957,8 @@ static void bossStateOutro(Enemy* e, Scene* s, int step, float dt)
 	case STEP_CONSTRUCTOR: {
 		e->c.canBeHurt = false;
 		e->c.canDoDamage = false;
+		if (e->koInstigator) // (the player who finished it: the award's)
+			e->koInstigator->finalHitOnBoss = true;
 		SceneObject* o = sceneFindByName(s, BD(e)->outroCutsceneObjectName);
 		if (o)
 			sceneSetActive(s, o, true);
@@ -2622,10 +2624,9 @@ static void bossStateKO(Enemy* e, Scene* s, int step, float dt)
 		if (BD(e)->midBoss || (gSurvival && !allowOutroInSurvival(e)))
 			e->isActiveInWave = false;
 		if (allBossesDeathCompleted(s) && !BD(e)->midBoss && (!gSurvival || allowOutroInSurvival(e))) {
-			// GameInfo.CreateLevelCompleteInfo picks the award (and its winner) for the level complete message.
 			if (!gSurvival && !isSuperShredder(e)) { // (DelayLevelComplete: Super Shredder's outro cutscene sends it)
-				sceneRandomInt(s, "GameInfo.PickAward", 0, 10);
-				sceneRandomInt(s, "GameInfo.PickAwardWinner", 0, sceneSessionPlayers(s) - 1); // (PlayerManager's players)
+				// GameInfo.CreateLevelCompleteInfo: the award (and its winner) for the level complete message
+				playersCreateLevelCompleteInfo(s);
 				sceneBroadcast(s, &e->c.obj, MSG_LEVEL_COMPLETE, NULL);
 				challengesLevelCompleted(s); // (the stage's challenges hear it too, as from a cutscene's)
 			}

@@ -172,6 +172,8 @@ static void despawn(Pickup* p)
 static void completePickup(Pickup* p, bool canDespawn)
 {
 	if (!p->hasApplied) {
+		if (p->targetPlayer)
+			p->targetPlayer->totalPickupsCollected++;
 		if (p->targetPlayer || p->isAnonymous)
 			applyPickupEffect(p);
 		p->hasApplied = true;

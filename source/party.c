@@ -8,7 +8,7 @@
 #include "playlog.h"
 
 #define PARTY_MAGIC    0x4C4E4D54u       // "TMNL"
-#define COOP_BUILD     TMN_VERSION " c4" // (raised when what the 3DSes send each other, or the game they play in step, changes)
+#define COOP_BUILD     TMN_VERSION " c5" // (raised when what the 3DSes send each other, or the game they play in step, changes)
 #define MSG_STATE      1                 // a member's panel, sent every update
 #define MSG_START      2                 // the host's game: every member starts it
 #define MSG_KICK       3                 // the host's: leave the party

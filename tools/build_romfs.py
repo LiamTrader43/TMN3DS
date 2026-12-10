@@ -222,7 +222,12 @@ STRINGS = {
         "optnHoldButton", "optnForcePalette", "mnuSprintOnAnalogFlick", "mnuAutoBackAttack", "mnuResetToDefaults",
         "mnuConfirmResetToDefaults"] + [
         "mnuMove" + m + k for m in MOVES for k in ("Name", "Details", "ExtraInfo")],
-    "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS],
+    # (and the level complete screen's awards: CompletionHUD's mnuCompletionScreen{AwardType}Title / Desc)
+    "GameStrings": ["txtManholeMessage" + c for c in CHARACTERS] + [
+        "mnuCompletionScreen%s%s" % (a, k) for a in (
+            "MostEnemiesDefeated", "FinalHitOnBoss", "MostTimeInAir", "MostTimeSprinting", "MostTimeDodging",
+            "MostEnemiesThrown", "MostDamageTaken", "MostPickupsCollected", "MostTimeSpentMeditating",
+            "MostPacifistTeammate", "MostObjectsBroken") for k in ("Title", "Desc")],
     # The How To Play's: its HUD's texts and notes, its hold to skip, each sequence's controls
     "HowToPlayStrings": ["mnuHowToPlay", "mnuHowToProgress", "mnuHowToConsumesNinjaPower", "mnuHowToReplenishesNinjaPower",
                          "mnuHowToCostsHealthPoints", "mnuHowToReceivesHealthPoints", "mnuHowToRequiresNinjaPower",
