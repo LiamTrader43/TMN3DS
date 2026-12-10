@@ -1502,13 +1502,11 @@ static void dashFree(void);
 static bool dashThere(void);
 static void dashShow(bool visible, bool canCreate, int difficulty);
 static bool dashHasFocus(void);
-static void dashFindPlayers(void);
 static void dashLeaving(void);
 static bool dashTick(u32 down, bool active);
 static void dashDraw(void);
 static void partyName(const char* in, char* out, size_t size);
 static void drawButtonText(const ButtonGlyph* g, const char* text, float x, float y, int alignment, u32 outline);
-static const ButtonGlyph* dashGlyphL(void);
 
 // ---- The character select (CharacterSelect: the player's CharacterSelectionPanel, panel 0; in a party, the host's panel
 // 0 and the guest's panel 1) ----
@@ -2041,7 +2039,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	if (waiting >= 0)
 		c[waiting].visible = false;
 	if (findPlayers >= 0)
-		c[findPlayers].visible = false; // (Find Players: drawn at the 3DS screen's bottom, with a party to find)
+		c[findPlayers].visible = false; // (Find Players: not on the 3DS, where the dash's Join Friends (Y) finds parties)
 	c[panelAnim].visible = false;
 	c[selectHero].visible = false;
 	c[bg].visible = false;
@@ -2157,11 +2155,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		bool dashFocus = party && dashHasFocus();
 		bool inputEnabled = ticked && intro == INTRO_DONE && !gCtx.switching && !toDimensionSkip && !dashFocus &&
 		                    !(party && partyStarting());
-		// (CharacterSelect.Tick: the Find Players button, with no party; StateSelect: LB)
-		bool canFind = party && partyState() == PARTY_OFFLINE && inputEnabled;
-		if (canFind && (down & KEY_L)) {
-			dashFindPlayers();
-		} else if (inputEnabled && online && (down & KEY_A) && p->state == PANEL_READY) {
+		// (CharacterSelect.Tick's Find Players button (LB) isn't on the 3DS: the dash's Join Friends (Y) finds parties)
+		if (inputEnabled && online && (down & KEY_A) && p->state == PANEL_READY) {
 			// (Accept: the host's, everyone ready. The game would start with the party's places still free, others joining
 			// later; here it's played by the ones who are in it as it starts, so it waits for them)
 			if (partyIsHost() && partyCount() == 2 && o->state == PANEL_READY && partyMember(1)->ready)
@@ -2250,8 +2245,6 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		menuDraw(m, ox, oy);
 		if (intro == INTRO_DONE && !dashFocus) // (ButtonDisplay.ActiveButtons: Accept and Cancel from the panels' arrival on)
 			drawButtonPrompts(true);
-		if (canFind) // (ButtonFindPlayers, at the bottom of the 3DS's screen as it's at the game's)
-			drawButtonText(dashGlyphL(), str("mnuFindPlayers"), (float)SCREEN_W / 2, (float)SCREEN_H - 9, 1, C2D_Color32(0, 80, 208, 255));
 		if (party)
 			dashDraw();
 		if (intro == INTRO_FLASH_WHITE) // (CharacterSelect.Render: the white flash)

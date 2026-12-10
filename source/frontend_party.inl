@@ -4,7 +4,7 @@
 //
 // The party's the 3DS's local wireless (party.c), so of the game's dash there's what that has: no account to sign in to,
 // no invites, party codes or cross-play, and no public or private parties (Create party makes it at once: no SelectMode).
-// Join Friends and the character select's Find Players both list the parties nearby. The panel's at the 3DS screen's
+// Join Friends lists the parties nearby (the character select has no Find Players here). The panel's at the 3DS screen's
 // left edge, as it's at the game's; its lists are as far from the top as the game's, its messages 15 px up, in the
 // middle (the game's screen is 30 px higher).
 
@@ -33,7 +33,6 @@ static struct {
 	float       width;
 	int         mainSelection, playerSelection, gameSelection, gameBase;
 	int         members;        // (the party's, as the list has them)
-	bool        jumpToSearch, fromFind; // (StartSearch: the character select's Find Players; its back closes the panel)
 	bool        listed;         // (the search's done)
 	float       refreshTimer;
 } gDash;
@@ -256,15 +255,6 @@ static void dashChange(int state) // (FSM.ChangeState: the state's end, UpdateVi
 	}
 }
 
-// MultiplayerDash.StartSearch: the character select's Find Players
-static void dashFindPlayers(void)
-{
-	if (!gDash.visible || gDash.state != DASH_HIDDEN)
-		return;
-	gDash.jumpToSearch = gDash.fromFind = true;
-	dashChange(DASH_SHOW);
-}
-
 // The menu behind switching to another context (ContextManager.Loading): the panel out
 static void dashLeaving(void)
 {
@@ -314,10 +304,8 @@ static bool dashTick(u32 down, bool active)
 	int party = partyState();
 	switch (gDash.state) {
 	case DASH_HIDDEN:
-		if (gDash.visible && (down & KEY_Y)) {
-			gDash.jumpToSearch = gDash.fromFind = false;
+		if (gDash.visible && (down & KEY_Y))
 			dashChange(DASH_SHOW);
-		}
 		break;
 	case DASH_SHOW:
 	case DASH_HIDE: {
@@ -336,8 +324,7 @@ static bool dashTick(u32 down, bool active)
 		else if (party == PARTY_CREATING)
 			dashChange(DASH_CREATING);
 		else
-			dashChange(gDash.jumpToSearch ? DASH_JOIN_GAME : DASH_MAIN);
-		gDash.jumpToSearch = false;
+			dashChange(DASH_MAIN);
 		break;
 	}
 	case DASH_MAIN:
@@ -350,10 +337,8 @@ static bool dashTick(u32 down, bool active)
 			if (gDash.mainSelection == DASH_ITEM_CREATE) {
 				partyCreate(gDash.difficulty);
 				dashChange(DASH_CREATING);
-			} else {
-				gDash.fromFind = false;
+			} else
 				dashChange(DASH_JOIN_GAME);
-			}
 		} else if (down & KEY_B) {
 			playSound("Menus\\MainMenu_Back");
 			dashChange(DASH_HIDE);
@@ -416,7 +401,7 @@ static bool dashTick(u32 down, bool active)
 			dashSearch();
 		} else if (down & KEY_B) {
 			playSound("Menus\\MainMenu_Back");
-			dashChange(gDash.fromFind ? DASH_HIDE : DASH_MAIN);
+			dashChange(DASH_MAIN);
 		}
 		break;
 	}
@@ -653,5 +638,3 @@ static void dashDraw(void)
 		drawPromptRow(p, n, "NutshellNewsOutline", DASH_BUTTON_COLOR);
 	}
 }
-
-static const ButtonGlyph* dashGlyphL(void) { return &gDash.l; }
