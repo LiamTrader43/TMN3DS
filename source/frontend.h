@@ -66,6 +66,22 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
 // The game over in story mode (GameOverMenu's GameOver state with its list): 0 Retry, 1 Go to Map, 2 Select Hero,
 // 3 Quit to Menu, -1 the app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendStoryGameOver(C3D_RenderTarget* top);
+// A story co-op game's game over menu (NULL: none): its buttons each frame from the lockstep (the host's, as every 3DS has
+// them: GameOverMenu's IsHost), the frame waiting till they're in (0); the co-op game over (-1): the menu gives up, -2
+void frontendSetCoopInput(int (*step)(u32* down));
+// (a story begun: what goes back to the character select from here (the map's party, co-op's Select Hero) continues it,
+// not a new one)
+void frontendStoryStarted(void);
+// The world map's multiplayer dash (story mode, one player on the map): Y's "Party Up" at the bottom left, the panel to
+// make a party or join one. mapDashOpen loads it (false: no dash data); mapDashTick each frame after the map's (`active`:
+// the map takes input), true once the party's two (this 3DS joined one, or one joined its party: the party's character
+// select next); mapDashHasFocus: the map gets no input meanwhile (WorldMap.DisableInput); mapDashDraw over the map;
+// mapDashClose before the map's menus go (stage: into a stage, a party still waiting left).
+bool mapDashOpen(int difficulty);
+bool mapDashTick(u32 down, bool active);
+bool mapDashHasFocus(void);
+void mapDashDraw(void);
+void mapDashClose(bool stage);
 // SurvivalResultsMenu (Menu/Project/SurvivalResults) after a survival run, the run gone: the hero's crystals counted up
 // from what it had before the run to what it has now (its survival power level going up with them: their unlock
 // banners), the run's score and time, then Try Again or Abandon. 0 Try Again, 1 Abandon, -1 the app is closing. Loads

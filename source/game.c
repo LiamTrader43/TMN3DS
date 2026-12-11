@@ -87,6 +87,8 @@ static Player gPlayers[SCENE_MAX_PLAYERS];
 #define gPlayer gPlayers[0]
 static int gPlayerCount = 1;
 static GameCoop*   gCoop;            // (a local wireless co-op game's; NULL: one player on this 3DS)
+// (co-op, the last level's endings starting: CutsceneContext.DisconnectOnStart, each 3DS's own game from there)
+static bool        gCoopParting;
 static const char* gSecondPlayerSet; // (co-op: P2's animation set, its sound bank loaded beside P1's)
 // A player's palette: its own (a co-op game's players), else P1's
 static int paletteOf(const Player* p)
@@ -98,15 +100,19 @@ static int gDifficulty = 1;
 // GameInfo.GameMode: Story (a stage from the world map), else Arcade
 static bool gStory;
 // Story mode: the hero playing (its HeroInfo in the save: the player's score and power level are its)
-static SaveHero* gStoryHero;
+// Story mode: each player's save (PlayerInfo.Save) and its hero (the character the player picked). One player: this 3DS's
+// own save. Co-op: the other 3DS's player's is the copy of its save the party brought. The game changes every player's
+// save alike (MainHUD's GetUniquePlayerSaves, ChallengeInfo's and the pickups' Scene2d.Players), so on both 3DSes the
+// copies change as the real ones do; each 3DS writes only its own.
+static SaveGame* gStorySaves[SCENE_MAX_PLAYERS];
+static SaveHero* gStoryHeroes[SCENE_MAX_PLAYERS];
 // Story mode: the stage's name (StageData.Name: "StageNN") and its challenges
 static char       gStoryStage[16];
 static Challenges gChallenges;
 
 // SaveGame.IsSideMissionCameoFreed / IsSideMissionCollectiblePickedUp (by its GUID, in any stage's record)
-static bool storyPickupFound(int kind, const uint8_t guid[16])
+static bool storyPickupInSave(const SaveGame* s, int kind, const uint8_t guid[16])
 {
-	const SaveGame* s = saveGet();
 	for (int i = 0; i < s->levelCount; i++) {
 		const SaveLevelInfo* l = &s->levels[i];
 		if (kind == PICKUP_CAMEO_PICKUP ? saveHasGuid(l->cameos, l->cameoCount, (const SaveGuid*)guid)
@@ -116,25 +122,37 @@ static bool storyPickupFound(int kind, const uint8_t guid[16])
 	return false;
 }
 
+// (CameoPickup / SideMissionCollectible.Reset: not there once every player's save has it)
+static bool storyPickupFound(int kind, const uint8_t guid[16])
+{
+	for (int k = 0; k < gPlayerCount; k++)
+		if (!storyPickupInSave(gStorySaves[k], kind, guid))
+			return false;
+	return true;
+}
+
 // SaveGame.OnSideMissionCameoFreed / OnSideMissionCollectiblePickUp: in this stage's record (a collectible completing
 // its type: its side mission redeemable), saved
 static void storyPickupFind(int kind, const uint8_t guid[16])
 {
-	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
-	if (!l)
-		return;
-	if (kind == PICKUP_CAMEO_PICKUP)
-		saveAddGuid(l->cameos, &l->cameoCount, (const SaveGuid*)guid);
-	else if (saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid))
-		worldMapCollectibleFound(guid);
-	worldMapUpdatePickupStat(kind == PICKUP_CAMEO_PICKUP);
+	for (int k = 0; k < gPlayerCount; k++) { // (every player's save: ApplyPickupEffect's, CameoPickup's)
+		SaveGame* s = gStorySaves[k];
+		SaveLevelInfo* l = saveLevelInfoOrCreate(s, gStoryStage);
+		if (!l)
+			continue;
+		if (kind == PICKUP_CAMEO_PICKUP)
+			saveAddGuid(l->cameos, &l->cameoCount, (const SaveGuid*)guid);
+		else if (saveAddGuid(l->collectibles, &l->collectibleCount, (const SaveGuid*)guid))
+			worldMapCollectibleFound(s, guid);
+	}
+	worldMapUpdatePickupStat(kind == PICKUP_CAMEO_PICKUP); // (this 3DS's achievements)
 	saveWriteLater();
 }
 
 // ChallengeInfo.CheckAlreadyCompleted: this stage's record has it
 static bool storyChallengeSaved(const uint8_t guid[16])
 {
-	const SaveLevelInfo* l = saveLevelInfo(saveGet(), gStoryStage);
+	const SaveLevelInfo* l = saveLevelInfo(gStorySaves[0], gStoryStage); // (the host's, on every 3DS)
 	return l && saveHasGuid(l->challenges, l->challengeCount, (const SaveGuid*)guid);
 }
 
@@ -144,10 +162,13 @@ static Hud* gStoryHud; // (the HUD the challenges' popups go to)
 static void storyChallengeUpdate(void* ctx, const Challenge* c, bool completed)
 {
 	(void)ctx;
-	if (completed) {
-		SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), gStoryStage);
-		if (l && saveAddGuid(l->challenges, &l->challengeCount, (const SaveGuid*)c->data->id))
-			saveWriteLater();
+	if (completed) { // (OnChallengeCompleted: every player's save)
+		for (int k = 0; k < gPlayerCount; k++) {
+			SaveLevelInfo* l = saveLevelInfoOrCreate(gStorySaves[k], gStoryStage);
+			if (l)
+				saveAddGuid(l->challenges, &l->challengeCount, (const SaveGuid*)c->data->id);
+		}
+		saveWriteLater();
 	}
 	hudChallengeUpdate(gStoryHud, completed, completed ? c->data->completed : c->data->failed);
 }
@@ -161,19 +182,21 @@ static void storyPowerLevelUps(Player* p, Hud* hud)
 		                 : type == POWER_LEVEL_EXTRA_N_P ? gSettings.powerLevelUpNP
 		                 : type == POWER_LEVEL_EXTRA_LIFE ? gSettings.powerLevelUpLife : NULL;
 		if (desc)
-			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, desc, "");
+			hudPowerLevelUp(hud, p->pf->internalName, paletteOf(p), desc, "");
 		if (bonus == POWER_BONUS_SPECIAL_ATTACK_AIR)
-			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpAir, gSettings.powerLevelUpAirDesc);
+			hudPowerLevelUp(hud, p->pf->internalName, paletteOf(p), gSettings.powerLevelUpAir, gSettings.powerLevelUpAirDesc);
 		else if (bonus == POWER_BONUS_SPECIAL_ATTACK_DODGE)
-			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpDodge,
+			hudPowerLevelUp(hud, p->pf->internalName, paletteOf(p), gSettings.powerLevelUpDodge,
 			                gSettings.powerLevelUpDodgeDesc);
 		else if (bonus == POWER_BONUS_RADICAL_MODE)
-			hudPowerLevelUp(hud, p->pf->internalName, gPlayerPalette, gSettings.powerLevelUpRadical,
+			hudPowerLevelUp(hud, p->pf->internalName, paletteOf(p), gSettings.powerLevelUpRadical,
 			                gSettings.powerLevelUpRadicalDesc);
 	}
-	if (p->powerLevelUps > 0 && gStoryHero) {
-		gStoryHero->powerLevel = p->powerLevel;
-		statCatchUp(STAT_HEROES_MAXED_OUT, frontendHeroesMaxedOut(gSettings.powerLevelCount));
+	SaveHero* hero = gStoryHeroes[p->playerId];
+	if (p->powerLevelUps > 0 && hero) {
+		hero->powerLevel = p->powerLevel;
+		if (gStorySaves[p->playerId] == saveGet()) // (this 3DS's own player's: its achievements)
+			statCatchUp(STAT_HEROES_MAXED_OUT, frontendHeroesMaxedOut(gSettings.powerLevelCount));
 	}
 	p->powerLevelUps = 0;
 }
@@ -210,10 +233,17 @@ static void cinematicDone(const char* path)
 // The hero's score and power level kept in the save (HeroInfo's are the player's in the game: always the same)
 static void storyKeepHero(const Player* p)
 {
-	if (!gStory || !gStoryHero)
+	SaveHero* hero = gStory ? gStoryHeroes[p->playerId] : NULL;
+	if (!hero)
 		return;
-	gStoryHero->score = p->score;
-	gStoryHero->powerLevel = p->powerLevel;
+	hero->score = p->score;
+	hero->powerLevel = p->powerLevel;
+}
+
+static void storyKeepHeroes(void)
+{
+	for (int k = 0; k < gPlayerCount; k++)
+		storyKeepHero(&gPlayers[k]);
 }
 
 // MainHUD on message 74 in story mode: the stage's completion count up, its best time, saved (StageData.Name:
@@ -222,12 +252,14 @@ static void storyLevelCompleted(int stageNumber, float time)
 {
 	char name[16];
 	snprintf(name, sizeof(name), "Stage%02d", stageNumber);
-	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), name);
-	if (!l)
-		return;
-	l->completionCount++;
-	if (l->bestTime == -1 || l->bestTime > time) // (SaveGame.INVALID_TIME)
-		l->bestTime = time;
+	for (int k = 0; k < gPlayerCount; k++) { // (GetUniquePlayerSaves: every player's)
+		SaveLevelInfo* l = saveLevelInfoOrCreate(gStorySaves[k], name);
+		if (!l)
+			continue;
+		l->completionCount++;
+		if (l->bestTime == -1 || l->bestTime > time) // (SaveGame.INVALID_TIME)
+			l->bestTime = time;
+	}
 	saveWriteLater();
 }
 // BasicAnimatedGameObject.ShaderPaletteIndex's default, for objects without their own.
@@ -2864,7 +2896,7 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 		const char* n = strstr(stagePaths[stageIndex], "Stage_");
 		completionSetInfo(hud, &info, n ? atoi(n + 6) : 1);
 		if (s->story) { // (MainHUD on message 74 in story mode: the stage's completion count and best time saved)
-			storyKeepHero(pl);
+			storyKeepHeroes();
 			storyLevelCompleted(n ? atoi(n + 6) : 1, s->levelCompleteTime);
 		}
 		audioPlayMusic(gSettings.completionMusic, "", false, false, 1); // (MainHUD on message 74)
@@ -2915,7 +2947,10 @@ static int tickLevelEnd(Scene* s, Player* pl, const Hud* mainHud, CompletionHUD*
 		if (gContextSwitched) {
 			gContextSwitching = gContextSwitched = false;
 			audioStopMusic(1.5f);
-			readStageEnd(s->stageNumber, pl->pf->internalName);
+			// (LocalHostPlayer's character: in co-op this 3DS's player's)
+			readStageEnd(s->stageNumber, (gCoop ? &gPlayers[gCoop->local] : pl)->pf->internalName);
+			if (gCoop && gLastLevel) // (the last level's: OnEndStage's CutsceneContext.DisconnectOnStart)
+				gCoopParting = true;
 			// GameInfo.OnEndStage: the arcade's last level's achievements (ClassicCouch's needs more than one player),
 			// then the story's progress
 			if (gLastLevel && !gStory) {
@@ -4888,18 +4923,36 @@ static void playCredits(C3D_RenderTarget* top)
 
 // A cutscene in the CutsceneContext (holding START a second skips it): DoneLoading's fade in, its player's ticks (its
 // first starts it), then End: SwitchToContext(next, 1 s, black, the music faded), the cutscene held under the fade.
+static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
+static void coopBeginSession(GameCoop* coop, uint32_t session);
+static uint32_t gCoopCutscenes; // (co-op: the cutscenes played in step this game, each a lockstep session of its own)
+static bool     gNetMute;       // (gameCoopMute: this 3DS's buttons not in the step)
+
 static void playCutscene(C3D_RenderTarget* top, Ending* e)
 {
 	HoldToSkip skip;
 	holdToSkipReset(&skip);
 	gameContextStart(top);
+	// (co-op: in step on every 3DS, the host's hold skips it, as CutsceneContext.End's message from the host does)
+	GameCoop* coop = gCoop;
+	if (coop)
+		coopBeginSession(coop, 0x10000000u | gCoopCutscenes++);
 	while (aptMainLoop()) {
 		hidScanInput();
 #ifdef SURVIVAL_TEST
 		testScreen("cutscene");
 #endif
 		u32 held = hidKeysHeld();
-		bool skipTick = stageContextTick();
+		bool stepped = true;
+		if (coop) {
+			NetInput in[NET_MAX_PLAYERS];
+			int r = coopStep(coop, in);
+			if (r < 0) // (the other 3DS gone: the game's over, coop->ended says why)
+				break;
+			stepped = r > 0;
+			held = stepped ? in[0].held : 0;
+		}
+		bool skipTick = !stepped || stageContextTick();
 		if (!skipTick && !gContextSwitching) {
 			endingTick(e, FRAME_TIME);
 			holdToSkipTick(&skip, held, FRAME_TIME);
@@ -5656,10 +5709,14 @@ static void coopWaitLine(bool show)
 static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 {
 	gNetDown |= hidKeysDown();
+	if (gNetMute) // (this 3DS's buttons its own meanwhile: none in the step, none kept for after)
+		gNetDown = 0;
 	if (netplayWantsLocal(&gNet)) {
 		circlePosition cp;
 		hidCircleRead(&cp);
 		NetInput in = { hidKeysHeld(), gNetDown, cp.dx, cp.dy };
+		if (gNetMute)
+			in = (NetInput){ 0 };
 #ifdef COOP_SELFTEST
 		{ // (P1 the pattern; P2, the guest's, P1's half a second late, as the loopback's would be)
 			uint32_t f = gNet.have[gNet.local];
@@ -5721,6 +5778,57 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 	if (++gNetWaiting == 30)
 		coopWaitLine(true);
 	return 0;
+}
+
+// Co-op outside a stage (story mode's world map): its own lockstep session, alike on every 3DS (another number than any
+// stage load's), every player's first inputs empty
+static void coopBeginSession(GameCoop* coop, uint32_t session)
+{
+	netplayStart(&gNet, &coop->link, session, coop->local, coop->players, netNowMs());
+	gNetDown = 0;
+	gNetWaiting = 0;
+	gNetMute = false;
+}
+
+// (the world map: this 3DS's own Turtle Lair up, its player's buttons its own, empty ones in the step)
+void gameCoopMute(bool mute) { gNetMute = mute; }
+
+void gameCoopBegin(GameCoop* coop, uint32_t session)
+{
+	coop->ended = COOP_END_QUIT;
+	coopBeginSession(coop, session);
+}
+
+int gameCoopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS]) { return coopStep(coop, out); }
+
+// The last level's endings starting in co-op (CutsceneContext.DisconnectOnStart): the other 3DS told, this one's game
+// its own from here (its player's ending, skip, credits), *coop NULL, *parted the game's
+static void coopPart(GameCoop** coop, GameCoop** parted)
+{
+	if (!*coop || !gCoopParting)
+		return;
+	gCoopParting = false;
+	netplaySendQuit(&gNet);
+	playlogNote("co-op: the last level's endings, each 3DS's own (frame %u, packets %u in, %u out)", (unsigned)gNet.frame,
+	            (unsigned)gNet.packetsIn, (unsigned)gNet.packetsOut);
+	*parted = *coop;
+	*coop = NULL;
+	gCoop = NULL;
+	pauseSetWhose(PAUSE_ALONE);
+}
+
+void gameCoopPrint(uint32_t frame, uint32_t print) { netplayPrint(&gNet, frame, print); }
+
+void gameCoopLeave(void) { netplaySendQuit(&gNet); }
+
+// (a co-op menu's buttons: the host's from the lockstep)
+static GameCoop* gCoopMenu;
+static int coopMenuStep(u32* down)
+{
+	NetInput in[NET_MAX_PLAYERS];
+	int r = coopStep(gCoopMenu, in);
+	*down = r > 0 ? in[0].down : 0;
+	return r;
 }
 
 // Every player out (MainHUD.ShouldGameOver): each one in the scene KO'd with no lives left, none still to come in with
@@ -5788,6 +5896,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (story)
 		story->ended = STORY_END_QUIT;
+	for (int k = 0; k < SCENE_MAX_PLAYERS; k++) { // (each player's save: this 3DS's own, the other's the party's copy)
+		gStorySaves[k] = coop && k != local && coop->saves[k] ? coop->saves[k] : saveGet();
+		gStoryHeroes[k] = NULL;
+	}
 	gPickupStoryFound = story ? storyPickupFound : NULL; // (the save's cameos and collectibles)
 	gPickupStoryFind = story ? storyPickupFind : NULL;
 	if (story)
@@ -5835,7 +5947,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		snprintf(want, sizeof(want), "Stage_%02d/", story->stage);
 		stageIndex = findStageIndex(stagePaths, stageCount, want);
 		if (story->intro)
-			playStoryIntro(top);
+			playStoryIntro(top); // (co-op: in step; the other 3DS gone meanwhile, the game's over: coop->ended)
 	} else if (coop) { // (the party's stage; no story intro: each 3DS's would end when its player skipped it)
 		char want[16];
 		snprintf(want, sizeof(want), "Stage_%02d/", coop->stage);
@@ -5874,6 +5986,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	Scene* scene = &gScenes[0];
 	StageCamera* cam = &gCams[0];
 	bool stageLoaded = false, loaded = false, overlay = false, needLoad = true, quit = false, hasLevel = false;
+	if (coop && coop->ended != COOP_END_QUIT) // (lost during the story intro: no stage)
+		quit = true;
 	bool stats = false; // (the bottom screen's numbers: shown only when the debug menu turns them on)
 	int sweep = -1;           // (the memory sweep: the stage entry it's on; -1: none)
 	float sweepTime = 0;
@@ -5899,6 +6013,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	// 11 the credits, 14-15 the game over.
 	int hudState = 0;
 	bool postCreditStarted = false;
+	GameCoop* parted = NULL; // (co-op: the game left at the last level's endings, each 3DS's own from there)
+	gCoopParting = false;
 	int logWriteIn = 0; // (paused frames until the playtest log's written out)
 
 	while (!quit && aptMainLoop()) {
@@ -6063,10 +6179,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							if (gPlayerCount > 1)
 								gScenes[r].sessionPlayerCount = gPlayerCount;
 						}
-						if (gStory) { // (the hero's power level and score: the save's)
-							SaveHero* h = saveHero(saveGet(), chr->name);
-							playerSetStoryProgress(pl, h ? h->powerLevel : 0, h ? h->score : 0);
-							gStoryHero = h;
+						for (int k = 0; gStory && k < gPlayerCount; k++) { // (each hero's power level and score: its player's save's)
+							SaveHero* h = saveHero(gStorySaves[k], chars.chars[characters[k]].name);
+							playerSetStoryProgress(&gPlayers[k], h ? h->powerLevel : 0, h ? h->score : 0);
+							gStoryHeroes[k] = h;
 						}
 						for (int k = 0; gArcadeInfo.carry && k < gPlayerCount; k++) {
 							gPlayers[k].score = gArcadeInfo.score[k];
@@ -6391,7 +6507,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				quit = true;
 				toTitle = true;
 				if (story) { // (the main menu, or the pause menu's Return to Map)
-					storyKeepHero(pl);
+					storyKeepHeroes();
 					saveWrite();
 					story->ended = quitToMap ? STORY_END_MAP : STORY_END_MAIN_MENU;
 				} else {
@@ -6490,7 +6606,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		if (!halted && contextSkip) {
 			// (ContextManager returned before the stage's tick: only the sounds' clock on, above)
 		} else if (!halted && hudState >= 6) {
-			u32 simHeld = coop ? netAll(netIn, true) : hidKeysHeld(); // (the frame's buttons for the game)
+			// (the frame's buttons for the game; co-op: the host's, the stage's cutscenes' skip being its alone,
+			// CutsceneContext.End's message from the host)
+			u32 simHeld = coop ? netIn[0].held : hidKeysHeld();
 #ifdef INPUT_RECORDER
 			{
 				RecInput rin = { simHeld, down, 0, 0 };
@@ -6500,6 +6618,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 #endif
 			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, false, simHeld,
 			                        stageIndex, stagePaths);
+			coopPart(&coop, &parted);
 			// (AudioManager.Tick: after the context's tick; a switch's last update handed over to the next context, its
 			// audio tick and frame after that one's load)
 			if (hudState == 10 || hudState == 11 || hudState == 15 || hudState == 16)
@@ -6528,8 +6647,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				playlogNote("credits over");
 				quit = true;
 				toTitle = true;
-				if (coop)
-					coop->ended = COOP_END_TITLE;
+				if (coop || parted)
+					(coop ? coop : parted)->ended = COOP_END_TITLE;
 				if (story) { // (CreditsMenu in story mode: the statue ending with every side mission completed, a hero
 				             // just unlocked's CharacterUnlockMenu, then the main menu)
 					if (saveGet()->completedSideCount >= 5)
@@ -6541,7 +6660,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 			if (hudState == 16) { // (story mode: GameInfo.OnEndStage's world map)
 				playlogNote("stage complete, %.1f s", scene->timeInStage);
-				storyKeepHero(pl);
+				storyKeepHeroes();
 				story->ended = STORY_END_COMPLETED;
 				quit = true;
 				continue;
@@ -6559,12 +6678,20 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				loaded = stageLoaded = false;
 				audioFreeBanks();
 				if (story) { // (GameOverMenu in story mode: Retry, Go to Map, Select Hero or Quit to Menu)
-					storyKeepHero(pl);
+					storyKeepHeroes();
 					saveWrite();
 					static const int kEnds[4] = { STORY_END_RETRY, STORY_END_MAP, STORY_END_SELECT_HERO,
 					                              STORY_END_MAIN_MENU };
+					if (coop) { // (the menu in step on every 3DS, the host's: a session of its own)
+						gCoopMenu = coop;
+						gameCoopBegin(coop, 0x20000000u | gNetSession);
+						frontendSetCoopInput(coopMenuStep);
+					}
 					int g = frontendStoryGameOver(top); // (its switch's last update: the next context's to finish)
+					frontendSetCoopInput(NULL);
 					story->ended = g >= 0 && g < 4 ? kEnds[g] : STORY_END_QUIT;
+					if (coop && g >= 0) // (the co-op game goes on: the map, the stage again...)
+						coop->ended = COOP_END_MENU;
 					quit = true;
 					continue;
 				}
@@ -6757,6 +6884,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// (MainHUD.ShowCompletionHUD: the screen's PauseOwner is the host's player, the only one whose A it takes)
 			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted,
 			                        ((coop ? netIn[0].down : simDown) & KEY_A) != 0, simHeld, stageIndex, stagePaths);
+			coopPart(&coop, &parted);
 #ifdef PLAYTEST
 			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
 			if (pl->lifeCount < 3)
@@ -6780,8 +6908,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (!scene->frozeThisFrame && !pausing) // (MainHUD.Tick: UpdateGoArrow unless paused)
 				goArrowUpdate(&gGo[scene - gScenes], scene, cam, hudState != 0 || scene->levelCompletionRequested,
 				              FRAME_TIME);
-			if (gStory) // (message 34's popups)
-				storyPowerLevelUps(pl, hud);
+			for (int k = 0; gStory && k < gPlayerCount; k++) // (message 34's popups: MainHUD's, for each player)
+				storyPowerLevelUps(&gPlayers[k], hud);
 			// MainHUD.Tick: not in a freeze frame (Scene2d.TickFreezeFrame returns before the HUD's tick)
 			if (!scene->frozeThisFrame) {
 				u32 p1Down = coop ? netIn[0].down : simDown; // (each HUD's prompts flash with its own player's buttons)
@@ -7037,8 +7165,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	}
 	if (paused)
 		pauseClose();
+	// (story mode: a stage over, the co-op game goes on, to the map or the stage again: the other 3DS not told it's left)
+	bool storyGoesOn = story && coop && (coop->ended == COOP_END_QUIT || coop->ended == COOP_END_MENU) &&
+	                   (story->ended == STORY_END_COMPLETED || story->ended == STORY_END_MAP ||
+	                    story->ended == STORY_END_RETRY || story->ended == STORY_END_SELECT_HERO);
 	if (coop) { // (the other 3DS told, if it's still there)
-		netplaySendQuit(&gNet);
+		if (!storyGoesOn)
+			netplaySendQuit(&gNet);
 		playlogNote("co-op: over (%d) at frame %u, packets %u in, %u out", coop->ended, (unsigned)gNet.frame,
 		            (unsigned)gNet.packetsIn, (unsigned)gNet.packetsOut);
 	}

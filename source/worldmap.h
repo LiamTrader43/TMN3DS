@@ -6,6 +6,7 @@
 #include <citro2d.h>
 
 #include "frontend.h"
+#include "save.h"
 
 enum { WORLDMAP_STAGE, WORLDMAP_LEAVE, WORLDMAP_QUIT };
 
@@ -14,12 +15,26 @@ enum { WORLDMAP_STAGE, WORLDMAP_LEAVE, WORLDMAP_QUIT };
 // WORLDMAP_STAGE: a stage picked (*stage, 1-16); WORLDMAP_LEAVE: the map left (B, confirmed: to the character
 // select); WORLDMAP_QUIT: the app is closing.
 int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCompleted, int* stage);
+// Story mode's co-op (NULL: none): the map runs in step on every 3DS from now on, on the host's buttons (the game's
+// WorldMap: only the host drives; the save it shows the host's, worldMapUseSave). WORLDMAP_COOP_END: the co-op game's
+// over (the other 3DS gone, out of step, or this one gave up: coop->ended)
+// WORLDMAP_LEFT_PARTY: this 3DS's player (the other player, not the host) left the map, and the party (its own leave
+// popup: B, then A); the host's map goes on alone, worldMapCoopAlone saying so afterwards.
+// WORLDMAP_PARTY: one player on the map, its party's become two (the dash: this 3DS joined one, or one joined this
+// 3DS's): the party's character select next.
+enum { WORLDMAP_COOP_END = WORLDMAP_QUIT + 1, WORLDMAP_LEFT_PARTY, WORLDMAP_PARTY };
+struct GameCoop;
+void worldMapSetCoop(struct GameCoop* coop, uint32_t session, int local);
+bool worldMapCoopAlone(void);
 // A stage's ("StageNN") cameos and collectibles, as its StageData counts them (worldmap.txt's T line; 0: none)
 int worldMapStageSecrets(const char* stage);
 // SaveGame.OnSideMissionCollectiblePickUp's side mission part, in a stage (the collectible already in the save, which
 // the caller writes): its type's collectibles all found, the side mission asking for them redeemable (its "ready"
 // reveal on the world map next time). Uses worldMapReadPickups' table.
-void worldMapCollectibleFound(const uint8_t id[16]);
+void worldMapCollectibleFound(SaveGame* save, const uint8_t id[16]);
+// The save the map shows and changes from now on: this 3DS's own (saveGet, or NULL), or in a story co-op game the
+// host's (on the other 3DS, the copy of it the party brought: changed alike, never written)
+void worldMapUseSave(SaveGame* s);
 // worldmap.txt's pickups and side missions read (once), for the two calls around this one to use during play
 void worldMapReadPickups(void);
 // BiggestFanAchievementInfo.UpdateBiggestFanAchievement (cameo) / AntiqueStoreAchievementInfo.

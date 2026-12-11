@@ -1659,7 +1659,7 @@ static int availableCharacter(int start, int dir)
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
 static bool gSelectStory;
 static bool gSelectSurvival; // (GameMode Survival: the panels' crystal power level)
-static bool gSelectParty;    // (a party can be made and joined: arcade's, the mode co-op has so far)
+static bool gSelectParty;    // (a party can be made and joined: arcade's and story mode's)
 
 // CharacterSelectionPanel.UpdateCharacterSelection (the menu's mode)
 static void panelUpdateSelection(FeMenu* m, Panel* p)
@@ -1680,7 +1680,11 @@ static void panelUpdateSelection(FeMenu* m, Panel* p)
 		ctlPlay(&c[p->powerLevel], gSelectSurvival ? "Crystalshadow" : "Shieldshadow");
 		c[p->powerLevel].color = ch->menuColor;
 		c[p->powerValue].visible = true;
-		const SaveHero* hero = saveHero(saveGet(), ch->internalName);
+		// (the other 3DS's player's panel: its own save's hero, once the party's brought it)
+		size_t otherSize = 0;
+		void* other = p->remote && gSelectStory ? (void*)partyOtherSave(&otherSize) : NULL;
+		const SaveHero* hero = saveHero(other && otherSize == sizeof(SaveGame) ? (SaveGame*)other : saveGet(),
+		                                ch->internalName);
 		int level = gSelectSurvival ? survPowerLevel(saveHeroCrystalTotal(saveGet(), ch->internalName))
 		                            : hero ? hero->powerLevel : 0;
 		if (c[p->powerValue].set >= 0) {
@@ -1986,16 +1990,26 @@ static void panelMove(FeMenu* m, Panel* from, Panel* to)
 }
 
 // The game a party starts: every player's hero and palette, as both 3DSes have them (the arcade's from its first stage)
+// (story mode: the other 3DS's save, as the party brought it: its player's PlayerInfo.Save here)
+static SaveGame gPartyOtherSave;
+
 static void partyToGame(GameCoop* g)
 {
 	const PartyGame* p = partyGame();
 	memset(g, 0, sizeof(*g));
+	size_t n = 0;
+	const void* other = partyIsStory() ? partyOtherSave(&n) : NULL;
+	if (other && n == sizeof(gPartyOtherSave)) {
+		memcpy(&gPartyOtherSave, other, n);
+		g->saves[p->local ? 0 : 1] = &gPartyOtherSave;
+	}
 	g->players = PARTY_MAX;
 	g->local = p->local;
 	g->stage = 1;
 	g->difficulty = p->difficulty;
 	g->disableShake = p->disableShake;
 	g->seed = p->seed;
+	g->storyNew = p->storyNew;
 	g->link = netlinkLink();
 	for (int k = 0; k < PARTY_MAX; k++) {
 		snprintf(g->animProject[k], sizeof(g->animProject[k]), "%s", charAt(p->hero[k])->animProject);
@@ -2011,6 +2025,12 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	const bool party = gSelectParty && dashThere();
 	bool online = party && partyState() == PARTY_ONLINE;
 	int me = online ? partyLocal() : 0; // (this 3DS's player's panel)
+	if (party && (!online || partyIsHost())) { // (the party's mode: the host's, this character select's)
+		partySetStory(gSelectStory);
+		partySetStoryNew(gSelectStory && out->storyNew);
+	}
+	if (party && gSelectStory) // (story mode: this 3DS's save, for the other 3DS's player's PlayerInfo.Save there)
+		partySetSave(saveGet(), sizeof(SaveGame));
 	if (online)
 		out->difficulty = partyDifficulty();
 	dashShow(party, true, out->difficulty);
@@ -2220,6 +2240,12 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 						panelChangeState(m, p, PANEL_SELECT_CHARACTER);
 					}
 					panelTickRemote(m, o, other, partyIsHost() ? p->selected : -1);
+					// (story: the other's save just in, its power level the shield's now)
+					static bool hadSave;
+					bool hasSave = gSelectStory && partyOtherSave(NULL) != NULL;
+					if (hasSave && !hadSave)
+						panelUpdateSelection(m, o);
+					hadSave = hasSave;
 					// (ValidateCharacterChanges: a hero the other's just picked, left for the next one)
 					if (p->state == PANEL_SELECT_CHARACTER && p->current == heroTaken())
 						panelSetCurrent(m, p, availableCharacter(p->current, 1));
@@ -2525,9 +2551,10 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			titleFromMenu = true;
 			continue;
 		}
-		bool joined = r == 6; // (a party joined from the main menu's dash: straight to its host's character select)
+		bool joined = r == 6; // (a party joined from the main menu's dash: straight to its host's character select, its
+		                      // mode)
 		if (joined)
-			r = 1;
+			r = partyIsStory() ? 3 : 1;
 		gSelectParty = false;
 		if (r == 5 || (resume && out->survival)) { // (survival's Start Game: its character select, then maybe the
 			                                       // dimension skip)
@@ -2560,7 +2587,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		}
 		out->survival = false;
 		out->story = r == 3; // (story mode's: a new story, or Continue)
-		out->storyNew = out->story && gMainMenuStoryNew;
+		out->storyNew = out->story && gMainMenuStoryNew && !joined;
 		// (MainMenu's difficulty accepted for a new game: the How To Play's context instead of the character select's if
 		// the save hasn't had this mode's shown, its flag set then)
 		if (!resume && !joined && (!out->story || out->storyNew)) {
@@ -2579,7 +2606,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		resume = false;
 		// (the character select's cancel: back to the main menu's context, its difficulty list)
 		gSelectStory = out->story;
-		gSelectParty = !out->story;
+		gSelectParty = true; // (arcade's and story mode's: a party can be made and joined)
 		do
 			r = runCharacterSelect(top, out);
 		while (r == 3); // (a party joined there: its host's character select, the context again)
@@ -2844,6 +2871,10 @@ static void drawStoryGameOverList(FeMenu* m, int i, float x, float y)
 	}
 }
 
+static int (*gCoopInput)(u32* down);
+
+void frontendSetCoopInput(int (*step)(u32* down)) { gCoopInput = step; }
+
 int frontendStoryGameOver(C3D_RenderTarget* top)
 {
 	if (!loadFrontendData()) {
@@ -2898,8 +2929,14 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 		while (aptMainLoop()) {
 			hidScanInput();
 			testScreen("gameover");
-			bool ticked = ctxTick();
-			u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+			u32 coopDown = 0;
+			int coopIn = gCoopInput ? gCoopInput(&coopDown) : 1; // (co-op: the host's buttons, once they're in)
+			if (coopIn < 0) {
+				result = -2;
+				break;
+			}
+			bool ticked = coopIn > 0 && ctxTick();
+			u32 down = ticked && !gCtx.switching ? (gCoopInput ? coopDown : hidKeysDown()) : 0;
 			if (ticked) {
 				// MenuBase.Tick: the menu's (its selection moved: MoveUp / MoveDown, wrapping), then Accept
 				// (AcceptGameOverSelection: its context, 1 s black); input from the context's fade in on
@@ -2926,7 +2963,8 @@ int frontendStoryGameOver(C3D_RenderTarget* top)
 			ctxAudioTick();
 			frameBegin(top);
 			menuDraw(m, ox, oy);
-			drawButtonPrompts(false); // (ActiveButtons: Accept)
+			if (!gCoopInput || partyIsHost()) // (co-op: the host's menu, its prompt; GameOverMenu.Tick: none for the others)
+				drawButtonPrompts(false); // (ActiveButtons: Accept)
 			frameEndCtx();
 			if (gCtx.switched) {
 				result = gStoryGameOver.selection;
@@ -5127,6 +5165,50 @@ static void format1(char* out, size_t max, const char* fmt, const char* arg)
 }
 
 #include "frontend_party.inl"
+
+// ---- The world map's dash (story mode, the map's one player's: GameContextManager.MultiDash over WorldMap) ----
+
+static bool gMapDashTwo; // (the party's two: said once, the map fading out from there)
+
+bool mapDashOpen(int difficulty)
+{
+	gMapDashTwo = false;
+	dashLoad();
+	if (!dashThere())
+		return false;
+	if (partyState() == PARTY_OFFLINE) { // (a party made here: story mode's, the story going on)
+		partySetStory(true);
+		partySetStoryNew(false);
+	}
+	dashShow(true, true, difficulty);
+	return true;
+}
+
+bool mapDashTick(u32 down, bool active)
+{
+	bool joined = dashTick(down, active);
+	if (!joined && !(partyState() == PARTY_ONLINE && partyCount() > 1))
+		return false;
+	if (gMapDashTwo)
+		return true;
+	gMapDashTwo = true;
+	playlogNote("world map: a party of two (%s), to its character select", joined ? "joined" : "joined by one");
+	partyGrace(); // (both on their way to it, through loads)
+	return true;
+}
+
+bool mapDashHasFocus(void) { return dashHasFocus(); }
+void mapDashDraw(void) { dashDraw(); }
+
+void mapDashClose(bool stage)
+{
+	dashFree();
+	// (a stage alone with a party of its own still waiting: the party gone, as a stage can't be joined)
+	if (stage && partyState() != PARTY_OFFLINE && partyCount() < 2)
+		partyLeave();
+}
+
+void frontendStoryStarted(void) { gMainMenuStoryNew = false; }
 
 static void sideText(int i, const char* text)
 {

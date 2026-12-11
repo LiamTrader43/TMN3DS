@@ -83,10 +83,28 @@ static Enemy* ratKingSpawnRat(Enemy* e, Scene* s, Vec3 p, bool flipped)
 	return rat;
 }
 
+// The player's own rat pool (AddOwnedPool's, "Player<id>:" and the rat's template): ratOwnedPool is player 0's
+static int ratKingOwnedPool(const Enemy* e, const Scene* s, int playerId)
+{
+	int base = BD(e)->ratOwnedPool;
+	if (playerId == 0 || base < 0 || base >= s->poolCount || !s->pools[base].key)
+		return playerId == 0 ? base : -1;
+	const char* template = strchr(s->pools[base].key, ':');
+	char want[96];
+	snprintf(want, sizeof(want), "Player%d%s", playerId, template ? template : "");
+	for (int i = 0; i < s->poolCount; i++)
+		if (s->pools[i].key && !strcmp(s->pools[i].key, want))
+			return i;
+	return -1;
+}
+
 // RatKing.SpawnRatToGrab: a stampede rat ran into the player: one of the player's own rats bites on
 void enemyRatKingSpawnRatToGrab(Enemy* e, Scene* s, Player* p)
 {
-	Enemy* rat = (Enemy*)sceneSpawnPooled(s, BD(e)->ratOwnedPool, p->c.obj.pos);
+	int pool = ratKingOwnedPool(e, s, p->playerId);
+	if (pool < 0)
+		return;
+	Enemy* rat = (Enemy*)sceneSpawnPooled(s, pool, p->c.obj.pos);
 	if (!rat)
 		return;
 	rat->ratOwner = e;

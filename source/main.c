@@ -12,6 +12,7 @@
 #include "frontend.h"
 #include "cooptest.h"
 #include "party.h"
+#include "playlog.h"
 #include "pal.h"
 #include "save.h"
 #include "saveicon.h"
@@ -80,10 +81,30 @@ static bool play(C3D_RenderTarget* top)
 	while (frontendRun(top, &choice)) {
 		if (choice.coop) { // (a party's game; then the party's over: the title, or the main menu with what happened)
 			GameCoop game = gPartyCoop;
-			gameRun(top, NULL, 0, 0, NULL, &game);
+			if (choice.story) { // (story mode's: the world map and its stages, in step)
+				if (!storyRunCoop(top, &choice, &game))
+					game.ended = COOP_END_QUIT;
+			} else
+				gameRun(top, NULL, 0, 0, NULL, &game);
+			// (story: the party back to its character select, both 3DSes in it still: the map left, the game over's
+			// Select Hero)
+			playlogNote("co-op: the game's over (%d), %d players, the party %d", game.ended, game.players, partyState());
+			if (game.ended == COOP_END_SELECT_HERO && game.players > 1 && partyState() == PARTY_ONLINE) {
+				partyRestart();
+				choice.characterSelect = true;
+				choice.storyNew = false;
+				continue;
+			}
 			partyLeave();
 			if (game.ended == COOP_END_QUIT)
 				break;
+			if (game.ended == COOP_END_SELECT_HERO) { // (this 3DS's player left the map: its own character select)
+				choice.characterSelect = true;
+				choice.storyNew = false;
+				continue;
+			}
+			if (game.ended == COOP_END_ALONE) // (the story went on alone, then to the menus)
+				continue;
 			if (game.ended == COOP_END_LEFT || game.ended == COOP_END_LOST || game.ended == COOP_END_DESYNC) {
 				partyGiveNote(game.ended == COOP_END_DESYNC ? PARTY_NOTE_DESYNC : game.ended == COOP_END_LEFT ? PARTY_NOTE_LEFT : PARTY_NOTE_DISCONNECTED);
 				choice.mainMenu = true;

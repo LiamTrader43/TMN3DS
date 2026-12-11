@@ -8,11 +8,15 @@
 #include "playlog.h"
 
 #define PARTY_MAGIC    0x4C4E4D54u       // "TMNL"
-#define COOP_BUILD     TMN_VERSION " c5" // (raised when what the 3DSes send each other, or the game they play in step, changes)
+#define COOP_BUILD     TMN_VERSION " c6" // (raised when what the 3DSes send each other, or the game they play in step, changes)
 #define MSG_STATE      1                 // a member's panel, sent every update
 #define MSG_START      2                 // the host's game: every member starts it
 #define MSG_KICK       3                 // the host's: leave the party
 #define MSG_LEAVING    4                 // a member's leaving
+#define MSG_SAVE       5                 // (story mode) a piece of a member's save
+#define SAVE_CHUNK     1024              // (a save's pieces: one a packet)
+#define SAVE_MAX       (32 * SAVE_CHUNK) // (32 pieces at most: a 32-bit mask says which are in)
+#define SAVE_PER_UPDATE 2                // (pieces sent an update)
 #define SILENT_MS      5000              // (the other 3DS gone, nothing heard for this long)
 #define FIRST_MS       10000             // (joined, or joined by one: this long for its first news)
 #define START_WAIT_MS  3000              // (the host waits this long for the other to answer its start)
@@ -31,7 +35,19 @@ typedef struct {
 	PlayerControls own;             // (this 3DS's control options)
 	PlayerControls controls[PARTY_MAX]; // (a start: every player's)
 	char     name[PARTY_NAME];
+	uint8_t  story, storyNew, pad[2]; // the party's mode (the host's), and a start's new story
+	uint32_t saveSize, saveCrc;     // (story) this 3DS's save, as it sends it
+	uint32_t saveGotCrc, saveGot;   // (story) the pieces it has of the other's (the one with that check)
 } PartyMsg;
+
+// A piece of a member's save (story mode)
+typedef struct {
+	uint32_t magic;
+	uint8_t  kind, player, chunk, pad;
+	uint32_t build, dataHash;
+	uint32_t size, crc;             // the whole save's
+	uint8_t  data[SAVE_CHUNK];
+} PartySaveMsg;
 
 // What the host's beacon says of its party (NETLINK_APPDATA bytes at most)
 typedef struct {
@@ -67,11 +83,19 @@ static struct {
 	PartyMember   members[PARTY_MAX];
 	PlayerControls own, theirs;
 	uint32_t      heardMs, startMs, startGen;
+	uint32_t      graceMs;     // (silence allowed till then: back from a game, the other's still loading its menus)
 	int           others;      // (the host's: the 3DSes in its network, as last seen)
 	int           kicking;     // (the host's: the updates left of KICK_UPDATES)
 	PartyMsg      startMsg;
 	PartyGame     game;
 	int           beaconIn;
+	// (story mode) the saves: ours as it goes out (what the other says it has), the other's as it comes in
+	bool          story, storyNew;
+	uint8_t       ownSave[SAVE_MAX], theirSave[SAVE_MAX];
+	uint32_t      ownSize, ownCrc, ownAcked;
+	int           ownNext;
+	uint32_t      theirSize, theirCrc, theirGot;
+	bool          theirOk;
 } P = { .host = true, .members = { { .selected = -1, .palette = 1 }, { .selected = -1, .palette = 1 } } };
 
 GameCoop gPartyCoop;
@@ -87,6 +111,26 @@ static uint32_t buildHash(void)
 }
 
 static int other(void) { return P.host ? 1 : 0; }
+
+static uint32_t saveCheck(const void* data, size_t size) // (FNV-1a: the pieces put together are the same)
+{
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < size; i++)
+		h = (h ^ ((const uint8_t*)data)[i]) * 16777619u;
+	return h;
+}
+
+static uint32_t saveChunks(uint32_t size) { return (size + SAVE_CHUNK - 1) / SAVE_CHUNK; }
+static uint32_t saveAll(uint32_t size) { return saveChunks(size) >= 32 ? 0xFFFFFFFFu : (1u << saveChunks(size)) - 1; }
+
+// (the other's save gone: a new member's or none; ours to go out to it from the start)
+static void saveExchangeReset(void)
+{
+	P.ownAcked = 0;
+	P.ownNext = 0;
+	P.theirSize = P.theirCrc = P.theirGot = 0;
+	P.theirOk = false;
+}
 
 // ---- The wireless's thread ----
 
@@ -170,6 +214,8 @@ static void clearMember(int k)
 	memset(&P.members[k], 0, sizeof(P.members[k]));
 	P.members[k].selected = -1;
 	P.members[k].palette = 1;
+	if (k == other())
+		saveExchangeReset();
 }
 
 // Our player's panel moves with it: player 0 alone or hosting, 1 as a guest
@@ -213,7 +259,8 @@ int partyDifficulty(void) { return P.difficulty; }
 
 static PartyBeacon beaconNow(bool playing)
 {
-	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), playing, 0, { 0 }, { 0 } };
+	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), playing, P.story,
+	                  { 0 }, { 0 } };
 	for (int k = 0; k < PARTY_MAX; k++) {
 		const PartyMember* m = &P.members[k];
 		b.hero[k] = (k == 0 || m->here) && m->selected >= 0 ? (uint8_t)m->selected : NO_HERO;
@@ -269,6 +316,8 @@ bool partyJoin(int i)
 	}
 	P.joinIndex = i; // (the found ones are the last scan's, in its order)
 	P.difficulty = f->difficulty;
+	P.story = f->story;
+	saveExchangeReset();
 	P.starting = P.started = false;
 	P.state = PARTY_JOINING;
 	setHost(false);
@@ -297,6 +346,11 @@ static void fillMsg(PartyMsg* m, int kind)
 	m->startGen = P.startGen;
 	m->own = P.own;
 	snprintf(m->name, sizeof(m->name), "%s", P.ownName);
+	m->story = P.story;
+	m->saveSize = P.ownSize;
+	m->saveCrc = P.ownCrc;
+	m->saveGotCrc = P.theirCrc;
+	m->saveGot = P.theirGot;
 }
 
 static void sendMsg(const PartyMsg* m)
@@ -373,6 +427,7 @@ static void readFound(void)
 		if (!f->same)
 			continue;
 		f->difficulty = b.difficulty < 3 ? b.difficulty : 1;
+		f->story = b.pad != 0; // (the beacon's mode)
 		f->members = b.members;
 		f->playing = b.playing != 0;
 		for (int k = 0; k < PARTY_MAX; k++) {
@@ -435,6 +490,7 @@ static void takeGame(const PartyMsg* s)
 	g->difficulty = s->difficulty;
 	g->disableShake = s->shake != 0;
 	g->seed = s->seed;
+	g->storyNew = s->storyNew != 0;
 	for (int k = 0; k < PARTY_MAX; k++) {
 		g->hero[k] = s->heroes[k];
 		g->palette[k] = s->palettes[k];
@@ -486,7 +542,15 @@ static void takeMsg(const PartyMsg* m)
 		o->palette = m->palette;
 		o->ready = m->ready != 0;
 		P.theirs = m->own;
+		P.ownAcked = m->saveGotCrc == P.ownCrc ? m->saveGot : 0; // (story: the pieces of ours it has)
+		if (m->saveSize != P.theirSize || m->saveCrc != P.theirCrc) { // (its save's another now: from the start)
+			P.theirSize = m->saveSize <= SAVE_MAX ? m->saveSize : 0;
+			P.theirCrc = m->saveCrc;
+			P.theirGot = 0;
+			P.theirOk = false;
+		}
 		if (!P.host) {
+			P.story = m->story != 0;
 			P.difficulty = m->difficulty < 3 ? m->difficulty : 1;
 			if (P.state == PARTY_JOINING)
 				P.state = PARTY_ONLINE;
@@ -494,6 +558,54 @@ static void takeMsg(const PartyMsg* m)
 			takeGame(&P.startMsg);
 		}
 		return;
+	}
+}
+
+// (story) a piece of the other's save
+static void takeSave(const PartySaveMsg* s)
+{
+	if (s->build != P.build || s->dataHash != P.dataHash || s->size != P.theirSize || s->crc != P.theirCrc ||
+	    !P.theirSize || s->chunk >= saveChunks(P.theirSize))
+		return; // (its state message says which save first)
+	uint32_t at = (uint32_t)s->chunk * SAVE_CHUNK, n = P.theirSize - at < SAVE_CHUNK ? P.theirSize - at : SAVE_CHUNK;
+	memcpy(P.theirSave + at, s->data, n);
+	P.theirGot |= 1u << s->chunk;
+	if ((P.theirGot & saveAll(P.theirSize)) == saveAll(P.theirSize) && !P.theirOk) {
+		P.theirOk = saveCheck(P.theirSave, P.theirSize) == P.theirCrc;
+		if (!P.theirOk)
+			P.theirGot = 0; // (put together wrong: again)
+		playlogNote("party: the other 3DS's save in (%u bytes)%s", (unsigned)P.theirSize, P.theirOk ? "" : ", wrong: again");
+	}
+}
+
+// (story) the pieces of ours the other hasn't said it has, a few an update
+static void sendSave(void)
+{
+	if (!P.story || !P.ownSize || !P.members[other()].here)
+		return;
+	uint32_t all = saveAll(P.ownSize), chunks = saveChunks(P.ownSize);
+	if ((P.ownAcked & all) == all)
+		return;
+	NetLink link = netlinkLink();
+	static PartySaveMsg s;
+	for (int sent = 0, tries = 0; sent < SAVE_PER_UPDATE && tries < (int)chunks; tries++) {
+		int c = P.ownNext;
+		P.ownNext = (P.ownNext + 1) % (int)chunks;
+		if (P.ownAcked & (1u << c))
+			continue;
+		memset(&s, 0, sizeof(s));
+		s.magic = PARTY_MAGIC;
+		s.kind = MSG_SAVE;
+		s.player = (uint8_t)partyLocal();
+		s.chunk = (uint8_t)c;
+		s.build = P.build;
+		s.dataHash = P.dataHash;
+		s.size = P.ownSize;
+		s.crc = P.ownCrc;
+		uint32_t at = (uint32_t)c * SAVE_CHUNK;
+		memcpy(s.data, P.ownSave + at, P.ownSize - at < SAVE_CHUNK ? P.ownSize - at : SAVE_CHUNK);
+		link.send(link.ctx, &s, sizeof(s));
+		sent++;
 	}
 }
 
@@ -506,18 +618,28 @@ void partyUpdate(void)
 		return;
 	// What the other 3DS said
 	NetLink link = netlinkLink();
-	PartyMsg m;
+	static union {
+		PartyMsg     m;
+		PartySaveMsg s;
+	} buf;
 	size_t n;
-	while (!P.busy && P.state != PARTY_OFFLINE && (n = link.recv(link.ctx, &m, sizeof(m))) > 0)
-		if (n == sizeof(m) && m.magic == PARTY_MAGIC && m.player == other()) {
-			m.name[PARTY_NAME - 1] = 0;
-			takeMsg(&m);
+	while (!P.busy && P.state != PARTY_OFFLINE && (n = link.recv(link.ctx, &buf, sizeof(buf))) > 0) {
+		if (buf.m.magic != PARTY_MAGIC || buf.m.player != other())
+			continue;
+		if (n == sizeof(PartySaveMsg) && buf.s.kind == MSG_SAVE)
+			takeSave(&buf.s);
+		else if (n == sizeof(PartyMsg) && buf.m.kind != MSG_SAVE) {
+			buf.m.name[PARTY_NAME - 1] = 0;
+			takeMsg(&buf.m);
 		}
+	}
 	if (P.busy || P.state == PARTY_OFFLINE)
 		return;
 	// Gone: the host's network, the other 3DS, or nothing heard
 	int others = netlinkOthers();
-	uint32_t silent = nowMs() - P.heardMs;
+	if (P.graceMs && (int32_t)(nowMs() - P.graceMs) >= 0) // (the grace over)
+		P.graceMs = 0;
+	uint32_t silent = P.graceMs ? 0 : nowMs() - P.heardMs;
 	bool here = P.members[other()].here;
 	if (P.host) {
 		if (others < 0) {
@@ -553,6 +675,7 @@ void partyUpdate(void)
 	}
 	// Ours
 	sendKind(MSG_STATE, 1);
+	sendSave();
 	if (P.starting)
 		sendMsg(&P.startMsg);
 	if (P.host && --P.beaconIn <= 0) {
@@ -565,11 +688,13 @@ void partyUpdate(void)
 
 void partyStart(bool disableShake)
 {
-	if (P.state != PARTY_ONLINE || !P.host || P.starting || P.started || P.kicking || !P.members[1].here)
+	if (P.state != PARTY_ONLINE || !P.host || P.starting || P.started || P.kicking || !P.members[1].here ||
+	    (P.story && !partySavesDone()))
 		return;
 	fillMsg(&P.startMsg, MSG_START);
 	PartyMsg* s = &P.startMsg;
 	s->shake = disableShake; // (the host's option: the camera's shake is the game's)
+	s->storyNew = P.story && P.storyNew;
 	s->seed = (uint32_t)svcGetSystemTick() ^ nowMs();
 	s->startGen = s->seed | 1; // (this start's own number: a party left and made again can't repeat one)
 	for (int k = 0; k < PARTY_MAX; k++) {
@@ -580,6 +705,64 @@ void partyStart(bool disableShake)
 	s->controls[1] = P.theirs;
 	P.starting = true;
 	P.startMs = nowMs();
+}
+
+bool partyIsStory(void) { return P.story; }
+
+void partySetStory(bool story)
+{
+	if (story != P.story)
+		saveExchangeReset();
+	P.story = story;
+}
+
+void partySetStoryNew(bool storyNew) { P.storyNew = storyNew; }
+
+void partyGrace(void)
+{
+	P.heardMs = nowMs();
+	P.graceMs = (nowMs() + FIRST_MS) | 1;
+}
+
+void partyRestart(void)
+{
+	P.starting = P.started = false;
+	P.startGen = 0;
+	memset(&P.game, 0, sizeof(P.game));
+	for (int k = 0; k < PARTY_MAX; k++) { // (each to pick again: the character select's panels from the start)
+		P.members[k].selected = -1;
+		P.members[k].ready = false;
+	}
+	P.ownSize = P.ownCrc = 0; // (the saves as they are now: sent again)
+	saveExchangeReset();
+	P.heardMs = nowMs();
+	P.graceMs = (nowMs() + FIRST_MS) | 1; // (the other 3DS's own way back to its menus: its loads, a while yet)
+}
+
+void partySetSave(const void* save, size_t size)
+{
+	if (size > SAVE_MAX)
+		size = 0;
+	uint32_t crc = saveCheck(save, size);
+	if (size == P.ownSize && crc == P.ownCrc)
+		return;
+	memcpy(P.ownSave, save, size);
+	P.ownSize = (uint32_t)size;
+	P.ownCrc = crc;
+	P.ownAcked = 0;
+	P.ownNext = 0;
+}
+
+bool partySavesDone(void)
+{
+	return P.story && P.ownSize && (P.ownAcked & saveAll(P.ownSize)) == saveAll(P.ownSize) && P.theirOk;
+}
+
+const void* partyOtherSave(size_t* size)
+{
+	if (size)
+		*size = P.theirOk ? P.theirSize : 0;
+	return P.theirOk ? P.theirSave : NULL;
 }
 
 bool partyStarting(void) { return P.starting; }

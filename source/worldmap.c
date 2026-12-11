@@ -24,7 +24,15 @@
 #include "save.h"
 #include "scene.h"
 #include "stage.h"
+#include "netplay.h"
 #include "titlecard.h"
+
+// (viewers.h's co-op lockstep, outside a stage)
+struct GameCoop;
+void gameCoopBegin(struct GameCoop* coop, uint32_t session);
+int  gameCoopStep(struct GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
+void gameCoopPrint(uint32_t frame, uint32_t print);
+void gameCoopMute(bool mute);
 
 #ifndef FRAME_TIME
 #define FRAME_TIME  (1.0f / 60.0f)
@@ -375,7 +383,54 @@ static bool loadData(void)
 
 // ---- The save ----
 
-static SaveLevelInfo* levelInfo(const char* stage) { return saveLevelInfo(saveGet(), stage); }
+// The save the map shows and changes (worldMapUseSave): this 3DS's own, or in a story co-op game the host's (the map
+// follows the host's progress, as the game's WorldMap reads the networked host player's save); only the own is written
+static SaveGame* gMapSave;
+static SaveGame* mapSave(void) { return gMapSave ? gMapSave : saveGet(); }
+static void mapSaveWrite(void)
+{
+	if (mapSave() == saveGet())
+		saveWrite();
+}
+
+void worldMapUseSave(SaveGame* s) { gMapSave = s == saveGet() ? NULL : s; }
+
+// Story mode's co-op: the map in step on every 3DS, on the host's buttons (WorldMap's IsHost: only the host drives)
+static struct GameCoop* gMapCoop;
+static uint32_t  gMapCoopSession;
+static int       gMapLocal;    // (this 3DS's player)
+static bool      gGuestPopup;  // (the other player's own leave popup: its buttons; only its 3DS shows it)
+static bool      gMapAlone;    // (the host's: the other player left, the map went on alone)
+// (the frame's buttons of this 3DS's own player: WorldMap's _menu.Controller, the local host's. What's this 3DS's own
+// view (the camera's pan, the Turtle Lair) goes by them; the map itself by the host's. Alone: the same buttons.)
+static struct { u32 down, held; float ix, iy; } gView;
+// (co-op: this 3DS's own Turtle Lair, X with its own controller: StateTurtleLair on that machine alone, nothing sent.
+// The map goes on in step underneath, this 3DS's buttons out of the step meanwhile (the host's vehicle still); its own
+// fade to it and back)
+enum { OWN_LAIR_NONE, OWN_LAIR_TO, OWN_LAIR_IN, OWN_LAIR_OPEN, OWN_LAIR_OUT, OWN_LAIR_BACK };
+static struct { int state; float fade; } gOwnLair;
+static void ownLairDrop(void);
+static bool gMapDash; // (one player on the map: the multiplayer dash's over it, mapDashOpen's)
+
+void worldMapSetCoop(struct GameCoop* coop, uint32_t session, int local)
+{
+	gMapCoop = coop;
+	gMapCoopSession = session;
+	gMapLocal = local;
+	gGuestPopup = gMapAlone = false;
+}
+
+bool worldMapCoopAlone(void) { return gMapAlone; }
+
+// The map's own exit popup shown on this 3DS: the host's (its 3DS only, as the game's: ContextManager.Popup is each
+// one's own)
+static void ownPopup(bool open)
+{
+	if (!gMapCoop || gMapLocal == 0)
+		mapHudPopup(open);
+}
+
+static SaveLevelInfo* levelInfo(const char* stage) { return saveLevelInfo(mapSave(), stage); }
 
 // SaveGame.IsLevelCompleted
 static bool levelCompleted(const char* stage)
@@ -387,7 +442,7 @@ static bool levelCompleted(const char* stage)
 // Whether a stage's record has the cameo (SaveGame.OnSideMissionCameoFreed's) or the collectible
 static bool foundInLevels(const uint8_t id[16], bool cameo)
 {
-	const SaveGame* s = saveGet();
+	const SaveGame* s = mapSave();
 	for (int l = 0; l < s->levelCount; l++)
 		if (cameo ? saveHasGuid(s->levels[l].cameos, s->levels[l].cameoCount, (const SaveGuid*)id)
 		          : saveHasGuid(s->levels[l].collectibles, s->levels[l].collectibleCount, (const SaveGuid*)id))
@@ -400,7 +455,7 @@ static bool foundInLevels(const uint8_t id[16], bool cameo)
 static int cameosOfType(const char* type, bool revealed)
 {
 	int n = 0;
-	const SaveGame* s = saveGet();
+	const SaveGame* s = mapSave();
 	for (int c = 0; c < M.cameoCount; c++)
 		if (!strcmp(M.cameos[c].type, type) && foundInLevels(M.cameos[c].id, true) &&
 		    saveHasGuid(s->revealedCameos, s->revealedCameoCount, (const SaveGuid*)M.cameos[c].id) == revealed)
@@ -413,12 +468,12 @@ static void cameoTypeRevealed(const char* type)
 {
 	if (cameosOfType(type, true) > 0)
 		return;
-	SaveGame* s = saveGet();
+	SaveGame* s = mapSave();
 	for (int c = 0; c < M.cameoCount; c++)
 		if (!strcmp(M.cameos[c].type, type) && foundInLevels(M.cameos[c].id, true))
 			saveAddGuid(s->revealedCameos, &s->revealedCameoCount, (const SaveGuid*)M.cameos[c].id);
 	worldMapUpdatePickupStat(true);
-	saveWrite();
+	mapSaveWrite();
 }
 
 // SaveGame.GetNumberOfPickupType: the type's collectibles found; StageList.CollectibleList[type].Count: all of them
@@ -434,13 +489,13 @@ static int collectiblesOfType(const char* type, bool found)
 // SaveGame.IsSideMissionCompleted / RedeemableSideMissionsToReveal.Contains
 static bool sideCompleted(const Waypoint* w)
 {
-	const SaveGame* s = saveGet();
+	const SaveGame* s = mapSave();
 	return saveHasGuid(s->completedSide, s->completedSideCount, (const SaveGuid*)w->id);
 }
 
 static bool sideRedeemable(const Waypoint* w)
 {
-	const SaveGame* s = saveGet();
+	const SaveGame* s = mapSave();
 	return saveHasGuid(s->redeemable, s->redeemableCount, (const SaveGuid*)w->id);
 }
 
@@ -1768,6 +1823,8 @@ static struct {
 
 static void playMusic(void)
 {
+	if (gOwnLair.state != OWN_LAIR_NONE) // (this 3DS's own Turtle Lair's on: its music, the map's when it's left)
+		return;
 	bool dimX = V.current >= 0 && M.wp[V.current].dimX;
 	const char* song = dimX ? "MISC_World_Map_Dimm_X" : "MISC_World_Map_Normal";
 	if (strcmp(audioCurrentMusic(), song)) // (allowResume: the one playing goes on)
@@ -1841,9 +1898,9 @@ static void updateLevelOverview(void)
 	if (V.current < 0 || M.wp[V.current].kind != WP_LEVEL)
 		return;
 	const Waypoint* w = &M.wp[V.current];
-	SaveLevelInfo* l = saveLevelInfoOrCreate(saveGet(), w->stage);
+	SaveLevelInfo* l = saveLevelInfoOrCreate(mapSave(), w->stage);
 	StageInfo* s = stageInfo(w->stage);
-	int difficulty = saveGet()->storyDifficulty;
+	int difficulty = mapSave()->storyDifficulty;
 	difficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
 	int done = 0, total = s ? s->challengeCount[difficulty] : 0;
 	for (int i = 0; l && i < total; i++)
@@ -1939,7 +1996,7 @@ static void setupVehicle(void)
 		if (!strcmp(M.wp[k].name, "Level01"))
 			first = k;
 	vehicleSetup(first >= 0 ? first : 0);
-	const SaveGame* s = saveGet();
+	const SaveGame* s = mapSave();
 	if (!s->lastStagePlayed[0])
 		return;
 	char target[16] = "";
@@ -1985,18 +2042,18 @@ static void interact(void)
 		return;
 	Waypoint* w = &M.wp[V.current];
 	if (w->kind == WP_LEVEL && w->stage[0]) {
-		SaveGame* s = saveGet(); // (SaveWaypoint)
+		SaveGame* s = mapSave(); // (SaveWaypoint)
 		memcpy(s->lastVisitedWaypoint.b, w->id, 16);
-		saveWrite();
+		mapSaveWrite();
 		H.stage = atoi(stageNumber(w));
 		leaveMap(WORLDMAP_STAGE); // (StageList.SwitchToStage)
 	} else if (w->kind == WP_SECTOR && w->dest >= 0 && M.wp[w->dest].dimX != w->dimX) {
 		H.transitionDest = w->dest; // (GoToDimensionX / GoToCity)
 		change(ST_TELEPORT);
 	} else if (w->kind == WP_SIDE) {
-		SaveGame* s = saveGet();
+		SaveGame* s = mapSave();
 		memcpy(s->lastVisitedWaypoint.b, w->id, 16);
-		saveWrite();
+		mapSaveWrite();
 		H.sideWp = V.current;
 		H.afterFade = ST_SIDE_MISSION;
 		change(ST_FADE_TO_STATE);
@@ -2022,7 +2079,7 @@ static bool openLair(void)
 {
 	static LairInfo info; // (its strings M's)
 	memset(&info, 0, sizeof(info));
-	int difficulty = saveGet()->storyDifficulty;
+	int difficulty = mapSave()->storyDifficulty;
 	difficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
 	for (int i = 0; i < M.stageCount && info.stageCount < LAIR_MAX_STAGES; i++) {
 		const StageInfo* s = &M.stages[i];
@@ -2299,9 +2356,9 @@ static void stateStep(int state, int step, float dt)
 			if (l->count > 0) {
 				Waypoint* w = &M.wp[l->items[0]];
 				if (ready) {
-					SaveGame* s = saveGet();
+					SaveGame* s = mapSave();
 					saveRemoveGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)w->id);
-					saveWrite();
+					mapSaveWrite();
 				} else {
 					for (int i = 0; i < w->npcCount; i++)
 						cameoTypeRevealed(w->npcs[i]);
@@ -2319,10 +2376,10 @@ static void stateStep(int state, int step, float dt)
 				H.timer = 3;
 			}
 		} else if (step == STEP_DESTRUCTOR) {
-			SaveGame* s = saveGet();
+			SaveGame* s = mapSave();
 			if (ready && s->redeemableCount > 0) { // (the ones left all cleared)
 				s->redeemableCount = 0;
-				saveWrite();
+				mapSaveWrite();
 			}
 			l->count = 0;
 			H.reveal = H.revealPrompt = false;
@@ -2335,7 +2392,10 @@ static void stateStep(int state, int step, float dt)
 			audioStopMusic(0.5f);
 		} else if (step == STEP_TICK) {
 			if (fadedOut()) {
-				// (the side mission menu's or the Turtle Lair's data in while it's black, out once it's gone)
+				// (the side mission menu's or the Turtle Lair's data in while it's black, out once it's gone; co-op: this
+				// 3DS's own Turtle Lair closed for it)
+				if (H.afterFade == ST_SIDE_MISSION)
+					ownLairDrop();
 				if (H.afterFade == ST_SIDE_MISSION && !openSideMission())
 					H.afterFade = ST_VEHICLE;
 				else if (H.afterFade == ST_TURTLE_LAIR && !openLair())
@@ -2392,22 +2452,22 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 	}
 	if (C.target != 0)
 		camTarget(0);
-	if (down & KEY_X) { // (MenuActionX: the Turtle Lair, PreShow'd as it loads)
+	if (!gMapCoop && (down & KEY_X)) { // (MenuActionX: the Turtle Lair, PreShow'd as it loads; co-op: each 3DS's own)
 		H.afterFade = ST_TURTLE_LAIR;
 		change(ST_FADE_TO_STATE);
 		return;
 	}
 	updateCameraLimits();
-	if (held & KEY_R) { // (MenuActionRB: the camera panned)
-		if (down & KEY_R) {
+	if (gView.held & KEY_R) { // (MenuActionRB: the camera panned, by this 3DS's player: its own camera)
+		if (gView.down & KEY_R) {
 			H.panX = C.curFollowX;
 			H.panY = C.curFollowY;
 		}
 		H.header = H.overview = H.sideOverview = false;
 		H.panning = true;
 		C.followMaxSpeed = 9999;
-		H.panX += ix * kPanSpeed * dt;
-		H.panY += -iy * kPanSpeed * dt;
+		H.panX += gView.ix * kPanSpeed * dt;
+		H.panY += -gView.iy * kPanSpeed * dt;
 		// (the limits less half the screen each side, around the vehicle; no further down than the usual offset)
 		float lx = C.limits[0] + CAMERA_FRAME_W / 2, ly = C.limits[1] + CAMERA_FRAME_H / 2;
 		float lw = C.limits[2] - CAMERA_FRAME_W, lh = C.limits[3] - CAMERA_FRAME_H;
@@ -2417,16 +2477,19 @@ static void vehicleStateTick(float dt, u32 down, u32 held, float ix, float iy)
 		H.panY = H.panY < ry ? ry : H.panY > ry + lh ? ry + lh : H.panY;
 		C.followX = H.panX;
 		C.followY = H.panY;
-		return;
+	} else {
+		H.panning = false;
+		updateWaypointInfo();
+		C.followMaxSpeed = 600;
+		C.followX = kCameraOffsetX;
+		C.followY = kCameraOffsetY;
 	}
-	H.panning = false;
-	updateWaypointInfo();
-	C.followMaxSpeed = 600;
-	C.followX = kCameraOffsetX;
-	C.followY = kCameraOffsetY;
+	if (held & KEY_R) // (the host's player panning: no moves)
+		return;
 	if (!vehicleMoving()) {
 		if (vehicleStartMove(ix, iy, false)) {
-			updateWaypointInfo();
+			if (!H.panning)
+				updateWaypointInfo();
 			return;
 		}
 	}
@@ -2442,14 +2505,14 @@ static void popupTick(u32 down)
 		return;
 	if (down & KEY_A) {
 		if (V.current >= 0 && M.wp[V.current].kind == WP_LEVEL) {
-			SaveGame* s = saveGet();
+			SaveGame* s = mapSave();
 			snprintf(s->lastStagePlayed, sizeof(s->lastStagePlayed), "%s", M.wp[V.current].stage);
-			saveWrite();
+			mapSaveWrite();
 		}
-		mapHudPopup(false);
+		ownPopup(false);
 		leaveMap(WORLDMAP_LEAVE); // (to the character select)
 	} else if (down & KEY_B) {
-		mapHudPopup(false);
+		ownPopup(false);
 		change(ST_VEHICLE);
 	}
 }
@@ -2461,14 +2524,14 @@ static void hudTick(float dt, u32 down, u32 held, float ix, float iy)
 	// The buttons; the accept button over the vehicle (in StateVehicle, R not held, the vehicle at a waypoint it can
 	// interact with)
 	H.buttons = H.state != ST_WAIT_FOR_POPUP;
-	H.accept = H.state == ST_VEHICLE && !(held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]);
+	H.accept = H.state == ST_VEHICLE && !(gView.held & KEY_R) && !vehicleMoving() && canInteract(&M.wp[V.current]);
 	// Leaving: B where it can be left, the state not changed since the last tick began (the side mission reveals can be
 	// left: their states not among CanLeave's exceptions)
 	bool canLeave = H.state != ST_TELEPORT && H.state != ST_TELEPORT_FADE && H.state != ST_REVEAL_WAYPOINT &&
 	                H.state != ST_REVEAL_PATHS && H.state != ST_VEHICLE_AUTO_MOVING && H.state != ST_WAIT_FOR_POPUP &&
 	                H.state != ST_FADE_TO_STATE && H.state != ST_SIDE_MISSION && H.state != ST_TURTLE_LAIR;
 	if (!H.changed && canLeave && (down & KEY_B)) {
-		mapHudPopup(true);
+		ownPopup(true);
 		change(ST_WAIT_FOR_POPUP);
 	}
 	// GameHUD.Tick: FSM.PreTick, then the state's tick
@@ -2536,7 +2599,9 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 	C2D_SceneBegin(top);
 	stageDraw(st, viewX, viewY, C.x + CAMERA_FRAME_W / 2.0f, C.y + CAMERA_FRAME_H / 2.0f, gActors, n);
 	MapHudView v = {
-		.header = H.header, .overview = H.overview, .sideOverview = H.sideOverview, .buttons = H.buttons,
+		.header = H.header, .overview = H.overview, .sideOverview = H.sideOverview,
+		// (under the other player's own popup none; nor while the dash has the input: _buttonGroup.Visible)
+		.buttons = H.buttons && !(gGuestPopup && gMapLocal == 1) && !(gMapDash && mapDashHasFocus()),
 		.accept = H.accept, .acceptX = V.x - viewX, .acceptY = V.y - viewY, .reveal = H.reveal,
 		.revealPrompt = H.revealPrompt,
 	};
@@ -2550,9 +2615,18 @@ static void draw(C3D_RenderTarget* top, Stage* st)
 	if (H.state == ST_TURTLE_LAIR || (H.state == ST_FADE_TO_STATE &&
 	                                  ((fadingIn && H.afterFade == ST_TURTLE_LAIR) || (!fadingIn && H.previous == ST_TURTLE_LAIR))))
 		lairDraw();
+	// (co-op: this 3DS's own Turtle Lair over the map, the map's own fades not over it (but its leaving's and the side
+	// mission menu's); its own fade)
+	bool ownShown = gOwnLair.state >= OWN_LAIR_IN && gOwnLair.state <= OWN_LAIR_OUT;
+	if (ownShown)
+		lairDraw();
+	if (gMapDash) // (MultiplayerDash.Render: over the map)
+		mapDashDraw();
 	float fade = contextFadeIntensity();
-	if (fade > 0)
+	if (fade > 0 && (!ownShown || H.leaving || H.state == ST_FADE_TO_STATE))
 		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(fade * 255.0f)));
+	if (gOwnLair.fade > 0)
+		C2D_DrawRectSolid(0, 0, 0.95f, 400, 240, C2D_Color32(0, 0, 0, (u8)(fminf(gOwnLair.fade, 1) * 255.0f)));
 	C3D_FrameEnd(0);
 	animNextFrame();
 	bottomPictureFade(frontendBottomShown()); // (the bottom screen's picture with the fade)
@@ -2578,6 +2652,112 @@ static void mapBottomPicture(void)
 	const uint8_t* bg = gMapStage->hdr->bgColor;
 	if (!bottomPictureShow(C2D_Color32(bg[0], bg[1], bg[2], 255), bottomMapDraw, gMapStage))
 		playlogNote("bottom screen: no picture for the world map");
+}
+
+// ---- This 3DS's own Turtle Lair (co-op) ----
+
+static bool openLair(void);
+
+// (X where StateVehicle takes it: its tick's, the map's state machine with no states stacked, nothing fading, this
+// 3DS's own popup not up)
+static bool ownLairCanOpen(void)
+{
+	return H.state == ST_VEHICLE && S.stackCount == 0 && !H.leaving && !H.contextFadingIn && H.contextSkips == 0 &&
+	       gContextFade.state == FADER_FADED_IN && !(gGuestPopup && gMapLocal == 1);
+}
+
+static void ownLairEnd(void)
+{
+	gOwnLair.state = OWN_LAIR_NONE;
+	gOwnLair.fade = 0;
+	gameCoopMute(false);
+}
+
+// (gone at once: the side mission menu's in the black, the map left)
+static void ownLairDrop(void)
+{
+	if (gOwnLair.state == OWN_LAIR_NONE)
+		return;
+	if (gOwnLair.state >= OWN_LAIR_IN && gOwnLair.state <= OWN_LAIR_OUT) {
+		lairClose();
+		mapBottomPicture();
+	}
+	ownLairEnd();
+}
+
+// Its frame, on this 3DS's own buttons (every frame, whether the map's stepped or waits): X opens it (StateFadeToState's
+// 0.5 s to black, the lair's data in then, with this 3DS's player's save: TurtleLair's LocalHostPlayer.Save; 0.5 s back
+// in), its tick, then back the same way to the map (its music again)
+static void ownLairFrame(u32 down)
+{
+	switch (gOwnLair.state) {
+	case OWN_LAIR_NONE:
+		if ((down & KEY_X) && ownLairCanOpen()) {
+			gameCoopMute(true);
+			audioStopMusic(0.5f);
+			gOwnLair.state = OWN_LAIR_TO;
+		}
+		break;
+	case OWN_LAIR_TO:
+		gOwnLair.fade += FRAME_TIME / 0.5f;
+		if (gOwnLair.fade >= 1) {
+			gOwnLair.fade = 1;
+			SaveGame* was = gMapSave;
+			gMapSave = NULL;
+			bool ok = openLair();
+			gMapSave = was;
+			if (ok)
+				lairBottomPicture();
+			gOwnLair.state = ok ? OWN_LAIR_IN : OWN_LAIR_BACK;
+		}
+		break;
+	case OWN_LAIR_IN:
+		gOwnLair.fade -= FRAME_TIME / 0.5f;
+		if (gOwnLair.fade <= 0) {
+			gOwnLair.fade = 0;
+			lairShow();
+			gOwnLair.state = OWN_LAIR_OPEN;
+		}
+		break;
+	case OWN_LAIR_OPEN:
+		if (lairTick(FRAME_TIME, down)) // (hidden: left)
+			gOwnLair.state = OWN_LAIR_OUT;
+		break;
+	case OWN_LAIR_OUT:
+		gOwnLair.fade += FRAME_TIME / 0.5f;
+		if (gOwnLair.fade >= 1) {
+			gOwnLair.fade = 1;
+			lairClose();
+			mapBottomPicture();
+			gOwnLair.state = OWN_LAIR_BACK;
+		}
+		break;
+	case OWN_LAIR_BACK:
+		gOwnLair.fade -= FRAME_TIME / 0.5f;
+		if (gOwnLair.fade <= 0) {
+			ownLairEnd();
+			if (!audioCurrentMusic()[0])
+				playMusic();
+		}
+		break;
+	}
+}
+
+// (MenuMove's direction: the D-pad, else the circle pad)
+static void mapDirection(u32 held, int cx, int cy, float* ix, float* iy)
+{
+	*ix = (held & KEY_DRIGHT ? 1.0f : 0) - (held & KEY_DLEFT ? 1.0f : 0);
+	*iy = (held & KEY_DUP ? 1.0f : 0) - (held & KEY_DDOWN ? 1.0f : 0);
+	if (*ix == 0 && *iy == 0) {
+		float x = (float)cx / 156.0f, y = (float)cy / 156.0f, len = sqrtf(x * x + y * y);
+		if (len > 0.3f) {
+			*ix = x / len;
+			*iy = y / len;
+		}
+	} else if (*ix != 0 && *iy != 0) {
+		*ix *= 0.70710678f;
+		*iy *= 0.70710678f;
+	}
 }
 
 // ---- The run ----
@@ -2657,8 +2837,10 @@ void worldMapReadPickups(void)
 		readPickupList();
 }
 
-void worldMapCollectibleFound(const uint8_t id[16])
+void worldMapCollectibleFound(SaveGame* save, const uint8_t id[16])
 {
+	SaveGame* was = gMapSave; // (that save's)
+	gMapSave = save == saveGet() ? NULL : save;
 	worldMapReadPickups();
 	// (the collectibles' types, the side missions asking for each type, the collectibles' into the map's table: the
 	// map isn't running)
@@ -2675,11 +2857,12 @@ void worldMapCollectibleFound(const uint8_t id[16])
 	}
 	int total = collectiblesOfType(type, false);
 	if (type[0] && total > 0 && collectiblesOfType(type, true) >= total) {
-		SaveGame* s = saveGet(); // (OnSideMissionRedeemable: GameSettings.GetSideMissionID, the type's side mission)
+		SaveGame* s = mapSave(); // (OnSideMissionRedeemable: GameSettings.GetSideMissionID, the type's side mission)
 		for (int i = 0; i < gPickupSideCount; i++)
 			if (!strcmp(gPickupSide[i].type, type))
 				saveAddGuid(s->redeemable, &s->redeemableCount, (const SaveGuid*)gPickupSide[i].id);
 	}
+	gMapSave = was;
 }
 
 void worldMapUpdatePickupStat(bool cameo)
@@ -2822,27 +3005,79 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 	playMusic();
 	H.result = WORLDMAP_QUIT;
 	bool pictured = false; // (the bottom screen's picture: drawn once the map's first tick has put the camera in place)
+	uint32_t coopFrame = 0; // (co-op: the frames ticked, alike on every 3DS)
+	// (one player: the multiplayer dash over the map, its party story mode's at the story's difficulty)
+	gMapDash = !gMapCoop && mapDashOpen(mapSave()->storyDifficulty);
+	if (gMapCoop)
+		gameCoopBegin(gMapCoop, gMapCoopSession);
 	while (aptMainLoop()) {
 		hidScanInput();
 		u32 down = hidKeysDown(), held = hidKeysHeld();
-		// (MenuMove's direction: the D-pad, else the circle pad)
-		float ix = (held & KEY_DRIGHT ? 1.0f : 0) - (held & KEY_DLEFT ? 1.0f : 0);
-		float iy = (held & KEY_DUP ? 1.0f : 0) - (held & KEY_DDOWN ? 1.0f : 0);
-		if (ix == 0 && iy == 0) {
-			circlePosition cp;
-			hidCircleRead(&cp);
-			float cx = (float)cp.dx / 156.0f, cy = (float)cp.dy / 156.0f, len = sqrtf(cx * cx + cy * cy);
-			if (len > 0.3f) {
-				ix = cx / len;
-				iy = cy / len;
+		circlePosition cp;
+		hidCircleRead(&cp);
+		u32 rawDown = down;
+		if (gMapDash && mapDashHasFocus()) { // (WorldMap.DisableInput: the dash has the input)
+			down = held = 0;
+			cp.dx = cp.dy = 0;
+		}
+		bool tick = true;
+		if (gMapCoop) // (this 3DS's own Turtle Lair, on its own buttons: before the step, its buttons out of it from X)
+			ownLairFrame(down);
+		NetInput mine = { 0 }; // (co-op: this 3DS's player's, in step)
+		if (gMapCoop) { // (the frame's buttons the host's, as every 3DS has them; none yet: the frame waits)
+			NetInput in[NET_MAX_PLAYERS];
+			int r = gameCoopStep(gMapCoop, in);
+			if (r < 0) {
+				H.result = WORLDMAP_COOP_END;
+				break;
 			}
-		} else if (ix != 0 && iy != 0) {
-			ix *= 0.70710678f;
-			iy *= 0.70710678f;
+			tick = r > 0;
+			// (the other player's own exit popup, on its buttons: B opens it, B closes it, A leaves the map and the party,
+			// the host's map going on alone; WorldMap's guest leaving: Disconnect)
+			u32 guest = tick ? in[1].down : 0;
+			bool guestLeft = false;
+			if (gGuestPopup && (guest & KEY_A))
+				guestLeft = true;
+			else if (gGuestPopup && (guest & KEY_B)) {
+				gGuestPopup = false;
+				if (gMapLocal == 1)
+					mapHudPopup(false);
+			} else if (!gGuestPopup && (guest & KEY_B) && !H.leaving) {
+				gGuestPopup = true;
+				if (gMapLocal == 1)
+					mapHudPopup(true);
+			}
+			if (guestLeft) {
+				gGuestPopup = false;
+				gMapCoop = NULL; // (no step from here on: each 3DS on its own)
+				if (gMapLocal == 1) {
+					mapHudPopup(false);
+					leaveMap(WORLDMAP_LEFT_PARTY);
+					tick = false;
+				} else
+					gMapAlone = true;
+			}
+			if (tick && !(gGuestPopup && gMapLocal == 1)) // (not under its own popup)
+				mine = in[gMapLocal];
+			down = tick ? in[0].down : 0;
+			held = tick ? in[0].held : 0;
+			cp.dx = tick ? in[0].cx : 0;
+			cp.dy = tick ? in[0].cy : 0;
+		}
+		float ix, iy;
+		mapDirection(held, cp.dx, cp.dy, &ix, &iy);
+		gView.down = down;
+		gView.held = held;
+		gView.ix = ix;
+		gView.iy = iy;
+		if (gMapCoop) { // (this 3DS's own player's view: its camera)
+			gView.down = mine.down;
+			gView.held = mine.held;
+			mapDirection(mine.held, mine.cx, mine.cy, &gView.ix, &gView.iy);
 		}
 		// ContextManager.Tick: its fade, its popup, then the map (not while it fades out to the next context). Scene2d.Tick:
 		// the scene's objects, the HUD (WorldMap.Tick: its menu's tick first), then the camera's UpdatePosition
-		if (contextTick()) {
+		if (tick && contextTick()) {
 			popupTick(down);
 			if (!H.leaving) {
 				for (int k = 0; k < M.wpCount; k++)
@@ -2862,10 +3097,29 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 				}
 			}
 		}
+		if (gMapDash) { // (MultiplayerDash.Tick, after the map's: its input as the map's would be in StateVehicle)
+			bool active = H.state == ST_VEHICLE && !H.leaving && fadedIn() && !H.contextFadingIn && H.contextSkips == 0;
+			// (the party two: this 3DS's joined one, or another's joined its own; both to the party's character select)
+			if (mapDashTick(rawDown, active) && !H.leaving)
+				leaveMap(WORLDMAP_PARTY);
+		}
+		if (tick && gMapCoop && ++coopFrame % NET_PRINT_EVERY == 0) { // (the map's state in a number: compared)
+			float f[] = { V.x, V.y, (float)V.current, (float)H.state, (float)H.stage, (float)H.leaving }; // (not the
+			// camera: each 3DS's own, its player's pan)
+			uint32_t h = 2166136261u;
+			for (unsigned i = 0; i < sizeof(f); i++)
+				h = (h ^ ((const uint8_t*)f)[i]) * 16777619u;
+			gameCoopPrint(coopFrame, h);
+		}
 		audioTick(FRAME_TIME);
 		draw(top, &st);
 		if (H.leaving && fadedOut())
 			break;
+	}
+	ownLairDrop();
+	if (gMapDash) {
+		mapDashClose(H.result == WORLDMAP_STAGE);
+		gMapDash = false;
 	}
 	gContextLoading = false; // (the screens after it: not a context)
 	if (H.leaving) // (its last frame the faded out one: the switch's last update, the next's load, left to that context)

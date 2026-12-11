@@ -35,8 +35,10 @@ enum {
 	COOP_END_LOST,   // the other 3DS stopped answering
 	COOP_END_DESYNC, // the 3DSes' games went different ways
 	COOP_END_QUIT,   // the app is closing
+	COOP_END_SELECT_HERO, // (story) the party back to its character select (the map left, the game over's Select Hero)
+	COOP_END_ALONE,  // (story) the other player left the map: this 3DS's story goes on alone
 };
-typedef struct {
+typedef struct GameCoop {
 	int      players, local;
 	char     animProject[NET_MAX_PLAYERS][32];
 	int      palette[NET_MAX_PLAYERS];
@@ -44,10 +46,14 @@ typedef struct {
 	int      stage;        // the arcade stage to start at (its StageData number)
 	int      difficulty;
 	bool     disableShake;
+	bool     storyNew;     // (story) a new story: its intro and first stage first (CharacterSelect.StartLevel)
 	uint32_t seed;         // (each stage's start: the generator seeded with it and the stage's load's number)
 	NetLink  link;
 	int      ended;        // out: COOP_END_*
 	int64_t  desyncFrame;  // out (COOP_END_DESYNC): the first frame whose fingerprints differed
+	// (story mode: each player's save, PlayerInfo.Save; the other 3DS's player's the copy of it the party brought, kept
+	// up to date alike on both 3DSes; this 3DS's own player's NULL: saveGet)
+	struct SaveGame* saves[NET_MAX_PLAYERS];
 } GameCoop;
 
 #ifdef COOP_SELFTEST
@@ -63,6 +69,14 @@ NetInput coopSelftestInput(uint32_t frame);
 // co-op game instead (its own characters, palettes, difficulty and first stage), coop->ended saying how it ended.
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story,
              GameCoop* coop);
+// Co-op outside a stage (story mode's world map): its lockstep's session started (the same number on every 3DS, none a
+// stage load's), then each frame's inputs (this 3DS's read and sent): 1 once every player's are in, 0 waiting, -1 the
+// game's over (coop->ended says why; START + SELECT while waiting gives up); the screen's fingerprint every
+// NET_PRINT_EVERY frames; this 3DS leaving said to the others
+void gameCoopBegin(GameCoop* coop, uint32_t session);
+int  gameCoopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
+void gameCoopPrint(uint32_t frame, uint32_t print);
+void gameCoopLeave(void);
 // The How To Play (GameSettings.GameContextHowToPlay: its scene with its HowToPlay HUD) on that difficulty, story
 // mode's (every sequence) or the arcade's, until its sequences are over or it's skipped (START held a second), then a
 // second's black with the music fading out (Exit's switch to the character select). False if the app is closing.

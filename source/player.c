@@ -9992,8 +9992,10 @@ static void playerTick(Player* p, float dt)
 		p->coopAttackReplySound = NULL;
 	}
 	uint8_t st = p->c.state;
-	if (playerHasControl(p) && st != 65)
-		updateClimbOutPosition(&c, dt); // (and in state 63 on a conveyor: one player, never)
+	const Vec3 ps = p->c.passiveSpeed; // (or down waiting for a revive and carried by a conveyor: BodyComponent's
+	                                   // PlayfieldPassiveSpeed, as the last move left it)
+	if ((playerHasControl(p) && st != 65) || (st == PLAYER_STATE_KO_BNO && (ps.x != 0 || ps.y != 0 || ps.z != 0)))
+		updateClimbOutPosition(&c, dt);
 	// The camera holds the player on screen, except while down, in a cutscene, or falling into a pit (a BeatEmUpCamera
 	// only).
 	if (!S(p)->plainCamera)

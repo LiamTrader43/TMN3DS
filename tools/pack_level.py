@@ -358,16 +358,17 @@ def main():
     type_bases = {o["type"]: o["baseTypes"] for o in level["objects"] if o.get("baseTypes")}
     by_id = {o["props"].get("Id"): i for i, o in enumerate(level["objects"])}
     pool_index, pooled = {}, []
-    # GameObjectPoolManager.AddOwnedPool (RatKing.StateIntro: each player's own rats, for the stampede's bites; one
-    # player here): a copy of its rat pool, named for the player
+    # GameObjectPoolManager.AddOwnedPool (RatKing.StateIntro: each player's own rats, for the stampede's bites; up to
+    # the port's two players): a copy of its rat pool for each, named for the player
     for pl in list(level["pools"]):
         if pl["key"] == "Enemy\\Boss\\Rat" and any(o["type"] == "RatKing" for o in level["objects"]):
-            owned = []
-            for i, o in enumerate(pl["objects"]):
-                c = json.loads(json.dumps(o))
-                c["props"]["Name"] = "POOLED_Player0_Rat_%03d" % i
-                owned.append(c)
-            level["pools"].append({"key": "Player0:" + pl["key"], "objects": owned})
+            for player in range(2):
+                owned = []
+                for i, o in enumerate(pl["objects"]):
+                    c = json.loads(json.dumps(o))
+                    c["props"]["Name"] = "POOLED_Player%d_Rat_%03d" % (player, i)
+                    owned.append(c)
+                level["pools"].append({"key": "Player%d:" % player + pl["key"], "objects": owned})
     # (Pickups and breakables only when something spawns them: a minigame's prize, a frog coaster's drops)
     spawned_items = {o["props"].get("PickupPath") for o in level["objects"] if o["type"] == "BalloonMiniGameCoordinator"}
     spawned_items |= {d["Path"] for o in level["objects"] if o["type"] == "LeatherheadFrogCoaster"

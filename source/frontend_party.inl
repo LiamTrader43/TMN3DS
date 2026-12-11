@@ -535,7 +535,7 @@ static void dashList(FeMenu* m, int i, float x, float y)
 				dashText("AverageJoe", "Different version", x, ty + 14, color);
 				continue;
 			}
-			dashText("AverageJoe", str("mnuArcadeMode"), x, ty + 14, color);
+			dashText("AverageJoe", str(g->story ? "mnuStoryMode" : "mnuArcadeMode"), x, ty + 14, color);
 			dashText("AverageJoe", str(kDifficultyIds[g->difficulty]), x, ty + 28, color);
 			float px = x + 178 - 10 * PARTY_MAX;
 			for (int k = PARTY_MAX - 1; k >= 0; k--, px += 10)

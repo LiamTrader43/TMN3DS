@@ -47,6 +47,7 @@ typedef struct {
 	int  hero[PARTY_MAX], palette[PARTY_MAX]; // each member's picked hero (-1: none)
 	bool playing;  // (its game's started)
 	bool same;     // the same version of the app and the same game data as ours
+	bool story;    // its mode: story mode's (else arcade's)
 } PartyFound;
 
 // `hash`: the game data's and the characters' (the front end's), both 3DSes' to be the same
@@ -86,8 +87,23 @@ typedef struct {
 	PlayerControls controls[PARTY_MAX];
 	bool           disableShake;
 	uint32_t       seed;
+	bool           storyNew; // (story) the host's: a new story
 } PartyGame;
 const PartyGame* partyGame(void);
+// Story mode's party (the host's mode, its character select's; a guest's the host's): each 3DS's save goes to the other
+// (PlayerInfo.Save: every player brings their own, the host's the world map's on both), in pieces the other says it has;
+// the host's start waits for both to be there
+bool partyIsStory(void);
+void partySetStory(bool story);                   // the host's
+void partySetStoryNew(bool storyNew);
+// (a while without news from the other 3DS before it's taken as gone: both on their way to a screen with loads between)
+void partyGrace(void);             // the host's: a new story (its intro and first stage first)
+// The party's game over, the party not: its character select again (the map left, the game over's Select Hero), a new
+// start to come; the saves sent again as they are now
+void partyRestart(void);
+void partySetSave(const void* save, size_t size); // this 3DS's save as it is now (copied)
+bool partySavesDone(void);
+const void* partyOtherSave(size_t* size);         // the other 3DS's (once done)
 extern GameCoop gPartyCoop; // the same as gameRun takes it (the front end's, as it ends: the heroes' folders)
 
 // The app closing: everything ended, waited for

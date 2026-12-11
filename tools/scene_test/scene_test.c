@@ -310,6 +310,9 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		site = siteBuf;
 		hint++;
 	}
+	// SCNDRAWF=<frame>: each of the port's draws that frame, by site
+	if (getenv("SCNDRAWF") && atoi(getenv("SCNDRAWF")) == gFrame)
+		printf("  port draw f%d %s%s%s\n", gFrame, site, hint ? " | " : "", hint ? hint : "");
 	site = particleKey(site);
 	SiteQueue* q = queueFor(site, false);
 	q = q ? q : queueFor(site, true);
@@ -407,6 +410,11 @@ static uint32_t replayRandom(void* ctx, const char* site)
 		{ "FX.Reset", "CameraBlockTrigger.InternalStartWave" },
 		{ "FX.Reset", "GameObjectPoolManager.SpawnObject" },
 		{ "Helpers.Shuffle", "Boss.UpdateSummons" }, // (its summons' shuffle, once inlined)
+		{ "StoneWarrior.Reset", "CameraBlockTrigger.StateActivating" }, // (a wave's warriors reset, inlined late)
+		// (the stampede's waves, inlined late into each pattern's update)
+		{ "RatKing.SpawnPiedPiperRatsAtPos", "RatKing.UpdatePiedPiperStampedeCurve" },
+		{ "RatKing.SpawnPiedPiperRatsAtPos", "RatKing.UpdatePiedPiperStampedeBands" },
+		{ "RatKing.SpawnPiedPiperRatsAtPos", "RatKing.UpdatePiedPiperStampedeBlocks" },
 	};
 	if (hint && (q->next >= q->count || q->frames[q->next] != gFrame)) {
 		SiteQueue* c = queueFor(hint, false);
@@ -457,7 +465,10 @@ static bool checkDrawCounts(int frame)
 		int port = q->next - start;
 		if (getenv("SCNSITEFRAME") && frame == atoi(getenv("SCNSITEFRAME")) && game > 0) // (and the game's, per site)
 			fprintf(stderr, "    game %s x%d\n", q->key, game);
-		if (q->used && game != port && !(gInCutscene && !strcmp(q->key, "FX.Reset"))) {
+		// (Player.HandleDeflect: its AudioManager.PlaySound, inlined into it late in the run, draws there too when the
+		// deflect sound picks one of several; the port's test runs have no sounds: each deflect's second draw skipped)
+		bool deflectSound = !strcmp(q->key, "Player.HandleDeflect") && port > 0 && game > port && game <= 2 * port;
+		if (q->used && game != port && !deflectSound && !(gInCutscene && !strcmp(q->key, "FX.Reset"))) {
 			printf("  frame %d: %s drew %d time(s) in the game, %d in the port\n", frame, q->key, game, port);
 			ok = false;
 		}
@@ -643,6 +654,18 @@ static CameraObject gCamObjs[MAX_ROOMS];
 static CollisionMap gMaps[MAX_ROOMS];
 static int          gRoomCount, gRoomFirst[MAX_ROOMS], gRoomObjects[MAX_ROOMS];
 
+// A player's number from a knob of one number a player, comma separated (P1 first, as the oracle reads it): 0 if none.
+static int playerKnob(const char* name, int player)
+{
+	const char* v = getenv(name);
+	for (int k = 0; v && k < player; k++) {
+		v = strchr(v, ',');
+		if (v)
+			v++;
+	}
+	return v ? atoi(v) : 0;
+}
+
 // The players (P1 first: the command line's character, then SCNCOOP's, as the oracle's co-op run joined them), each
 // brought in by the scene's spawner (Scene2d.SpawnPlayer by its PlayerID), with its info carried from room to room
 // (each room spawns its own player).
@@ -782,10 +805,9 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	for (uint32_t k = 0; k < lh->playerClassCount; k++)
 		if (!strcmp(classes[k].name, sp->chr->name))
 			playerSetClass(p, &classes[k]);
-	// (SCNSTORY: the hero's power level SCNPL and score SCNSCORE, as the oracle's save had them)
+	// (SCNSTORY: the hero's power level SCNPL and score SCNSCORE, as the player's own save in the oracle had them)
 	if (s->story)
-		playerSetStoryProgress(p, getenv("SCNPL") ? atoi(getenv("SCNPL")) : 0,
-		                       getenv("SCNSCORE") ? atoi(getenv("SCNSCORE")) : 0);
+		playerSetStoryProgress(p, playerKnob("SCNPL", id), playerKnob("SCNSCORE", id));
 	// (survival's start: the hero's crystals' bonuses, SCNCRYSTALS as the oracle's save had them: a fresh save's none)
 	if (gSurvival && !sp->carrying)
 		playerSetSurvivalStats(p, gSurvival->data, getenv("SCNCRYSTALS") ? atoi(getenv("SCNCRYSTALS")) : 0,

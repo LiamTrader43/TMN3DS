@@ -3460,12 +3460,16 @@ void charCollide(Character* c, Scene* s, float dt)
 		if (c->collisionMask != 0 && c->inBodyTest) {
 			// (no playfield collision, but it takes part in the body collisions: those set its position)
 			c->obj.pos = charAdjustPosition(c, bodyCollisions(c, s, c->previousPos, moved));
+			moved = c->obj.pos;
 		} else {
 			// (no collisions at all: the object follows its body only in PostTick)
 			c->hasPendingBodyPos = true;
 			c->pendingBodyPos = moved;
 			c->stalePos = c->obj.pos;
 		}
+		// (RigidBody.PostTick: the floor under the body found every frame, its playfield collision or not; a flier's
+		// camera collision reads it)
+		c->floorHeight = physicsBodyFloorHeight(s->map, c->box, moved);
 	}
 }
 

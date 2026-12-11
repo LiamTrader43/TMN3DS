@@ -152,18 +152,7 @@ static class SceneTrace
             gameInfo.GameMode = Paris.Game.GameMode.Story;
             if (Paris.Game.System.Progression.PowerLevelList.Singleton == null) // (the game's startup loads it)
                 Paris.Game.System.Progression.PowerLevelList.Load();
-            var save = new Paris.Game.SaveGame(0);
-            // (the stats and achievements a save keeps: their lists aren't loaded here, and they're bookkeeping only;
-            // achievement updates read a few, so the save has blank ones)
-            Paris.Engine.StatsManagerBase.Singleton.CanUpdateStats = false;
-            var stats = new List<Paris.Engine.Stat>();
-            for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
-            typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
-            var hero = save.Heroes[info.SelectedCharacter];
-            if (int.TryParse(Environment.GetEnvironmentVariable("SCNPL"), out int pl)) hero.PowerLevel = pl;
-            if (int.TryParse(Environment.GetEnvironmentVariable("SCNSCORE"), out int score)) hero.Score = score;
-            info.Save = save;
-            Console.WriteLine($"story mode: power level {hero.PowerLevel}, score {hero.Score}");
+            info.Save = StorySave(0, info.SelectedCharacter);
         }
         info.StartGame();
         var pm = Paris.Engine.System.PlayerManager.Singleton;
@@ -173,11 +162,10 @@ static class SceneTrace
         _players.Add((controller, info));
         // SCNCOOP=<characters, comma separated>: more players (P2, P3...), each on the next controller with its own bot,
         // joined after the first as character select leaves them (PlayerManager.AddPlayer: the next free PlayerID).
-        // Arcade only so far.
+        // In story mode each has its own save, as each player of an online game brings theirs (SCNPL / SCNSCORE: one
+        // number a player, comma separated).
         if (Environment.GetEnvironmentVariable("SCNCOOP") is string coop && coop != "")
         {
-            if (gameInfo.GameMode != Paris.Game.GameMode.Arcade)
-                throw new InvalidOperationException("SCNCOOP: arcade only so far");
             foreach (string extra in coop.Split(','))
             {
                 byte id = (byte)_players.Count;
@@ -189,6 +177,8 @@ static class SceneTrace
                 if (pick < 0)
                     throw new ArgumentException("SCNCOOP: no character " + extra);
                 extraInfo.SelectedCharacter = (byte)pick;
+                if (gameInfo.GameMode == Paris.Game.GameMode.Story)
+                    extraInfo.Save = StorySave(id, extraInfo.SelectedCharacter);
                 extraInfo.StartGame();
                 playerInfos.Add(extraInfo);
                 _players.Add((c, extraInfo));
@@ -212,6 +202,31 @@ static class SceneTrace
         InitStage(stage, cm);
         stage.Reset();
         return stage;
+    }
+
+    // A player's number from a knob of one number a player, comma separated (P1 first): -1 if it has none.
+    static int PlayerKnob(string name, int player)
+    {
+        string[] parts = (Environment.GetEnvironmentVariable(name) ?? "").Split(',');
+        return player < parts.Length && int.TryParse(parts[player], out int n) ? n : -1;
+    }
+
+    // Story mode: a player's own save (a fresh one: SaveGame's constructor), its hero (the character picked) with power
+    // level SCNPL and score SCNSCORE, the player's numbers in them (0 unless set).
+    static Paris.Game.SaveGame StorySave(int player, byte character)
+    {
+        var save = new Paris.Game.SaveGame(player);
+        // (the stats and achievements a save keeps: their lists aren't loaded here, and they're bookkeeping only;
+        // achievement updates read a few, so the save has blank ones)
+        Paris.Engine.StatsManagerBase.Singleton.CanUpdateStats = false;
+        var stats = new List<Paris.Engine.Stat>();
+        for (int i = 0; i < 64; i++) stats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
+        typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(save, stats);
+        var hero = save.Heroes[character];
+        if (PlayerKnob("SCNPL", player) is int pl && pl >= 0) hero.PowerLevel = pl;
+        if (PlayerKnob("SCNSCORE", player) is int score && score >= 0) hero.Score = score;
+        Console.WriteLine($"story mode: P{player + 1} power level {hero.PowerLevel}, score {hero.Score}");
+        return save;
     }
 
     // The How To Play (GameSettings.GameContextHowToPlay: its scene is the context, with its own HUD, HowToPlay, running
