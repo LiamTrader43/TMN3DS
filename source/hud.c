@@ -246,6 +246,11 @@ struct Hud {
 	float svDimensionTimer, svDimensionY0, svPerkTitleY0, svPerkDescY0, svPerkDetailsY0, svPerkStripeY0;
 	int   svModShown, svPerkIconPerk;
 	bool  svPerkWasVisible, svCrystalWasAcquired, svCollapseWas, svPerkPopupWas;
+	// (the vote timer: a co-op vote's seconds left, a pulse of its scale at each new one (MenuTextSpecialEffect: a
+	// MenuTitleHeader's scale only))
+	bool  svVoteWas;
+	int   svVoteLast;
+	float svVoteFxTimer, svVoteFxStartScale;
 	float svPerkRatio;
 	char  svPerkDetailsText[192];
 	const AnimSet* svCrystalSet;    // the reward shards' (HUD/SurvivalRewards/Crystal)
@@ -2612,6 +2617,9 @@ void hudSurvivalStart(Hud* h, Survival* sm)
 	h->svModShown = MODIFIER_NONE;
 	h->svPerkIconPerk = -1;
 	h->svPerkWasVisible = h->svCrystalWasAcquired = h->svCollapseWas = h->svPerkPopupWas = false;
+	h->svVoteWas = false;
+	h->svVoteLast = -1000;
+	h->svVoteFxTimer = 1;
 	h->svPerkRatio = 0;
 	h->svPerkDetailsText[0] = 0;
 	svTextSet(h, h->svPerkTitle, svStr("mnuPerkReward"));
@@ -2706,6 +2714,36 @@ void hudSurvivalTick(Hud* h, Survival* sm, float dt)
 		return;
 	CtlSet* s = &h->hud;
 	SurvivalHud* sh = &sm->hud;
+	// The vote timer (ToggleVoteTimer: shown or not, its effect stopped; SetVoteTimer: the seconds left rounded up, a
+	// pulse from 1.5 to 2.5 times its size (the less time left, the more) down to its own at each new number)
+	if (h->svVoteTimer >= 0) {
+		if (sh->voteTimerVisible != h->svVoteWas) {
+			h->svVoteWas = sh->voteTimerVisible;
+			h->svVoteLast = -1000;
+			h->svVoteFxTimer = 1;
+			s->c[h->svVoteTimer].scale = 1;
+			setVisible(h, h->svVoteTimer, sh->voteTimerVisible);
+		}
+		if (sh->voteTimerVisible) {
+			int num = (int)(sh->voteTimer + 0.99f);
+			if (num >= 0)
+				snprintf(s->c[h->svVoteTimer].text, sizeof(s->c[0].text), "%d", num);
+			else
+				setVisible(h, h->svVoteTimer, false);
+			if (num != h->svVoteLast) {
+				float r = sh->voteTimerRatio < 0 ? 0 : sh->voteTimerRatio > 1 ? 1 : sh->voteTimerRatio;
+				h->svVoteFxStartScale = 1.5f + (1 - r) * 1.0f;
+				h->svVoteFxTimer = 0;
+				h->svVoteLast = num;
+			}
+		}
+		if (h->svVoteFxTimer < 0.24f) { // (the effect's tick: Sine.EaseIn of its progress over 0.8 of it)
+			h->svVoteFxTimer += dt;
+			float sp = h->svVoteFxTimer / 0.24f / 0.8f;
+			sp = sp < 0 ? 0 : sp > 1 ? 1 : sp;
+			s->c[h->svVoteTimer].scale = h->svVoteFxStartScale + (1 - h->svVoteFxStartScale) * (sinf(sp * 1.5707964f - 1.5707964f) + 1);
+		}
+	}
 	// ToggleSurvivalInfo: the counter (its icon and gauge in the dimension's crystal palette), the perk's
 	setVisible(h, h->svShards, sh->showShards && !sh->hidden);
 	int crystal = survivalCrystalPalette(sm->info);
@@ -2995,6 +3033,14 @@ void hudSurvivalDraw(Hud* h, const Survival* sm, float ox, float oy)
 	// The messages (MenuTitleHeaders: their fades' alpha) and the perk's popup, on the centered game screen
 	for (int k = 0; k < 5; k++)
 		svDrawTitle(h, k, cx, cy);
+	if (h->svVoteTimer >= 0 && s->c[h->svVoteTimer].visible && s->c[h->svVoteTimer].text[0]) { // (the vote timer)
+		const MenuControlData* d = data(s, h->svVoteTimer);
+		const GameFont* f = fontOf(h, s, h->svVoteTimer);
+		if (f)
+			menuDrawTitle(f, s->c[h->svVoteTimer].text, cx + s->c[h->svVoteTimer].x, cy + s->c[h->svVoteTimer].y,
+			              d->alignment, s->c[h->svVoteTimer].scale, menuColor(d->textColor), menuColor(d->textColor2),
+			              menuColor(d->innerOutlineColor), menuColor(d->outerOutlineColor));
+	}
 	if (h->svPerkStripe >= 0 && s->c[h->svPerkStripe].visible) {
 		HudCtl* det = h->svPerkDetails >= 0 ? (HudCtl*)&s->c[h->svPerkDetails] : NULL;
 		bool detShown = det && det->visible;

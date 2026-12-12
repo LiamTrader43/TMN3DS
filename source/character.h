@@ -381,6 +381,9 @@ void charReset(Character* c, Scene* s);
 void charPreTick(Character* c, Scene* s);
 void charTick(Character* c, Scene* s, float dt);
 void charCollide(Character* c, Scene* s, float dt);
+// CollisionManager.TestBodyCollisions for a body that isn't a character's (a pickup's): pushed out of the static
+// PLAYFIELD bodies (bumpers, breakables) it moved into from `previous` to `current`; *col gets the corrections
+Vec3 charBodyStaticCollisions(Scene* s, BodyBox box, uint16_t collisionMask, Vec3 previous, Vec3 current, CollisionResult* col);
 void charPostTick(Character* c, Scene* s, float dt);
 // Character.StartBodyAttack / StopBodyAttack
 void charStartBodyAttack(Character* c, const AttackStats* a);

@@ -792,12 +792,35 @@ void pickupMove(Pickup* p, float dt)
 		const StageCamera* cam = p->scene->camera;
 		if (isCrystal(p) && cam) {
 			CameraBounds cb = { .x = (int)cam->x, .y = (int)cam->y, .w = CAMERA_FRAME_W, .h = CAMERA_FRAME_H };
-			moved = physicsCameraCollision(box, moved, p->floorHeight, moved.z, &cb, &p->col);
+#ifdef SURVIVAL_DEBUG
+			if (getenv("SCNSHARDCAM")) {
+				extern int gSurvivalDebugFrame;
+				if (gSurvivalDebugFrame == atoi(getenv("SCNSHARDCAM")))
+					printf("  f%d shardcam %s pos (%.9g %.9g %.9g) moved (%.9g %.9g %.9g) floor %.9g cam (%d %d) box (%d %d %d %d)\n",
+					       gSurvivalDebugFrame, p->obj.name, (double)p->obj.pos.x, (double)p->obj.pos.y, (double)p->obj.pos.z,
+					       (double)moved.x, (double)moved.y, (double)moved.z, (double)p->floorHeight, cb.x, cb.y, box.x, box.y, box.w, box.h);
+			}
+#endif
+			// (RigidBody.DoCameraCollision: the body's moved position, the owner's still where it was: its Z the offset)
+			moved = physicsCameraCollision(box, moved, p->floorHeight, p->obj.pos.z, &cb, &p->col);
 		}
 		physicsSetBodySpeed(p->speed);
 		Vec3 pos = physicsCollideEx(p->scene->map, box, p->obj.pos, moved, true, true, &p->col);
+		// (TestBodyCollisions between the two playfield passes: its body (mask ALL) out of the static PLAYFIELD bodies,
+		// from where it was before the tick)
+		pos = charBodyStaticCollisions(p->scene, box, 0xFFFF, p->obj.pos, pos, &p->col);
 		p->obj.pos = physicsCollideEx(p->scene->map, box, pos, pos, true, true, &p->col);
 		physicsSetBodySpeed((Vec3){ 0, 0, 0 });
+#ifdef SURVIVAL_DEBUG
+		if (isCrystal(p) && getenv("SCNSHARDCAM")) {
+			extern int gSurvivalDebugFrame;
+			if (gSurvivalDebugFrame == atoi(getenv("SCNSHARDCAM")))
+				printf("  f%d shardcol %s pos1 (%.9g %.9g %.9g) final (%.9g %.9g %.9g) corr (%.9g %.9g %.9g) map %dx%d tile %d\n",
+				       gSurvivalDebugFrame, p->obj.name, (double)pos.x, (double)pos.y, (double)pos.z, (double)p->obj.pos.x,
+				       (double)p->obj.pos.y, (double)p->obj.pos.z, (double)p->col.correction.x, (double)p->col.correction.y,
+				       (double)p->col.correction.z, p->scene->map->width, p->scene->map->height, p->scene->map->tileSize);
+		}
+#endif
 		p->floorHeight = physicsBodyFloorHeight(p->scene->map, box, p->obj.pos);
 		if (p->col.hasPassiveSpeed)
 			p->passiveSpeed = p->col.passiveSpeed;

@@ -15,6 +15,8 @@
 
 // NetworkManager's Creating, Joining, IsConnected
 enum { PARTY_OFFLINE, PARTY_CREATING, PARTY_JOINING, PARTY_ONLINE };
+// The party's mode (GameInfo.GameMode: the host's character select's)
+enum { PARTY_ARCADE, PARTY_STORY, PARTY_SURVIVAL };
 
 // Something to tell the player (the game's popups), once
 enum {
@@ -47,7 +49,8 @@ typedef struct {
 	int  hero[PARTY_MAX], palette[PARTY_MAX]; // each member's picked hero (-1: none)
 	bool playing;  // (its game's started)
 	bool same;     // the same version of the app and the same game data as ours
-	bool story;    // its mode: story mode's (else arcade's)
+	bool story;    // its mode: story mode's
+	int  mode;     // PARTY_ARCADE, PARTY_STORY, PARTY_SURVIVAL
 } PartyFound;
 
 // `hash`: the game data's and the characters' (the front end's), both 3DSes' to be the same
@@ -88,6 +91,8 @@ typedef struct {
 	bool           disableShake;
 	uint32_t       seed;
 	bool           storyNew; // (story) the host's: a new story
+	int            skipToLevel;   // (survival) the host's dimension skip (SurvivalInfo.SkipToLevel; 0 none)
+	bool           survivalIntro; // (survival) the host's: its story intro first (GameInfo.HasSeenSurvivalIntro)
 } PartyGame;
 const PartyGame* partyGame(void);
 // Story mode's party (the host's mode, its character select's; a guest's the host's): each 3DS's save goes to the other
@@ -95,6 +100,11 @@ const PartyGame* partyGame(void);
 // the host's start waits for both to be there
 bool partyIsStory(void);
 void partySetStory(bool story);                   // the host's
+// The party's mode (story mode's and survival's bring each 3DS's save to the other: survival's crystals are the heroes')
+int  partyMode(void);
+bool partyIsSurvival(void);
+void partySetMode(int mode);                      // the host's
+void partySetSurvivalStart(int skipToLevel, bool intro); // the host's, before its start
 void partySetStoryNew(bool storyNew);
 // (a while without news from the other 3DS before it's taken as gone: both on their way to a screen with loads between)
 void partyGrace(void);             // the host's: a new story (its intro and first stage first)

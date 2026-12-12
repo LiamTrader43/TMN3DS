@@ -3783,7 +3783,7 @@ static void onAnimationEvent(Character* c, Scene* s, const char* event)
 	} else if (gSurvival && !strcmp(event, "SpawnDrop")) { // (CheckSpawnEnemyPickup: a crystal shard now and then)
 		Enemy* e = (Enemy*)c;
 		// (by CameraBlockTrigger.GetCurrentDifficulty: one player, two or three, four or more)
-		int np = sceneSessionPlayers(s), dn = np <= 1 ? 0 : np <= 3 ? 1 : 2;
+		int diff = camBlockCurrentDifficulty(s), dn = diff == 1 ? 0 : diff == 2 ? 1 : 2;
 		if (!gSurvival->info->kidsMode && F(e)->checkSurvivalPickupDrop &&
 		    sceneRandomDouble(s, "Enemy.CheckSpawnEnemyPickup") < (double)gSurvival->data->crystalShardDropChance[dn].v)
 			sceneSpawnPooled(s, gSurvival->data->crystalShardPickupPool, c->obj.pos);

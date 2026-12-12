@@ -5221,8 +5221,8 @@ static bool anyPlayerIn(void)
 // Out of the scene, the last objects added to it (a player just set up, before its intro or the spawner brings it in)
 static void sceneTakeBackLast(Scene* s)
 {
+	sceneUnaddPlayer(s, (Player*)s->objects[s->objectCount - 1]);
 	s->objectCount--;
-	s->playerCount--;
 	if (!s->started)
 		s->levelCount--;
 }
@@ -6790,8 +6790,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				if (gDelayLevelIntroVO <= 0) {
 					Player* list[SCENE_MAX_PLAYERS];
 					int n = 0;
-					for (int k = 0; k < scene->playerCount; k++)
-						list[n++] = scene->players[k];
+					for (int k = 0; k < scene->tickPlayerCount; k++) // (GetGameObjectsOfType<Player>: the list's order)
+						list[n++] = scene->tickPlayers[k];
 					while (n > 0 && !gPlayedLevelIntroVO) {
 						int r = sceneRandomInt(scene, "Stage.Tick", 0, n - 1);
 						if (playerHasControl(list[r])) {
@@ -7556,8 +7556,8 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 				const LvlPlayerClass* cls = levelPlayerClass(&gLevel, hc->chr->name);
 				if (cls)
 					playerSetClass(&hc->p, cls);
+				sceneUnaddPlayer(scene, &hc->p);
 				scene->objectCount--;
-				scene->playerCount--;
 				if (!scene->started)
 					scene->levelCount--;
 				preloadPlayer(&gLevel, scene, &hc->p, set, true); // (the co-op moves' too)

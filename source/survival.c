@@ -87,7 +87,7 @@ static void infoReset(SurvivalInfo* info, int startingCrystalsRequired)
 	info->crystalShardCountTimer = 0;
 	info->currentDimension = -1;
 	info->dimensionsVisitedCount = 0;
-	info->ultraRadActive = false;
+	info->ultraRadPlayers = 0;
 	info->isGameOverDone = false;
 	info->waveCount = 0;
 	info->previousPerkRatio = 0;
@@ -291,8 +291,76 @@ void survivalInfoTick(SurvivalInfo* info, Survival* sm, float dt)
 
 static void changeState(Survival* sm, uint8_t st);
 
-static Player* firstPlayer(Survival* sm) { return sm->s->playerCount > 0 ? (Player*)sm->s->players[0] : NULL; }
 static void playReviveVFXOnPlayerHUD(Survival* sm, int index);
+
+// The session's players (PlayerManager.Players, by PlayerID) and their GamePlayerInfo: Lives and HP are its player's
+// while it's in the scene, the host's (as it left) while it's out
+static int sessionPlayers(const Survival* sm) { return sceneSessionPlayers(sm->s); }
+static Player* playerOfId(Survival* sm, int id) { return (Player*)scenePlayerById(sm->s, id); }
+static bool infoOf(Survival* sm, int id, int* lives, int* hp)
+{
+	Player* p = playerOfId(sm, id);
+	if (p) {
+		*lives = p->lifeCount;
+		*hp = p->c.hp;
+		return true;
+	}
+	return sm->host.playerInfo && sm->host.playerInfo(sm->host.ctx, id, lives, hp);
+}
+static int infoLives(Survival* sm, int id)
+{
+	int lives = 0, hp = 0;
+	return infoOf(sm, id, &lives, &hp) ? lives : 0;
+}
+static int infoHP(Survival* sm, int id)
+{
+	int lives = 0, hp = 0;
+	return infoOf(sm, id, &lives, &hp) ? hp : 0;
+}
+// (Lives++ and HP = RevivedHP: the crystal meter's and the final boss's revive of a player out of lives)
+static void infoRevive(Survival* sm, int id)
+{
+	Player* p = playerOfId(sm, id);
+	if (p) {
+		p->lifeCount++;
+		playerSetHP(p, gSettings.revivedHP);
+	} else if (sm->host.setPlayerInfo) {
+		sm->host.setPlayerInfo(sm->host.ctx, id, infoLives(sm, id) + 1, gSettings.revivedHP);
+	}
+}
+// GamePlayerInfo.CanBeConsideredToVote: in the scene, with lives left
+static bool canBeConsideredToVote(Survival* sm, int id)
+{
+	Player* p = playerOfId(sm, id);
+	return p && p->lifeCount > 0;
+}
+static int consideredToVote(Survival* sm)
+{
+	int n = 0;
+	for (int id = 0; id < sessionPlayers(sm); id++)
+		n += canBeConsideredToVote(sm, id);
+	return n;
+}
+static bool ultraRadHas(const SurvivalInfo* info, int id) { return id >= 0 && id < 8 && (info->ultraRadPlayers >> id & 1); }
+// SurvivalInfo.IsUltraRadActive: the perk active, and a player in the scene alive with it
+static bool isUltraRadActive(Survival* sm)
+{
+	if (!survivalIsPerkActive(sm->info, 7))
+		return false;
+	for (int i = 0; i < sm->s->playerCount; i++) {
+		const Player* p = (const Player*)sm->s->players[i];
+		if (ultraRadHas(sm->info, p->playerId) && !charIsDead(&p->c))
+			return true;
+	}
+	return false;
+}
+// MainHUD.ToggleVoteTimer / SetVoteTimer
+static void hudToggleVoteTimer(Survival* sm, bool on) { sm->hud.voteTimerVisible = on; }
+static void hudSetVoteTimer(Survival* sm, float timer, float ratio)
+{
+	sm->hud.voteTimer = timer;
+	sm->hud.voteTimerRatio = ratio;
+}
 
 static SceneObject* levelObject(Survival* sm, int index) { return index >= 0 ? sceneLevelObject(sm->s, index) : NULL; }
 
@@ -419,10 +487,17 @@ static void objectReinit(Survival* sm, SceneObject* o)
 static void cleanupBeforeArena(Survival* sm)
 {
 	Scene* s = sm->s;
-	while (s->playerCount > 0) {
-		Player* p = (Player*)s->players[s->playerCount - 1];
-		playerRemoveFromScene(p, s); // (Scene2d.RemovePlayer: inactive, Removed)
+	// (GetGameObjectsOfType<Player>, the scene list's order: each one's Scene2d.RemovePlayer, inactive, Removed)
+	for (int i = 0; i < s->tickPlayerCount; i++) {
+		Player* p = (Player*)s->tickPlayers[i];
+		for (int k = 0; k < s->playerCount; k++)
+			if (s->players[k] == p) {
+				playerRemoveFromScene(p, s);
+				break;
+			}
 	}
+	while (s->playerCount > 0) // (any left: not in this tick's list)
+		playerRemoveFromScene((Player*)s->players[s->playerCount - 1], s);
 	for (int i = s->objectCount - 1; i >= 0; i--) {
 		SceneObject* o = s->objects[i];
 		if (o->pooled)
@@ -768,13 +843,19 @@ static int selectReward(Survival* sm)
 	bool in[REWARD_COUNT];
 	for (int i = 0; i < REWARD_COUNT; i++)
 		in[i] = true;
-	Player* p = firstPlayer(sm);
-	bool mutated = p && !charIsDead(&p->c) && playerIsMutationApplied(p);
+	// (a player in the scene, alive and mutated)
+	bool mutated = false;
+	for (int id = 0; id < sessionPlayers(sm); id++) {
+		Player* p = playerOfId(sm, id);
+		if (p && !charIsDead(&p->c) && playerIsMutationApplied(p))
+			mutated = true;
+	}
+	bool one = camBlockCurrentDifficulty(sm->s) == 1;
 	for (int r = 0; r < sm->currentRewardCount; r++) {
 		int cur = sm->currentRewards[r];
 		if (cur != REWARD_COUNT)
 			in[cur] = false;
-		if (mutated && cur >= REWARD_PERK_VAMPIRE && cur <= REWARD_PERK_HEALTHIER) // (one player: difficulty One)
+		if (one && mutated && cur >= REWARD_PERK_VAMPIRE && cur <= REWARD_PERK_HEALTHIER) // (WaveDifficulty.One)
 			for (int j = REWARD_PERK_VAMPIRE; j <= REWARD_PERK_HEALTHIER; j++)
 				in[j] = false;
 	}
@@ -829,25 +910,67 @@ static void applyReward(Survival* sm, int reward)
 	if (reward >= REWARD_PERK_VAMPIRE && reward <= REWARD_PERK_HEALTHIER) { // (137)
 		int perk = 3 + (reward - REWARD_PERK_VAMPIRE);
 		infoStampPerk(info, perk);
-		if (perk == PLAYER_STATUS_ULTRA_RAD) {
-			Player* p = firstPlayer(sm);
-			info->ultraRadActive = p && !charIsDead(&p->c);
+		if (perk == PLAYER_STATUS_ULTRA_RAD) { // (every player in the scene alive)
+			info->ultraRadPlayers = 0;
+			for (int i = 0; i < s->playerCount; i++) {
+				const Player* p = (const Player*)s->players[i];
+				if (!charIsDead(&p->c) && p->playerId >= 0 && p->playerId < 8)
+					info->ultraRadPlayers |= (uint8_t)(1u << p->playerId);
+			}
 		}
 		hudShowPerk(sm, perk); // (message 35 to all: MainHUD's perk popup)
 		return;
 	}
 	if (reward < REWARD_BOSS_ROCKSTEADY || reward > REWARD_BOSS_SHREDDER)
 		return;
-	// A boss transformation: the one player gets it unless dead or already mutated (138)
-	Player* p = firstPlayer(sm);
-	if (!p || charIsDead(&p->c) || playerIsMutationApplied(p)) {
-		sm->pastMutationSelected = false;
-		return;
+	// A boss transformation: a player in the scene alive and not mutated gets it (one not picked lately first) (138)
+	int list[SCENE_MAX_PLAYERS], n = 0;
+	for (int id = 0; id < sessionPlayers(sm); id++) {
+		Player* p = playerOfId(sm, id);
+		if (p && !charIsDead(&p->c) && !playerIsMutationApplied(p)) {
+			list[n++] = id;
+		} else { // (out of _pastPlayerMutationSelectedIDs)
+			for (int k = 0; k < sm->pastMutationCount; k++)
+				if (sm->pastMutationIds[k] == id) {
+					memmove(&sm->pastMutationIds[k], &sm->pastMutationIds[k + 1], (size_t)(sm->pastMutationCount - k - 1));
+					sm->pastMutationCount--;
+					break;
+				}
+		}
 	}
-	waveRandomInt(info, 0, 0); // (GetRandom(0, list.Count - 1) with one player)
-	sm->pastMutationSelected = true;
+	if (n <= 0)
+		return;
+	int pick = list[waveRandomInt(info, 0, n - 1)];
+	if (n > 1) {
+		int list2[SCENE_MAX_PLAYERS], n2 = 0;
+		for (int i = 0; i < n; i++) {
+			bool past = false;
+			for (int k = 0; k < sm->pastMutationCount; k++)
+				past |= sm->pastMutationIds[k] == list[i];
+			if (!past)
+				list2[n2++] = list[i];
+		}
+		if (n2 > 0) {
+			pick = list2[waveRandomInt(info, 0, n2 - 1)];
+		} else if (sm->pastMutationCount > 0) { // (everyone had one: the last one picked is left out, the list starts over)
+			int last = sm->pastMutationIds[sm->pastMutationCount - 1];
+			sm->pastMutationCount = 0;
+			for (int i = 0; i < n; i++)
+				if (list[i] == last) {
+					memmove(&list[i], &list[i + 1], (size_t)(n - i - 1) * sizeof(int));
+					n--;
+					break;
+				}
+			pick = list[waveRandomInt(info, 0, n - 1)];
+		}
+	}
+	bool past = false;
+	for (int k = 0; k < sm->pastMutationCount; k++)
+		past |= sm->pastMutationIds[k] == pick;
+	if (!past && sm->pastMutationCount < SCENE_MAX_PLAYERS)
+		sm->pastMutationIds[sm->pastMutationCount++] = (uint8_t)pick;
 	info->pendingMutationIndex = reward - REWARD_BOSS_ROCKSTEADY;
-	info->pendingMutationPlayerID = 0;
+	info->pendingMutationPlayerID = pick;
 }
 
 static void startPortalVote(Survival* sm, int category)
@@ -916,23 +1039,23 @@ static void generatePortals(Survival* sm, int category, bool fromCutscene)
 	}
 }
 
-// GetVoteWinner (one player: the portal they went into, or none)
+// GetVoteWinner: the portal with the most votes (the first of them), none if they're tied or there are none
 static SurvivalPortal* voteWinner(Survival* sm)
 {
 	int total = 0;
 	for (int i = 0; i < sm->activePortalCount; i++)
-		total += sm->activePortals[i]->votedByPlayer;
-	bool tied = true;
+		total += sm->activePortals[i]->voteCount;
+	bool tied = true; // (IsVoteTied)
 	for (int i = 1; i < sm->activePortalCount; i++)
-		if (sm->activePortals[i]->votedByPlayer != sm->activePortals[0]->votedByPlayer)
+		if (sm->activePortals[i]->voteCount != sm->activePortals[0]->voteCount)
 			tied = false;
 	if (total <= 0 || tied)
 		return NULL;
 	SurvivalPortal* best = NULL;
 	int most = 0;
 	for (int i = 0; i < sm->activePortalCount; i++)
-		if (sm->activePortals[i]->votedByPlayer > most) {
-			most = sm->activePortals[i]->votedByPlayer;
+		if (sm->activePortals[i]->voteCount > most) {
+			most = sm->activePortals[i]->voteCount;
 			best = sm->activePortals[i];
 		}
 	return best;
@@ -942,7 +1065,7 @@ static int totalVotes(const Survival* sm)
 {
 	int n = 0;
 	for (int i = 0; i < sm->activePortalCount; i++)
-		n += sm->activePortals[i]->votedByPlayer;
+		n += sm->activePortals[i]->voteCount;
 	return n;
 }
 
@@ -968,9 +1091,13 @@ void survivalApplyEnemyRanks(Survival* sm)
 		return;
 	float w[3];
 	int level = sm->info->level - 1;
-	const LvlFloat* lists[3] = { SET->rank1Weights, SET->rank2Weights, SET->rank3Weights };
-	const int counts[3] = { SET->rank1WeightCount, SET->rank2WeightCount, SET->rank3WeightCount };
-	for (int r = 0; r < 3; r++) { // (one player: WaveDifficulty.One, the solo weights)
+	// (by CameraBlockTrigger.GetCurrentDifficulty: the solo weights, or the two-or-three players' (the co-op cap is two))
+	bool solo = camBlockCurrentDifficulty(sm->s) == 1;
+	const LvlFloat* lists[3] = { solo ? SET->rank1Weights : SET->rank1Weights23, solo ? SET->rank2Weights : SET->rank2Weights23,
+	                             solo ? SET->rank3Weights : SET->rank3Weights23 };
+	const int counts[3] = { solo ? SET->rank1WeightCount : SET->rank1WeightCount23, solo ? SET->rank2WeightCount : SET->rank2WeightCount23,
+	                        solo ? SET->rank3WeightCount : SET->rank3WeightCount23 };
+	for (int r = 0; r < 3; r++) {
 		int i = level >= counts[r] ? counts[r] - 1 : level;
 		w[r] = lists[r][i].v;
 	}
@@ -999,7 +1126,21 @@ void survivalApplyEnemyRanks(Survival* sm)
 
 // ---- SurvivalPortal ----
 
-bool gPlayerCanVote; // (GamePlayerInfo.CanVote: the one player's)
+bool gPlayerCanVote[SCENE_MAX_PLAYERS]; // (GamePlayerInfo.CanVote, by PlayerID)
+
+static bool inBits(uint8_t bits, int id) { return id >= 0 && id < 8 && (bits >> id & 1); }
+static bool portalHasVote(const SurvivalPortal* p, int id)
+{
+	for (int i = 0; i < p->voteCount; i++)
+		if (p->votes[i] == id)
+			return true;
+	return false;
+}
+// CanSubmitVote: not in its votes yet, and the player can vote
+static bool portalCanSubmitVote(const SurvivalPortal* p, int id)
+{
+	return id >= 0 && id < SCENE_MAX_PLAYERS && !portalHasVote(p, id) && gPlayerCanVote[id];
+}
 
 static const AnimSet* gIconSets[SURV_ICONS_COUNT];
 
@@ -1085,15 +1226,16 @@ static void portalStateRun(SurvivalPortal* p, Scene* s, uint8_t st, int step, fl
 				playAnim(p, "Idle");
 			for (int i = 0; i < s->playerCount; i++) {
 				Player* pl = (Player*)s->players[i];
-				if (!playerIsActivePlayerObject(pl))
+				int id = pl->playerId;
+				if (!playerIsActivePlayerObject(pl)) // (every player's local here)
 					continue;
-				if (p->startedInside) {
+				if (inBits(p->startedInside, id)) {
 					if (!portalTouching(p, pl))
-						p->startedInside = false;
-				} else if (!p->votedByPlayer && gPlayerCanVote && portalTouching(p, pl)) {
+						p->startedInside &= (uint8_t)~(1u << id);
+				} else if (portalCanSubmitVote(p, id) && portalTouching(p, pl)) {
 					// SubmitVote
-					p->votedByPlayer = true;
-					gPlayerCanVote = false;
+					p->votes[p->voteCount++] = (uint8_t)id;
+					gPlayerCanVote[id] = false;
 					playerRequestSuckedInSurvivalPortal(pl, p);
 				}
 			}
@@ -1187,11 +1329,13 @@ static void portalReset(SurvivalPortal* p, Scene* s)
 	p->floatingIconStep = 0;
 	p->floatingIconStepDirection = 1;
 	p->floatingIconStepDuration = 0.096f;
-	p->votedByPlayer = false;
-	p->startedInside = false;
-	for (int i = 0; i < s->playerCount; i++)
-		if (portalTouching(p, (Player*)s->players[i]))
-			p->startedInside = true;
+	p->voteCount = 0;
+	p->startedInside = 0;
+	for (int i = 0; i < s->playerCount; i++) {
+		const Player* pl = (const Player*)s->players[i];
+		if (portalTouching(p, pl) && pl->playerId >= 0 && pl->playerId < 8)
+			p->startedInside |= (uint8_t)(1u << pl->playerId);
+	}
 	p->state = SURV_PORTAL_HIDDEN; // (FSM.SetState: the constructor, no destructor)
 	portalStateRun(p, s, SURV_PORTAL_HIDDEN, 0, 0);
 }
@@ -1318,6 +1462,8 @@ void survivalPortalInit(SurvivalPortal* p, const LvlSurvivalPortal* data, const 
 
 // ---- MainHUD's survival logic ----
 
+static void hudResetPanels(Survival* sm);
+
 void survivalHudInit(Survival* sm)
 {
 	SurvivalHud* h = &sm->hud;
@@ -1327,6 +1473,7 @@ void survivalHudInit(Survival* sm)
 	h->shardsIconVisible = true;
 	h->shardsIconPalette = survivalCrystalPalette(sm->info);
 	h->modifierShown = MODIFIER_NONE;
+	hudResetPanels(sm);
 	// (the collapse's controls: their start animations, from the HUD's start)
 	const AnimSet* set = gMutationSetLoader && SET->collapseAnimSet[0] ? gMutationSetLoader(SET->collapseAnimSet) : NULL;
 	if (set) {
@@ -1524,8 +1671,46 @@ void survivalHudUpdateCollapse(Survival* sm, float dt)
 		h->collapseDone = true;
 }
 
-// MainHUD.ShouldGameOver (survival, the one player): in the scene out of lives (the spawner on), and KO
-// (CharacterSelectionContainer.EveryoneGameOver: the join panels' game over, not reached before that here)
+// CharacterSelectionPanel.Reset (Game mode, MainHUD.Reset's): out of lives in survival, game over; in the scene, ready;
+// else waiting for its player to spawn
+static void hudResetPanels(Survival* sm)
+{
+	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
+		sm->hud.panelState[id] = id >= sessionPlayers(sm) ? SURV_PANEL_PRESS_TO_JOIN
+		                         : infoLives(sm, id) <= 0  ? SURV_PANEL_GAME_OVER
+		                         : playerOfId(sm, id)      ? SURV_PANEL_READY
+		                                                   : SURV_PANEL_WAIT_FOR_SPAWN;
+}
+
+// CharacterSelectionContainer.Tick (MainHUD.Tick's first): each panel's tick (ready once its player's in the scene, game
+// over once it's out of lives and HP), then GameInfo.SurvivalHighestPlayerCount = Max(it, the panels ready)
+static void hudTickPanels(Survival* sm)
+{
+	int ready = 0;
+	for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++) {
+		uint8_t* st = &sm->hud.panelState[id];
+		if (*st == SURV_PANEL_WAIT_FOR_SPAWN && playerOfId(sm, id))
+			*st = SURV_PANEL_READY;
+		else if (*st == SURV_PANEL_READY && infoLives(sm, id) <= 0 && infoHP(sm, id) == 0)
+			*st = SURV_PANEL_GAME_OVER;
+	}
+	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
+		ready += sm->hud.panelState[id] == SURV_PANEL_READY;
+	if (ready > sm->info->highestPlayerCount)
+		sm->info->highestPlayerCount = ready;
+}
+
+// CharacterSelectionContainer.EveryoneGameOver: every panel in play game over
+static bool hudEveryoneGameOver(const Survival* sm)
+{
+	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
+		if (sm->hud.panelState[id] != SURV_PANEL_PRESS_TO_JOIN && sm->hud.panelState[id] != SURV_PANEL_GAME_OVER)
+			return false;
+	return true;
+}
+
+// MainHUD.ShouldGameOver (survival): no player in the scene still up or with lives left, and someone in it out of lives
+// with the spawner on (GamePlayerInfo.ShouldBeGameOverSurvival), or every panel game over
 static bool hudShouldGameOver(Survival* sm)
 {
 	Scene* s = sm->s;
@@ -1544,12 +1729,13 @@ static bool hudShouldGameOver(Survival* sm)
 		if (!playerIsInStateKO(p) || p->lifeCount > 0)
 			return false;
 	}
-	return flag;
+	return hudEveryoneGameOver(sm) || flag;
 }
 
 void survivalHudTick(Survival* sm, float dt)
 {
 	SurvivalHud* h = &sm->hud;
+	hudTickPanels(sm);
 	if (hudShouldGameOver(sm)) { // (SurvivalManager.StartGameOver: message 149)
 		changeState(sm, SURV_GAME_OVER_PENDING);
 		h->calledGameOver = true;
@@ -1658,7 +1844,7 @@ static void infoOnSpawnedIn(Survival* sm)
 {
 	SurvivalInfo* info = sm->info;
 	if (info->pendingMutationPlayerID != 255 && info->pendingMutationIndex < 3) {
-		Player* p = firstPlayer(sm);
+		Player* p = playerOfId(sm, info->pendingMutationPlayerID);
 		if (p && !charIsDead(&p->c)) {
 			playerApplyMutation(p, info->pendingMutationIndex);
 			info->spawningMutationPlayerID = info->pendingMutationPlayerID;
@@ -1724,10 +1910,10 @@ static void infoOnArenaStart(Survival* sm)
 		if (survivalIsPerkActive(info, i)) {
 			for (int k = 0; k < s->playerCount; k++) {
 				Player* p = (Player*)s->players[k];
-				if ((i != 7 || info->ultraRadActive) && !charIsDead(&p->c) && !playerIsMutationApplied(p))
+				if ((i != 7 || ultraRadHas(info, p->playerId)) && !charIsDead(&p->c) && !playerIsMutationApplied(p))
 					playerStartPerk(p, i);
 			}
-			if (i == 7 && !(survivalIsPerkActive(info, 7) && info->ultraRadActive && firstPlayer(sm) && !charIsDead(&firstPlayer(sm)->c))) {
+			if (i == 7 && !isUltraRadActive(sm)) {
 				info->hasPerkStamp[i - 3] = false;
 				continue;
 			}
@@ -1760,11 +1946,11 @@ static void infoOnArenaStop(Survival* sm)
 {
 	SurvivalInfo* info = sm->info;
 	Scene* s = sm->s;
-	info->ultraRadActive = false;
+	info->ultraRadPlayers = 0;
 	for (int k = 0; k < s->playerCount; k++) {
 		Player* p = (Player*)s->players[k];
-		if (playerHasStatusEffect(p, PLAYER_STATUS_ULTRA_RAD))
-			info->ultraRadActive = true;
+		if (playerHasStatusEffect(p, PLAYER_STATUS_ULTRA_RAD) && p->playerId >= 0 && p->playerId < 8)
+			info->ultraRadPlayers |= (uint8_t)(1u << p->playerId);
 		for (int i = 3; i <= 10; i++)
 			playerStopPerk(p, i);
 	}
@@ -1788,7 +1974,7 @@ static bool infoOnCelebration(Survival* sm)
 		}
 	bool result = false;
 	for (int i = 3; i <= 10; i++) {
-		bool ultra = i != 7 || (survivalIsPerkActive(info, 7) && info->ultraRadActive && firstPlayer(sm) && !charIsDead(&firstPlayer(sm)->c));
+		bool ultra = i != 7 || isUltraRadActive(sm);
 		if (info->hasPerkStamp[i - 3] && survivalIsPerkActive(info, i) && ultra) {
 			float d = (float)perkDuration(sm, i), ratio = 0;
 			if (d > 0) {
@@ -1917,7 +2103,7 @@ static void stateSpawnIn(Survival* sm, int step, float dt)
 				sm->spawnInEndedCutscene = true;
 				return;
 			}
-			Player* p = sm->info->spawningMutationPlayerID != 255 ? firstPlayer(sm) : NULL;
+			Player* p = sm->info->spawningMutationPlayerID != 255 ? playerOfId(sm, sm->info->spawningMutationPlayerID) : NULL;
 			updateForegroundFadeIn(sm, dt);
 			if (!p || (playerIsMutationApplied(p) && !playerIsMutationMorphDelayActive(p)))
 				changeState(sm, sm->activeCamBlock->data->hasSurvivalBoss ? SURV_ARENA : SURV_PRE_ARENA);
@@ -2076,13 +2262,11 @@ static void stateCelebration(Survival* sm, int step, float dt)
 		cleanupAfterArena(sm);
 		if (DIM(sm)->hasFinalBoss) {
 			sm->info->hasDefeatedFinalBoss = true;
-			Player* p = firstPlayer(sm);
-			if (p) {
-				playerAddSurvivalCrystal(p, 5);
-				if (p->lifeCount <= 0) {
-					p->lifeCount++;
-					playerSetHP(p, gSettings.revivedHP);
-					playReviveVFXOnPlayerHUD(sm, 0);
+			for (int id = 0; id < sessionPlayers(sm); id++) { // (every player: SetupCrystalTracker, AddSurvivalCrystals)
+				playerAddSurvivalCrystal(id, 5);
+				if (infoLives(sm, id) <= 0) { // (IsLocalPlayer: each 3DS's own here)
+					infoRevive(sm, id);
+					playReviveVFXOnPlayerHUD(sm, id);
 				}
 			}
 		}
@@ -2157,12 +2341,17 @@ static void stateRewardPortal(Survival* sm, int step, float dt)
 		for (int i = 0; i < s->objectCount; i++)
 			if (s->objects[i]->kind == OBJ_ENEMY && enemyIsBoss((Enemy*)s->objects[i]))
 				enemyBossHideHUDGauge((Enemy*)s->objects[i]);
-		sm->timer = 0; // (one player: no vote timer)
+		// (more than one player who can vote: a vote timer)
+		sm->isMultiplayerVote = consideredToVote(sm) > 1;
+		sm->timer = sm->isMultiplayerVote ? SET->portalMaxDuration : 0;
+		if (sm->timer > 0) {
+			hudToggleVoteTimer(sm, true);
+			hudSetVoteTimer(sm, sm->timer, sm->timer / SET->portalMaxDuration);
+		}
 		sm->winningPortal = NULL;
-		gPlayerCanVote = false;
 	} else if (step == 1) {
-		Player* p0 = firstPlayer(sm);
-		gPlayerCanVote = p0 ? p0->c.hp > 0 : false; // (GamePlayerInfo.CanVote = HP > 0)
+		for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++)
+			gPlayerCanVote[id] = infoHP(sm, id) > 0; // (GamePlayerInfo.CanVote = HP > 0)
 		if (sm->activeSpawnPortal) {
 			for (int i = 0; i < s->playerCount; i++) {
 				Player* p = (Player*)s->players[i];
@@ -2183,17 +2372,31 @@ static void stateRewardPortal(Survival* sm, int step, float dt)
 				sm->activeSpawnPortal = NULL;
 			}
 		}
+		if (sm->timer > 0) {
+			sm->timer -= dt;
+			hudSetVoteTimer(sm, sm->timer, sm->timer / SET->portalMaxDuration);
+		}
+		int considered = consideredToVote(sm);
+		if (!sm->isMultiplayerVote && considered > 1) {
+			sm->isMultiplayerVote = true;
+			sm->timer = SET->portalMaxDuration;
+			hudToggleVoteTimer(sm, true);
+		} else if (sm->isMultiplayerVote && considered <= 1) {
+			sm->isMultiplayerVote = false;
+			sm->timer = 0;
+			hudToggleVoteTimer(sm, false);
+		}
 		int alive = 0;
 		for (int i = 0; i < s->playerCount; i++)
 			alive += !charIsDead(&((Player*)s->players[i])->c);
-		if (alive > 0 && totalVotes(sm) >= alive && !sm->winningPortal) {
+		if (((alive > 0 && totalVotes(sm) >= alive) || (sm->timer <= 0 && sm->isMultiplayerVote)) && !sm->winningPortal) {
 			sm->winningPortal = voteWinner(sm);
 			if (!sm->winningPortal)
 				sm->winningPortal = sm->activePortals[sceneRandomInt(s, "SurvivalManager.StateRewardPortal", 0, sm->activePortalCount - 1)];
 			changeState(sm, SURV_REWARD_SELECTION); // (132, Reward)
 		}
 	} else if (step == 3) {
-		gPlayerCanVote = false;
+		memset(gPlayerCanVote, 0, sizeof(gPlayerCanVote));
 		if (sm->activeSpawnPortal)
 			portalSetState(sm->activeSpawnPortal, s, SURV_PORTAL_DEACTIVATING);
 		sm->activeSpawnPortal = NULL;
@@ -2211,7 +2414,7 @@ static void stateRewardPortal(Survival* sm, int step, float dt)
 	}
 }
 
-static void stateRewardSelection(Survival* sm, int step)
+static void stateRewardSelection(Survival* sm, int step, float dt)
 {
 	Scene* s = sm->s;
 	if (step == 0) {
@@ -2227,6 +2430,10 @@ static void stateRewardSelection(Survival* sm, int step)
 		sm->activePortalCount = 0;
 		sm->nextWave = -1;
 	} else if (step == 1) {
+		if (sm->hud.voteTimerVisible) {
+			sm->timer -= dt;
+			hudSetVoteTimer(sm, sm->timer, sm->timer / SET->portalMaxDuration);
+		}
 		for (int i = 0; i < s->objectCount; i++) {
 			SceneObject* o = s->objects[i];
 			if (o->kind == OBJ_SURVIVAL_PORTAL && o->active && (SurvivalPortal*)o != sm->winningPortal &&
@@ -2234,6 +2441,8 @@ static void stateRewardSelection(Survival* sm, int step)
 				return;
 		}
 		changeState(sm, sm->state == SURV_REWARD_SELECTION ? SURV_REWARD_MOVE : SURV_DCP_MOVE);
+	} else if (step == 3) {
+		hudToggleVoteTimer(sm, false);
 	}
 }
 
@@ -2447,8 +2656,9 @@ static void stateCrystalMeterAcquisition(Survival* sm, int step, float dt)
 		sm->timer -= dt;
 		if (!(sm->timer <= 0))
 			return;
-		Player* p = firstPlayer(sm);
-		bool revive = !sm->info->kidsMode && p && p->lifeCount <= 0;
+		bool revive = false;
+		for (int id = 0; id < sessionPlayers(sm) && !sm->info->kidsMode; id++)
+			revive |= infoLives(sm, id) <= 0;
 		// (message 151)
 		if (revive)
 			changeState(sm, SURV_CRYSTAL_METER_REVIVE);
@@ -2474,12 +2684,11 @@ static void stateCrystalMeterRevive(Survival* sm, int step, float dt)
 	if (step == 0) {
 		sm->s->spawnerOff = true;
 		sm->timer = 2;
-		Player* p = firstPlayer(sm);
-		if (p && p->lifeCount <= 0) {
-			p->lifeCount++;
-			playerSetHP(p, gSettings.revivedHP);
-			playReviveVFXOnPlayerHUD(sm, 0);
-		}
+		for (int id = 0; id < sessionPlayers(sm); id++)
+			if (infoLives(sm, id) <= 0) {
+				infoRevive(sm, id); // (IsLocalPlayer: each 3DS's own here)
+				playReviveVFXOnPlayerHUD(sm, id);
+			}
 		setPlayfieldTint(sm, 1);
 		hideForeground(sm);
 	} else if (step == 1) {
@@ -2496,11 +2705,9 @@ static void stateCrystalMeterCelebration(Survival* sm, int step, float dt)
 	if (step == 0) {
 		sm->s->spawnerOff = true;
 		sm->activePortalCount = 0;
-		if (!sm->info->kidsMode) {
-			Player* p = firstPlayer(sm);
-			if (p)
-				playerAddSurvivalCrystal(p, DIM(sm)->dimensionNumber - 1);
-		}
+		if (!sm->info->kidsMode)
+			for (int id = 0; id < sessionPlayers(sm); id++) // (every player's: SetupCrystalTracker, AddSurvivalCrystals)
+				playerAddSurvivalCrystal(id, DIM(sm)->dimensionNumber - 1);
 		infoSetCrystalShardCount(sm->info, sm, sm->info->crystalShardCount - sm->info->crystalShardsRequired); // (OnCrystalMeterFilled)
 		if (sm->winningPortal)
 			portalSetState(sm->winningPortal, sm->s, SURV_PORTAL_DEACTIVATING);
@@ -2546,11 +2753,30 @@ static void stateDCP(Survival* sm, int step, float dt)
 		if (!sm->generatedPortalsFromCutscene)
 			for (int i = 0; i < sm->activePortalCount; i++)
 				portalOpen(sm->activePortals[i], s, false, false);
-		gPlayerCanVote = true;
-		sm->timer = 0;
+		for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++)
+			gPlayerCanVote[id] = true;
+		sm->isMultiplayerVote = s->playerCount > 1;
+		sm->timer = sm->isMultiplayerVote ? SET->portalMaxDuration : 0;
+		if (sm->timer > 0) {
+			hudToggleVoteTimer(sm, true);
+			hudSetVoteTimer(sm, sm->timer, sm->timer / SET->portalMaxDuration);
+		}
 		sm->hud.dimensionalPortals = true;
 	} else if (step == 1) {
-		if (totalVotes(sm) >= s->playerCount && !sm->winningPortal) {
+		if (sm->timer > 0) {
+			sm->timer -= dt;
+			hudSetVoteTimer(sm, sm->timer, sm->timer / SET->portalMaxDuration);
+		}
+		if (!sm->isMultiplayerVote && s->playerCount > 1) {
+			sm->isMultiplayerVote = true;
+			sm->timer = SET->portalMaxDuration;
+			hudToggleVoteTimer(sm, true);
+		} else if (sm->isMultiplayerVote && s->playerCount <= 1) {
+			sm->isMultiplayerVote = false;
+			sm->timer = 0;
+			hudToggleVoteTimer(sm, false);
+		}
+		if ((totalVotes(sm) >= s->playerCount || (sm->timer <= 0 && s->playerCount > 1)) && !sm->winningPortal) {
 			sm->winningPortal = voteWinner(sm);
 			if (!sm->winningPortal && sm->activePortalCount > 0)
 				sm->winningPortal = sm->activePortals[0];
@@ -2558,7 +2784,7 @@ static void stateDCP(Survival* sm, int step, float dt)
 			changeState(sm, SURV_DCP_SELECTION); // (132, Dimension)
 		}
 	} else if (step == 3) {
-		gPlayerCanVote = false;
+		memset(gPlayerCanVote, 0, sizeof(gPlayerCanVote));
 		sm->hud.dimensionalPortals = false;
 	}
 }
@@ -2785,7 +3011,7 @@ static void runState(Survival* sm, uint8_t st, int step, float dt)
 	case SURV_REWARD_SELECTION: case SURV_DCP_SELECTION:
 		if (step == 0 && st == SURV_DCP_SELECTION)
 			sm->s->spawnerOff = true;
-		stateRewardSelection(sm, step);
+		stateRewardSelection(sm, step, dt);
 		break;
 	case SURV_REWARD_MOVE: case SURV_DCP_MOVE: stateRewardMove(sm, step, dt); break;
 	case SURV_REWARD_PERK: stateRewardPerk(sm, step, dt); break;
@@ -2936,7 +3162,7 @@ void survivalMessage(Survival* sm, int message, intptr_t param)
 		if (param) {
 			Player* p = (Player*)param;
 			for (int i = 3; i <= 10; i++)
-				if (sm->info->hasPerkStamp[i - 3] && survivalIsPerkActive(sm->info, i) && (i != 7 || sm->info->ultraRadActive))
+				if (sm->info->hasPerkStamp[i - 3] && survivalIsPerkActive(sm->info, i) && (i != 7 || ultraRadHas(sm->info, p->playerId)))
 					playerStartPerk(p, i);
 		}
 		break;
@@ -3023,11 +3249,9 @@ int survivalContextFrame(SurvivalContextRun* r, float dt)
 // gauge goes (UnsetPerk)
 void survivalRemoveUltraRadFrom(Survival* sm, Player* p)
 {
-	(void)p;
-	sm->info->ultraRadActive = false;
-	Player* fp = firstPlayer(sm);
-	bool still = survivalIsPerkActive(sm->info, 7) && sm->info->ultraRadActive && fp && !charIsDead(&fp->c); // (IsUltraRadActive)
-	if (!still) {
+	if (p && p->playerId >= 0 && p->playerId < 8)
+		sm->info->ultraRadPlayers &= (uint8_t)~(1u << p->playerId);
+	if (!isUltraRadActive(sm)) {
 		sm->hud.perkRatio = 0; // (UnsetPerk: the gauge to 0, hidden)
 		sm->hud.perkVisible = false;
 	}

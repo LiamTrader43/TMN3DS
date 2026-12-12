@@ -2199,6 +2199,14 @@ bool charSetupHomingTarget(Character* c, Scene* s, const AttackStats* a, int hom
 		if (num3 <= 0)
 			num3 = animCurrentDuration(an);
 	}
+#ifdef SURVIVAL_DEBUG
+	if (getenv("SCNHOMING")) {
+		extern int gSurvivalDebugFrame;
+		printf("  f%d homing %s -> %s ty %.9g py %.9g num3 %.9g tspeedy %.9g jumpH %.9g accz %.9g ground %d\n", gSurvivalDebugFrame,
+		       c->obj.name ? c->obj.name : "?", target->obj.name ? target->obj.name : "?", (double)target->obj.pos.y, (double)p.y,
+		       (double)num3, (double)target->speed.y, (double)charCurrentJumpHeight(c), (double)c->accel.z, charOnGround(c));
+	}
+#endif
 	if (num3 > 0) {
 		c->homingSpeedY[homing] = (target->obj.pos.y - p.y) / num3;
 		c->homingSpeedY[homing] += target->speed.y * 0.5f;
@@ -3334,6 +3342,21 @@ static Vec3 bodyCollisions(Character* c, Scene* s, Vec3 previous, Vec3 current)
 	}
 	newPos.z += offset.z;
 	return newPos;
+}
+
+Vec3 charBodyStaticCollisions(Scene* s, BodyBox box, uint16_t collisionMask, Vec3 previous, Vec3 current, CollisionResult* col)
+{
+	// (bodyCollisions with a stand-in body: the box and mask given, no OnCollision of its own, its corrections out)
+	static const CharacterVT noVT = { 0 };
+	static Character body;
+	memset(&body, 0, sizeof(body));
+	body.cvt = &noVT;
+	body.box = box;
+	body.collisionMask = collisionMask;
+	body.col = *col;
+	Vec3 r = bodyCollisions(&body, s, previous, current);
+	*col = body.col;
+	return r;
 }
 
 void charCollide(Character* c, Scene* s, float dt)

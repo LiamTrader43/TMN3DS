@@ -1206,6 +1206,10 @@ def pack_survival(level, group_index, pool_index, attack_index):
         lst = gs[f"SurvivalSoloEnemyRank{r}WeightsPerLevel"]
         values[f"@rank{r}Weights"] = [{"v": x} for x in lst]
         values[f"@rank{r}WeightCount"] = len(lst)
+        lst = gs[f"SurvivalTwoThreeEnemyRank{r}WeightsPerLevel"]
+        assert len(lst) <= 12, lst
+        values[f"@rank{r}Weights23"] = [{"v": x} for x in lst]
+        values[f"@rank{r}WeightCount23"] = len(lst)
     values["@perkDurations"] = [{"v": x} for x in gs["SurvivalPerkDurations"]]
     values["@rewardWeights"] = [{"v": x} for x in gs["SurvivalRewardWeights"]]
     values["@modifierChance"] = [{"v": x} for x in gs["SurvivalModifierChance"]]

@@ -151,7 +151,7 @@ PlayerCarry playerSaveCarry(const Player* p)
 	                      p->activeMutationIndex, m ? p->c.hp : p->mutationHP, m ? p->c.maxHP : p->mutationMaxHP,
 	                      false, p->c.pbSpeedFactor, p->isDoingQuickStand, p->maxNPStacks, p->powerLevel,
 	                      p->enemiesThrown, p->totalDamageTaken, p->totalPickupsCollected, p->totalDestroyedObjects,
-	                      p->totalTimeIdle, p->finalHitOnBoss };
+	                      p->totalTimeIdle, p->finalHitOnBoss, p->c.startingJumpHeight };
 }
 
 // Player.LoadPlayerInfo in story mode: the unlocks of the power levels the hero has (else its arcade ones)
@@ -198,6 +198,7 @@ void playerApplyCarry(Player* p, const PlayerCarry* k)
 	if (k->keepsPushback) {
 		p->c.pbSpeedFactor = k->pushbackSpeedFactor;
 		p->isDoingQuickStand = k->isDoingQuickStand;
+		p->c.startingJumpHeight = k->startingJumpHeight; // (Character._startingJumpHeight: no Reset clears it)
 	}
 }
 
@@ -3720,20 +3721,25 @@ static bool isReadyForCheeredUp(const Player* p) { return p->c.state == PLAYER_S
 static bool isReadyForCheerUp(const Player* p) { return p->c.state == PLAYER_STATE_CHEER_UP && p->c.anim.paused; }
 static bool canBeRevived(const Player* p) { return p->c.state == PLAYER_STATE_KO_BNO; }
 
-// Player.HasOtherPlayerToReviveMe: another player still standing
+// Player.HasOtherPlayerToReviveMe: another player still standing (or mutated: its own HP's out, the mutation's isn't)
+
 static bool hasOtherPlayerToReviveMe(const Player* p)
 {
 	const Scene* s = S(p);
 	for (int i = 0; i < s->playerCount; i++) {
 		const Player* o = s->players[i];
-		if (o != p && !charIsDead(&o->c) && !isInStateKO(o))
+		if (o != p && (!charIsDead(&o->c) || mutApplied(o)) && !isInStateKO(o))
 			return true;
 	}
 	return false;
 }
 
-// Player.Kill's choice (and a knockdown's, KO'd): waiting for a revive with another player standing, else down
-static uint8_t koState(const Player* p) { return hasOtherPlayerToReviveMe(p) ? PLAYER_STATE_KO_BNO : PLAYER_STATE_KO; }
+// Player.Kill's choice (and a knockdown's, KO'd): waiting for a revive with another player standing (not in survival's
+// kids mode), else down
+static uint8_t koState(const Player* p)
+{
+	return hasOtherPlayerToReviveMe(p) && !(gSurvival && gSurvival->info->kidsMode) ? PLAYER_STATE_KO_BNO : PLAYER_STATE_KO;
+}
 
 
 // Player.Kill: down (or waiting for a revive, not in survival's kids mode); mutated, the mutation ends instead
@@ -8603,9 +8609,13 @@ static void stateKO(Ctx* c, int step, float dt)
 		if (p->survivalGameOverActive)
 			break;
 		if (p->lifeCount <= 0 && ch->obj.active) {
-			// Out of lives: message 150 (game over) to everyone, once (only players take it: at rest). MainHUD takes the
-			// game over from here (game.c).
-			p->isKOAtRest = true;
+			// Out of lives: message 150 (game over) to everyone, once (only players take it: every one of them at rest,
+			// a co-op partner still standing too). MainHUD takes the game over from here (game.c).
+			if (!p->isKOAtRest) {
+				Scene* sc = S(p);
+				for (int i = 0; i < sc->playerCount; i++)
+					((Player*)sc->players[i])->isKOAtRest = true;
+			}
 			break;
 		}
 		// A cutscene running or the level won: it stands up into that instead (a hover board's rider back on it)
@@ -9691,8 +9701,17 @@ static void objMessage(SceneObject* o, Scene* s, SceneObject* sender, int messag
 		detectCutsceneLock(p);
 	else if (message == MSG_CUTSCENE_UNLOCK)
 		p->currentCutscene = NULL;
-	else if (message == MSG_LEVEL_COMPLETE)
+	else if (message == MSG_LEVEL_COMPLETE) {
+		// (survival: a player waiting for a revive is back up at once, Player.InstantRevive: the revive's effect, its HP
+		// up by RevivedHP, idle)
+		if (gSurvival && p->c.state == PLAYER_STATE_KO_BNO) {
+			spawnFXAt(p, gSettings.reviveFXPath, p->pf->reviveFXOffset[0], p->pf->reviveFXOffset[1], p->pf->reviveFXOffset[2]);
+			setPlayerHP(p, p->c.hp + gSettings.revivedHP);
+			Ctx c = ctxOf(p);
+			changeState(&c, PLAYER_STATE_IDLE);
+		}
 		onLevelCompleted(p, s);
+	}
 	else if (message == MSG_BOSS_STARTED)
 		p->postBossInvincibility = false;
 	else if (message == MSG_BOSS_DEFEATED)
@@ -10160,7 +10179,7 @@ static void playerOnMovedOutsideScene(Player* p, Scene* s)
 	    ch->state == PLAYER_STATE_FALL_IN_HOLE || isDoingRoomExit(p) || ch->obj.pos.z > -128)
 		return;
 	// (survival: no hurt while voting for a portal, GamePlayerInfo.CanVote)
-	if (!sceneAutoScroll(s) && !charIsDead(ch) && !(gSurvival && gPlayerCanVote))
+	if (!sceneAutoScroll(s) && !charIsDead(ch) && !(gSurvival && gPlayerCanVote[p->playerId]))
 		p->fallInHoleDamage = gSettings.fallInHoleDamage;
 	Ctx c = ctxOf(p);
 	if (ch->state == PLAYER_STATE_KO_BNO) { // (down, waiting on a revive: back up out of the hole)
@@ -10506,7 +10525,7 @@ const char* playerStateName(int state)
 
 // ---- Survival ----
 
-void (*gSurvivalCrystalHook)(Player* p, int dimension);
+void (*gSurvivalCrystalHook)(int playerId, int dimension);
 
 void playerSetupPushback(Player* p)
 {
@@ -10830,10 +10849,10 @@ void playerStopSurvivalGameOver(Player* p)
 
 bool playerIsSurvivalGameOverActive(const Player* p) { return p->survivalGameOverActive; }
 
-void playerAddSurvivalCrystal(Player* p, int dimension)
+void playerAddSurvivalCrystal(int playerId, int dimension)
 {
 	if (gSurvivalCrystalHook)
-		gSurvivalCrystalHook(p, dimension);
+		gSurvivalCrystalHook(playerId, dimension);
 }
 
 #include "mutation.inl"

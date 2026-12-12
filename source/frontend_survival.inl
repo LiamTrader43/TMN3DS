@@ -881,6 +881,8 @@ static int runDimensionSkip(C3D_RenderTarget* top, int maxLevel, int* level)
 	while (aptMainLoop()) {
 		bool ticked = true;
 		u32 down = 0;
+		if (partyState() != PARTY_OFFLINE) // (a party's host picking its run's level: the other 3DS kept in touch)
+			partyUpdate();
 		if (!continuing) {
 			hidScanInput();
 			testScreen("dimskip");
@@ -974,6 +976,7 @@ typedef struct {
 	bool  shown;
 	float showTimer, animateTimer, shiftUp, y; // (y: its InitialPosition's)
 	int   level, palette;   // (its power level; the palette square's row, 0 none)
+	int   row;              // (whose: its player's row on the results)
 	char  type[32], desc[48];
 	int   crystals[2], crystalCount; // (a crystal set's dimensions' crystals: SurvivalCrystals indices)
 } SvBanner;
@@ -985,12 +988,13 @@ static struct {
 	float    showDuration;
 } gSvBanners;
 
-static void svBannerAdd(int level, const char* type, const char* desc, int palette, const int* dims, int dimCount)
+static void svBannerAdd(int row, int level, const char* type, const char* desc, int palette, const int* dims, int dimCount)
 {
 	if (gSvBanners.queued >= 16)
 		return;
 	SvBanner* b = &gSvBanners.queue[gSvBanners.queued++];
 	memset(b, 0, sizeof(*b));
+	b->row = row;
 	b->level = level;
 	b->palette = palette;
 	snprintf(b->type, sizeof(b->type), "%s", type);
@@ -999,8 +1003,8 @@ static void svBannerAdd(int level, const char* type, const char* desc, int palet
 		b->crystals[b->crystalCount++] = dims[k];
 }
 
-// CheckPowerLevelRewards: the power level these crystals reach exactly, its unlock's banner
-static void svPowerLevelReward(int crystalCount)
+// CheckPowerLevelRewards: the power level these crystals reach exactly, its unlock's banner (that player's)
+static void svPowerLevelReward(int row, int crystalCount)
 {
 	for (int i = 0; i < gSurvPowerCount; i++) {
 		if (gSurvPower[i].crystals != crystalCount)
@@ -1010,7 +1014,7 @@ static void svPowerLevelReward(int crystalCount)
 		int t = gSurvPower[i].type;
 		if (t < 1 || t > 5)
 			return;
-		svBannerAdd(i + 1, str("mnuLevelUp"), str(kDesc[t]), t == SURV_UNLOCK_PALETTE ? gSurvPower[i].amount : 0, NULL, 0);
+		svBannerAdd(row, i + 1, str("mnuLevelUp"), str(kDesc[t]), t == SURV_UNLOCK_PALETTE ? gSurvPower[i].amount : 0, NULL, 0);
 		return;
 	}
 }
@@ -1035,57 +1039,93 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	}
 	gMenus[0] = m;
 	svScreenOpen(m);
-	const FeChar* ch = svChar(r->character);
-	if (!ch)
-		ch = &gChars[0];
 	FeCtl* c = m->ctl;
-	// Init and Reset: the title, the one player's progression, result and sprite (the others hidden)
+	// The players (a party's two, P1 first; else the one): each one's row (its progression's controls: on the 3DS a
+	// party's second player's row under the first, where the game's third player's is, the game's second column being
+	// off the screen), its result and its sprite
+	typedef struct {
+		const FeChar* ch;
+		int palette, score;
+		const uint8_t* crystals, *starting;
+		int count, gauge, value, levelIcon;
+		int displayed, displayedLevel, target;
+		char path[96], anim[48];
+	} SvRow;
+	SvRow rows[2];
+	int np = r->players > 1 ? 2 : 1;
+	for (int k = 0; k < np; k++) {
+		SvRow* w = &rows[k];
+		const SurvivalResultsPlayer* rp = r->players > 1 ? &r->player[k] : NULL;
+		w->ch = svChar(rp ? rp->character : r->character);
+		if (!w->ch)
+			w->ch = &gChars[0];
+		w->palette = rp ? rp->palette : r->palette;
+		w->score = rp ? rp->score : r->score;
+		w->crystals = rp ? rp->crystals : r->crystals;
+		w->starting = rp ? rp->startingCrystals : r->startingCrystals;
+	}
+	// Init and Reset: the title, the players' progressions, results and sprites (the others hidden)
 	svText(m, find(m, "Title", -1), str(r->success ? "mnuCongratulations" : "mnuTryAgain"));
-	char path[96], anim[48];
 	for (int i = 0; i < 6; i++) {
 		char n[48];
 		snprintf(n, sizeof(n), "CrystalProgressionGroup%d", i);
 		int g = find(m, n, -1);
 		if (g >= 0)
-			c[g].visible = i == 0;
+			c[g].visible = i == 0 || (np > 1 && i == 2);
 		snprintf(n, sizeof(n), "ResultPlayer%d", i);
 		int p = find(m, n, -1);
 		if (p >= 0)
-			c[p].visible = i == 0;
+			c[p].visible = i < np;
 		snprintf(n, sizeof(n), "PlayerSprite%d", i);
 		int s = find(m, n, -1);
 		if (s >= 0)
-			c[s].visible = i == 0;
+			c[s].visible = i < np;
 		snprintf(n, sizeof(n), "PlayerSpriteUnderlay%d", i);
 		s = find(m, n, -1);
 		if (s >= 0)
 			c[s].visible = false;
 	}
-	snprintf(path, sizeof(path), "anim/Menu/LevelComplete/%s/%s.anm", ch->internalName, ch->internalName);
-	snprintf(anim, sizeof(anim), "%sportrait", ch->internalName);
-	int progIcon = find(m, "CrystalProgressionPlayerIcon0", -1), resIcon = find(m, "ResultPlayer0", -1);
-	if (progIcon >= 0) {
-		ctlSetSet(&c[progIcon], path, r->palette);
-		ctlPlay(&c[progIcon], anim);
-	}
-	if (resIcon >= 0) {
-		ctlSetSet(&c[resIcon], path, r->palette);
-		ctlPlay(&c[resIcon], anim);
-	}
-	int score0 = find(m, "Score0", -1);
 	char num[32];
-	snprintf(num, sizeof(num), "%d", r->score);
-	svText(m, score0, num);
-	int sprite = find(m, "PlayerSprite0", -1);
-	if (sprite >= 0) { // (the hero, knocked down; Levelcompletecutsceneb after a success)
-		char sp[96];
-		snprintf(sp, sizeof(sp), "anim/Players/%s/%s.anm", ch->animProject, ch->animProject);
-		ctlSetSet(&c[sprite], sp, r->palette);
-		ctlPlay(&c[sprite], r->success ? "Levelcompletecutsceneb" : "KnockdownStunned");
+	for (int k = 0; k < np; k++) {
+		SvRow* w = &rows[k];
+		int g = k == 0 ? 0 : 2; // (its progression group)
+		char n[48];
+		snprintf(w->path, sizeof(w->path), "anim/Menu/LevelComplete/%s/%s.anm", w->ch->internalName, w->ch->internalName);
+		snprintf(w->anim, sizeof(w->anim), "%sportrait", w->ch->internalName);
+		snprintf(n, sizeof(n), "CrystalProgressionPlayerIcon%d", g);
+		int progIcon = find(m, n, -1);
+		snprintf(n, sizeof(n), "ResultPlayer%d", k);
+		int resIcon = find(m, n, -1);
+		if (progIcon >= 0) {
+			ctlSetSet(&c[progIcon], w->path, w->palette);
+			ctlPlay(&c[progIcon], w->anim);
+		}
+		if (resIcon >= 0) {
+			ctlSetSet(&c[resIcon], w->path, w->palette);
+			ctlPlay(&c[resIcon], w->anim);
+		}
+		snprintf(n, sizeof(n), "Score%d", k);
+		snprintf(num, sizeof(num), "%d", w->score);
+		svText(m, find(m, n, -1), num);
+		snprintf(n, sizeof(n), "PlayerSprite%d", k);
+		int sprite = find(m, n, -1);
+		if (sprite >= 0) { // (the hero, knocked down; Levelcompletecutsceneb after a success)
+			char sp[96];
+			snprintf(sp, sizeof(sp), "anim/Players/%s/%s.anm", w->ch->animProject, w->ch->animProject);
+			ctlSetSet(&c[sprite], sp, w->palette);
+			ctlPlay(&c[sprite], r->success ? "Levelcompletecutsceneb" : "KnockdownStunned");
+		}
+		snprintf(n, sizeof(n), "LevelIcon%d", g);
+		w->levelIcon = find(m, n, -1);
+		if (w->levelIcon >= 0)
+			c[w->levelIcon].color = w->ch->menuColor;
+		snprintf(n, sizeof(n), "CrystalProgressionCount%d", g);
+		w->count = find(m, n, -1);
+		snprintf(n, sizeof(n), "CrystalProgressionGauge%d", g);
+		w->gauge = find(m, n, -1);
+		snprintf(n, sizeof(n), "ProgressionLevelValue%d", g);
+		w->value = find(m, n, -1);
 	}
-	int levelIcon0 = find(m, "LevelIcon0", -1);
-	if (levelIcon0 >= 0)
-		c[levelIcon0].color = ch->menuColor;
 	// (the session's time "mm:ss.ff", its score)
 	int t = (int)(r->time * 100.0f);
 	snprintf(num, sizeof(num), "%02d:%02d.%02d", t / 6000, t / 100 % 60, t % 100);
@@ -1100,27 +1140,30 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 		snprintf(num, sizeof(num), "%d", v > 0 ? v : 0);
 		svText(m, find(m, n, -1), num);
 	}
-	// The progression: from the crystals before the run to the hero's now
-	int startTotal = 0, target = 0;
-	for (int k = 0; k < 6; k++) {
-		startTotal += r->startingCrystals[k];
-		target += r->crystals[k];
-	}
-	int displayed = startTotal, displayedLevel = survPowerLevel(startTotal);
-	int count0 = find(m, "CrystalProgressionCount0", -1), gauge0 = find(m, "CrystalProgressionGauge0", -1);
-	gSvCountDefaultW = count0 >= 0 ? svCountWidth(m, count0, m->ctl[count0].text) : 0; // (its text as it's loaded)
-	int value0 = find(m, "ProgressionLevelValue0", -1);
+	// The progressions: from each hero's crystals before the run to its crystals now
+	gSvCountDefaultW = rows[0].count >= 0 ? svCountWidth(m, rows[0].count, m->ctl[rows[0].count].text) : 0; // (as loaded)
 	int need, have;
-	snprintf(num, sizeof(num), "%d", displayedLevel);
-	svText(m, value0, num);
-	if (survStrict(displayedLevel, displayed, &need, &have)) {
-		svSetCount(m, count0, have, need);
-		if (gauge0 >= 0)
-			gSvRatio[gauge0] = need > 0 ? (float)have / (float)need : 0;
-	} else {
-		svSetCountMax(m, count0);
-		if (gauge0 >= 0)
-			gSvRatio[gauge0] = 1;
+	for (int k = 0; k < np; k++) {
+		SvRow* w = &rows[k];
+		int startTotal = 0;
+		w->target = 0;
+		for (int d = 0; d < 6; d++) {
+			startTotal += w->starting[d];
+			w->target += w->crystals[d];
+		}
+		w->displayed = startTotal;
+		w->displayedLevel = survPowerLevel(startTotal);
+		snprintf(num, sizeof(num), "%d", w->displayedLevel);
+		svText(m, w->value, num);
+		if (survStrict(w->displayedLevel, w->displayed, &need, &have)) {
+			svSetCount(m, w->count, have, need);
+			if (w->gauge >= 0)
+				gSvRatio[w->gauge] = need > 0 ? (float)have / (float)need : 0;
+		} else {
+			svSetCountMax(m, w->count);
+			if (w->gauge >= 0)
+				gSvRatio[w->gauge] = 1;
+		}
 	}
 	// (the level up's white icon and bar, its sparkle: hidden till a level's gained)
 	int lvIcon = find(m, "LevelUpIcon", -1), lvBar = find(m, "LevelUpBar", -1), lvVfx = find(m, "LevelUpVFX", -1);
@@ -1148,19 +1191,19 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	if (rightPanel >= 0 && gSvBoxW) {
 		const MenuControlData* d = &m->menu.controls[rightPanel];
 		gSvBoxW[rightPanel] = 141;
-		gSvBoxH[rightPanel] = (float)d->box[3] - SV_PANEL_CUT;
+		gSvBoxH[rightPanel] = (float)d->box[3] - SV_PANEL_CUT + (np > 1 ? 23 : 0); // (a party's: its second row)
 		int t = find(m, "CrystalProgressionTitle", rightPanel);
 		if (t >= 0)
 			c[t].dx = (float)d->x + 141.0f / 2 - (float)d->x - (float)d->box[2] / 2;
 	}
 	if (bannerGroup >= 0) {
 		c[bannerGroup].dx = SV_BANNER_DX;
-		c[bannerGroup].dy = -SV_PANEL_CUT;
+		c[bannerGroup].dy = -SV_PANEL_CUT + (np > 1 ? 23 : 0);
 	}
 	audioPlayMusic("Survival_Result", "Survival_Result_Intro", true, true, 1);
 	enum { RES_ANIMATING, RES_IDLE } state = RES_ANIMATING;
 	enum { LU_NONE, LU_WHITE, LU_VFX, LU_DONE } luDesired = LU_NONE, luCurrent = LU_NONE;
-	int pendingGains = 0;
+	int pendingGains = 0, gainRows[16]; // (_levelGains: the players whose level's gained, in turn)
 	float timer = 0; // (StateAnimating's _timer: the crystal count's and the level up's white fade's, shared)
 	int leaveResult = 1;
 	bool paletteChecked = false;
@@ -1169,8 +1212,28 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 	while (aptMainLoop()) {
 		hidScanInput();
 		testScreen("results");
-		bool ticked = ctxTick();
-		u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+		// (a party's: the host's buttons from the lockstep (SurvivalResultsMenu's Controller: the host's, Try Again and
+		// Abandon for both), the guest's B its own Leave; the other 3DS gone its own way: this one's own buttons)
+		u32 coopDown = 0;
+		int coopIn = gCoopInput ? gCoopInput(&coopDown) : 1;
+		if (coopIn < 0) {
+			gCoopInput = NULL;
+			coopIn = 1;
+			coopDown = 0;
+		}
+		bool ticked = coopIn > 0 && ctxTick();
+		u32 down = ticked && !gCtx.switching ? (gCoopInput ? coopDown : hidKeysDown()) : 0;
+		bool guestLeave = gCoopInput && (down & FRONTEND_GUEST_LEAVE);
+		down &= ~FRONTEND_GUEST_LEAVE;
+		if (guestLeave) {
+			gCoopInput = NULL; // (each 3DS's own from here)
+			if (!partyIsHost()) { // (Cancel, not the host: Abandon, this 3DS's own)
+				leaveResult = 1;
+				audioStopMusic(0.2f);
+				ctxSwitch(1, true);
+				down = 0;
+			}
+		}
 		// (StateAnimating's progress, and its skip, once ContextManager's fade is in)
 		bool fadedIn = ticked && !gCtx.switching && gContextFade.state == FADER_FADED_IN;
 		// Accept / Cancel: while animating, skip to its end (Skip, faded in); then Try Again or Abandon (StopMusic(),
@@ -1187,11 +1250,13 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 			}
 		}
 		if (state == RES_ANIMATING && fadedIn) {
-			// UpdateProgress: a crystal at a time (or all at once to skip), a level gained at its requirement
+			// UpdateProgress: a crystal at a time for every player (or all at once to skip), a level gained at its
+			// requirement (each player's in turn: _levelGains)
 			for (int guard = 0; guard < (skip ? 1000 : 1); guard++) {
 				bool progressing = false;
 				if (pendingGains > 0 && !skip) {
-					// UpdateLevelUp: the white icon and bar fading in over the level's, its sparkle, the level gained
+					// UpdateLevelUp: the white icon and bar fading in over the player's level's, its sparkle, the level gained
+					SvRow* w = &rows[gainRows[0]];
 					if (luDesired != LU_NONE) {
 						if (luCurrent == LU_WHITE) { // (leaving the white fade: its icon and bar hidden, the sparkle over the level's own)
 							if (lvIcon >= 0)
@@ -1202,35 +1267,36 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 						luCurrent = luDesired;
 						luDesired = LU_NONE;
 						if (luCurrent == LU_WHITE) {
-							if (lvIcon >= 0 && levelIcon0 >= 0) {
+							if (lvIcon >= 0 && w->levelIcon >= 0) {
 								c[lvIcon].visible = true;
-								svPlace(m, lvIcon, m->menu.controls[levelIcon0].x + c[levelIcon0].dx,
-								        m->menu.controls[levelIcon0].y + c[levelIcon0].dy);
+								svPlace(m, lvIcon, m->menu.controls[w->levelIcon].x + c[w->levelIcon].dx,
+								        m->menu.controls[w->levelIcon].y + c[w->levelIcon].dy);
 								c[lvIcon].color = C2D_Color32(255, 255, 255, 0);
 							}
-							if (lvBar >= 0 && gauge0 >= 0) {
+							if (lvBar >= 0 && w->gauge >= 0) {
 								c[lvBar].visible = true;
-								svPlace(m, lvBar, m->menu.controls[gauge0].x + c[gauge0].dx, m->menu.controls[gauge0].y + c[gauge0].dy);
+								svPlace(m, lvBar, m->menu.controls[w->gauge].x + c[w->gauge].dx,
+								        m->menu.controls[w->gauge].y + c[w->gauge].dy);
 								c[lvBar].color = C2D_Color32(255, 255, 255, 0);
 							}
 							timer = 0; // (the progress's own timer: what's left of the fade delays the next crystal)
 						} else if (luCurrent == LU_VFX) {
-							if (lvVfx >= 0 && levelIcon0 >= 0) {
+							if (lvVfx >= 0 && w->levelIcon >= 0) {
 								c[lvVfx].visible = true;
-								svPlace(m, lvVfx, m->menu.controls[levelIcon0].x + c[levelIcon0].dx,
-								        m->menu.controls[levelIcon0].y + c[levelIcon0].dy);
+								svPlace(m, lvVfx, m->menu.controls[w->levelIcon].x + c[w->levelIcon].dx,
+								        m->menu.controls[w->levelIcon].y + c[w->levelIcon].dy);
 								animatorReplay(&c[lvVfx].anim);
 							}
 							playSound("Menus\\SideMissionComplete");
 							// DoLevelGain
-							displayedLevel++;
-							snprintf(num, sizeof(num), "%d", displayedLevel);
-							svText(m, value0, num);
-							svPowerLevelReward(displayed);
-							if (displayedLevel >= gSurvPowerCount) {
-								svSetCountMax(m, count0);
-								if (gauge0 >= 0)
-									gSvRatio[gauge0] = 1;
+							w->displayedLevel++;
+							snprintf(num, sizeof(num), "%d", w->displayedLevel);
+							svText(m, w->value, num);
+							svPowerLevelReward(gainRows[0], w->displayed);
+							if (w->displayedLevel >= gSurvPowerCount) {
+								svSetCountMax(m, w->count);
+								if (w->gauge >= 0)
+									gSvRatio[w->gauge] = 1;
 							}
 						}
 					}
@@ -1249,8 +1315,10 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 							c[lvVfx].visible = false;
 						luDesired = LU_DONE;
 					} else if (luCurrent == LU_DONE) {
-						pendingGains--;
+						memmove(&gainRows[0], &gainRows[1], sizeof(int) * (size_t)(--pendingGains));
 						luCurrent = LU_NONE;
+						if (pendingGains > 0)
+							luDesired = LU_WHITE; // (the next one's)
 					}
 					progressing = true;
 				} else {
@@ -1258,40 +1326,45 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 					if (timer > 0) {
 						progressing = true;
 					} else {
-						int req = survRequirement(displayedLevel);
-						if (displayed >= req && displayedLevel < gSurvPowerCount) {
-							int base = displayedLevel > 0 ? survRequirement(displayedLevel - 1) : 0;
-							svSetCount(m, count0, req - base, req - base);
-							if (gauge0 >= 0)
-								gSvRatio[gauge0] = 1;
-							if (skip) { // (DoLevelGain at once)
-								displayedLevel++;
-								snprintf(num, sizeof(num), "%d", displayedLevel);
-								svText(m, value0, num);
-								svPowerLevelReward(displayed);
-								if (displayedLevel >= gSurvPowerCount) {
-									svSetCountMax(m, count0);
-									if (gauge0 >= 0)
-										gSvRatio[gauge0] = 1;
+						bool counted = false;
+						for (int k = 0; k < np; k++) {
+							SvRow* w = &rows[k];
+							int req = survRequirement(w->displayedLevel);
+							if (w->displayed >= req && w->displayedLevel < gSurvPowerCount) {
+								int base = w->displayedLevel > 0 ? survRequirement(w->displayedLevel - 1) : 0;
+								svSetCount(m, w->count, req - base, req - base);
+								if (w->gauge >= 0)
+									gSvRatio[w->gauge] = 1;
+								if (skip) { // (DoLevelGain at once)
+									w->displayedLevel++;
+									snprintf(num, sizeof(num), "%d", w->displayedLevel);
+									svText(m, w->value, num);
+									svPowerLevelReward(k, w->displayed);
+									if (w->displayedLevel >= gSurvPowerCount) {
+										svSetCountMax(m, w->count);
+										if (w->gauge >= 0)
+											gSvRatio[w->gauge] = 1;
+									}
+								} else if (pendingGains < 16) {
+									gainRows[pendingGains++] = k;
+									luDesired = LU_WHITE;
 								}
-							} else {
-								pendingGains++;
-								luDesired = LU_WHITE;
+								progressing = true;
+							} else if (w->displayed < w->target) {
+								w->displayed++;
+								survStrict(w->displayedLevel, w->displayed, &need, &have);
+								if (need <= 0)
+									need = have;
+								svSetCount(m, w->count, have, need);
+								timer = 1.0f / (gSurvCrystalCountSpeed > 0 ? gSurvCrystalCountSpeed : 4);
+								if (w->gauge >= 0)
+									gSvRatio[w->gauge] = need > 0 ? (float)have / (float)need : 0;
+								counted = true;
+								progressing = true;
 							}
-							progressing = true;
-						} else if (displayed < target) {
-							displayed++;
-							survStrict(displayedLevel, displayed, &need, &have);
-							if (need <= 0)
-								need = have;
-							svSetCount(m, count0, have, need);
-							timer = 1.0f / (gSurvCrystalCountSpeed > 0 ? gSurvCrystalCountSpeed : 4);
-							if (gauge0 >= 0)
-								gSvRatio[gauge0] = need > 0 ? (float)have / (float)need : 0;
-							if (!skip)
-								playSound("Menus\\CharacterSelection_Move");
-							progressing = true;
 						}
+						if (counted && !skip) // (CRYSTAL_TICK: once for them all)
+							playSound("Menus\\CharacterSelection_Move");
 					}
 				}
 				if (!progressing) {
@@ -1311,17 +1384,19 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 			}
 		}
 		if (state == RES_IDLE && !paletteChecked) {
-			// (StateAnimating's exit: CheckPaletteRewards, a crystal set completed this run: its palette's banner)
+			// (StateAnimating's exit: CheckPaletteRewards, each player's: a crystal set completed this run, its palette's
+			// banner)
 			paletteChecked = true;
-			for (int set = 0; set < 3; set++) {
-				int a = set * 2, b = a + 1;
-				bool before = r->startingCrystals[a] > 0 && r->startingCrystals[b] > 0;
-				bool now = r->crystals[a] > 0 && r->crystals[b] > 0;
-				if (!before && now) {
-					int dims[2] = { a, b };
-					svBannerAdd(survPowerLevel(target), str("mnuSetReward"), str("mnuUnlockPalette"), set + 1, dims, 2);
+			for (int k = 0; k < np; k++)
+				for (int set = 0; set < 3; set++) {
+					int a = set * 2, b = a + 1;
+					bool before = rows[k].starting[a] > 0 && rows[k].starting[b] > 0;
+					bool now = rows[k].crystals[a] > 0 && rows[k].crystals[b] > 0;
+					if (!before && now) {
+						int dims[2] = { a, b };
+						svBannerAdd(k, survPowerLevel(rows[k].target), str("mnuSetReward"), str("mnuUnlockPalette"), set + 1, dims, 2);
+					}
 				}
-			}
 		}
 		// The unlock banners (UnlockBanner: in from 8 px down, faded in, shown a while, faded out; the ones under a
 		// gone one moving up 23 px at 170 px/s; a queued one in the first free place): with the context's ticks
@@ -1369,6 +1444,7 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 			const SvBanner* b = &gSvBanners.shown[k];
 			if (!b->shown)
 				continue;
+			const SvRow* bw = &rows[b->row < np ? b->row : 0]; // (whose banner: its hero's face, color, palettes)
 			float t = b->animateTimer / 0.3f;
 			t = t > 1 ? 1 : t;
 			float dy = (float)(-0.5 * (cos(M_PI * (double)(1 - t)) - 1.0)) * 8.0f;
@@ -1382,9 +1458,9 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 					animDrawFrameColored(&gSets[c[parts[p]].set].view, 0, animatorFrame(&c[parts[p]].anim),
 					                     floorf(ox + bx + (p == 0 ? SV_BAND_DX : 0) + m->menu.controls[parts[p]].x),
 					                     floorf(oy + by + m->menu.controls[parts[p]].y),
-					                     DEPTH, false, -1, p == 1 ? withAlpha(ch->menuColor, a) : white);
+					                     DEPTH, false, -1, p == 1 ? withAlpha(bw->ch->menuColor, a) : white);
 			int face = find(m, "UnlockPlayerIcon", bannerGroup);
-			int fs = loadSet(path, r->palette), ff = svFirstFrame(fs, anim);
+			int fs = loadSet(bw->path, bw->palette), ff = svFirstFrame(fs, bw->anim);
 			if (face >= 0 && ff >= 0)
 				animDrawFrameColored(&gSets[fs].view, 0, (uint32_t)ff, floorf(ox + bx + m->menu.controls[face].x),
 				                     floorf(oy + by + m->menu.controls[face].y), DEPTH, false, -1, white);
@@ -1427,8 +1503,8 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 				                    withAlpha(menuColor(m->menu.controls[ds].outlineColor), a));
 				if (b->palette > 0) {
 					char hp[96];
-					snprintf(hp, sizeof(hp), "anim/HUD/PlayerHUD/%s/%s.anm", ch->internalName, ch->internalName);
-					int ps = loadSet(hp, ch->survivalPalettes[b->palette - 1]);
+					snprintf(hp, sizeof(hp), "anim/HUD/PlayerHUD/%s/%s.anm", bw->ch->internalName, bw->ch->internalName);
+					int ps = loadSet(hp, bw->ch->survivalPalettes[b->palette - 1]);
 					int pf = svFirstFrame(ps, "Palettesquare");
 					int sq = find(m, "UnlockedPalette", bannerGroup);
 					if (pf >= 0 && sq >= 0)
@@ -1438,9 +1514,12 @@ int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r)
 				}
 			}
 		}
-		// (ButtonDisplay: Try Again and Abandon)
+		// (ButtonDisplay: Try Again and Abandon; a party's guest: Leave only)
 		Prompt p[2] = { { &gButtonA, NULL, str("mnuTryAgain") }, { &gButtonB, NULL, str("mnuContinueAbandon") } };
-		drawPromptRow(p, 2, "NutshellNewsOutline", C2D_Color32(0, 80, 208, 255));
+		if (gCoopInput && !partyIsHost())
+			drawPromptRow(&(Prompt){ &gButtonB, NULL, str("mnuLeave") }, 1, "NutshellNewsOutline", C2D_Color32(0, 80, 208, 255));
+		else
+			drawPromptRow(p, 2, "NutshellNewsOutline", C2D_Color32(0, 80, 208, 255));
 		frameEndCtx();
 		if (gCtx.switched) {
 			result = leaveResult;

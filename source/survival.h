@@ -60,7 +60,8 @@ typedef struct SurvivalPortal {
 	int                        floatingIconStep, floatingIconStepDirection;
 	float                      floatingIconStepDuration;
 	float                      localTimer;
-	bool                       votedByPlayer, startedInside; // (the one player's: Votes, _startedInside)
+	uint8_t                    votes[SCENE_MAX_PLAYERS], voteCount; // Votes (PlayerIDs, in their order)
+	uint8_t                    startedInside;    // _startedInside (a bit per PlayerID)
 	bool                       iconVisible, miniIconVisible;
 	int                        iconSet;          // (its icons' set: SURV_ICONS_*, -1 none)
 	char                       iconAnim[24], miniIconAnim[32];
@@ -75,8 +76,8 @@ Vec3 survivalPortalSpawnPosition(const SurvivalPortal* p); // (Position + its Sp
 void survivalPortalFlash(SurvivalPortal* p);
 // SetTier: its palette and its overlay's animation (tier 2 Moderate, 3 Hard)
 void survivalPortalSetTier(SurvivalPortal* p, int tier);
-// GamePlayerInfo.CanVote (the one player's)
-extern bool gPlayerCanVote;
+// GamePlayerInfo.CanVote (by PlayerID)
+extern bool gPlayerCanVote[SCENE_MAX_PLAYERS];
 
 // SurvivalInfo: the run (GameInfo's, from one dimension to the next)
 #define SURVIVAL_PERKS 8 // (the perks' status effects: Vampire 3 .. Healthier 10)
@@ -103,7 +104,7 @@ typedef struct SurvivalInfo {
 	int      lastPortalTier;
 	bool     modifierLowGravity, modifierBouncingEnemies, modifierFasterEnemies, modifierExplodingEnemies; // ModifierProfile
 	bool     manuallyTriggerCameraBlocks;
-	bool     ultraRadActive;    // (the one player in PlayerIDUltraRadActive)
+	uint8_t  ultraRadPlayers;   // PlayerIDUltraRadActive (a bit per PlayerID)
 	float    previousPerkRatio;
 	int      highestPlayerCount; // GameInfo.SurvivalHighestPlayerCount
 	float    sessionTime;        // GameInfo.SurvivalSessionTime
@@ -165,7 +166,15 @@ typedef struct SurvivalHud {
 	Animator collapseHole, collapseOverlay;     // (their animators: set when the host can load the set)
 	bool   crystalAcquired, crystalAcquiredFirstTime;
 	const AnimSet* reviveSet;    // (the shards' arrival effects')
+	// the character container's panels (CharacterSelectionPanel's FSM, by PlayerID: SURV_PANEL_*): when a player's is
+	// ready (it's in the scene) and its game over (out of lives and HP)
+	uint8_t panelState[SCENE_MAX_PLAYERS];
+	// the vote timer (ToggleVoteTimer, SetVoteTimer: drawing)
+	bool   voteTimerVisible;
+	float  voteTimer, voteTimerRatio;
 } SurvivalHud;
+// CharacterSelectionPanel's states the game's logic reads (PressToJoin 0 .. GameOver 5)
+enum { SURV_PANEL_PRESS_TO_JOIN = 0, SURV_PANEL_WAIT_FOR_SPAWN = 3, SURV_PANEL_READY = 4, SURV_PANEL_GAME_OVER = 5 };
 
 // SurvivalManager.CameraBlockInfo (each camera block's, from the level; its lists shuffled in place as the game's are)
 typedef struct {
@@ -189,6 +198,10 @@ typedef struct SurvivalHost {
 	// StartWave's end: the arena's wave members and background on, the screen faded out (the host's sheets: the last
 	// arena's let go of, this one's loaded)
 	void (*arenaStarted)(void* ctx);
+	// GamePlayerInfo.Lives and HP of a session player not in the scene (as it left it; false: no such player), and
+	// setting them (the crystal meter's revive: it then spawns again with them)
+	bool (*playerInfo)(void* ctx, int id, int* lives, int* hp);
+	void (*setPlayerInfo)(void* ctx, int id, int lives, int hp);
 } SurvivalHost;
 // (SURVIVAL_LEAVE_GAME_OVER_ENDING: the SurvivalGameOverEnding cutscene, then the results: a game over after the final
 // boss was beaten)
@@ -243,7 +256,9 @@ typedef struct Survival {
 	Vec3                rewardPortalMoveDestination, rewardPortalMoveOrigin;
 	bool                hasFinishedApplyingReward;
 	int                 crystalShardsRewardToSpawn;
-	bool                pastMutationSelected;       // (the one player in _pastPlayerMutationSelectedIDs)
+	uint8_t             pastMutationIds[SCENE_MAX_PLAYERS]; // _pastPlayerMutationSelectedIDs (in their order)
+	int                 pastMutationCount;
+	bool                isMultiplayerVote;          // _isMultiplayerVote
 	bool                generatedPortals, generatedPortalsFromCutscene;
 	// _dimensionGameObjects: the level's objects (not pooled), in its order; those whose ids are _activeWaveMembers
 	SceneObject*        dimensionObjects[SURVIVAL_MAX_OBJECTS];

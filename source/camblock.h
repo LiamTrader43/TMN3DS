@@ -47,6 +47,8 @@ bool camBlockDone(const CamBlock* b);       // CameraBlockTrigger.Done
 // CameraBlockTrigger.TriggerBlock and ForceStartIntroWave (survival's manager starts its blocks by hand)
 void camBlockTrigger(CamBlock* b, Scene* s);
 void camBlockForceStartIntroWave(CamBlock* b, Scene* s);
+// CameraBlockTrigger.GetCurrentDifficulty (WaveDifficulty: 1 One, 2 TwoOrThree, 4 FourOrMore)
+int camBlockCurrentDifficulty(const Scene* s);
 // GameInfo.DetectCutsceneSpawnAtEntrance's camera blocks: the cutscene player in the first wave of a block (one that
 // starts active, isn't done) around the position, or NULL
 SceneObject* camBlockEntranceCutscene(Scene* s, Vec3 pos);

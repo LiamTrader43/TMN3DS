@@ -1682,10 +1682,10 @@ static void panelUpdateSelection(FeMenu* m, Panel* p)
 		c[p->powerValue].visible = true;
 		// (the other 3DS's player's panel: its own save's hero, once the party's brought it)
 		size_t otherSize = 0;
-		void* other = p->remote && gSelectStory ? (void*)partyOtherSave(&otherSize) : NULL;
-		const SaveHero* hero = saveHero(other && otherSize == sizeof(SaveGame) ? (SaveGame*)other : saveGet(),
-		                                ch->internalName);
-		int level = gSelectSurvival ? survPowerLevel(saveHeroCrystalTotal(saveGet(), ch->internalName))
+		void* other = p->remote && (gSelectStory || gSelectSurvival) ? (void*)partyOtherSave(&otherSize) : NULL;
+		SaveGame* whose = other && otherSize == sizeof(SaveGame) ? (SaveGame*)other : saveGet();
+		const SaveHero* hero = saveHero(whose, ch->internalName);
+		int level = gSelectSurvival ? survPowerLevel(saveHeroCrystalTotal(whose, ch->internalName))
 		                            : hero ? hero->powerLevel : 0;
 		if (c[p->powerValue].set >= 0) {
 			animatorSetFrame(&c[p->powerValue].anim, level);
@@ -1998,7 +1998,7 @@ static void partyToGame(GameCoop* g)
 	const PartyGame* p = partyGame();
 	memset(g, 0, sizeof(*g));
 	size_t n = 0;
-	const void* other = partyIsStory() ? partyOtherSave(&n) : NULL;
+	const void* other = partyMode() != PARTY_ARCADE ? partyOtherSave(&n) : NULL;
 	if (other && n == sizeof(gPartyOtherSave)) {
 		memcpy(&gPartyOtherSave, other, n);
 		g->saves[p->local ? 0 : 1] = &gPartyOtherSave;
@@ -2010,12 +2010,38 @@ static void partyToGame(GameCoop* g)
 	g->disableShake = p->disableShake;
 	g->seed = p->seed;
 	g->storyNew = p->storyNew;
+	g->skipToLevel = p->skipToLevel;
+	g->survivalIntro = p->survivalIntro;
 	g->link = netlinkLink();
 	for (int k = 0; k < PARTY_MAX; k++) {
 		snprintf(g->animProject[k], sizeof(g->animProject[k]), "%s", charAt(p->hero[k])->animProject);
 		g->palette[k] = gForceClassicPalette ? 1 : p->palette[k]; // (how this 3DS draws them: its own option)
 		g->controls[k] = p->controls[k];
 	}
+}
+
+// (survival, the party's host back from the dimension skip (its level picked): the party's run started from that level,
+// the other 3DS's answer waited for, the screens black meanwhile. 1 started, 0 the other 3DS gone, -1 the app closing)
+static int partyStartAfterSkip(C3D_RenderTarget* top, int level)
+{
+	partySetSurvivalStart(level, !gameSurvivalSeenIntro());
+	consoleClear();
+	printf("Starting...\n");
+	while (aptMainLoop()) {
+		hidScanInput();
+		partyUpdate();
+		if (partyStarted())
+			return 1;
+		if (partyState() != PARTY_ONLINE || partyCount() < 2)
+			return 0;
+		if (!partyStarting()) // (again till it's answered: the saves may still be on their way)
+			partyStart(!frontendShakingEnabled());
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		C3D_FrameEnd(0);
+	}
+	return -1;
 }
 
 // 1: started (out filled), 0: cancelled (back to the title), 3: joined a party (its host's character select next), 4: the
@@ -2026,10 +2052,12 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	bool online = party && partyState() == PARTY_ONLINE;
 	int me = online ? partyLocal() : 0; // (this 3DS's player's panel)
 	if (party && (!online || partyIsHost())) { // (the party's mode: the host's, this character select's)
-		partySetStory(gSelectStory);
+		partySetMode(gSelectSurvival ? PARTY_SURVIVAL : gSelectStory ? PARTY_STORY : PARTY_ARCADE);
 		partySetStoryNew(gSelectStory && out->storyNew);
 	}
-	if (party && gSelectStory) // (story mode: this 3DS's save, for the other 3DS's player's PlayerInfo.Save there)
+	// (story mode, survival: this 3DS's save, for the other 3DS's player's PlayerInfo.Save there: survival's crystals are
+	// its heroes')
+	if (party && (gSelectStory || gSelectSurvival))
 		partySetSave(saveGet(), sizeof(SaveGame));
 	if (online)
 		out->difficulty = partyDifficulty();
@@ -2179,8 +2207,22 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		if (inputEnabled && online && (down & KEY_A) && p->state == PANEL_READY) {
 			// (Accept: the host's, everyone ready. The game would start with the party's places still free, others joining
 			// later; here it's played by the ones who are in it as it starts, so it waits for them)
-			if (partyIsHost() && partyCount() == 2 && o->state == PANEL_READY && partyMember(1)->ready)
-				partyStart(!frontendShakingEnabled());
+			if (partyIsHost() && partyCount() == 2 && o->state == PANEL_READY && partyMember(1)->ready) {
+				if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
+					// (survival: the host's hero's crystals open the dimension skip (NetworkedHostPlayer's save): the
+					// host picks the level there, the party's game starts after it (frontendRun); the guest waits)
+					audioPlayMusic("MISC_Turtle_Lair_Loop", "MISC_Turtle_Lair_Intro", true, true, 1);
+					playSound("Menus\\MainMenu_Move");
+					leaveResult = 2;
+					toDimensionSkip = true;
+					partyGrace(); // (the other 3DS hears from this one again once the dimension skip's up)
+					contextFadeOut(0.5f, kCtxBlack);
+				} else {
+					if (gSelectSurvival) // (LaunchGame: the host's session's story intro, if not seen yet)
+						partySetSurvivalStart(0, !gameSurvivalSeenIntro());
+					partyStart(!frontendShakingEnabled());
+				}
+			}
 		} else if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: Accept)
 			if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
 				// (the hero's crystals open the dimension skip: Show (the Turtle Lair's music, at once), then
@@ -2242,7 +2284,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 					panelTickRemote(m, o, other, partyIsHost() ? p->selected : -1);
 					// (story: the other's save just in, its power level the shield's now)
 					static bool hadSave;
-					bool hasSave = gSelectStory && partyOtherSave(NULL) != NULL;
+					bool hasSave = (gSelectStory || gSelectSurvival) && partyOtherSave(NULL) != NULL;
 					if (hasSave && !hadSave)
 						panelUpdateSelection(m, o);
 					hadSave = hasSave;
@@ -2554,7 +2596,7 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		bool joined = r == 6; // (a party joined from the main menu's dash: straight to its host's character select, its
 		                      // mode)
 		if (joined)
-			r = partyIsStory() ? 3 : 1;
+			r = partyIsSurvival() ? 5 : partyIsStory() ? 3 : 1;
 		gSelectParty = false;
 		if (r == 5 || (resume && out->survival)) { // (survival's Start Game: its character select, then maybe the
 			                                       // dimension skip)
@@ -2564,10 +2606,24 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 			resume = false;
 			gSelectStory = false;
 			gSelectSurvival = true;
-			r = runCharacterSelect(top, out);
+			gSelectParty = true; // (survival's too: a party can be made and joined)
+			do
+				r = runCharacterSelect(top, out);
+			while (r == 3 && partyIsSurvival()); // (a survival party joined there: its host's character select)
+			gSelectParty = false;
 			gSelectSurvival = false;
 			if (r < 0)
 				break;
+			if (r == 3) { // (a party of another mode joined: its character select, its mode)
+				out->survival = false;
+				out->story = partyIsStory();
+				resume = true;
+				continue;
+			}
+			if (r == 4) { // (the party's run, in step)
+				ok = true;
+				break;
+			}
 			if (r == 1 || r == 2) {
 				// (CharacterSelect.Accept: the dimension skip, the hero's crystals at its power level's: shown in the
 				// character select's context, fading to it already)
@@ -2577,6 +2633,19 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 					if (runDimensionSkip(top, highest > 1 ? highest : 1, &level) < 0)
 						break;
 					out->skipToLevel = level;
+					if (partyState() == PARTY_ONLINE) { // (the party's host: its run started now, from that level)
+						int s = partyStartAfterSkip(top, level);
+						if (s < 0)
+							break;
+						if (s == 0) { // (the other 3DS gone meanwhile: the main menu, with what happened)
+							partyLeave();
+							toMenu = true;
+							out->survival = false;
+							continue;
+						}
+						out->coop = true;
+						partyToGame(&gPartyCoop);
+					}
 				}
 				ok = true;
 				break;
@@ -2609,10 +2678,16 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 		gSelectParty = true; // (arcade's and story mode's: a party can be made and joined)
 		do
 			r = runCharacterSelect(top, out);
-		while (r == 3); // (a party joined there: its host's character select, the context again)
+		while (r == 3 && !partyIsSurvival()); // (a party joined there: its host's character select, the context again)
 		gSelectParty = false;
 		if (r < 0)
 			break;
+		if (r == 3) { // (a survival party joined: survival's character select)
+			out->survival = true;
+			out->story = out->storyNew = false;
+			resume = true;
+			continue;
+		}
 		if (r == 1 || r == 4) {
 			ok = true;
 			break;

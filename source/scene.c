@@ -75,6 +75,35 @@ static void listRemoveAt(Scene* s, int i)
 	s->objectCount--;
 }
 
+// Scene2d._players' enumeration: its entries in order, the free ones skipped
+static void playersEnumerate(Scene* s)
+{
+	int n = 0;
+	for (int i = 0; i < s->playerEntryCount; i++)
+		if (s->playerEntries[i])
+			s->players[n++] = s->playerEntries[i];
+	s->playerCount = n;
+}
+
+// Dictionary.Add: the last entry freed, else a new one at the end
+static void playersAdd(Scene* s, struct Player* p)
+{
+	int i;
+	bool fromFree = s->playerFreeHead > 0;
+	if (fromFree) {
+		i = s->playerFreeHead - 1;
+		s->playerFreeHead = s->playerFreeNext[i];
+	} else if (s->playerEntryCount < SCENE_MAX_PLAYERS) {
+		i = s->playerEntryCount++;
+	} else {
+		return;
+	}
+	s->playerEntries[i] = p;
+	s->lastPlayerSlot = (int8_t)i;
+	s->lastPlayerFromFree = fromFree;
+	playersEnumerate(s);
+}
+
 void sceneAdd(Scene* s, SceneObject* o)
 {
 	if (s->objectCount >= SCENE_MAX_OBJECTS)
@@ -89,8 +118,8 @@ void sceneAdd(Scene* s, SceneObject* o)
 	}
 	if (!s->started)
 		s->level[s->levelCount++] = o;
-	if (o->kind == OBJ_PLAYER && s->playerCount < SCENE_MAX_PLAYERS)
-		s->players[s->playerCount++] = (struct Player*)o;
+	if (o->kind == OBJ_PLAYER)
+		playersAdd(s, (struct Player*)o);
 }
 
 void sceneAddTransient(Scene* s, SceneObject* o)
@@ -146,12 +175,30 @@ void sceneRegainFocus(Scene* s)
 
 void sceneRemovePlayer(Scene* s, struct Player* p)
 {
-	for (int i = 0; i < s->playerCount; i++)
-		if (s->players[i] == p) {
-			memmove(&s->players[i], &s->players[i + 1], (size_t)(s->playerCount - i - 1) * sizeof(s->players[0]));
-			s->playerCount--;
-			break;
+	for (int i = 0; i < s->playerEntryCount; i++)
+		if (s->playerEntries[i] == p) { // (Dictionary.Remove: the entry onto the free list)
+			s->playerEntries[i] = NULL;
+			s->playerFreeNext[i] = s->playerFreeHead;
+			s->playerFreeHead = (int8_t)(i + 1);
+			playersEnumerate(s);
+			return;
 		}
+}
+
+void sceneUnaddPlayer(Scene* s, struct Player* p)
+{
+	int i = s->lastPlayerSlot;
+	if (i < 0 || i >= s->playerEntryCount || s->playerEntries[i] != p) {
+		sceneRemovePlayer(s, p);
+		return;
+	}
+	s->playerEntries[i] = NULL;
+	if (s->lastPlayerFromFree) // (back at the free list's head, its chain as it was)
+		s->playerFreeHead = (int8_t)(i + 1);
+	else
+		s->playerEntryCount--;
+	s->lastPlayerSlot = -1;
+	playersEnumerate(s);
 }
 
 // GroupAttackDelayManager.CanStart / Start (AttackDelayGroup.FootWhip)
@@ -795,6 +842,11 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 		list = s->defenderCache;
 		count = &s->defenderCount;
 	}
+	// (the DamageInfo the game took before the loop: the same object to the end of it, whatever the hits change in it. A
+	// hit whose outcome starts another attack (FootTorch's poke, set off by one of two players at once) leaves the
+	// port's slot with that attack's, or empty: the damage as the hits before left it, for the rest, then)
+	DamageInfo snap = *dmgRef;
+	const AttackStats* a0 = dmgRef->attack;
 	int qx = box.x >> 8, qy = box.y >> 8; // Rectangle.Origin: the top-left corner
 	int nx = (box.w >> 8) + 1, ny = (box.h >> 8) + 1;
 	Range attDepth = { 0, 0 };
@@ -837,12 +889,15 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 		if (attacker->obj.kind == OBJ_PLAYER && playerSandwichOnlyHitsVictim((const Player*)attacker, victim))
 			continue;
 		gVulnSerial++; // (the hits change what they hit, and more)
-		DamageInfo dmg = *dmgRef;
+		bool same = dmgRef->valid && dmgRef->attack == a0;
+		DamageInfo dmg = same ? *dmgRef : snap;
 		charFilterVulnerabilityHits(victim, &dmg, hits, nhits);
 		for (int k = 0; k < nhits; k++) {
 			if (hits[k] == -1)
 				continue;
 			const DamageInfo* d = charAttackBoxDamage(attacker, boxIndex);
+			if (d && d->attack != a0)
+				d = NULL; // (another attack's)
 			if (!d)
 				d = &dmg;
 			AttackResult r = charApplyAttack(victim, s, attacker, boxIndex, d, hits[k]);
@@ -859,6 +914,8 @@ static void doSingleAttackBox(Scene* s, Character* attacker, int boxIndex)
 				if (attacker->cvt->onAttackOutcome)
 					attacker->cvt->onAttackOutcome(attacker, s, &r);
 			}
+			if (dmgRef->valid && dmgRef->attack == a0)
+				snap = *dmgRef; // (as this hit left it)
 		}
 	}
 }
@@ -1027,10 +1084,12 @@ void sceneTick(Scene* s, float dt)
 	for (int i = 0; i < s->whipDelayCount; i++)
 		s->whipDelayTimers[i] -= dt;
 	s->tickSerial++; // (Scene2d.Tick: ResetCache)
+	// (GetGameObjectsOfType<Player>: the scene list's players, in its order; Scene2d._players' order can differ once
+	// players have left and come back)
 	s->tickPlayerCount = 0;
-	for (int i = 0; i < s->playerCount; i++)
-		if (((SceneObject*)s->players[i])->active)
-			s->tickPlayers[s->tickPlayerCount++] = s->players[i];
+	for (int i = 0; i < s->objectCount && s->tickPlayerCount < SCENE_MAX_PLAYERS; i++)
+		if (s->objects[i]->kind == OBJ_PLAYER && s->objects[i]->active)
+			s->tickPlayers[s->tickPlayerCount++] = (struct Player*)s->objects[i];
 	// Scene2d.TickFreezeFrame: the whole scene holds (objects only get their freeze-frame tick).
 	s->frozeThisFrame = s->freezeFrameDuration > 0;
 	if (s->freezeFrameDuration > 0) {

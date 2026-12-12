@@ -599,6 +599,7 @@ typedef struct {
 	int   enemiesThrown, totalDamageTaken, totalPickupsCollected, totalDestroyedObjects;
 	float totalTimeIdle;
 	bool  finalHitOnBoss;
+	float startingJumpHeight; // (the same pooled object's, as keepsPushback says)
 } PlayerCarry;
 PlayerCarry playerSaveCarry(const Player* p);
 void playerApplyCarry(Player* p, const PlayerCarry* k);
@@ -745,8 +746,8 @@ void playerStopSurvivalGameOver(Player* p);
 bool playerIsSurvivalGameOverActive(const Player* p);
 // TintedFlashAnimation.SPITOUTSURVIVALPORTAL (SurvivalSpawnInCutsceneAction)
 void playerStartSpitOutFlash(Player* p);
-// GamePlayerInfo.AddSurvivalCrystals(1, dimension): the host's (the save's hero); NULL: nothing
-extern void (*gSurvivalCrystalHook)(Player* p, int dimension);
+// GamePlayerInfo.AddSurvivalCrystals(1, dimension): the host's (that player's save's hero); NULL: nothing
+extern void (*gSurvivalCrystalHook)(int playerId, int dimension);
 
 // Game.AwardType: the level complete's award
 enum {
@@ -760,6 +761,6 @@ enum {
 void playersCreateLevelCompleteInfo(Scene* s);
 // (scene_test: told of each level complete info as it's made, the players' stats as they were)
 extern void (*gLevelCompleteInfoHook)(const Scene* s);
-void playerAddSurvivalCrystal(Player* p, int dimension);
+void playerAddSurvivalCrystal(int playerId, int dimension);
 // Player.StartReviveFlashFX: the flash over a player healed by a pizza (or revived).
 void playerStartReviveFlashFX(Player* p);

@@ -86,8 +86,16 @@ void mapDashClose(bool stage);
 // from what it had before the run to what it has now (its survival power level going up with them: their unlock
 // banners), the run's score and time, then Try Again or Abandon. 0 Try Again, 1 Abandon, -1 the app is closing. Loads
 // the menus' sound bank and music (and frees the banks after).
+// (each player's: a party's two, P1 first)
 typedef struct {
 	char    character[24];   // CharacterInfo.InternalName
+	char    animProject[24]; // its animation folder
+	int     palette;
+	int     score;
+	uint8_t startingCrystals[6], crystals[6];
+} SurvivalResultsPlayer;
+typedef struct {
+	char    character[24];   // CharacterInfo.InternalName (this 3DS's player's)
 	char    animProject[24]; // its animation folder
 	int     palette;
 	int     score;           // the player's score
@@ -95,7 +103,12 @@ typedef struct {
 	int     level;           // SurvivalInfo.Level reached
 	bool    success;         // SurvivalInfo.IsSuccess (Return Home: Congratulations, else Try Again)
 	uint8_t startingCrystals[6], crystals[6]; // (CrystalTracker.StartingCrystals; HeroInfo.SurvivalCrystals now)
+	int     players, local;  // (a party's run: its players, this 3DS's)
+	SurvivalResultsPlayer player[2];
 } SurvivalResults;
+// (a party's results: the lockstep's step for them (frontendSetCoopInput's), the host's buttons with this bit for the
+// guest's B, its Leave)
+#define FRONTEND_GUEST_LEAVE (1u << 20)
 int frontendSurvivalResults(C3D_RenderTarget* top, const SurvivalResults* r);
 
 // After story mode's credits: CharacterManager.CheckNewUnlocks, and with a hero just unlocked (Casey, Stage 16

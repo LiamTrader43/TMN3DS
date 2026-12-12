@@ -19,12 +19,15 @@
 #include "survival.h"
 
 // WaveDifficulty for the number of players (CameraBlockTrigger.GetCurrentDifficulty: PlayerManager's, in the scene yet
-// or not; survival's highest so far, the same while it's one player).
-static int currentDifficulty(const Scene* s)
+// or not; survival's GameInfo.SurvivalHighestPlayerCount, the most the HUD has seen ready at once, 0 before the first
+// spawn), clamped to EngineSettings.MaxPlayers: 1 One, 2 TwoOrThree, 4 FourOrMore
+int camBlockCurrentDifficulty(const Scene* s)
 {
-	int n = sceneSessionPlayers(s);
+	int n = gSurvival ? gSurvival->info->highestPlayerCount : sceneSessionPlayers(s);
+	n = n < 0 ? 0 : n > ENGINE_MAX_PLAYERS ? ENGINE_MAX_PLAYERS : n;
 	return n <= 1 ? 1 : n <= 3 ? 2 : 4;
 }
+static int currentDifficulty(const Scene* s) { return camBlockCurrentDifficulty(s); }
 
 void sceneSetActive(Scene* s, SceneObject* o, bool active)
 {

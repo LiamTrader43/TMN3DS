@@ -796,6 +796,8 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 		return false;
 	StagePlayer* sp = &gPlayers[id];
 	Player* p = &sp->p;
+	if (gSurvival && sp->carrying && sp->carry.lifeCount <= 0) // (GamePlayerInfo.CanCurrentlySpawn: lives left)
+		return false;
 	if (sp->carrying && sp->carry.keepsPushback) // (the same pooled object: its factor as it is now, SetActiveModifier's)
 		sp->carry.pushbackSpeedFactor = p->c.pbSpeedFactor;
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
@@ -809,8 +811,11 @@ static bool spawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	if (s->story)
 		playerSetStoryProgress(p, playerKnob("SCNPL", id), playerKnob("SCNSCORE", id));
 	// (survival's start: the hero's crystals' bonuses, SCNCRYSTALS as the oracle's save had them: a fresh save's none)
+	// (co-op: each player's own save, SCNCRYSTALS<n> for player n from 2 on, as the oracle's)
+	char crystalsKnob[24];
+	snprintf(crystalsKnob, sizeof(crystalsKnob), id == 0 ? "SCNCRYSTALS" : "SCNCRYSTALS%d", id + 1);
 	if (gSurvival && !sp->carrying)
-		playerSetSurvivalStats(p, gSurvival->data, getenv("SCNCRYSTALS") ? atoi(getenv("SCNCRYSTALS")) : 0,
+		playerSetSurvivalStats(p, gSurvival->data, getenv(crystalsKnob) ? atoi(getenv(crystalsKnob)) : 0,
 		                       gSurvival->info->kidsMode);
 	if (sp->carrying)
 		playerApplyCarry(p, &sp->carry);
@@ -940,6 +945,40 @@ static SurvivalInfo       gSurvInfo;
 static Survival           gSurv;
 static SurvivalContextRun gSurvRun;
 static void survHudTick(Scene* s, float dt, void* ctx) { (void)s; survivalHudTick(ctx, dt); }
+// GamePlayerInfo.Lives and HP of a player out of the scene: as it left it (its carry), or a player not in yet (its
+// starting lives, full HP)
+static bool survPlayerInfo(void* ctx, int id, int* lives, int* hp)
+{
+	(void)ctx;
+	if (id < 0 || id >= gPlayerTotal)
+		return false;
+	const StagePlayer* sp = &gPlayers[id];
+	if (sp->added) {
+		*lives = sp->p.lifeCount;
+		*hp = sp->p.c.hp;
+	} else if (sp->carrying) {
+		*lives = sp->carry.lifeCount;
+		*hp = sp->carry.hp;
+	} else {
+		*lives = gSurvival ? gSurvival->data->startingLifeCount : 1;
+		*hp = 1;
+	}
+	return true;
+}
+static void survSetPlayerInfo(void* ctx, int id, int lives, int hp)
+{
+	(void)ctx;
+	if (id < 0 || id >= gPlayerTotal)
+		return;
+	StagePlayer* sp = &gPlayers[id];
+	if (sp->added) {
+		sp->p.lifeCount = lives;
+		playerSetHP(&sp->p, hp);
+	} else if (sp->carrying) {
+		sp->carry.lifeCount = lives;
+		sp->carry.hp = hp;
+	}
+}
 static void survSwitch(void* ctx, int where, float duration) { (void)ctx; survivalContextSwitch(&gSurvRun, where, duration); }
 // (Extra's columns, as TMNTExtract survival records them)
 enum { X_STATE, X_WAVES, X_ARENAS, X_CRYSTALS, X_REQUIRED, X_LEVEL, X_MODIFIER, X_DIMENSION, X_FADE, X_LOADING, X_TIMER,
@@ -1448,7 +1487,7 @@ reload:;
 	if (survival) {
 		// SurvivalContext.Init (the manager: LoadDimension's rest), Reset; ContextManager.DoneLoading (from character
 		// select's fade: faded out)
-		SurvivalHost host = { .ctx = NULL, .switchContext = survSwitch };
+		SurvivalHost host = { .ctx = NULL, .switchContext = survSwitch, .playerInfo = survPlayerInfo, .setPlayerInfo = survSetPlayerInfo };
 		survivalInit(&gSurv, &gSurvInfo, sc, sv, &groups, &host);
 		survivalReset(&gSurv);
 		sc->hudTick = survHudTick;
@@ -1541,11 +1580,12 @@ reload:;
 					*q = (char)tolower((unsigned char)*q);
 				snprintf(nextLvlPath, sizeof(nextLvlPath), "%s/level/Survival_%s.lvl", romfs, nd->name);
 				snprintf(nextStgPath, sizeof(nextStgPath), "%s/stage/Survival/Dimension_%s_BasePacked.stg", romfs, lower);
-				if (gPlayerAdded) {
-					gCarry = playerSaveCarry(&pl);
-					gCarrying = true;
-					gPlayerAdded = false;
-				}
+				for (int i = 0; i < gPlayerTotal; i++)
+					if (gPlayers[i].added) {
+						gPlayers[i].carry = playerSaveCarry(&gPlayers[i].p);
+						gPlayers[i].carrying = true;
+						gPlayers[i].added = false;
+					}
 				printf("  frame %d: dimension %s (level %d)\n", f, nd->name, gSurvInfo.level);
 				lvlPath = nextLvlPath;
 				stgPath = nextStgPath;
@@ -1556,12 +1596,13 @@ reload:;
 				sceneTick(sc, dt);
 				// (the player, a pooled object: out of the scene's list once inactive (the arena's cleanup); its
 				// PlayerInfo keeps HP, lives, score for its next spawn, Reset in between)
-				if (gPlayerAdded && gPlayer.c.obj.disposed) {
-					gCarry = playerSaveCarry(&pl);
-					gCarry.keepsPushback = true; // (the same pooled object: no Init on its next spawn)
-					gCarrying = true;
-					gPlayerAdded = false;
-				}
+				for (int i = 0; i < gPlayerTotal; i++)
+					if (gPlayers[i].added && gPlayers[i].p.c.obj.disposed) {
+						gPlayers[i].carry = playerSaveCarry(&gPlayers[i].p);
+						gPlayers[i].carry.keepsPushback = true; // (the same pooled object: no Init on its next spawn)
+						gPlayers[i].carrying = true;
+						gPlayers[i].added = false;
+					}
 				playerLive = gPlayerAdded;
 				if (!sc->frozeThisFrame) {
 					sceneTickSpawner(sc, dt);
@@ -1701,6 +1742,42 @@ reload:;
 				if (o->name && strstr(o->name, getenv("SCNOBJ")))
 					printf("  f%d obj #%d %s active %d vis %d pos (%.3f %.3f %.3f) cam (%.1f %.1f)\n", f, k, o->name, o->active,
 					       o->visibleOnScreen, o->pos.x, o->pos.y, o->pos.z, sc->camera ? sc->camera->x : 0, sc->camera ? sc->camera->y : 0);
+			}
+		// SCNPICK=<first frame> [SCNPICKN=<frames>]: the active pickups' state, target player, position (as the oracle's)
+		if (getenv("SCNPICK") && f >= atoi(getenv("SCNPICK")) && f < atoi(getenv("SCNPICK")) + (getenv("SCNPICKN") ? atoi(getenv("SCNPICKN")) : 10))
+			for (int k = 0; k < sc->objectCount; k++) {
+				const SceneObject* o = sc->objects[k];
+				if (o->kind != OBJ_PICKUP || !o->active)
+					continue;
+				const Pickup* pk = (const Pickup*)o;
+				printf("  f%d PICK %s state %d target %d pos {X:%g Y:%g Z:%g} players", f, o->name ? o->name : "?", pk->state,
+				       pk->targetPlayer ? pk->targetPlayer->playerId : -1, (double)o->pos.x, (double)o->pos.y, (double)o->pos.z);
+				for (int i = 0; i < sc->playerCount; i++)
+					printf(" %d:{X:%g Y:%g Z:%g} st %d", sc->players[i]->playerId, (double)sc->players[i]->c.obj.pos.x,
+					       (double)sc->players[i]->c.obj.pos.y, (double)sc->players[i]->c.obj.pos.z, sc->players[i]->c.state);
+				printf("\n");
+			}
+		// SCNENEMY=<name part> SCNENEMYF=<first frame> [SCNENEMYN=<frames>]: those enemies' target, seek destination, state
+		// (as the oracle prints them)
+		if (getenv("SCNENEMY") && f >= atoi(getenv("SCNENEMYF") ? getenv("SCNENEMYF") : "0") &&
+		    f < atoi(getenv("SCNENEMYF") ? getenv("SCNENEMYF") : "0") + (getenv("SCNENEMYN") ? atoi(getenv("SCNENEMYN")) : 10))
+			for (int k = 0; k < sc->objectCount; k++) {
+				const SceneObject* o = sc->objects[k];
+				if (o->kind != OBJ_ENEMY || !o->active || !o->name || !strstr(o->name, getenv("SCNENEMY")))
+					continue;
+				const Enemy* e = (const Enemy*)o;
+				char seek[64] = "-";
+				if (e->hasSeekDestination)
+					snprintf(seek, sizeof(seek), "{X:%g Y:%g}", (double)e->seekDestination[0], (double)e->seekDestination[1]);
+				printf("  f%d ENEMY %s target %d seek %s pos {X:%g Y:%g Z:%g} state %d anim %s players", f, o->name,
+				       e->target ? e->target->playerId : -1, seek, (double)o->pos.x, (double)o->pos.y, (double)o->pos.z,
+				       e->c.state, animatorName(&e->c.anim) ? animatorName(&e->c.anim) : "?");
+				for (int i = 0; i < sc->playerCount; i++) {
+					const Player* q = sc->players[i];
+					printf(" %d:%.9g,%.9g dead %d ko %d", q->playerId, (double)q->c.obj.pos.x, (double)q->c.obj.pos.y,
+					       charIsDead(&q->c), q->c.cvt->isInStateKO(&q->c));
+				}
+				printf("\n");
 			}
 		// The frame's Render: what the game reads back from it (ChromeDome's fist on the camera, a mutation's facing)
 		enemyChromeDomeRender(sc);

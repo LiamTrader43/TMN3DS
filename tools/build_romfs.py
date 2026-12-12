@@ -259,7 +259,7 @@ STRINGS = {
                         "mnuPowerLevelUpLifereward", "mnuSurvivalPowerLevelExtraHP", "mnuSurvivalPowerLevelExtraNP",
                         "mnuSurvivalPowerLevelExtraNPRadical", "mnuSurvivalPowerLevelExtraLife", "mnuPalette",
                         "mnuPerkReward", "mnuSurvivalLoadingTravel", "mnuSurvivalDimension", "mnuSurvivalTitle",
-                        "mnuSurvivalTutorial"] +
+                        "mnuSurvivalTutorial", "mnuLeave"] +
                        ["mnuPerk%s%s" % (k, d) for k in SURVIVAL_PERKS for d in ("", "Desc")] +
                        ["mnu" + m for m in SURVIVAL_MODIFIERS] +
                        ["mnuDimension" + d for d in SURVIVAL_DIMENSION_NAMES],

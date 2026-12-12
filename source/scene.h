@@ -219,8 +219,16 @@ struct Scene {
 	uint32_t            tickSerial;    // Scene2d.Tick's count (GetGameObjectsOfType's cache lasts one)
 	SceneObject*        poolObjects[SCENE_MAX_POOLED_OBJECTS];
 	int                 poolObjectCount;
-	struct Player*      players[SCENE_MAX_PLAYERS];
+	struct Player*      players[SCENE_MAX_PLAYERS]; // (Scene2d._players' values, in its enumeration order)
 	int                 playerCount;
+	// Scene2d._players is a Dictionary: its entries (NULL: free), the next free one ( _freeList + 1; 0: none) and the
+	// chain of free ones; an add takes the last entry freed, else a new one at the end; it enumerates in entry order.
+	// (a survival arena's cleanup removes the players and their next spawns add them back the other way round)
+	struct Player*      playerEntries[SCENE_MAX_PLAYERS];
+	int8_t              playerFreeNext[SCENE_MAX_PLAYERS];
+	int8_t              playerFreeHead, playerEntryCount;
+	int8_t              lastPlayerSlot;      // (the last add's entry and whether it came off the free list: undone by
+	bool                lastPlayerFromFree;  // sceneUnaddPlayer)
 	// PlayerManager's players: their characters' internal names, in the scene yet or not (set by the game; none: the
 	// scene's players stand in)
 	const char*         sessionCharacters[SCENE_MAX_PLAYERS];
@@ -441,6 +449,8 @@ void sceneLoseFocus(Scene* s);
 void sceneRegainFocus(Scene* s);
 // Scene2d.RemovePlayer: a player out of this scene's list
 void sceneRemovePlayer(Scene* s, struct Player* p);
+// (the host's setup: the player just added by sceneAdd taken back out, as if it never was)
+void sceneUnaddPlayer(Scene* s, struct Player* p);
 // Scene2d.GetPlayer of the player info with that PlayerID: the scene's player (NULL: not in the scene)
 struct Player* scenePlayerById(const Scene* s, int id);
 // PlayerManager.Players.Count (sessionPlayerCount, one when the host hasn't set it)

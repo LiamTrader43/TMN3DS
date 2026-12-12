@@ -361,10 +361,10 @@ static void cdTryPunch(Enemy* e, Scene* s)
 	ChromeDomeState* cd = CD(e);
 	const LvlBoss* d = BD(e);
 	float vx = 275, vy = 0; // (FirstPersonPunchBaseOffset)
-	if (s->playerCount > 0) { // (GetGameObjectsOfType<Player>: the scene's players)
+	if (s->tickPlayerCount > 0) { // (GetGameObjectsOfType<Player>: the scene list's players, this tick's)
 		int num = 64;
 		while (--num > 0) {
-			Player* pl = s->players[sceneRandomInt(s, "ChromeDome.StateFirstPersonAttack", 0, s->playerCount - 1)];
+			Player* pl = s->tickPlayers[sceneRandomInt(s, "ChromeDome.StateFirstPersonAttack", 0, s->tickPlayerCount - 1)];
 			if (pl && !charIsDead(&pl->c) && !pl->c.cvt->isInStateKO(&pl->c) && pl->c.obj.visibleOnScreen) {
 				float ccx = s->camera->x + CAMERA_FRAME_W / 2.0f; // (CenterPos)
 				cdSetPunchFlipped(e, pl->c.obj.pos.x < ccx);

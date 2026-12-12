@@ -442,7 +442,40 @@ static class SceneTrace
         }
         info.Save = save;
         var pm = Paris.Engine.System.PlayerManager.Singleton;
-        ((IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm)).Add(info);
+        var survivalInfos = (IList)typeof(Paris.Engine.System.PlayerManager).GetField("_playerInfo", All).GetValue(pm);
+        survivalInfos.Add(info);
+        _players.Clear();
+        _players.Add((controller, info));
+        // SCNCOOP=<characters, comma separated>: more players (P2, P3...) as for stages, each with its own save (its
+        // hero's crystals: SCNCRYSTALS<n>=a,b,c,d,e,f, n = the player's number, 2 for P2)
+        if (Environment.GetEnvironmentVariable("SCNCOOP") is string coop && coop != "")
+        {
+            foreach (string extra in coop.Split(','))
+            {
+                byte id = (byte)_players.Count;
+                var c = new PlayerTrace.ScriptedController();
+                c.Reset();
+                var extraInfo = new Paris.Game.System.GamePlayerInfo((ParisInputType)id, id, c, null);
+                extraInfo.Reset();
+                int pick = characters.FindIndex(ch => string.Equals(ch.ActorTemplate, @"Player\" + extra, StringComparison.OrdinalIgnoreCase));
+                if (pick < 0)
+                    throw new ArgumentException("SCNCOOP: no character " + extra);
+                extraInfo.SelectedCharacter = (byte)pick;
+                var extraSave = new Paris.Game.SaveGame(id);
+                var extraStats = new List<Paris.Engine.Stat>();
+                for (int i = 0; i < 64; i++) extraStats.Add(new Paris.Engine.Stat("stat" + i, Paris.Engine.StatType.Int));
+                typeof(Paris.Engine.Save.StatsAchievementsSave).GetField("_stats", All).SetValue(extraSave, extraStats);
+                if (Environment.GetEnvironmentVariable("SCNCRYSTALS" + (id + 1)) is string ecr && ecr != "")
+                {
+                    var parts = ecr.Split(',');
+                    for (int i = 0; i < parts.Length && i < 6; i++) extraSave.Heroes[pick].SurvivalCrystals[i] = byte.Parse(parts[i]);
+                }
+                extraInfo.Save = extraSave;
+                survivalInfos.Add(extraInfo);
+                _players.Add((c, extraInfo));
+            }
+            Console.WriteLine($"co-op: {string.Join(", ", _players.Select(p => characters[p.info.SelectedCharacter].ActorTemplate))} (EngineSettings.MaxPlayers {Paris.Engine.Data.EngineSettings.Singleton.MaxPlayers})");
+        }
         static object Unfocused(Type t)
         {
             var o = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
@@ -591,7 +624,8 @@ static class SceneTrace
                 context.Tick(dt);
         }
         const float dt = 1f / 60f;
-        var bot = new Bot(seed);
+        // (a bot per player, P1's on the run's seed as before co-op)
+        var bots = _players.Select((p, i) => new Bot(i == 0 ? seed : seed + 7919 * i, i)).ToList();
         var recorder = new Recorder();
         long waveDraws = 0;
         int lastWaveMti = -1;
@@ -623,10 +657,11 @@ static class SceneTrace
             }
             return row.ToArray();
         };
-        int prevHeld = 0;
-        Vector2 prevDigital = Vector2.Zero;
-        bool livesSet = false;
-        int lastState = -1, lastPlayerState = -1;
+        var prevHeld = new int[_players.Count];
+        var prevDigital = new Vector2[_players.Count];
+        var livesSet = new bool[_players.Count];
+        int lastState = -1, lastPlayerState = -1, lastHighest = -1;
+        string lastVotes = "";
         string lastPerks = "";
         // (SCNREALAUDIO=1: the sounds on the audio thread, as before; the run then isn't repeatable)
         if (Environment.GetEnvironmentVariable("SCNREALAUDIO") != "1")
@@ -637,21 +672,34 @@ static class SceneTrace
             GameTimeAudio.Frame = f;
             SpawnProbe.Frame = f;
             var scene = Scene2d.Active;
-            var player = scene?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault();
-            if (!livesSet && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int lives) && player?.GamePInfo != null)
+            // (each player's object: one player, the first player object, as before co-op; with more, its info's)
+            Paris.Game.Actor.Player PlayerOf(int i) => _players.Count == 1
+                ? scene?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>().FirstOrDefault()
+                : scene?.GetGameObjectsOfType<Paris.Game.Actor.Player>().Cast<Paris.Game.Actor.Player>()
+                    .FirstOrDefault(p => p.GamePInfo == _players[i].info);
+            var player = PlayerOf(0);
+            for (int i = 0; i < _players.Count; i++)
             {
-                player.GamePInfo.Lives = lives;
-                livesSet = true;
+                var pi = i == 0 ? player : PlayerOf(i);
+                var c = _players[i].controller;
+                // (SCNLIVES: one number for every player, or one a player, comma separated)
+                int lives = PlayerKnob("SCNLIVES", i);
+                if (lives < 0 && int.TryParse(Environment.GetEnvironmentVariable("SCNLIVES"), out int all)) lives = all;
+                if (!livesSet[i] && lives >= 0 && pi?.GamePInfo != null)
+                {
+                    pi.GamePInfo.Lives = lives;
+                    livesSet[i] = true;
+                }
+                var (dir, held) = bots[i].Next(scene, pi);
+                c.Analog = c.AnalogPressed = Vector2.Zero;
+                c.Digital = dir;
+                c.DigitalPressed = new Vector2(dir.X != 0 && dir.X != prevDigital[i].X ? dir.X : 0,
+                                               dir.Y != 0 && dir.Y != prevDigital[i].Y ? dir.Y : 0);
+                c.Held = held;
+                c.Pressed = held & ~prevHeld[i];
+                prevHeld[i] = held;
+                prevDigital[i] = dir;
             }
-            var (dir, held) = bot.Next(scene, player);
-            controller.Analog = controller.AnalogPressed = Vector2.Zero;
-            controller.Digital = dir;
-            controller.DigitalPressed = new Vector2(dir.X != 0 && dir.X != prevDigital.X ? dir.X : 0,
-                                                   dir.Y != 0 && dir.Y != prevDigital.Y ? dir.Y : 0);
-            controller.Held = held;
-            controller.Pressed = held & ~prevHeld;
-            prevHeld = held;
-            prevDigital = dir;
             Paris.System.Input.InputManager.Singleton.Tick(dt);
             inputActions.Tick(dt);
             try { ContextTick(dt); }
@@ -687,6 +735,33 @@ static class SceneTrace
                         Console.WriteLine($"  f{f} PLAYER {pl.Name} active {pl.Active} loadedMut {gpi?.LoadedMutationIndex} activeMut {gpi?.ActiveMutationIndex} applied {pl.IsMutationApplied} effects [{string.Join(",", fx)}] speedMul {msm} combo {pl.ComboPoints} hp {pl.HP}");
                     }
             }
+            // SCNPICK=<first frame> SCNPICKN=<count>: the active pickups' state, target player, position (and the players')
+            if (int.TryParse(Environment.GetEnvironmentVariable("SCNPICK"), out int pkf) && f >= pkf &&
+                f < pkf + (int.TryParse(Environment.GetEnvironmentVariable("SCNPICKN"), out int pkn) ? pkn : 10))
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.Pickup pk && pk.Active)
+                    {
+                        int pst = -1;
+                        for (var t = pk.GetType(); t != null && pst < 0; t = t.BaseType)
+                            if (t.GetField("_fsm", All | BindingFlags.DeclaredOnly)?.GetValue(pk) is Paris.System.FSM.FSM pfsm) pst = pfsm.CurrentState;
+                        var tp = typeof(Paris.Game.Actor.Pickup).GetField("_targetPlayer", All)?.GetValue(pk) as Paris.Game.Actor.Player;
+                        if (pk.BodyComponent is Paris.Engine.Physic.RigidBody pb)
+                            Console.WriteLine($"     layer {Scene2d.Active.Playfield.CollisionLayer.Width}x{Scene2d.Active.Playfield.CollisionLayer.Height} tile {Scene2d.Active.Playfield.CollisionLayer.TileScale} pftype {typeof(Paris.Engine.Physic.RigidBody).GetField("_playfieldCollisionType", All)?.GetValue(pb)} body floor {pb.FloorHeight} cam {pb.CameraCollision} pf {pb.PlayfieldCollision} inter {pb.IntermediatePosition} prev {pb.PreviousPosition} spd {pb.Displacement.Speed} mask {pb.CollisionMask} bx {pb.CollideWithBoundaryX} by {pb.CollideWithBoundaryY}");
+                        Console.WriteLine($"  f{f} PICK {pk.Name} state {pst} target {(tp == null ? -1 : tp.GamePInfo.PlayerID)} pos {pk.Position} players " +
+                            string.Join(" ", Scene2d.Active.Players.Values.Cast<Paris.Game.Actor.Player>().Select(p => $"{p.GamePInfo.PlayerID}:{p.Position} st {((Paris.System.FSM.FSM)typeof(Paris.Game.Actor.Character).BaseType.GetField("_fsm", All)?.GetValue(p))?.CurrentState}")));
+                    }
+            // SCNENEMY=<name part> SCNENEMYF=<first frame> SCNENEMYN=<count>: those enemies' target, seek destination, state
+            if (Environment.GetEnvironmentVariable("SCNENEMY") is string enName && int.TryParse(Environment.GetEnvironmentVariable("SCNENEMYF"), out int enf) &&
+                f >= enf && f < enf + (int.TryParse(Environment.GetEnvironmentVariable("SCNENEMYN"), out int enn) ? enn : 10))
+                foreach (var g in Scene2d.Active.GameObject2dList)
+                    if (g.GameObject is Paris.Game.Actor.Enemy en && en.Name != null && en.Name.Contains(enName) && en.Active)
+                    {
+                        int est = -1;
+                        for (var t = en.GetType(); t != null && est < 0; t = t.BaseType)
+                            if (t.GetField("_fsm", All | BindingFlags.DeclaredOnly)?.GetValue(en) is Paris.System.FSM.FSM efsm) est = efsm.CurrentState;
+                        Console.WriteLine($"  f{f} ENEMY {en.Name} target {(en.Target == null ? -1 : en.Target.GamePInfo.PlayerID)} seek {(en.SeekDestination.HasValue ? en.SeekDestination.Value.ToString() : "-")} pos {en.Position} state {est} anim {en.Animator.CurrentAnimationName}" +
+                            " players " + string.Join(" ", Scene2d.Active.Players.Values.Cast<Paris.Game.Actor.Player>().Select(p => $"{p.GamePInfo.PlayerID}:{p.Position.X:R},{p.Position.Y:R} dead {p.IsDead} ko {p.IsInStateKO} full {p.CombatRing.IsFull}")));
+                    }
             // SCNRECT=<name part> SCNRECTF=<first frame> SCNRECTN=<count>: those characters' frame rects (local), their
             // equipment's, and the camera's screen zone
             if (Environment.GetEnvironmentVariable("SCNRECT") is string rectName && int.TryParse(Environment.GetEnvironmentVariable("SCNRECTF"), out int rf) &&
@@ -697,6 +772,7 @@ static class SceneTrace
                         var eq = (Paris.Engine.Graphics.Animations.AnimatedObject2d)typeof(Paris.Game.Actor.Character).GetField("_equipmentAnimator", All).GetValue(rc);
                         Console.WriteLine($"  f{f} RECT {rc.Name} anim {rc.Animator.CurrentAnimationName}:{rc.Animator.CurrentFrameID} rect {rc.Animator.GetCurrentFrameRect(global: false)} flip {rc.HorizontalFlipped} equip {(eq == null ? "-" : $"{eq.Visible} {eq.CurrentAnimationName}:{eq.CurrentFrameID} {eq.GetCurrentFrameRect(global: false)} flip {eq.HorizontalFlipped}")} zone {Scene2d.Active.CurrentCamera.GetScreenZone()} pos {rc.Position}");
                         var bc = rc.BodyComponent;
+                        Console.WriteLine($"     startJump {typeof(Paris.Game.Actor.Character).GetField("_startingJumpHeight", All)?.GetValue(rc)}");
                         Console.WriteLine($"     body {bc.Enabled} passive {bc.PlayfieldPassiveSpeed} affected {bc.IsAffectedByPlayfieldPassiveSpeed} spd {bc.Displacement.Speed} max {bc.Displacement.MaxSpeed} acc {bc.Displacement.Acceleration} type {rc.GetType().Name} inter {bc.IntermediatePosition} prev {bc.PreviousPosition} movedByTick {bc.IsMovedByTick} bx {bc.CollideWithBoundaryX} pfc {bc.PlayfieldCollision} mask {bc.CollisionMask} camoff {bc.CameraBoundsOffsetHorizontal} camcol {bc.CameraCollision} box {bc.CollisionRect} tiles {bc.CollideWithTiles}");
                     }
             // SCNEMWATCH=<pool index>: each change of that global particle emitter (active, system, entries' last angles)
@@ -761,13 +837,27 @@ static class SceneTrace
                         an.HorizontalFlipped = pl.HorizontalFlipped;
                         an.SetPosition(pl.Position + pl.AnimationOffset);
                     }
-            recorder.Record(Scene2d.Active, controller);
+            recorder.Record(Scene2d.Active, _players.Select(p => p.controller).ToList());
             TracingTwister.Frame = f + 1;
+            // (co-op: GameInfo.SurvivalHighestPlayerCount as it changes, and the portals' votes)
+            if (_players.Count > 1)
+            {
+                int highest = Paris.Game.GameInfo.Singleton.SurvivalHighestPlayerCount;
+                if (highest != lastHighest)
+                    Console.WriteLine($"  f{f} HIGHEST {highest}");
+                lastHighest = highest;
+                string votes = string.Join(" ", Scene2d.Active.GetGameObjectsOfType<Paris.Game.Actor.SurvivalPortal>().Cast<Paris.Game.Actor.SurvivalPortal>()
+                    .Where(sp => sp.Votes.Count > 0).Select(sp => $"{sp.Name}:{string.Join(",", sp.Votes.Select(v => v.PlayerID))}"));
+                if (votes != lastVotes)
+                    Console.WriteLine($"  f{f} VOTES {votes} canVote {string.Join(",", _players.Select(p => p.info.CanVote ? 1 : 0))} lives {string.Join(",", _players.Select(p => p.info.Lives))}");
+                lastVotes = votes;
+            }
             var mfsm =(Paris.System.FSM.FSM)typeof(Paris.Game.System.SurvivalManager).GetField("_fsm", All).GetValue(context.Manager);
             if (mfsm.CurrentState != lastState)
             {
                 var info = Paris.Game.GameInfo.Singleton.SurvivalInfo;
-                Console.WriteLine($"  f{f} survival {(Paris.Game.System.SurvivalManager.State)mfsm.CurrentState} wave {info.WaveCount} arena {info.ArenaCount} crystals {info.CrystalShardCount}/{info.CrystalShardsRequired} level {info.Level} modifier {info.ActiveModifier} wave {context.Manager.CurrentWave?.ScenePath.Split('\\').Last()} hp {player?.HP} lives {player?.LifeCount}");
+                Console.WriteLine($"  f{f} survival {(Paris.Game.System.SurvivalManager.State)mfsm.CurrentState} wave {info.WaveCount} arena {info.ArenaCount} crystals {info.CrystalShardCount}/{info.CrystalShardsRequired} level {info.Level} modifier {info.ActiveModifier} wave {context.Manager.CurrentWave?.ScenePath.Split('\\').Last()} hp {player?.HP} lives {player?.LifeCount}" +
+                    (_players.Count > 1 ? $" P2 hp {_players[1].info.HP} lives {_players[1].info.Lives} in {Scene2d.Active.HasPlayer(_players[1].info)}" : ""));
                 lastState = mfsm.CurrentState;
             }
             // (the player's perks as they change, and each Trickster teleport: StateTeleportRandom 87)
@@ -799,7 +889,7 @@ static class SceneTrace
 
         const float dt = 1f / 60f;
         // (a bot per player: P1's on the run's seed, as before co-op; each other one on its own)
-        var bots = _players.Select((p, i) => new Bot(i == 0 ? seed : seed + 7919 * i)).ToList();
+        var bots = _players.Select((p, i) => new Bot(i == 0 ? seed : seed + 7919 * i, i)).ToList();
         var recorder = new Recorder();
         var prevHeld = new int[_players.Count];
         var prevDigital = new Vector2[_players.Count];
@@ -1120,12 +1210,13 @@ static class SceneTrace
     class Bot
     {
         readonly Random _rng;
+        readonly int _playerIndex; // (P1 0: per-player knobs, SCNPORTAL)
         readonly Queue<(Vector2, int)> _special = new();
         bool _grabTap;
         int _attackCooldown, _holdFrames, _holdButtons, _stuckFrames, _detourFrames, _detourDir = 1;
         float _lastX;
         Vector2 _lastDir;
-        public Bot(int seed) { _rng = new Random(seed); }
+        public Bot(int seed, int playerIndex = 0) { _rng = new Random(seed); _playerIndex = playerIndex; }
 
         public (Vector2 dir, int held) Next(Scene2d scene, Paris.Game.Actor.Player player)
         {
@@ -1278,7 +1369,8 @@ static class SceneTrace
                     .Where(sp => sp.Active && sp.IsOpen).ToList();
                 if (open.Count > 0)
                 {
-                    int pick = Environment.GetEnvironmentVariable("SCNPORTAL") == "1" && open.Count > 1 ? 1 : 0;
+                    // (SCNPORTAL is a knob per player: "0,1" = P1 the first, P2 the second)
+                    int pick = PlayerKnob("SCNPORTAL", _playerIndex) == 1 && open.Count > 1 ? 1 : 0;
                     if (Environment.GetEnvironmentVariable("SCNPERKPICK") is string wanted)
                         foreach (string w in wanted.Split(',').Reverse())
                         {

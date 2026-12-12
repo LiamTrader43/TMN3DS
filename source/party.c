@@ -8,12 +8,12 @@
 #include "playlog.h"
 
 #define PARTY_MAGIC    0x4C4E4D54u       // "TMNL"
-#define COOP_BUILD     TMN_VERSION " c6" // (raised when what the 3DSes send each other, or the game they play in step, changes)
+#define COOP_BUILD     TMN_VERSION " c7" // (raised when what the 3DSes send each other, or the game they play in step, changes)
 #define MSG_STATE      1                 // a member's panel, sent every update
 #define MSG_START      2                 // the host's game: every member starts it
 #define MSG_KICK       3                 // the host's: leave the party
 #define MSG_LEAVING    4                 // a member's leaving
-#define MSG_SAVE       5                 // (story mode) a piece of a member's save
+#define MSG_SAVE       5                 // (story mode, survival) a piece of a member's save
 #define SAVE_CHUNK     1024              // (a save's pieces: one a packet)
 #define SAVE_MAX       (32 * SAVE_CHUNK) // (32 pieces at most: a 32-bit mask says which are in)
 #define SAVE_PER_UPDATE 2                // (pieces sent an update)
@@ -35,7 +35,8 @@ typedef struct {
 	PlayerControls own;             // (this 3DS's control options)
 	PlayerControls controls[PARTY_MAX]; // (a start: every player's)
 	char     name[PARTY_NAME];
-	uint8_t  story, storyNew, pad[2]; // the party's mode (the host's), and a start's new story
+	uint8_t  mode, storyNew;        // the party's mode (the host's: PARTY_ARCADE..), and a start's new story
+	uint8_t  skipToLevel, survivalIntro; // (survival) a start's: the host's dimension skip, its story intro to play
 	uint32_t saveSize, saveCrc;     // (story) this 3DS's save, as it sends it
 	uint32_t saveGotCrc, saveGot;   // (story) the pieces it has of the other's (the one with that check)
 } PartyMsg;
@@ -89,8 +90,11 @@ static struct {
 	PartyMsg      startMsg;
 	PartyGame     game;
 	int           beaconIn;
-	// (story mode) the saves: ours as it goes out (what the other says it has), the other's as it comes in
-	bool          story, storyNew;
+	// (story mode, survival) the saves: ours as it goes out (what the other says it has), the other's as it comes in
+	int           mode;        // PARTY_ARCADE, PARTY_STORY, PARTY_SURVIVAL (the host's)
+	bool          storyNew;
+	int           skipToLevel; // (survival: the host's start's)
+	bool          survivalIntro;
 	uint8_t       ownSave[SAVE_MAX], theirSave[SAVE_MAX];
 	uint32_t      ownSize, ownCrc, ownAcked;
 	int           ownNext;
@@ -259,7 +263,7 @@ int partyDifficulty(void) { return P.difficulty; }
 
 static PartyBeacon beaconNow(bool playing)
 {
-	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), playing, P.story,
+	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), playing, (uint8_t)P.mode,
 	                  { 0 }, { 0 } };
 	for (int k = 0; k < PARTY_MAX; k++) {
 		const PartyMember* m = &P.members[k];
@@ -316,7 +320,7 @@ bool partyJoin(int i)
 	}
 	P.joinIndex = i; // (the found ones are the last scan's, in its order)
 	P.difficulty = f->difficulty;
-	P.story = f->story;
+	P.mode = f->mode;
 	saveExchangeReset();
 	P.starting = P.started = false;
 	P.state = PARTY_JOINING;
@@ -346,7 +350,7 @@ static void fillMsg(PartyMsg* m, int kind)
 	m->startGen = P.startGen;
 	m->own = P.own;
 	snprintf(m->name, sizeof(m->name), "%s", P.ownName);
-	m->story = P.story;
+	m->mode = (uint8_t)P.mode;
 	m->saveSize = P.ownSize;
 	m->saveCrc = P.ownCrc;
 	m->saveGotCrc = P.theirCrc;
@@ -427,7 +431,8 @@ static void readFound(void)
 		if (!f->same)
 			continue;
 		f->difficulty = b.difficulty < 3 ? b.difficulty : 1;
-		f->story = b.pad != 0; // (the beacon's mode)
+		f->mode = b.pad <= PARTY_SURVIVAL ? b.pad : PARTY_ARCADE; // (the beacon's mode)
+		f->story = f->mode == PARTY_STORY;
 		f->members = b.members;
 		f->playing = b.playing != 0;
 		for (int k = 0; k < PARTY_MAX; k++) {
@@ -491,6 +496,8 @@ static void takeGame(const PartyMsg* s)
 	g->disableShake = s->shake != 0;
 	g->seed = s->seed;
 	g->storyNew = s->storyNew != 0;
+	g->skipToLevel = s->skipToLevel;
+	g->survivalIntro = s->survivalIntro != 0;
 	for (int k = 0; k < PARTY_MAX; k++) {
 		g->hero[k] = s->heroes[k];
 		g->palette[k] = s->palettes[k];
@@ -550,7 +557,7 @@ static void takeMsg(const PartyMsg* m)
 			P.theirOk = false;
 		}
 		if (!P.host) {
-			P.story = m->story != 0;
+			P.mode = m->mode <= PARTY_SURVIVAL ? m->mode : PARTY_ARCADE;
 			P.difficulty = m->difficulty < 3 ? m->difficulty : 1;
 			if (P.state == PARTY_JOINING)
 				P.state = PARTY_ONLINE;
@@ -581,7 +588,7 @@ static void takeSave(const PartySaveMsg* s)
 // (story) the pieces of ours the other hasn't said it has, a few an update
 static void sendSave(void)
 {
-	if (!P.story || !P.ownSize || !P.members[other()].here)
+	if (P.mode == PARTY_ARCADE || !P.ownSize || !P.members[other()].here)
 		return;
 	uint32_t all = saveAll(P.ownSize), chunks = saveChunks(P.ownSize);
 	if ((P.ownAcked & all) == all)
@@ -689,12 +696,14 @@ void partyUpdate(void)
 void partyStart(bool disableShake)
 {
 	if (P.state != PARTY_ONLINE || !P.host || P.starting || P.started || P.kicking || !P.members[1].here ||
-	    (P.story && !partySavesDone()))
+	    (P.mode != PARTY_ARCADE && !partySavesDone()))
 		return;
 	fillMsg(&P.startMsg, MSG_START);
 	PartyMsg* s = &P.startMsg;
 	s->shake = disableShake; // (the host's option: the camera's shake is the game's)
-	s->storyNew = P.story && P.storyNew;
+	s->storyNew = P.mode == PARTY_STORY && P.storyNew;
+	s->skipToLevel = (uint8_t)(P.mode == PARTY_SURVIVAL ? P.skipToLevel : 0);
+	s->survivalIntro = P.mode == PARTY_SURVIVAL && P.survivalIntro;
 	s->seed = (uint32_t)svcGetSystemTick() ^ nowMs();
 	s->startGen = s->seed | 1; // (this start's own number: a party left and made again can't repeat one)
 	for (int k = 0; k < PARTY_MAX; k++) {
@@ -707,13 +716,23 @@ void partyStart(bool disableShake)
 	P.startMs = nowMs();
 }
 
-bool partyIsStory(void) { return P.story; }
+bool partyIsStory(void) { return P.mode == PARTY_STORY; }
+bool partyIsSurvival(void) { return P.mode == PARTY_SURVIVAL; }
+int partyMode(void) { return P.mode; }
 
-void partySetStory(bool story)
+void partySetMode(int mode)
 {
-	if (story != P.story)
+	if (mode != P.mode)
 		saveExchangeReset();
-	P.story = story;
+	P.mode = mode;
+}
+
+void partySetStory(bool story) { partySetMode(story ? PARTY_STORY : PARTY_ARCADE); }
+
+void partySetSurvivalStart(int skipToLevel, bool intro)
+{
+	P.skipToLevel = skipToLevel > 0 && skipToLevel < 256 ? skipToLevel : 0;
+	P.survivalIntro = intro;
 }
 
 void partySetStoryNew(bool storyNew) { P.storyNew = storyNew; }
@@ -755,7 +774,7 @@ void partySetSave(const void* save, size_t size)
 
 bool partySavesDone(void)
 {
-	return P.story && P.ownSize && (P.ownAcked & saveAll(P.ownSize)) == saveAll(P.ownSize) && P.theirOk;
+	return P.mode != PARTY_ARCADE && P.ownSize && (P.ownAcked & saveAll(P.ownSize)) == saveAll(P.ownSize) && P.theirOk;
 }
 
 const void* partyOtherSave(size_t* size)

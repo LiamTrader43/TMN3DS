@@ -5,7 +5,7 @@
 #include "../source/gametypes.h"
 
 #define LVL_MAGIC   0x4C564C54u /* "TLVL" */
-#define LVL_VERSION 17
+#define LVL_VERSION 18
 
 // File: LvlHeader, then the sections at the offsets it gives.
 typedef struct {
@@ -2465,8 +2465,16 @@ typedef struct {
 	// MainHUD's SurvivalPortalCollapseHole and ...Overlay (the game over's collapse: done once both have finished)
 	char     collapseAnimSet[96];
 	char     collapseHoleAnim[32], collapseOverlayAnim[32];
+	// the rank weights per level with two or three players (SurvivalTwoThree<Rank>WeightsPerLevel; the co-op cap is
+	// two, so the four-or-more ones aren't packed)
+	LvlFloat rank1Weights23[12];
+	LvlFloat rank2Weights23[12];
+	LvlFloat rank3Weights23[12];
+	int32_t  rank1WeightCount23;
+	int32_t  rank2WeightCount23;
+	int32_t  rank3WeightCount23;
 } LvlSurvival;
-_Static_assert(sizeof(LvlSurvival) == 20032, "LvlSurvival layout");
+_Static_assert(sizeof(LvlSurvival) == 20188, "LvlSurvival layout");
 
 typedef struct {
 	char     animSet[96];

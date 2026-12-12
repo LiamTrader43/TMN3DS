@@ -1139,9 +1139,9 @@ static void missileTick(Projectile* p, Scene* s)
 				if (t->active && t->visibleOnScreen && !charIsDead((Character*)t))
 					list[n++] = t;
 			}
-		if (type & COL_PLAYER)
-			for (int i = 0; i < s->playerCount; i++) {
-				SceneObject* t = &s->players[i]->c.obj;
+		if (type & COL_PLAYER) // (GetGameObjectsOfType<Player>: the scene list's players, this tick's)
+			for (int i = 0; i < s->tickPlayerCount; i++) {
+				SceneObject* t = &s->tickPlayers[i]->c.obj;
 				if (t->active && t->visibleOnScreen && !charIsDead((Character*)t))
 					list[n++] = t;
 			}
@@ -1207,8 +1207,8 @@ static void cdMissileTick(Projectile* p, Scene* s)
 	if (p->offscreenTimer > d->mhTimeBeforeTargeting && !p->mhHasTarget) {
 		uint16_t flags = 0;
 		if (p->cdShouldTargetPlayer) {
-			if (s->playerCount > 0) { // (GetGameObjectsOfType<Player>: the scene's players)
-				const SceneObject* t = &s->players[sceneRandomInt(s, "ChromeDomeMissile.Tick", 0, s->playerCount - 1)]->c.obj;
+			if (s->tickPlayerCount > 0) { // (GetGameObjectsOfType<Player>: the scene list's players, this tick's)
+				const SceneObject* t = &s->tickPlayers[sceneRandomInt(s, "ChromeDomeMissile.Tick", 0, s->tickPlayerCount - 1)]->c.obj;
 				p->mhTarget[0] = t->pos.x;
 				p->mhTarget[1] = t->pos.y;
 				p->mhTargetFX = fxSpawn(s, "FX\\MetalheadMissileTarget",

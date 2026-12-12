@@ -47,6 +47,8 @@ typedef struct GameCoop {
 	int      difficulty;
 	bool     disableShake;
 	bool     storyNew;     // (story) a new story: its intro and first stage first (CharacterSelect.StartLevel)
+	int      skipToLevel;  // (survival) the host's dimension skip (SurvivalInfo.SkipToLevel; 0 none)
+	bool     survivalIntro; // (survival) the host's: the survival story intro first
 	uint32_t seed;         // (each stage's start: the generator seeded with it and the stage's load's number)
 	NetLink  link;
 	int      ended;        // out: COOP_END_*
@@ -95,4 +97,8 @@ typedef struct {
 	int skipToLevel; // SurvivalInfo.SkipToLevel (DimensionSkipMenu's level; 0 none)
 	int ended;       // out: SURVIVAL_END_*
 } GameSurvival;
-bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, GameSurvival* run);
+// With `coop`: a local wireless co-op run instead (its heroes, palettes, seed; its first level the host's skip), in step;
+// coop->ended says how it ended (COOP_END_SELECT_HERO: the results' Try Again, the party's character select again)
+bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, GameSurvival* run, GameCoop* coop);
+// GameInfo.HasSeenSurvivalIntro (this session's)
+bool gameSurvivalSeenIntro(void);

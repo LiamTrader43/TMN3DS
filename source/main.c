@@ -81,7 +81,13 @@ static bool play(C3D_RenderTarget* top)
 	while (frontendRun(top, &choice)) {
 		if (choice.coop) { // (a party's game; then the party's over: the title, or the main menu with what happened)
 			GameCoop game = gPartyCoop;
-			if (choice.story) { // (story mode's: the world map and its stages, in step)
+			if (choice.survival) { // (survival's: the run, its results, in step)
+				GameSurvival run = { .skipToLevel = game.skipToLevel };
+				if (!gameSurvival(top, NULL, 0, &run, &game))
+					game.ended = COOP_END_QUIT;
+				if (game.ended == COOP_END_MENU) // (Abandon, Leave, Quit Run: survival's main menu, not the title)
+					choice.mainMenu = true;
+			} else if (choice.story) { // (story mode's: the world map and its stages, in step)
 				if (!storyRunCoop(top, &choice, &game))
 					game.ended = COOP_END_QUIT;
 			} else
@@ -124,7 +130,7 @@ static bool play(C3D_RenderTarget* top)
 		}
 		if (choice.survival) { // (the run, its results; then the character select again, or the main menu)
 			GameSurvival run = { .skipToLevel = choice.skipToLevel };
-			if (!gameSurvival(top, choice.animProject, choice.palette, &run))
+			if (!gameSurvival(top, choice.animProject, choice.palette, &run, NULL))
 				break;
 			if (run.ended == SURVIVAL_END_TRY_AGAIN)
 				choice.characterSelect = true;
