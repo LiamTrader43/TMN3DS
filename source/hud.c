@@ -23,7 +23,7 @@
 #define MAX_CTL   128 // (the HUD menu: survival's groups too)
 #define MAX_GAUGE 16
 #define DEPTH     0.9f
-#define PLAYER_PALETTE 1 // (GamePlayerInfo.SelectedPalette: the first, classic one)
+#define PLAYER_PALETTE 1 // (GamePlayerInfo.SelectedPalette's first, classic one: without HudEnv.palette)
 
 // ---- Colors (u32 as C2D_Color32 packs them: r, g, b, a from the low byte) ----
 
@@ -412,6 +412,13 @@ static void placeControl(CtlSet* s, int i, float x, float y)
 {
 	if (i >= 0)
 		moveControl(s, i, x - s->c[i].x, y - s->c[i].y);
+}
+
+// GamePlayerInfo.SelectedPalette: the player's character panel's row (UpdateCharacterSelection)
+static int panelPalette(const Hud* h, const Player* pl)
+{
+	int row = h->env.palette && pl ? h->env.palette(pl) : PLAYER_PALETTE;
+	return row > 0 ? row : PLAYER_PALETTE;
 }
 
 static void setVisible(Hud* h, int i, bool v)
@@ -981,7 +988,7 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", pl->pf->internalName, pl->pf->internalName);
 		const AnimSet* panelSet = h->env.dataSet(path);
 		if (panelSet)
-			h->env.preload(panelSet, PLAYER_PALETTE);
+			h->env.preload(panelSet, panelPalette(h, pl));
 	}
 	(void)s;
 	h->ok = true;
@@ -1007,7 +1014,7 @@ static void panelReady(Hud* h, Player* pl)
 		char path[96], anim[48];
 		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", pl->pf->internalName, pl->pf->internalName);
 		snprintf(anim, sizeof(anim), "Panel%s", lower);
-		loadAnim(h, &h->hud.c[h->characterPanel], path, anim, PLAYER_PALETTE);
+		loadAnim(h, &h->hud.c[h->characterPanel], path, anim, panelPalette(h, pl));
 	}
 	if (h->characterName >= 0) {
 		snprintf(h->hud.c[h->characterName].text, sizeof(h->hud.c[0].text), "%s", pl->pf->infoShortName);

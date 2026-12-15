@@ -1018,7 +1018,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			fontLoad(&gFonts[i], kFontNames[i]);
 	loadButtonGlyphs();
 	loadSpeechBubbles();
-	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, false, true };
+	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, false, true, paletteOf };
 	Hud* hud = hudCreate(&hudEnv);
 	for (int k = 1; k < gPlayerCount; k++) // (a party's: the other players' HUDs, each its panel and what shows over it)
 		gSurvHudOthers[k] = hudCreate(&hudEnv);

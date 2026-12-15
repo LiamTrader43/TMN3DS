@@ -6172,7 +6172,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	completionLoad(&completionHUD, &completionEnv);
 	loadButtonGlyphs();
 	loadSpeechBubbles();
-	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory };
+	const HudEnv hudEnv = { dataSet, sheetSet, fontNamed, preloadAllSheets, gStory, false, paletteOf };
 	Hud* hud = hudCreate(&hudEnv);
 	// (co-op: the other players' HUDs, each its player's panel and what shows over it; MainHUD's own parts are P1's)
 	Hud* hudOthers[SCENE_MAX_PLAYERS] = { NULL };

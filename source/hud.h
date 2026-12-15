@@ -20,6 +20,8 @@ typedef struct {
 	void (*preload)(const AnimSet* data, int palette);            // ...every sheet of it loaded now
 	bool story;                                                   // GameInfo.GameMode: Story (its popups)
 	bool survival;                                                // ...Survival (its HUD, its boss bars)
+	int (*palette)(const struct Player* pl);                      // a player's palette row as this 3DS draws it
+	                                                              // (GamePlayerInfo.SelectedPalette; NULL: 1)
 } HudEnv;
 
 typedef struct Hud Hud;
