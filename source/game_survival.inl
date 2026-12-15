@@ -26,6 +26,8 @@ static int                  gSurvCardDimension = -1; // (the last dimension whos
 static bool                 gSurvTracked[SCENE_MAX_PLAYERS]; // SurvivalInfo.SetupCrystalTracker: each hero's crystals at its first one
 static Hud*                 gSurvHudOthers[SCENE_MAX_PLAYERS]; // (a party's other players' HUDs: each its panel and overlays)
 static uint8_t              gSurvStartCrystals[SCENE_MAX_PLAYERS][SAVE_SURVIVAL_DIMENSIONS];
+static JoinEnv              gSurvJoinEnv;     // (a player joining the run as it goes: what adds it; set at the run's start)
+static bool                 gSurvClosedOut;   // (this 3DS's player was picking its hero as the run closed to joining)
 
 bool gameSurvivalSeenIntro(void) { return gSurvSeenIntro; }
 
@@ -73,7 +75,7 @@ static void survInitPlayer(Scene* s, int id)
 static bool survSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id])
+	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id] || picking(id))
 		return false;
 	if (gSurvCarrying[id] && gSurvCarry[id].lifeCount <= 0)
 		return false;
@@ -140,12 +142,14 @@ static void survKeepPlayer(int id, bool samePooledObject)
 
 static void survHudTick(Scene* s, float dt, void* ctx) { (void)s; survivalHudTick(ctx, dt); }
 
-// A player joining the run as it goes (joinAddPlayer's, survival's), the same on both 3DSes: its hero, set, save (the
-// other 3DS's copy of it here), out of the scene till the spawner brings it in, its survival stats from its save's
-// crystals, its HUD panel; the sounds alike from here
+// A player joining the run as it goes, its hero picked (joinAddPlayer's, survival's), the same on both 3DSes: its hero,
+// set, save (the other 3DS's copy of it here), out of the scene till the spawner brings it in, its survival stats from
+// its save's crystals, its HUD panel waiting for that
 static void survJoinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, int palette, const PlayerControls* controls)
 {
 	GameCoop* coop = gCoop;
+	u64 t0 = svcGetSystemTick();
+	gDataReadHook = joinMusicFeed; // (the music's stream fed between the load's files)
 	const TchrCharacter* kc = &e->chars->chars[character];
 	joinFreeOldCharacter(k, kc);
 	e->characters[k] = character;
@@ -153,14 +157,15 @@ static void survJoinAddPlayer(const JoinEnv* e, Scene* scene, int k, int charact
 	gPlayerPalettes[k] = palette > 0 ? palette : DEFAULT_PALETTE;
 	coop->controls[k] = *controls;
 	joinSetCoopCharacter(coop, k, kc->animSet, palette);
-	coop->left &= ~(1u << k);
-	netplayRejoin(&gNet, k);
 	gSurvSaves[k] = coop->saves[k] ? coop->saves[k] : saveGet();
 	gSurvCarrying[k] = gSurvTracked[k] = gPlayersIn[k] = false;
 	if (k == 1)
 		gSecondPlayerSet = kc->animSet;
+	joinMusicFeed();
 	joinLoadCharacterBank(kc->animSet);
 	gSurvPlayerSets[k] = dataSet(kc->animSet);
+	if (!strcmp(kc->name, "Casey") && k == coop->local) // (Player.LoadPlayerInfo: this 3DS's player's)
+		achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 	survInitPlayer(scene, k);
 	sceneUnaddPlayer(scene, &gPlayers[k]);
 	scene->objectCount--;
@@ -168,14 +173,40 @@ static void survJoinAddPlayer(const JoinEnv* e, Scene* scene, int k, int charact
 		scene->levelCount--;
 	playerSetSurvivalStats(&gPlayers[k], gSurv.data, saveHeroCrystalTotal(gSurvSaves[k], kc->name), gSurvInfo.kidsMode);
 	gInSession[k] = true;
+	coop->picking &= ~(1u << k);
 	setSessionPlayers(scene);
 	preloadPlayer(&gLevel, scene, &gPlayers[k], gSurvPlayerSets[k], true);
 	Hud* h = k ? e->hudOthers[k] : e->hud;
 	hudPanelRejoin(h);
 	if (k && h)
 		hudPanelStart(h, &gPlayers[k]);
-	audioJoinReset();
-	playlogNote("join: player %d in (%s), survival wave %d", k + 1, kc->name, gSurvInfo.waveCount);
+	const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
+	int hero = frontendHeroOfAnimSet(kc->animSet);
+	hudPanelPick(h, hero >= 0 ? frontendHeroInternalName(hero) : kc->name, cls ? cls->p.infoShortName : kc->name,
+	             gPlayerPalettes[k], false, true);
+	gDataReadHook = NULL;
+	joinMusicFeed();
+	playlogNote("join: player %d picked %s (palette %d), survival wave %d, set up in %.0f ms", k + 1, kc->name, palette,
+	            gSurvInfo.waveCount, (svcGetSystemTick() - t0) / (float)CPU_TICKS_PER_MSEC);
+}
+
+// (a player picking its hero: no character yet, the run's loads as for P1's hero (nothing more loaded); its save the other
+// 3DS's copy here; nothing kept from the player whose place it took)
+static void survSetPicking(int k, bool on)
+{
+	GameCoop* coop = gCoop;
+	if (!on || !coop)
+		return;
+	gSurvChrs[k] = gSurvChrs[0];
+	gSurvPlayerSets[k] = gSurvPlayerSets[0];
+	gSurvSaves[k] = coop->saves[k] ? coop->saves[k] : saveGet();
+	gSurvCarrying[k] = gSurvTracked[k] = false;
+}
+
+// SurvivalInfo.IsLocked: the run past the waves it takes players in (kids mode: never)
+static bool survClosed(void)
+{
+	return !(gSurvInfo.kidsMode || !gSurv.data || gSurvInfo.waveCount <= gSurv.data->waveCountLock);
 }
 
 // Whether the run can take a joining player now: a wave being fought (or about to be), nothing between (a portal's vote,
@@ -674,6 +705,9 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 	for (int k = 0; k < gPlayerCount; k++) // (a player that's left the game: no panel)
 		if (!gInSession[k])
 			hudPanelLeave(k ? gSurvHudOthers[k] : hud);
+	for (int k = 1; k < gPlayerCount; k++) // (one still picking its hero: its panel picking)
+		if (gInSession[k] && picking(k) && gSurvJoinEnv.chars)
+			joinPickResume(&gSurvJoinEnv, scene, k);
 	hudSurvivalStart(hud, &gSurv);
 	gSurvActive = true;
 	return true;
@@ -1010,6 +1044,9 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		gSurvCarrying[k] = gPlayersIn[k] = gSurvTracked[k] = false;
 	}
 	gSecondPlayerSet = gPlayerCount > 1 ? gSurvChrs[1]->animSet : NULL; // (its sounds' bank beside P1's)
+	gSurvJoinEnv = (JoinEnv){ &chars, survCharacters, &attacks, hud, gSurvHudOthers, NULL, survJoinAddPlayer, survClosed,
+	                          survSetPicking };
+	gSurvClosedOut = false;
 	gSurvChars = &chars;
 	gSurvAttacks = &attacks;
 	gDifficulty = SURV_DIFFICULTY;
@@ -1018,7 +1055,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	gCharShakingEnabled = !gDisableCameraShake;
 	gSurvivalCrystalHook = survCrystalHook;
 	gSurvivalSaveHighestLevel = survSaveHighestLevel;
-	if (!strcmp(gSurvChr->name, "Casey")) // (Player.LoadPlayerInfo: this 3DS's player's)
+	// (Player.LoadPlayerInfo: this 3DS's player's; one joining picks its hero in the run)
+	if (!strcmp(gSurvChr->name, "Casey") && !(coop && coop->joining))
 		achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 
 	// CharacterSelect.StartSurvival: GameInfo.StartSurvival (the run's first dimension, its wave randomizer seeded from
@@ -1074,7 +1112,6 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		if (coop && loaded)
 			coopLoadDone(coop);
 		if (coop && loaded && coop->joining) { // (joining the host's run as it goes: its state in place of this load's)
-			const JoinEnv je = { &chars, survCharacters, &attacks, hud, gSurvHudOthers, NULL, survJoinAddPlayer };
 			if (!joinerReceiveState(coop)) {
 				loaded = false;
 				coop->ended = COOP_END_LOST;
@@ -1082,7 +1119,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				survArenaStarted(NULL); // (the arena the host's in: its background's pieces shown, its sheets; drawing only)
 				hudStart(hud, &gScenes[0], &gPlayer);
 				hudSurvivalStart(hud, &gSurv);
-				joinerFinish(&je, coop, &gScenes[0]);
+				joinerFinish(&gSurvJoinEnv, coop, &gScenes[0]);
 				gJoinReadySession = gNetSession;
 			}
 		}
@@ -1170,8 +1207,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 						gSurvCoop = coop;
 						gSurvLocal = 0;
 					}
-					const JoinEnv je = { &chars, survCharacters, &attacks, hud, gSurvHudOthers, NULL, survJoinAddPlayer };
-					hostTakeJoin(&je, coop, &gScenes[0], gSurvInfo.currentDimension, place, &guest, &guestControls);
+					hostTakeJoin(&gSurvJoinEnv, coop, &gScenes[0], gSurvInfo.currentDimension, place, &guest, &guestControls);
 				}
 			}
 		}
@@ -1211,6 +1247,11 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				gspWaitForVBlank();
 				continue;
 			}
+			for (int k = 0; k < gPlayerCount; k++) // (one picking its hero: its panel doesn't pause, StateSelectCharacter)
+				if (picking(k)) {
+					netIn[k].down &= ~(u32)KEY_START;
+					netIn[k].held &= ~(u32)KEY_START;
+				}
 			down = netAll(netIn, false); // (START from anyone pauses)
 			held = netAll(netIn, true);
 			for (int k = 0; k < gPlayerCount; k++)
@@ -1219,7 +1260,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 						coopPlayerLeft(&gScenes[0], k);
 					} else { // (between dimensions: out of the next one's PlayerManager)
 						gInSession[k] = false;
-						gPastScoreTotal += gSurvCarrying[k] ? gSurvCarry[k].score : 0;
+						gPastScoreTotal += gSurvCarrying[k] && !picking(k) ? gSurvCarry[k].score : 0;
+						coop->picking &= ~(1u << k);
 					}
 					hudPanelLeave(k ? gSurvHudOthers[k] : hud);
 					if (paused && gPausedBy == k) { // (its pause menu: this player's now, the game paused still)
@@ -1406,8 +1448,28 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				hudTick(hud, scene, &gPlayer, &gCams[0], false, FRAME_TIME);
 				for (int k = 1; k < gPlayerCount; k++)
 					if (gSurvHudOthers[k] && gInSession[k]) {
-						hudButtonsPressed(gSurvHudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
-						                  (netIn[k].down & KEY_L) != 0);
+						if (picking(k)) { // (its hero being picked in its panel: the same on both 3DSes)
+							if (joinPickTick(&gSurvJoinEnv, scene, k, netIn[k].down) < 0) {
+								// (the run closed to joining meanwhile: PlayerManager.RemovePlayer. The other 3DS's player
+								// out from the next frame; this 3DS's: it leaves the run, the menus saying why)
+								if (k != local) {
+									coopDrop(coop, k, gNet.frame);
+								} else if (!coopQuit) {
+									playlogNote("join: the run closed to joining before the hero was picked: leaving it");
+									gSurvClosedOut = true;
+									quitFade = 0;
+									quitRun = true;
+									survivalContextSwitch(&gSurvRun, SURVIVAL_LEAVE_MAIN_MENU, SURV_QUIT_FADE);
+									coop->ended = COOP_END_MENU;
+									netplaySendQuit(&gNet);
+									coopQuit = true;
+								}
+							}
+						} else {
+							hudButtonsPressed(gSurvHudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
+							                  (netIn[k].down & KEY_L) != 0);
+							hudPanelInScene(gSurvHudOthers[k], gPlayersIn[k]);
+						}
 						hudPlayerTick(gSurvHudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
 					}
 			}
@@ -1451,8 +1513,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	results.players = 0;
 	results.local = 0;
 	for (int k = 0; k < gPlayerCount; k++) {
-		if (!gInSession[k]) // (ApplyArenaEndSurvivalStats: PlayerManager's players; one that left, its score the past total's)
-			continue;
+		if (!gInSession[k] || picking(k)) // (ApplyArenaEndSurvivalStats: PlayerManager's players; one that left, its score the past
+			continue;                    // total's; SurvivalResultsMenu: one with no hero picked, none)
 		if (k == local)
 			results.local = results.players;
 		SurvivalResultsPlayer* rp = &results.player[results.players++];
@@ -1528,6 +1590,8 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	}
 	if (coopGone) // (the other 3DS left, gave up or went its own way: the main menu, with what happened)
 		run->ended = SURVIVAL_END_MAIN_MENU;
+	if (coop && gSurvClosedOut && coop->ended == COOP_END_MENU) // (closed to joining as it picked: the menus say so)
+		coop->ended = COOP_END_CLOSED;
 	if (coop && closing)
 		coop->ended = COOP_END_QUIT;
 	gPlaySoundHook = NULL;
@@ -1552,6 +1616,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	gSecondPlayerSet = NULL;
 	gSurvCoop = NULL;
 	gCoop = NULL;
+	gSurvJoinEnv = (JoinEnv){ 0 };
 	gSurvLocal = 0;
 	gPlayerCount = 1;
 	dataUseVideoMemory(false);

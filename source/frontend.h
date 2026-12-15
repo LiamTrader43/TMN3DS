@@ -253,6 +253,16 @@ bool lairOpen(const LairInfo* info, bool lockDojo);
 bool frontendIsCharacter(const char* internalName);
 // A front end hero's animation folder (anim/Players/<it>/: a party member's hero, joining a game as it goes)
 const char* frontendHeroAnimProject(int hero);
+// The front end's heroes (CharacterManager.Characters, in its order; loaded in a stage with the pause menu): how many,
+// one's internal name (CharacterInfo.InternalName), the one whose animation folder an animation set's in (-1: none)
+int frontendHeroCount(void);
+const char* frontendHeroInternalName(int hero);
+int frontendHeroOfAnimSet(const char* animSet);
+// A player joining a game as it goes, its hero picked in the game (CharacterSelectionPanel's game mode), as this 3DS's
+// save has it: the heroes it can pick (a bit each, by index: its HeroInfo.Lockstate not Locked, CheckNewUnlocks done
+// first) and a hero's palettes (a bit a texture row: CharacterInfo.IsValidPalette)
+uint32_t frontendHeroesOpen(void);
+uint32_t frontendHeroPalettesOpen(int hero);
 // CharacterInfo.MenuColor (RGBA) of the character of that internal or animation project name; false if none
 bool frontendCharMenuColor(const char* name, uint8_t rgba[4]);
 // NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a

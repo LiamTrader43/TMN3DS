@@ -1676,12 +1676,16 @@ void survivalHudUpdateCollapse(Survival* sm, float dt)
 		h->collapseDone = true;
 }
 
-// CharacterSelectionPanel.Reset (Game mode, MainHUD.Reset's): out of lives in survival, game over; in the scene, ready;
-// else waiting for its player to spawn
+// (a player whose hero isn't picked yet: GamePlayerInfo.SelectedCharacter 255)
+static bool infoPicking(const Survival* sm, int id) { return id >= 0 && id < 32 && (sm->s->sessionPicking >> id & 1); }
+
+// CharacterSelectionPanel.Reset (Game mode, MainHUD.Reset's): its hero not picked yet, picking it; out of lives in
+// survival, game over; in the scene, ready; else waiting for its player to spawn
 static void hudResetPanels(Survival* sm)
 {
 	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
 		sm->hud.panelState[id] = !sceneSessionHas(sm->s, id) ? SURV_PANEL_PRESS_TO_JOIN
+		                         : infoPicking(sm, id)     ? SURV_PANEL_SELECT_CHARACTER
 		                         : infoLives(sm, id) <= 0  ? SURV_PANEL_GAME_OVER
 		                         : playerOfId(sm, id)      ? SURV_PANEL_READY
 		                                                   : SURV_PANEL_WAIT_FOR_SPAWN;
@@ -1694,7 +1698,11 @@ static void hudTickPanels(Survival* sm)
 	int ready = 0;
 	FOR_SESSION_ID(sm, id) {
 		uint8_t* st = &sm->hud.panelState[id];
-		if (*st == SURV_PANEL_WAIT_FOR_SPAWN && playerOfId(sm, id))
+		if (*st == SURV_PANEL_PRESS_TO_JOIN) // (a player joined as it goes: StatePressToJoin's PlayerInGame)
+			*st = SURV_PANEL_SELECT_CHARACTER;
+		else if (*st == SURV_PANEL_SELECT_CHARACTER && !infoPicking(sm, id)) // (its hero picked)
+			*st = playerOfId(sm, id) ? SURV_PANEL_READY : SURV_PANEL_WAIT_FOR_SPAWN;
+		else if (*st == SURV_PANEL_WAIT_FOR_SPAWN && playerOfId(sm, id))
 			*st = SURV_PANEL_READY;
 		else if (*st == SURV_PANEL_READY && infoLives(sm, id) <= 0 && infoHP(sm, id) == 0)
 			*st = SURV_PANEL_GAME_OVER;

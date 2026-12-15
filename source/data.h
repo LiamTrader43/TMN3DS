@@ -23,6 +23,9 @@ void dataUseVideoMemory(bool on);
 void dataPath(const char* rel, char* out, size_t size);
 // Reads a whole file (path relative to TMN_DATA_ROOT) into malloc'd memory (a file read ahead: handed over from there).
 void* dataReadFile(const char* rel, size_t* size);
+// Called before each file's read (dataReadFile, dataReadFileLinear; NULL: nothing): a load in the middle of play (a
+// joining player's hero, picked) keeps the music's stream fed meanwhile
+extern void (*gDataReadHook)(void);
 // Reads a file now that dataReadFile will be asked for later (a room's stage sheets, read with its level: its switch
 // then reads none from the SD card); false: not read (not there, or no room). dataPrefetchDrop frees any not asked for.
 bool dataPrefetch(const char* rel);

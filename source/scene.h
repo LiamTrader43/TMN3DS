@@ -243,6 +243,9 @@ struct Scene {
 	// that's left the game isn't in it any more (PlayerManager.RemovePlayer), the others keeping theirs.
 	int8_t              sessionIds[SCENE_MAX_PLAYERS];
 	bool                sessionIdsSet;
+	// ...those of them whose hero isn't picked yet (a bit by PlayerID: GamePlayerInfo.GetActorTemplate empty, a player
+	// joining as it goes picking it): the spawner leaves them be
+	uint32_t            sessionPicking;
 	// The PlayerID of this console's own player (its save's stats count its moves only; 0 until co-op sets it)
 	int                 localPlayerId;
 	// (GetGameObjectsOfType<Player>'s cache for this tick: the players in the list as the tick began, kept even if

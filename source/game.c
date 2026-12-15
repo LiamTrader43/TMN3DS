@@ -95,6 +95,9 @@ static bool gInSession[SCENE_MAX_PLAYERS];
 static int  gPastScoreTotal;
 static int gPlayerCount = 1;
 static GameCoop*   gCoop;            // (a local wireless co-op game's; NULL: one player on this 3DS)
+// A player in the game whose hero isn't picked yet (GameCoop.picking: joined as it goes, CharacterSelectionPanel's game
+// mode picking it): no character (GamePlayerInfo.GetActorTemplate empty: the spawner doesn't bring it in), score 0
+static bool picking(int k) { return gCoop && (gCoop->picking >> k & 1u); } // (k: a PlayerID, 0 to SCENE_MAX_PLAYERS - 1)
 // (co-op, the last level's endings starting: CutsceneContext.DisconnectOnStart, each 3DS's own game from there)
 static bool        gCoopParting;
 static const char* gSecondPlayerSet; // (co-op: P2's animation set, its sound bank loaded beside P1's)
@@ -2925,7 +2928,7 @@ static void completionPlayers(LevelCompleteInfo* info, int n)
 	}
 	for (int k = 0; k < gPlayerCount && k < SCENE_MAX_PLAYERS; k++) {
 		const Player* p = &gPlayers[k];
-		if (!p->pf || !gInSession[k])
+		if (!p->pf || !gInSession[k] || picking(k)) // (one still picking its hero: none)
 			continue;
 		snprintf(info->character[k], sizeof(info->character[k]), "%s", p->pf->internalName);
 		info->palette[k] = paletteOf(p);
@@ -5126,10 +5129,11 @@ static void setSessionPlayers(Scene* s)
 	int n = 0;
 	for (int k = 0; k < gPlayerCount; k++)
 		if (gInSession[k]) {
-			s->sessionCharacters[n] = gPlayers[k].pf ? gPlayers[k].pf->internalName : NULL;
+			s->sessionCharacters[n] = gPlayers[k].pf && !picking(k) ? gPlayers[k].pf->internalName : NULL; // (picking: none)
 			ids[n++] = (int8_t)k;
 		}
 	s->sessionCharacterCount = n;
+	s->sessionPicking = gCoop ? gCoop->picking : 0;
 	if (gPlayerCount > 1)
 		sceneSetSession(s, n, ids);
 }
@@ -5168,7 +5172,9 @@ static void coopPlayerLeft(Scene* scene, int k)
 			enemyOnPlayerLeft((Enemy*)scene->objects[i], scene, p);
 	if (gSurvival)
 		survivalOnPlayerLeft(gSurvival, k);
-	gPastScoreTotal += p->score;
+	gPastScoreTotal += picking(k) ? 0 : p->score; // (GamePlayerInfo.Score: 0 with no hero picked)
+	if (gCoop)
+		gCoop->picking &= ~(1u << k);
 	if (gPlayersIn[k]) {
 		playerRemoveLeft(p, scene);
 		gPlayersIn[k] = false;
@@ -5304,7 +5310,7 @@ static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
 static bool gameSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id])
+	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id] || picking(id))
 		return false;
 	Player* p = &gPlayers[id];
 	sceneAdd(s, &p->c.obj);
@@ -5983,7 +5989,7 @@ static bool playersOut(void)
 			continue;
 		const Player* p = &gPlayers[k];
 		bool ko = p->c.state == PLAYER_STATE_KO || p->c.state == 63;
-		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : p->lifeCount > 0)
+		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : !picking(k) && p->lifeCount > 0) // (CanCurrentlySpawn)
 			return false;
 		any |= gPlayersIn[k];
 	}
@@ -6411,7 +6417,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							playerInit(p, kc, &chars.hdr->settings, playerSets[k], &attacks, scene, NULL, NULL);
 							p->playerId = k;
 							p->controls = coop ? &coop->controls[k] : NULL;
-							if (!strcmp(kc->name, "Casey") && k == local) // (Player.LoadPlayerInfo: this 3DS's player's)
+							// (Player.LoadPlayerInfo: this 3DS's player's; one joining picks its hero in the game)
+							if (!strcmp(kc->name, "Casey") && k == local && !picking(k) && !(coop && coop->joining))
 								achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 							const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
 							if (cls)
@@ -6503,6 +6510,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							for (int k = 0; k < gPlayerCount; k++) // (a player that's left: no panel)
 								if (!gInSession[k])
 									hudPanelLeave(k ? hudOthers[k] : hud);
+							for (int k = 1; k < gPlayerCount; k++) // (one still picking its hero: its panel picking)
+								if (gInSession[k] && picking(k))
+									joinPickResume(&joinEnv, scene, k);
 							// (the level complete screen's portraits, star and banner)
 							LevelCompleteInfo players;
 							completionPlayers(&players, sceneSessionPlayers(scene));
@@ -6702,6 +6712,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			else if (gSnapTest.phase == 3 && gSnapTest.at < gSnapTest.n)
 				memcpy(netIn, gSnapTest.in[gSnapTest.at], sizeof(gSnapTest.in[0]));
 #endif
+			for (int k = 0; k < gPlayerCount; k++) // (one picking its hero: its panel doesn't pause, StateSelectCharacter)
+				if (picking(k)) {
+					netIn[k].down &= ~(u32)KEY_START;
+					netIn[k].held &= ~(u32)KEY_START;
+				}
 			down = netAll(netIn, false); // (START from anyone pauses)
 			for (int k = 0; k < gPlayerCount; k++)
 				if (gInSession[k] && !netplayIn(&gNet, k, gNet.frame - 1)) {
@@ -7275,8 +7290,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				for (int k = 1; k < gPlayerCount && coop; k++) {
 					if (!gInSession[k])
 						continue;
-					hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
-					                  (netIn[k].down & KEY_L) != 0);
+					if (picking(k)) { // (its hero being picked in its panel: the same on both 3DSes)
+						joinPickTick(&joinEnv, scene, k, netIn[k].down);
+					} else {
+						hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
+						                  (netIn[k].down & KEY_L) != 0);
+						hudPanelInScene(hudOthers[k], gPlayersIn[k]);
+					}
 					hudPlayerTick(hudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
 				}
 			}

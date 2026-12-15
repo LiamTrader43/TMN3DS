@@ -80,6 +80,15 @@ void hudPanelStart(Hud* h, struct Player* pl);
 void hudPanelLeave(Hud* h);
 // Its player's back in the game (a player joining it as it goes): the panel as hudPanelStart sets it up
 void hudPanelRejoin(Hud* h);
+// A player joining the game as it goes, its hero picked in it (CharacterSelectionPanel's game mode): its panel's
+// StateSelectCharacter (picked false: the hero it's on, internalName's (CharacterInfo.InternalName) and short name, in
+// that palette row; the arrows, the palette's unless paletteArrows is false: the classic palette forced) or
+// StateWaitForPlayerSpawn (picked: that hero, no arrows) as the game has it. hudPanelInScene: its player in the scene,
+// the panel ready from its next tick (hudPanelStart's set up done first, at the pick). hudPanelState: 0 none yet, 1
+// picking, 3 waiting for the spawn, 4 ready, 5 game over.
+void hudPanelPick(Hud* h, const char* internalName, const char* shortName, int palette, bool paletteArrows, bool picked);
+void hudPanelInScene(Hud* h, bool in);
+int  hudPanelState(const Hud* h);
 void hudPanelSkipStatAnimations(Hud* h);
 void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
 void hudPanelDraw(Hud* h, float ox, float oy);

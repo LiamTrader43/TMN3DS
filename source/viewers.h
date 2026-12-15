@@ -40,6 +40,7 @@ enum {
 	COOP_END_QUIT,   // the app is closing
 	COOP_END_SELECT_HERO, // (story) the party back to its character select (the map left, the game over's Select Hero)
 	COOP_END_ALONE,  // (story) the other player left the map: this 3DS's story goes on alone
+	COOP_END_CLOSED, // (survival) this 3DS's player joined, the run closed to joining before it picked its hero
 };
 typedef struct GameCoop {
 	int      players, local;
@@ -64,6 +65,9 @@ typedef struct GameCoop {
 	// each; whether the game's begun, its lockstep's number set)
 	int      host;
 	uint32_t left;
+	// (a player that's joined the game as it goes, its hero not picked yet (PlayerInfo.SelectedCharacter 255): a bit each.
+	// It's in PlayerManager's players, not in the scene; its HUD panel picks the hero, CharacterSelectionPanel's game mode)
+	uint32_t picking;
 	bool     started;
 	int      ended;        // out: COOP_END_*
 	int64_t  desyncFrame;  // out (COOP_END_DESYNC): the first frame whose fingerprints differed

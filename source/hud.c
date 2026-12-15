@@ -185,7 +185,8 @@ struct Hud {
 	    mutationHPLow, special[3], specialCount, specialInfinite, comboPoints, comboValue, comboText, radicalPrompt,
 	    gameOver, pressToJoin, continuePanel, livesInfinite, livesInfiniteOutline, arrowLeft, arrowsPalette,
 	    paletteSquare;
-	int   panelState; // 0 waiting for the player, 4 ready, 5 game over
+	int   panelState; // 0 waiting for the player, 1 its hero being picked, 3 picked (waiting for it to spawn), 4 ready,
+	                  // 5 game over
 	bool  panelGone;  // (its player's left the game: hudPanelLeave)
 	bool  skipStatAnimations; // (RequestSkipStatUpdateAnimations: done at the panel's next tick)
 	// CharacterLifeBar (the player's; the mutation's isn't shown)
@@ -1512,6 +1513,7 @@ static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
 	}
 	if (h->panelState == 0 && pl->c.obj.active)
 		panelReady(h, pl);
+	// (StateSelectCharacter, StateWaitForPlayerSpawn: what's shown is set as the hero's picked, hudPanelPick)
 	if (h->panelState == 4) {
 		// (message 26: not enough ninja power)
 		if (pl->notEnoughNinjaPowerCount != h->lastNotEnoughNinjaPower)
@@ -1667,7 +1669,8 @@ void hudPlayerTick(Hud* h, Player* pl, float x, float y, float dt)
 		return;
 	panelTick(h, pl, x, y, dt);
 	flashesTick(h, dt);
-	overPlayerTick(h, pl, dt);
+	if (h->panelState != 1 && h->panelState != 3) // (its player not in the game yet: nothing over it)
+		overPlayerTick(h, pl, dt);
 }
 
 void hudButtonsPressed(Hud* h, bool a, bool x, bool l)
@@ -2222,6 +2225,70 @@ void hudPanelRejoin(Hud* h)
 	if (h)
 		h->panelGone = false;
 }
+
+// CharacterSelectionPanel.UpdateCharacterSelection (the game's mode): the hero's panel (PlayerHUD/<it>'s Panel<it>) and
+// palette square in that palette row, its short name
+static void panelShowHero(Hud* h, const char* internalName, const char* shortName, int palette)
+{
+	char path[96], anim[48], lower[32];
+	lowerCopy(lower, sizeof(lower), internalName);
+	snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", internalName, internalName);
+	const AnimSet* set = h->env.dataSet(path); // (the one loaded for that path: the control's already if it's this)
+	int ctls[2] = { h->characterPanel, h->paletteSquare };
+	snprintf(anim, sizeof(anim), "Panel%s", lower);
+	const char* anims[2] = { anim, "Palettesquare" };
+	for (int i = 0; i < 2; i++) {
+		if (ctls[i] < 0)
+			continue;
+		HudCtl* c = &h->hud.c[ctls[i]];
+		if (!c->set || c->set != set) { // (AnimationPath: the hero's set, its start animation)
+			loadAnim(h, c, path, anims[i], palette);
+		} else if (c->palette != palette) { // (CurrentAnimationTextureID: its row only)
+			c->palette = palette;
+			h->env.preload(set, palette);
+		}
+	}
+	if (h->characterName >= 0)
+		snprintf(h->hud.c[h->characterName].text, sizeof(h->hud.c[0].text), "%s", shortName);
+}
+
+void hudPanelPick(Hud* h, const char* internalName, const char* shortName, int palette, bool paletteArrows, bool picked)
+{
+	if (!h || !h->ok)
+		return;
+	h->panelGone = false;
+	h->panelState = picked ? 3 : 1;
+	// (StateSelectCharacter's / StateWaitForPlayerSpawn's constructor: the hero's panel, no life bar, score or lives;
+	// picking: the arrows, the palette's too unless the classic one's forced)
+	setVisible(h, h->pressToJoin, false);
+	setVisible(h, h->group, true);
+	setVisible(h, h->hp, false);
+	setVisible(h, h->hpLow, false);
+	setVisible(h, h->mutationHP, false);
+	setVisible(h, h->mutationHPLow, false);
+	h->lifeBarVisible = false;
+	setVisible(h, h->score, false);
+	setVisible(h, h->lives, false);
+	setVisible(h, h->livesLost, false);
+	h->livesLostActive = false;
+	setVisible(h, h->livesIcon, false);
+	setVisible(h, h->specialInfinite, false);
+	for (int k = 0; k < 3; k++)
+		setVisible(h, h->special[k], false);
+	setVisible(h, h->specialCount, false);
+	setVisible(h, h->arrowLeft, !picked);
+	setVisible(h, h->arrowsPalette, !picked && paletteArrows);
+	setVisible(h, h->paletteSquare, !picked && paletteArrows);
+	panelShowHero(h, internalName, shortName, palette);
+}
+
+void hudPanelInScene(Hud* h, bool in)
+{
+	if (h && h->ok && h->panelState == 3 && in)
+		h->panelState = 0; // (StateWaitForPlayerSpawn's tick: its player in the scene, ready at this tick)
+}
+
+int hudPanelState(const Hud* h) { return h && h->ok ? h->panelState : 0; }
 
 void hudPanelSkipStatAnimations(Hud* h)
 {

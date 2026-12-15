@@ -1,7 +1,8 @@
 // Joining a co-op game as it goes (included in game.c, before gameRun). PC's drop-in (PacketPrepareJoinGame and
 // PacketSyncGame) over the port's lockstep: the host, a place free in its game (its other player's left), takes in a
-// 3DS that's joined its party and picked its hero. Its game's held while it sends the joining 3DS the whole state
-// (snapshot.h, in pieces: netxfer.h); then both add the new player the same way and go on in step from there.
+// 3DS that's joined its party. Its game's held while it sends the joining 3DS the whole state (snapshot.h, in pieces:
+// netxfer.h); then both add the new player the same way and go on in step from there, the player picking its hero in
+// its HUD panel (CharacterSelectionPanel's game mode, from its inputs on both 3DSes) before it's spawned.
 //
 // The host: partyJoinWanted -> hostTakeJoin: the party's start for the guest (joining, the stage, the lockstep's next
 // number); the guest's 3DS loads the stage and says so (JOIN_LOADED); the state's description, then its bytes; the guest
@@ -12,6 +13,18 @@
 
 #define JOIN_MAGIC 0x4A4E4D54u // "TMNJ"
 enum { JOIN_LOADED = 1, JOIN_INFO, JOIN_READY };
+// What the joining 3DS's save says of its heroes, for picking one in the game (its JOIN_LOADED's: both 3DSes run its
+// panel with it): the ones it can pick (a bit each, the front end's order: CharacterManager.Characters'), each one's
+// palettes (a bit a texture row), and its Force classic palette option (SettingsSaveGame.StaticForceClassicPalette: no
+// palette picked)
+#define JOIN_HEROES 16
+typedef struct {
+	uint32_t open;
+	uint32_t palettes[JOIN_HEROES];
+	uint8_t  classicPalette, pad[3];
+} JoinHeroes;
+static JoinHeroes gPickHeroes[NET_MAX_PLAYERS];
+static int        gPickHero[NET_MAX_PLAYERS], gPickPalette[NET_MAX_PLAYERS]; // (CurrentSelection, CurrentPalette)
 typedef struct {
 	uint32_t magic, id;
 	uint8_t  kind, pad[3];
@@ -20,6 +33,7 @@ typedef struct {
 	uint8_t  musicIntro, musicLoop, pad2[2];
 	float    musicVolume;
 	uint32_t musicBlock, musicSample; // (...from the same place: where it is as this is sent, AUDIO_NO_PLACE its start)
+	JoinHeroes heroes;           // (JOIN_LOADED: the joining 3DS's)
 } JoinMsg;
 
 #define JOIN_START_MS   12000 // (the party's start for the guest: answered by then, or given up)
@@ -37,8 +51,12 @@ struct JoinEnv {
 	Hud*              hud;
 	Hud**             hudOthers;
 	CompletionHUD*    completion;
+	// (the hero picked: the player set up with it)
 	void              (*addPlayer)(const JoinEnv* e, Scene* scene, int k, int character, int palette,
 	                               const PlayerControls* controls);
+	// (survival's: its run no longer takes players (SurvivalInfo.IsLocked), and a player picking its hero or not)
+	bool              (*closed)(void);
+	void              (*setPicking)(int k, bool picking);
 };
 
 static uint32_t joinId(const GameCoop* coop, uint32_t session) { return coop->seed ^ (session * 2654435761u) ^ 0x4A4F494Eu; }
@@ -46,6 +64,8 @@ static uint32_t joinId(const GameCoop* coop, uint32_t session) { return coop->se
 static void joinSend(const GameCoop* coop, uint32_t session, int kind, uint32_t descSize, uint32_t bytesSize)
 {
 	JoinMsg m = { JOIN_MAGIC, joinId(coop, session), (uint8_t)kind, { 0 }, descSize, bytesSize };
+	if (kind == JOIN_LOADED)
+		m.heroes = gPickHeroes[coop->local];
 	if (kind == JOIN_INFO) {
 		bool intro, loop;
 		audioMusicNow(m.music, sizeof(m.music), &intro, &loop, &m.musicVolume, &m.musicBlock, &m.musicSample);
@@ -201,28 +221,34 @@ static int joinCharacterOf(const Characters* chars, int hero)
 	return 0;
 }
 
-// PlayerManager.AddPlayer for a player joining the game as it goes, the same on both 3DSes (the host's game held where the
-// joining 3DS's copy of it is): its character, palette and options; out of the scene until the spawner brings it in
-// (SpawnIn, dropping in); in PlayerManager's players for every room; its HUD panel; the sounds' state alike from here.
+// (a hero's load in the middle of play: the music's stream fed between its files, the frame held that long)
+static void joinMusicFeed(void) { audioMusicTick(0); }
+
+// The hero picked (ConfirmCharacter), the same on both 3DSes: the player set up with it (its character, palette and
+// options; GamePlayerInfo.StartGame's stats), out of the scene until the spawner brings it in (SpawnIn, dropping in), its
+// HUD panel waiting for that (StateWaitForPlayerSpawn), the level complete screen's portraits for it.
 static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, int palette, const PlayerControls* controls)
 {
 	GameCoop* coop = gCoop;
+	u64 t0 = svcGetSystemTick();
+	gDataReadHook = joinMusicFeed;
 	const TchrCharacter* kc = &e->chars->chars[character];
 	joinFreeOldCharacter(k, kc);
 	e->characters[k] = character;
 	gPlayerPalettes[k] = palette > 0 ? palette : DEFAULT_PALETTE;
 	coop->controls[k] = *controls;
 	joinSetCoopCharacter(coop, k, kc->animSet, palette); // (the next stage's player k too)
-	coop->left &= ~(1u << k);
-	netplayRejoin(&gNet, k);
 	if (k == 1)
 		gSecondPlayerSet = kc->animSet; // (its sounds: the stage's banks with P2's)
+	joinMusicFeed();
 	joinLoadCharacterBank(kc->animSet);
 	const AnimSet* set = dataSet(kc->animSet);
 	Player* p = &gPlayers[k];
 	playerInit(p, kc, &e->chars->hdr->settings, set, e->attacks, scene, NULL, NULL);
 	p->playerId = k;
 	p->controls = &coop->controls[k];
+	if (!strcmp(kc->name, "Casey") && k == coop->local) // (Player.LoadPlayerInfo: this 3DS's player's)
+		achievementUnlock(ACH_BEWARE_LAWBREAKERS);
 	const LvlPlayerClass* cls = levelPlayerClass(&gLevel, kc->name);
 	if (cls)
 		playerSetClass(p, cls);
@@ -235,6 +261,7 @@ static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, 
 	sceneTakeBackLast(scene); // (playerInit put it in the scene's list: out until it's spawned)
 	gPlayersIn[k] = false;
 	gInSession[k] = true;
+	coop->picking &= ~(1u << k);
 	for (int r = 0; r < gRoomsLoaded; r++)
 		setSessionPlayers(&gScenes[r]);
 	scene->spawnPlayer = gameSpawnPlayer;
@@ -243,12 +270,203 @@ static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, 
 	hudPanelRejoin(h);
 	if (k)
 		hudPanelStart(h, p);
+	const char* shortName = cls ? cls->p.infoShortName : kc->name;
+	int hero = frontendHeroOfAnimSet(kc->animSet);
+	hudPanelPick(h, hero >= 0 ? frontendHeroInternalName(hero) : kc->name, shortName, gPlayerPalettes[k], false, true);
 	LevelCompleteInfo players;
 	completionPlayers(&players, sceneSessionPlayers(scene));
 	completionCoopStart(e->completion, &players);
+	gDataReadHook = NULL;
+	joinMusicFeed();
+	playlogNote("join: player %d picked %s (palette %d), frame %u of session %u, set up in %.0f ms", k + 1, kc->name,
+	            palette, (unsigned)gNet.frame, (unsigned)gNetSession,
+	            (svcGetSystemTick() - t0) / (float)CPU_TICKS_PER_MSEC);
+}
+
+// ---- The joining player's hero, picked in the game (CharacterSelectionPanel's game mode) ----
+
+// The front end hero another player has (CharacterManager.GetPlayerIDForCharacter: someone in PlayerManager's players
+// with it picked)
+static bool pickTaken(int k, int hero)
+{
+	for (int j = 0; j < gPlayerCount; j++)
+		if (j != k && gInSession[j] && !picking(j) && gPlayers[j].chr && frontendHeroOfAnimSet(gPlayers[j].chr->animSet) == hero)
+			return true;
+	return false;
+}
+
+// CharacterManager.GetNextAvailableCharacterIndex (dir 1) / GetPreviousAvailableCharacterIndex (-1): from the one after
+// (before) start, the first the player's save has open and no other player has; 0 for none
+static int pickAvailable(int k, int start, int dir)
+{
+	int n = frontendHeroCount();
+	if (n > JOIN_HEROES)
+		n = JOIN_HEROES;
+	if (n <= 0)
+		return 0;
+	int num = dir > 0 ? (start + 1) % n : start - 1 < 0 ? n - 1 : start - 1, first = num;
+	do {
+		if ((gPickHeroes[k].open >> num & 1) && !pickTaken(k, num))
+			return num;
+		num = dir > 0 ? (num + 1) % n : num - 1 < 0 ? n - 1 : num - 1;
+	} while (num != first);
+	return 0;
+}
+
+// The hero's HUD panel set (anim/HUD/PlayerHUD/<it>/): its palette rows
+static int pickRows(int hero)
+{
+	char path[96];
+	const char* n = frontendHeroInternalName(hero);
+	snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
+	const AnimSet* set = dataSet(path);
+	return set ? set->hdr->paletteRows : 0;
+}
+
+// CharacterInfo.ApplyNextValidPalette (dir 1) / ApplyPrevValidPalette (-1) on the panel's texture row: the next one the
+// player's save has open (row 0 always; past the last: the first)
+static int pickNextPalette(int k, int hero, int id, int dir)
+{
+	int rows = pickRows(hero), min = rows > 0 ? 1 : 0, max = rows > 0 ? rows - 1 : 0;
+	uint32_t open = hero >= 0 && hero < JOIN_HEROES ? gPickHeroes[k].palettes[hero] : 1;
+	for (int guard = 0; guard < 64; guard++) {
+		if (dir > 0) {
+			id = id + 1 > max ? 0 : id + 1; // (out of range: 0)
+			if (id == 0)
+				return min;
+		} else {
+			id = id > min ? id - 1 : max;
+			if (id == min)
+				return id;
+		}
+		if (id == 0 || (id < 32 && (open >> id & 1)))
+			return id;
+	}
+	return id;
+}
+
+// UpdateCharacterSelection: the panel for the hero it's on (this 3DS's palette option drawing it)
+static void pickShow(const JoinEnv* e, int k)
+{
+	int hero = gPickHero[k];
+	const char* internal = frontendHeroInternalName(hero);
+	int character = joinCharacterOf(e->chars, hero);
+	const LvlPlayerClass* cls = levelPlayerClass(&gLevel, e->chars->chars[character].name);
+	Hud* h = k ? e->hudOthers[k] : e->hud;
+	hudPanelPick(h, internal, cls ? cls->p.infoShortName : internal, gForceClassicPalette ? 1 : gPickPalette[k],
+	             !gForceClassicPalette, false);
+}
+
+// This 3DS's own heroes, for its JOIN_LOADED (and its own panel): what its save has open
+static void joinOwnHeroes(int local)
+{
+	JoinHeroes* o = &gPickHeroes[local];
+	memset(o, 0, sizeof(*o));
+	o->open = frontendHeroesOpen();
+	for (int i = 0; i < JOIN_HEROES && i < frontendHeroCount(); i++)
+		o->palettes[i] = frontendHeroPalettesOpen(i);
+	o->classicPalette = gForceClassicPalette;
+}
+
+// PlayerManager.AddPlayer for a player joining the game as it goes, the same on both 3DSes (the host's game held where the
+// joining 3DS's copy of it is): in PlayerManager's players for every room (what scales with them counts it), its hero not
+// picked yet (SelectedCharacter 255: out of the scene, the spawner leaving it be), its options, its HUD panel picking
+// (StateSelectCharacter, from the first hero after its place its save has: GetNextAvailableCharacterIndex(index - 1)); the
+// sounds' state alike from here.
+static void joinAddPicker(const JoinEnv* e, Scene* scene, int k, const PlayerControls* controls)
+{
+	GameCoop* coop = gCoop;
+	coop->controls[k] = *controls;
+	coop->left &= ~(1u << k);
+	coop->picking |= 1u << k;
+	netplayRejoin(&gNet, k);
+	gPlayersIn[k] = false;
+	gInSession[k] = true;
+	for (int r = 0; r < gRoomsLoaded; r++)
+		setSessionPlayers(&gScenes[r]);
+	scene->spawnPlayer = gameSpawnPlayer;
+	if (gStory) {
+		gStorySaves[k] = coop->saves[k] ? coop->saves[k] : saveGet();
+		gStoryHeroes[k] = NULL;
+	}
+	if (e->setPicking)
+		e->setPicking(k, true);
+	// (every hero's panel loaded now: no SD card read as the player goes through them)
+	for (int i = 0; i < frontendHeroCount(); i++) {
+		char path[96];
+		const char* n = frontendHeroInternalName(i);
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
+		const AnimSet* set = dataSet(path);
+		if (set)
+			preloadAllSheets(set, DEFAULT_PALETTE);
+	}
+	gPickHero[k] = pickAvailable(k, k - 1, 1);
+	gPickPalette[k] = DEFAULT_PALETTE; // (SelectedPalette 1)
+	Hud* h = k ? e->hudOthers[k] : e->hud;
+	hudPanelRejoin(h);
+	if (k)
+		hudPanelStart(h, NULL);
+	pickShow(e, k);
 	audioJoinReset();
-	playlogNote("join: player %d in (%s), frame %u of session %u", k + 1, kc->name, (unsigned)gNet.frame,
+	playlogNote("join: player %d in, picking its hero (on %s; heroes open %08lx), frame %u of session %u", k + 1,
+	            frontendHeroInternalName(gPickHero[k]), (unsigned long)gPickHeroes[k].open, (unsigned)gNet.frame,
 	            (unsigned)gNetSession);
+}
+
+// A stage's start with a player still picking its hero (CharacterSelectionPanel.Reset: SelectedCharacter 255, its
+// StateSelectCharacter again): out of the scene, its panel picking where it was
+static void joinPickResume(const JoinEnv* e, Scene* scene, int k)
+{
+	gPlayersIn[k] = false;
+	scene->spawnPlayer = gameSpawnPlayer;
+	if (e->setPicking)
+		e->setPicking(k, true);
+	pickShow(e, k);
+}
+
+// The players picking their heroes: CharacterSelectionPanel.StateSelectCharacter's tick (the game's mode), from each one's
+// lockstep input on every 3DS alike (MainHUD.Tick's: not paused, not in a freeze frame). Left and right: the hero (the next
+// one its save has open and no other player has; its first palette row), down and up: its palette (unless its 3DS forces
+// the classic one), A: picked (ConfirmCharacter, unless another player has it): the player set up with it, the spawner to
+// bring it in. The move sound heard on its own 3DS only (played alike on both: the sounds' state the same). Survival, its
+// run closed to joining meanwhile (SurvivalInfo.IsLocked): the player's out of it (PlayerManager.RemovePlayer): -1.
+static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
+{
+	if (!picking(k))
+		return 0;
+	if (e->closed && e->closed())
+		return -1;
+	int hero = gPickHero[k];
+	bool moved = false;
+	if (down & KEY_LEFT) {
+		gPickHero[k] = pickAvailable(k, hero, -1);
+		gPickPalette[k] = pickRows(gPickHero[k]) > 0 ? 1 : 0; // (AnimationTextureIDMin)
+		moved = true;
+	} else if (down & KEY_RIGHT) {
+		gPickHero[k] = pickAvailable(k, hero, 1);
+		gPickPalette[k] = pickRows(gPickHero[k]) > 0 ? 1 : 0;
+		moved = true;
+	} else if (!gPickHeroes[k].classicPalette && (down & KEY_DOWN)) {
+		gPickPalette[k] = pickNextPalette(k, hero, gPickPalette[k], 1);
+		moved = true;
+	} else if (!gPickHeroes[k].classicPalette && (down & KEY_UP)) {
+		gPickPalette[k] = pickNextPalette(k, hero, gPickPalette[k], -1);
+		moved = true;
+	}
+	if (moved) {
+		audioPlayHeard("Menus\\CharacterSelection_Move", k == gCoop->local);
+		pickShow(e, k);
+		return 0;
+	}
+	if (!(down & KEY_A) || pickTaken(k, hero))
+		return 0;
+	int palette = gPickPalette[k];
+	if (k != gCoop->local && gForceClassicPalette) // (how this 3DS draws the other's: its own option)
+		palette = DEFAULT_PALETTE;
+	e->addPlayer(e, scene, k, joinCharacterOf(e->chars, hero), palette, &gCoop->controls[k]);
+	if (e->setPicking)
+		e->setPicking(k, false);
+	return 1;
 }
 
 // The lockstep from here: its next session, every player in it waited for from its first frame
@@ -316,8 +534,9 @@ static GameCoop* joinOpenCoop(Hud* hud, Hud** hudOthers, const HudEnv* hudEnv, S
 	return c;
 }
 
-// The host: the guest that's picked its hero (partyJoinWanted) taken into player k's place. The game's held meanwhile
-// (the screens as they were, a line on the bottom one). True once it's in; false if it wasn't (the game goes on alone).
+// The host: the guest that's ready (partyJoinWanted) taken into player k's place, its hero to be picked in the game. The
+// game's held meanwhile (the screens as they were, a line on the bottom one). True once it's in; false if it wasn't (the
+// game goes on alone).
 static bool hostTakeJoin(const JoinEnv* e, GameCoop* coop, Scene* scene, int stage, int k, const PartyMember* guest,
                          const PlayerControls* controls)
 {
@@ -330,15 +549,15 @@ static bool hostTakeJoin(const JoinEnv* e, GameCoop* coop, Scene* scene, int sta
 		palettes[i] = m->palette;
 		ctl[i] = coop->controls[i];
 	}
-	heroes[k] = guest->selected;
-	palettes[k] = guest->palette;
+	heroes[k] = heroes[0]; // (no hero yet: the joining 3DS loads the stage with the host's player's, nothing more to load)
+	palettes[k] = DEFAULT_PALETTE;
 	ctl[k] = *controls;
 	partyStartJoin(stage, session, coop->mapVisits, coop->seed, coop->disableShake, heroes, palettes, ctl);
 	char line[48];
 	snprintf(line, sizeof(line), "Waiting for %.20s to join...", guest->name[0] ? guest->name : "a player");
 	joinLine(true, line);
 	audioStopAll(); // (the game's sounds out while it's held, its music going on; both 3DSes' sounds start over after)
-	playlogNote("join: %s joining (hero %d), stage %d, session %u", guest->name, guest->selected, stage, (unsigned)session);
+	playlogNote("join: %s joining, stage %d, session %u", guest->name, stage, (unsigned)session);
 	playlogFlush();
 	SnapBuffer desc = { 0 };
 	NetXfer x = { 0 };
@@ -363,6 +582,8 @@ static bool hostTakeJoin(const JoinEnv* e, GameCoop* coop, Scene* scene, int sta
 		JoinMsg m;
 		int kind;
 		while ((kind = joinRecv(coop, session, &m)) != 0) {
+			if (kind == JOIN_LOADED)
+				gPickHeroes[k] = m.heroes; // (its save's heroes: its panel's, here as there)
 			if (kind == JOIN_LOADED && phase == 1) {
 				uint64_t t = svcGetSystemTick();
 				NetLink xl = netlinkLinkFor(NETXFER_MAGIC);
@@ -428,8 +649,8 @@ static bool hostTakeJoin(const JoinEnv* e, GameCoop* coop, Scene* scene, int sta
 	}
 	playlogNote("join: in after %u ms (description %u bytes, made in %u ms; state %u bytes)", (unsigned)(netNowMs() - t0),
 	            (unsigned)descSize, (unsigned)describeMs, (unsigned)snapCopiedSize());
-	if (gStory) { // (the guest's save: the copy the party brought, this 3DS's for its player from here)
-		static SaveGame guestSave;
+	if (partyMode() != PARTY_ARCADE) { // (story, survival: the guest's save, the copy the party brought, this 3DS's for its
+		static SaveGame guestSave;    // player from here: its heroes' power levels, crystals)
 		size_t n = 0;
 		const void* o = partyOtherSave(&n);
 		if (o && n == sizeof(guestSave)) {
@@ -437,7 +658,7 @@ static bool hostTakeJoin(const JoinEnv* e, GameCoop* coop, Scene* scene, int sta
 			coop->saves[k] = &guestSave;
 		}
 	}
-	e->addPlayer(e, scene, k, joinCharacterOf(e->chars, guest->selected), guest->palette, controls);
+	joinAddPicker(e, scene, k, controls);
 	joinStartSession(coop, session);
 	playlogFlush();
 	return true;
@@ -449,6 +670,7 @@ static bool joinerReceiveState(GameCoop* coop)
 {
 	uint32_t session = coop->joinSession;
 	joinLine(true, "Joining...");
+	joinOwnHeroes(coop->local); // (what its JOIN_LOADED says: its save's heroes, for its panel on both 3DSes)
 	SnapBuffer desc = { 0 };
 	NetXfer x = { 0 };
 	int phase = 0; // 0 waiting for the sizes, 1 the description, 2 the state
@@ -575,7 +797,7 @@ done:
 // ...then this 3DS's player added as the host adds it, and the lockstep's next session
 static void joinerFinish(const JoinEnv* e, GameCoop* coop, Scene* scene)
 {
-	e->addPlayer(e, scene, coop->local, e->characters[coop->local], gPlayerPalettes[coop->local], &coop->controls[coop->local]);
+	joinAddPicker(e, scene, coop->local, &coop->controls[coop->local]);
 	joinStartSession(coop, coop->joinSession);
 	coop->joining = false;
 	playlogFlush();

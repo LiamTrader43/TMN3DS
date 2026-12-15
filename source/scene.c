@@ -354,7 +354,7 @@ static void spawnPlayers(Scene* s, bool atSpawnPoint)
 {
 	for (int i = 0; i < sceneSessionPlayers(s); i++) {
 		int id = sceneSessionId(s, i);
-		if (!spawnerEnabled(s) || !s->spawnPlayer || hasPlayerId(s, id))
+		if (!spawnerEnabled(s) || !s->spawnPlayer || hasPlayerId(s, id) || (s->sessionPicking >> id & 1))
 			continue;
 		Vec3 pos;
 		if (!spawnPosition(s, id, atSpawnPoint, &pos))

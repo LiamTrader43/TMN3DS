@@ -69,6 +69,7 @@ CODE_SOUNDS = [
     "Object_GOSign",      # (the HUD's go arrow animation)
     "Menus\\MainMenu_Move",     # (the pause menu's options: MenuSounds.Select, the options list's move sound)
     "Menus\\MainMenu_Confirm",  # (the options list's confirm sound)
+    "Menus\\CharacterSelection_Move",  # (a player joining a game as it goes: CharacterSelectionPanel's game mode)
     "VO\\RadicalModeActivate",  # Player.StateRadicalModeStart (story mode)
     "Player_RadicalBlast",      # (radical mode's FX animation, which the level's animations leave out)
     "Player_KnockdownStun_Loop",  # Player.StateDizzy, StateKnockdownStunned

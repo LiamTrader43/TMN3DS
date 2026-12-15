@@ -116,6 +116,9 @@ static bool play(C3D_RenderTarget* top)
 				choice.mainMenu = true;
 			} else if (game.ended == COOP_END_GAVE_UP) {
 				choice.mainMenu = true;
+			} else if (game.ended == COOP_END_CLOSED) {
+				partyGiveNote(PARTY_NOTE_CLOSED);
+				choice.mainMenu = true;
 			}
 			continue;
 		}

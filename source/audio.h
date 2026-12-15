@@ -42,6 +42,9 @@ int  audioFind(const char* name);
 // AudioManager.PlaySound (the index or name): a sound plays (or a group picks one); playerID -1 for none.
 void audioPlay(int id, int playerID);
 void audioPlayName(const char* name);
+// ...a sound played alike on every 3DS of a co-op game (its logic the same on each), heard on this one only if `heard`
+// (a player's menu sound: its own 3DS's)
+void audioPlayHeard(const char* name, bool heard);
 void audioStop(int id, bool immediate);
 void audioStopName(const char* name, bool immediate);
 bool audioIsPlaying(int id);

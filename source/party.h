@@ -124,7 +124,7 @@ const void* partyOtherSave(size_t* size);         // the other 3DS's (once done)
 extern GameCoop gPartyCoop; // the same as gameRun takes it (the front end's, as it ends: the heroes' folders)
 
 // The host's game as it goes, with a place free (the other player's left it): the party's messages answered, the beacon
-// saying it can be joined, a 3DS joining it brought to its character select. Once a frame while playing.
+// saying it can be joined. Once a frame while playing.
 void partyInGame(bool joinable);
 // The host's, its game about to stop a while (a stage's load, a survival dimension's): a guest waiting in its character
 // select told to wait (its silence allowed till the host's next news, HOLD_MS at most)
@@ -132,9 +132,13 @@ void partyHold(void);
 // The host's, its game not to be joined any more (a survival run past the waves it takes players in): a guest waiting in
 // its character select sent away (PARTY_NOTE_CLOSED), its place freed
 void partyTurnAway(void);
-// The guest's picked and ready (the host's game joinable; story mode: both saves sent): its name, hero, palette and
-// control options
+// The guest's ready (the host's game joinable; story mode, survival: both saves sent): its name and control options (its
+// hero's picked in the game, CharacterSelectionPanel's game mode)
 bool partyJoinWanted(PartyMember* out, PlayerControls* controls);
+// The guest's: the party it joined has its game going (no character select: it waits for the host's start, its hero
+// picked in the game), and whether the host's game still says it can be joined
+bool partyJoinedGame(void);
+bool partyHostJoinable(void);
 // The host's game started for the guest (joining it as it goes): the stage, the lockstep's next number; said again until
 // it's answered (partyJoinAnswered)
 void partyStartJoin(int stage, uint32_t session, uint32_t mapVisits, uint32_t seed, bool disableShake,

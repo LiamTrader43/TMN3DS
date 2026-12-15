@@ -994,6 +994,14 @@ void audioPlay(int id, int playerID)
 
 void audioPlayName(const char* name) { audioPlay(audioFind(name), -1); }
 
+void audioPlayHeard(const char* name, bool heard)
+{
+	int id = audioFind(name);
+	audioPlay(id, -1);
+	if (!heard && A.ok && !A.paused && id >= 0 && id < A.soundCount)
+		sfxSetVolume(&A.sfx[id], 0);
+}
+
 void audioStop(int id, bool immediate)
 {
 	if (A.ok && id >= 0 && id < A.soundCount)

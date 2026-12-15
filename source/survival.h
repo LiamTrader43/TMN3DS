@@ -174,7 +174,8 @@ typedef struct SurvivalHud {
 	float  voteTimer, voteTimerRatio;
 } SurvivalHud;
 // CharacterSelectionPanel's states the game's logic reads (PressToJoin 0 .. GameOver 5)
-enum { SURV_PANEL_PRESS_TO_JOIN = 0, SURV_PANEL_WAIT_FOR_SPAWN = 3, SURV_PANEL_READY = 4, SURV_PANEL_GAME_OVER = 5 };
+enum { SURV_PANEL_PRESS_TO_JOIN = 0, SURV_PANEL_SELECT_CHARACTER = 1, SURV_PANEL_WAIT_FOR_SPAWN = 3, SURV_PANEL_READY = 4,
+       SURV_PANEL_GAME_OVER = 5 };
 
 // SurvivalManager.CameraBlockInfo (each camera block's, from the level; its lists shuffled in place as the game's are)
 typedef struct {

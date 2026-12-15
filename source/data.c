@@ -79,8 +79,12 @@ void dataPrefetchDrop(void)
 	gPrefetchCount = 0;
 }
 
+void (*gDataReadHook)(void);
+
 void* dataReadFile(const char* rel, size_t* size)
 {
+	if (gDataReadHook)
+		gDataReadHook();
 	for (int i = 0; i < gPrefetchCount; i++)
 		if (!strcmp(gPrefetch[i].rel, rel)) { // (read ahead: its bytes the caller's now)
 			void* data = gPrefetch[i].data;
@@ -116,6 +120,8 @@ void* dataReadFile(const char* rel, size_t* size)
 
 void* dataReadFileLinear(const char* rel, size_t* size)
 {
+	if (gDataReadHook)
+		gDataReadHook();
 	LOG_READ_START;
 	char path[256];
 	dataPath(rel, path, sizeof(path));

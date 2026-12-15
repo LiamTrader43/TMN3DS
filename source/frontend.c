@@ -1556,6 +1556,10 @@ static int heroOfAnimSet(const char* animSet)
 	return -1;
 }
 
+int frontendHeroOfAnimSet(const char* animSet) { return heroOfAnimSet(animSet); }
+int frontendHeroCount(void) { return gCharCount; }
+const char* frontendHeroInternalName(int hero) { return hero >= 0 && hero < gCharCount ? gChars[hero].internalName : ""; }
+
 // HeroInfo.GetSurvivalPowerLevel: the power levels its crystals reach
 static int survPowerLevel(int crystalTotal)
 {
@@ -1670,6 +1674,27 @@ static int availableCharacter(int start, int dir)
 		num = dir > 0 ? (num + 1) % n : num - 1 < 0 ? n - 1 : num - 1;
 	} while (num != first);
 	return 0;
+}
+
+uint32_t frontendHeroesOpen(void)
+{
+	checkNewUnlocks(); // (StateSelectCharacter's constructor: CharacterManager.CheckNewUnlocks(Save))
+	uint32_t open = 0;
+	for (int i = 0; i < gCharCount && i < 32; i++)
+		if (heroLock(&gChars[i]) != HERO_LOCKED)
+			open |= 1u << i;
+	return open;
+}
+
+uint32_t frontendHeroPalettesOpen(int hero)
+{
+	if (hero < 0 || hero >= gCharCount)
+		return 1;
+	uint32_t open = 0;
+	for (int id = 0; id < 32; id++)
+		if (validPalette(&gChars[hero], id))
+			open |= 1u << id;
+	return open;
 }
 
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
@@ -2063,6 +2088,57 @@ static int partyStartAfterSkip(C3D_RenderTarget* top, int level)
 	return -1;
 }
 
+// A party joined whose game's going (partyJoinedGame): no character select, the player's hero picked in the game
+// (CharacterSelectionPanel's game mode), as the game's own joining has it. This 3DS's ready said and the host's start
+// waited for, the screens black meanwhile; B leaves. 4 the start's come (out's coop), 3 the host's game over meanwhile
+// (its character select next, as a party's), 0 the party gone or left (the main menu, the dash saying why), -1 the app
+// closing.
+static int runJoinWait(C3D_RenderTarget* top, FrontendChoice* out)
+{
+	consoleClear();
+	printf("Joining...\n");
+	audioStopMusic(0.5f);
+	playlogNote("party: joining the game as it goes (its hero picked in it)");
+	PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+	int result = -1;
+	while (aptMainLoop()) {
+		hidScanInput();
+		testScreen("joinwait");
+		partySetOwn(0, -1, 1, true, &own); // (ready, no hero)
+		partyUpdate();
+		if (partyStarted()) {
+			result = partyGame()->joining ? 4 : 0;
+			if (!result) // (a start of a new game: one with this 3DS's hero picked, not this one's)
+				partyLeave();
+			break;
+		}
+		if (partyState() == PARTY_OFFLINE) {
+			result = 0;
+			break;
+		}
+		if (partyState() == PARTY_ONLINE && !partyJoinedGame()) { // (the host's game over: the party's character select)
+			result = 3;
+			break;
+		}
+		if (hidKeysDown() & KEY_B) {
+			partyLeave();
+			result = 0;
+			break;
+		}
+		audioTick(FRAME_TIME);
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		C3D_FrameEnd(0);
+	}
+	consoleClear();
+	if (result == 4) {
+		out->coop = true;
+		partyToGame(&gPartyCoop);
+	}
+	return result;
+}
+
 // 1: started (out filled), 0: cancelled (back to the title), 3: joined a party (its host's character select next), 4: the
 // party's game started (out's coop), -1: the app is closing
 static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
@@ -2078,6 +2154,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 	// its heroes')
 	if (party && (gSelectStory || gSelectSurvival))
 		partySetSave(saveGet(), sizeof(SaveGame));
+	if (party && partyJoinedGame()) // (a game going: joined as it goes, its hero picked in it)
+		return runJoinWait(top, out);
 	if (online)
 		out->difficulty = partyDifficulty();
 	dashShow(party, true, out->difficulty);
