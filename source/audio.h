@@ -5,6 +5,7 @@
 // picks (variant, chance, pitch: the game's shared random generator) come out the same. The audio itself is DSP-ADPCM
 // (tools/pack_sounds.py): a level's bank and the player character's, and music streamed from the data.
 #pragma once
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -28,8 +29,13 @@ void audioFreeBanks(void);
 // ...all but the one of that name (its sounds kept: a character's, from one stage to the next)
 void audioFreeBanksExcept(const char* keep);
 bool audioBankLoaded(const char* name);
+// ...that one freed, the others kept (a co-op player's character gone from the game: its sounds; what plays of it stops)
+void audioFreeBank(const char* name);
 // Every sound and its instances back to silent and stopped (a new level).
 void audioResetAll(void);
+// A player joining a co-op game as it goes: every sound's state as at a stage's start, and the sounds' clock from 0, on
+// both 3DSes alike (their sounds' state isn't copied: what plays draws from the game's generator)
+void audioJoinReset(void);
 
 // AudioManager.GetSFXIDByName: a sound's or group's index (-1 if none).
 int  audioFind(const char* name);
@@ -67,6 +73,12 @@ void audioSetRemix(bool on);
 // The DSP's output silent or not, nothing of the sounds' own state changed (the recorder build's fast-forward)
 void audioMuteOutput(bool mute);
 const char* audioCurrentMusic(void);
+// A player joining a co-op game as it goes: the song playing (or the one coming, the current one fading out for it; ""
+// none), whether it's in its intro yet, its loop and volume: the joining 3DS plays the same (audioPlayMusic, its intro
+// if the host's in it)
+void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume);
+// The music's own tick alone (its stream fed, its fades), no sound's state changed: a game held while a player joins
+void audioMusicTick(float dt);
 // A song read whole into memory now (the regular heap): played from there, not streamed from the card. Kept until
 // audioFreePreloadedMusic (or audioExit), which stops it first if it's the one playing.
 bool audioPreloadMusic(const char* song);

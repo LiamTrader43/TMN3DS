@@ -1,7 +1,6 @@
 #include "netplay.h"
 #include <string.h>
 
-#define NET_MAGIC     0x504E4D54u // "TMNP"
 #define NET_PKT_INPUT 1
 #define NET_PKT_QUIT  2
 #define NET_FLAG_PRINT 1
@@ -192,6 +191,15 @@ void netplayTake(Netplay* np, NetInput out[NET_MAX_PLAYERS])
 	for (int p = 0; p < NET_MAX_PLAYERS; p++)
 		out[p] = netplayIn(np, p, np->frame) ? np->in[p][np->frame % NET_RING] : (NetInput){ 0 };
 	np->frame++;
+}
+
+void netplayRejoin(Netplay* np, int player)
+{
+	if (player < 0 || player >= NET_MAX_PLAYERS)
+		return;
+	np->left[player] = false;
+	np->until[player] = 0;
+	np->quit[player] = false;
 }
 
 void netplayDrop(Netplay* np, int player, uint32_t at)

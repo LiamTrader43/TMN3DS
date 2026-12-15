@@ -109,8 +109,11 @@ bool netlinkJoin(int index)
 	return false;
 }
 
+static void stashClear(void);
+
 void netlinkLeave(void)
 {
+	stashClear(); // (what was kept: the network's that's gone)
 	if (!N.inNetwork)
 		return;
 	if (N.host)
@@ -152,16 +155,64 @@ static void linkSend(void* ctx, const void* data, size_t size)
 		udsSendTo(UDS_BROADCAST_NETWORKNODEID, DATA_CHANNEL, UDS_SENDFLAG_Default, data, size);
 }
 
-static size_t linkRecv(void* ctx, void* buf, size_t size)
+// The packets read for another link than the one reading (by their magic), kept for it; the oldest go when it's full
+#define STASH 48
+static struct {
+	uint8_t  data[STASH][UDS_DATAFRAME_MAXSIZE];
+	uint16_t size[STASH];
+	int      head, count;
+} gStash;
+
+static void stashClear(void) { gStash.head = gStash.count = 0; }
+
+static uint32_t magicOf(const uint8_t* p, size_t n)
 {
-	(void)ctx;
-	if (!N.inNetwork)
-		return 0;
-	size_t got = 0;
-	u16 from = 0;
-	if (R_FAILED(udsPullPacket(&N.bind, buf, size, &got, &from)))
-		return 0;
-	return got;
+	uint32_t m = 0;
+	if (n >= 4)
+		memcpy(&m, p, 4);
+	return m;
 }
 
-NetLink netlinkLink(void) { return (NetLink){ NULL, linkSend, linkRecv }; }
+static size_t linkRecv(void* ctx, void* buf, size_t size)
+{
+	uint32_t want = (uint32_t)(uintptr_t)ctx;
+	// (one kept for this link: the oldest first)
+	for (int i = 0; i < gStash.count; i++) {
+		int k = (gStash.head + i) % STASH;
+		if (magicOf(gStash.data[k], gStash.size[k]) != want)
+			continue;
+		size_t n = gStash.size[k] < size ? gStash.size[k] : size;
+		memcpy(buf, gStash.data[k], n);
+		for (int j = i; j > 0; j--) { // (taken out: the ones before it move up one)
+			int to = (gStash.head + j) % STASH, from = (gStash.head + j - 1) % STASH;
+			memcpy(gStash.data[to], gStash.data[from], gStash.size[from]);
+			gStash.size[to] = gStash.size[from];
+		}
+		gStash.head = (gStash.head + 1) % STASH;
+		gStash.count--;
+		return n;
+	}
+	if (!N.inNetwork)
+		return 0;
+	static uint8_t pkt[UDS_DATAFRAME_MAXSIZE];
+	for (;;) {
+		size_t got = 0;
+		u16 from = 0;
+		if (R_FAILED(udsPullPacket(&N.bind, pkt, sizeof(pkt), &got, &from)) || !got)
+			return 0;
+		if (magicOf(pkt, got) == want) {
+			size_t n = got < size ? got : size;
+			memcpy(buf, pkt, n);
+			return n;
+		}
+		if (gStash.count == STASH) { // (full: the oldest gone)
+			gStash.head = (gStash.head + 1) % STASH;
+			gStash.count--;
+		}
+		int k = (gStash.head + gStash.count++) % STASH;
+		memcpy(gStash.data[k], pkt, got);
+		gStash.size[k] = (uint16_t)got;
+	}
+}
+
+NetLink netlinkLinkFor(uint32_t magic) { return (NetLink){ (void*)(uintptr_t)magic, linkSend, linkRecv }; }

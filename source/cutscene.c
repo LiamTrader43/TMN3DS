@@ -1,4 +1,5 @@
 #include "cutscene.h"
+#include "snapshot.h"
 #include "survival.h"
 #include "challenge.h"
 
@@ -969,8 +970,8 @@ void cutscenePlayerInit(CutscenePlayer* cp, const LvlCutscenePlayer* data, const
 	cp->vos = lib->vos;
 	cp->scene = s;
 	cp->current = -1;
-	cp->casts = calloc(cp->cs->castCount ? cp->cs->castCount : 1, sizeof(CutsceneCast));
-	cp->actions = calloc(cp->cs->actionCount ? cp->cs->actionCount : 1, sizeof(CutsceneActionState));
+	cp->casts = SNAP_CALLOC(cp->cs->castCount ? cp->cs->castCount : 1, CutsceneCast);
+	cp->actions = SNAP_CALLOC(cp->cs->actionCount ? cp->cs->actionCount : 1, CutsceneActionState);
 	for (int i = 0; i < cp->cs->castCount; i++) {
 		CutsceneCast* c = &cp->casts[i];
 		c->data = &cp->castData[i];
@@ -989,8 +990,8 @@ void cutscenePlayerFree(CutscenePlayer* cp)
 	for (int i = 0; i < cp->loopingCount && gAudioHooks; i++)
 		gAudioHooks->stop(cp->loopingSounds[i], false);
 	cp->loopingCount = 0;
-	free(cp->casts);
-	free(cp->actions);
+	SNAP_FREE(cp->casts);
+	SNAP_FREE(cp->actions);
 	cp->casts = NULL;
 	cp->actions = NULL;
 }

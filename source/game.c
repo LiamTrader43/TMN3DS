@@ -68,6 +68,10 @@
 #include "frontend.h"
 #include "howtoplay.h"
 #include "save.h"
+#include "snapshot.h"
+#include "netlink.h"
+#include "netxfer.h"
+#include "party.h"
 #include "viewers.h"
 #include "worldmap.h"
 #include "../include/level_format.h"
@@ -500,6 +504,13 @@ static const AnimSet* dataSet(const char* path)
 	size_t size;
 	void* blob = dataReadFile(d->file, &size);
 	d->ok = blob && animDataParse(&d->set, blob, size); // (a failed parse frees the blob)
+	if (d->ok) { // (the snapshot's: pointers to the set and into its file are the joining 3DS's own copy's)
+		char key[112];
+		snprintf(key, sizeof(key), "set %s", path);
+		snapAsset(key, &d->set, sizeof(d->set));
+		snprintf(key, sizeof(key), "file %s", path);
+		snapAsset(key, d->set.blob, size);
+	}
 	return d->ok ? &d->set : NULL;
 }
 
@@ -757,8 +768,11 @@ static void freeSets(const void* nextLevel, size_t nextSize, const char* player)
 	}
 	for (int i = 0; i < gDataSetCount; i++)
 		if (!keep[i]) {
-			if (gDataSets[i].ok)
+			if (gDataSets[i].ok) {
+				snapAssetForget(gDataSets[i].set.blob);
+				snapAssetForget(&gDataSets[i].set);
 				animDataFree(&gDataSets[i].set);
+			}
 			memset(&gDataSets[i], 0, sizeof(gDataSets[i]));
 		}
 	while (gSheetSetCount > 0 && !gSheetKeys[gSheetSetCount - 1].data)
@@ -766,6 +780,27 @@ static void freeSets(const void* nextLevel, size_t nextSize, const char* player)
 	while (gDataSetCount > 0 && !gDataSets[gDataSetCount - 1].path[0])
 		gDataSetCount--;
 	memset(gSheetMemo, 0, sizeof(gSheetMemo));
+}
+
+// A set's sheets, every row's, freed; its data kept (the game's objects point into it). Drawn again, they're loaded again.
+// (How many rows' views went.)
+static int freeSetSheets(const AnimSet* data)
+{
+	int n = 0;
+	for (int i = 0; data && i < gSheetSetCount; i++) {
+		if (gSheetKeys[i].data != data)
+			continue;
+		if (gSheetSets[i].ok)
+			animFreeSheets(&gSheetSets[i].view);
+		memset(&gSheetSets[i], 0, sizeof(gSheetSets[i]));
+		gSheetKeys[i].data = NULL;
+		n++;
+	}
+	while (gSheetSetCount > 0 && !gSheetKeys[gSheetSetCount - 1].data)
+		gSheetSetCount--;
+	if (n)
+		memset(gSheetMemo, 0, sizeof(gSheetMemo));
+	return n;
 }
 
 // ---- Level ----
@@ -861,6 +896,11 @@ static void* readLevel(const char* path, bool* exists)
 		linearFree(lh);
 		lh = NULL;
 	}
+	if (lh) {
+		char key[112];
+		snprintf(key, sizeof(key), "level %s", path);
+		snapAsset(key, lh, size);
+	}
 	return lh;
 }
 
@@ -868,85 +908,89 @@ static void levelFree(Level* L)
 {
 	if (L->enemies)
 		for (uint32_t i = 0; i < L->lh->enemyCount; i++) {
-			free(L->enemies[i].c.hits);
+			SNAP_FREE(L->enemies[i].c.hits);
 			enemyFreeBoss(&L->enemies[i]);
 		}
 	if (L->projectiles)
 		for (uint32_t i = 0; i < L->lh->projectileCount; i++) {
-			free(L->projectiles[i].c.hits);
+			SNAP_FREE(L->projectiles[i].c.hits);
 			projectileFree(&L->projectiles[i]);
 		}
 	if (L->breakables)
 		for (uint32_t i = 0; i < L->lh->breakableCount; i++)
-			free(L->breakables[i].c.hits);
+			SNAP_FREE(L->breakables[i].c.hits);
 	if (L->linearObjects) {
+		SNAP_UNTRACK(L->enemies);
+		SNAP_UNTRACK(L->projectiles);
 		if (L->enemies)
 			linearFree(L->enemies);
 		if (L->projectiles)
 			linearFree(L->projectiles);
 	} else {
-		free(L->enemies);
-		free(L->projectiles);
+		SNAP_FREE(L->enemies);
+		SNAP_FREE(L->projectiles);
 	}
-	free(L->breakables);
-	free(L->spawners);
-	free(L->blocks);
-	free(L->proxies);
-	free(L->bumpers);
-	free(L->triggers);
+	SNAP_FREE(L->breakables);
+	SNAP_FREE(L->spawners);
+	SNAP_FREE(L->blocks);
+	SNAP_FREE(L->proxies);
+	SNAP_FREE(L->bumpers);
+	SNAP_FREE(L->triggers);
 	if (L->particleFXs)
 		for (uint32_t i = 0; i < L->lh->particleFXCount; i++)
 			particleFXFree(&L->particleFXs[i]);
-	free(L->fxs);
-	free(L->survivalPortals);
-	free(L->particleFXs);
-	free(L->basicAnims);
-	free(L->textures);
-	free(L->pickups);
-	free(L->balloonCoords);
-	free(L->traps);
-	free(L->coasters);
-	free(L->portals);
-	free(L->factories);
-	free(L->fireLinks);
-	free(L->coordinators);
-	free(L->hazards);
-	free(L->staticHazards);
+	SNAP_FREE(L->fxs);
+	SNAP_FREE(L->survivalPortals);
+	SNAP_FREE(L->particleFXs);
+	SNAP_FREE(L->basicAnims);
+	SNAP_FREE(L->textures);
+	SNAP_FREE(L->pickups);
+	SNAP_FREE(L->balloonCoords);
+	SNAP_FREE(L->traps);
+	SNAP_FREE(L->coasters);
+	SNAP_FREE(L->portals);
+	SNAP_FREE(L->factories);
+	SNAP_FREE(L->fireLinks);
+	SNAP_FREE(L->coordinators);
+	SNAP_FREE(L->hazards);
+	SNAP_FREE(L->staticHazards);
 	if (L->baxterLasers)
 		for (uint32_t i = 0; i < L->staticHazardCount; i++)
-			free(L->baxterLasers[i]);
-	free(L->baxterLasers);
-	free(L->autoScrolls);
-	free(L->sequencers);
-	free(L->arrangements);
-	free(L->vehicleSpawners);
-	free(L->basicLayers);
-	free(L->fxLayers);
-	free(L->basicRows);
-	free(L->basicVariants);
+			SNAP_FREE(L->baxterLasers[i]);
+	SNAP_FREE(L->baxterLasers);
+	SNAP_FREE(L->autoScrolls);
+	SNAP_FREE(L->sequencers);
+	SNAP_FREE(L->arrangements);
+	SNAP_FREE(L->vehicleSpawners);
+	SNAP_FREE(L->basicLayers);
+	SNAP_FREE(L->fxLayers);
+	SNAP_FREE(L->basicRows);
+	SNAP_FREE(L->basicVariants);
 	if (L->cutscenePlayers)
 		for (uint32_t i = 0; i < L->lh->cutscenePlayerCount; i++)
 			cutscenePlayerFree(&L->cutscenePlayers[i]);
-	free(L->cutscenePlayers);
-	free(L->roomExits);
+	SNAP_FREE(L->cutscenePlayers);
+	SNAP_FREE(L->roomExits);
 	for (int i = 0; i < L->grownCount; i++) {
 		SceneObject* o = L->grown[i];
-		free((void*)o->name);
+		SNAP_FREE((void*)o->name);
 		if (o->kind == OBJ_PROJECTILE) {
-			free(((Projectile*)o)->c.hits);
+			SNAP_FREE(((Projectile*)o)->c.hits);
 			projectileFree((Projectile*)o);
 		} else if (o->kind == OBJ_ENEMY) {
-			free(((Enemy*)o)->c.hits);
+			SNAP_FREE(((Enemy*)o)->c.hits);
 			enemyFreeBoss((Enemy*)o);
 		} else if (o->kind == OBJ_PARTICLEFX) {
 			particleFXFree((ParticleFX*)o);
 		}
-		free(o);
+		SNAP_FREE(o);
 	}
-	free(L->grown);
-	free((void*)L->patternSets);
-	if (L->blob)
+	SNAP_FREE(L->grown);
+	SNAP_FREE((void*)L->patternSets);
+	if (L->blob) {
+		snapAssetForget(L->blob);
 		linearFree(L->blob); // (readLevel's)
+	}
 	memset(L, 0, sizeof(*L));
 }
 
@@ -990,7 +1034,7 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 			antenna = bd->stAntennaAnimSet[0] ? dataSet(bd->stAntennaAnimSet) : NULL;
 		}
 	}
-	SceneObject** grown = realloc(L->grown, (size_t)(L->grownCount + count) * sizeof(SceneObject*));
+	SceneObject** grown = SNAP_REALLOC(L->grown, L->grownCount + count, SceneObject*);
 	if ((t->kind != LVL_OBJ_PARTICLEFX && !set) || !grown)
 		return 0;
 	L->grown = grown;
@@ -1001,18 +1045,18 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 	int made = 0;
 	for (; made < count; made++) {
 		SceneObject* o = NULL;
-		char* name = malloc(base + 8);
+		char* name = SNAP_CALLOC(base + 8, char);
 		if (t->kind == LVL_OBJ_PROJECTILE) {
-			Projectile* p = sceneObjectsAlloc(1, sizeof(Projectile));
+			Projectile* p = SCENE_OBJECTS_ALLOC(1, Projectile);
 			if (p && name) {
 				projectileInit(p, (const LvlProjectile*)(lvl + L->lh->projectilesOffset) + t->data, t, set, s->attacks,
 				               &L->particles, s);
 				o = &p->c.obj;
 			} else {
-				free(p);
+				SNAP_FREE(p);
 			}
 		} else if (t->kind == LVL_OBJ_ENEMY) {
-			Enemy* en = sceneObjectsAlloc(1, sizeof(Enemy));
+			Enemy* en = SCENE_OBJECTS_ALLOC(1, Enemy);
 			if (en && name) {
 				enemyInit(en, ed, t, set, equip, (const LvlEquipPair*)(lvl + L->lh->equipPairsOffset), s->attacks, s);
 				if (shield)
@@ -1024,27 +1068,27 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 				}
 				o = &en->c.obj;
 			} else {
-				free(en);
+				SNAP_FREE(en);
 			}
 		} else if (t->kind == LVL_OBJ_FX) {
-			FX* fx = calloc(1, sizeof(FX));
+			FX* fx = SNAP_CALLOC(1, FX);
 			if (fx && name) {
 				fxInit(fx, (const LvlFX*)(lvl + L->lh->fxOffset) + t->data, t, set, s);
 				o = &fx->obj;
 			} else {
-				free(fx);
+				SNAP_FREE(fx);
 			}
 		} else {
-			ParticleFX* pfx = calloc(1, sizeof(ParticleFX));
+			ParticleFX* pfx = SNAP_CALLOC(1, ParticleFX);
 			if (pfx && name) {
 				particleFXInit(pfx, (const LvlParticleFX*)(lvl + L->lh->particleFXOffset) + t->data, t, &L->particles, s);
 				o = &pfx->obj;
 			} else {
-				free(pfx);
+				SNAP_FREE(pfx);
 			}
 		}
 		if (!o) {
-			free(name);
+			SNAP_FREE(name);
 			break;
 		}
 		snprintf(name, base + 8, "%.*s_%03d", (int)base, t->name, s->pools[pool].count + made);
@@ -1316,43 +1360,47 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	// heap has room for beside the rest; in the linear heap, which the arenas' sheet loading leaves room in)
 	L->linearObjects = lh->survivalOffset != 0;
 	L->enemies = L->linearObjects ? linearCalloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy))
-	                              : sceneObjectsAlloc(lh->enemyCount ? lh->enemyCount : 1, sizeof(Enemy));
+	                              : SCENE_OBJECTS_ALLOC(lh->enemyCount ? lh->enemyCount : 1, Enemy);
 	L->projectiles = L->linearObjects ? linearCalloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile))
-	                                  : sceneObjectsAlloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
-	L->breakables = sceneObjectsAlloc(lh->breakableCount ? lh->breakableCount : 1, sizeof(Breakable));
-	L->spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
-	L->blocks = calloc(lh->camBlockCount ? lh->camBlockCount : 1, sizeof(CamBlock));
-	L->proxies = calloc(nobj ? nobj : 1, sizeof(WaveProxy));
-	L->bumpers = calloc(nobj ? nobj : 1, sizeof(Bumper));
-	L->triggers = calloc(lh->trigger3DCount ? lh->trigger3DCount : 1, sizeof(Trigger3D));
-	L->fxs = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(FX));
-	L->particleFXs = calloc(lh->particleFXCount ? lh->particleFXCount : 1, sizeof(ParticleFX));
-	L->basicAnims = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
-	L->textures = calloc(lh->textureCount ? lh->textureCount : 1, sizeof(TextureObject));
-	L->pickups = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
-	L->survivalPortals = calloc(lh->survivalPortalCount ? lh->survivalPortalCount : 1, sizeof(SurvivalPortal));
+	                                  : SCENE_OBJECTS_ALLOC(lh->projectileCount ? lh->projectileCount : 1, Projectile);
+	if (L->linearObjects) { // (the snapshot's too, in their heap: a joining 3DS makes them there)
+		SNAP_TRACK_LINEAR(L->enemies, lh->enemyCount ? lh->enemyCount : 1, Enemy);
+		SNAP_TRACK_LINEAR(L->projectiles, lh->projectileCount ? lh->projectileCount : 1, Projectile);
+	}
+	L->breakables = SCENE_OBJECTS_ALLOC(lh->breakableCount ? lh->breakableCount : 1, Breakable);
+	L->spawners = SNAP_CALLOC(lh->spawnerCount ? lh->spawnerCount : 1, AnimatedSpawner);
+	L->blocks = SNAP_CALLOC(lh->camBlockCount ? lh->camBlockCount : 1, CamBlock);
+	L->proxies = SNAP_CALLOC(nobj ? nobj : 1, WaveProxy);
+	L->bumpers = SNAP_CALLOC(nobj ? nobj : 1, Bumper);
+	L->triggers = SNAP_CALLOC(lh->trigger3DCount ? lh->trigger3DCount : 1, Trigger3D);
+	L->fxs = SNAP_CALLOC(lh->fxCount ? lh->fxCount : 1, FX);
+	L->particleFXs = SNAP_CALLOC(lh->particleFXCount ? lh->particleFXCount : 1, ParticleFX);
+	L->basicAnims = SNAP_CALLOC(lh->basicAnimCount ? lh->basicAnimCount : 1, BasicAnim);
+	L->textures = SNAP_CALLOC(lh->textureCount ? lh->textureCount : 1, TextureObject);
+	L->pickups = SNAP_CALLOC(lh->pickupCount ? lh->pickupCount : 1, Pickup);
+	L->survivalPortals = SNAP_CALLOC(lh->survivalPortalCount ? lh->survivalPortalCount : 1, SurvivalPortal);
 	int balloonCoordCount = 0;
 	for (uint32_t i = 0; i < lh->objectCount; i++)
 		balloonCoordCount += objs[i].kind == LVL_OBJ_BALLOON_COORDINATOR;
-	L->balloonCoords = calloc(balloonCoordCount ? balloonCoordCount : 1, sizeof(BalloonCoordinator));
+	L->balloonCoords = SNAP_CALLOC(balloonCoordCount ? balloonCoordCount : 1, BalloonCoordinator);
 	balloonCoordCount = 0;
-	L->traps = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(LeatherheadTrap));
-	L->coasters = sceneObjectsAlloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FrogCoaster));
-	L->portals = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(VacuumPortal));
-	L->factories = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(MouserFactory));
-	L->fireLinks = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FireLinkParticle));
-	L->coordinators = calloc(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, sizeof(SpawnCoordinator));
-	L->hazards = sceneObjectsAlloc(lh->hazardCount ? lh->hazardCount : 1, sizeof(Hazard));
-	L->staticHazards = sceneObjectsAlloc(lh->staticHazardCount ? lh->staticHazardCount : 1, sizeof(StaticHazard));
-	L->baxterLasers = calloc(lh->staticHazardCount ? lh->staticHazardCount : 1, sizeof(BaxterLaser*));
+	L->traps = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, LeatherheadTrap);
+	L->coasters = SCENE_OBJECTS_ALLOC(lh->exoticCount ? lh->exoticCount : 1, FrogCoaster);
+	L->portals = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, VacuumPortal);
+	L->factories = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, MouserFactory);
+	L->fireLinks = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, FireLinkParticle);
+	L->coordinators = SNAP_CALLOC(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, SpawnCoordinator);
+	L->hazards = SCENE_OBJECTS_ALLOC(lh->hazardCount ? lh->hazardCount : 1, Hazard);
+	L->staticHazards = SCENE_OBJECTS_ALLOC(lh->staticHazardCount ? lh->staticHazardCount : 1, StaticHazard);
+	L->baxterLasers = SNAP_CALLOC(lh->staticHazardCount ? lh->staticHazardCount : 1, BaxterLaser*);
 	L->staticHazardCount = lh->staticHazardCount;
-	L->autoScrolls = calloc(lh->autoScrollCount ? lh->autoScrollCount : 1, sizeof(AutoScroll));
-	L->sequencers = calloc(lh->sequencerCount ? lh->sequencerCount : 1, sizeof(Sequencer));
-	L->arrangements = calloc(lh->arrangementCount ? lh->arrangementCount : 1, sizeof(Arrangement));
-	L->vehicleSpawners = calloc(lh->vehicleSpawnerCount ? lh->vehicleSpawnerCount : 1, sizeof(VehicleSpawner));
-	L->basicLayers = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(const char*));
+	L->autoScrolls = SNAP_CALLOC(lh->autoScrollCount ? lh->autoScrollCount : 1, AutoScroll);
+	L->sequencers = SNAP_CALLOC(lh->sequencerCount ? lh->sequencerCount : 1, Sequencer);
+	L->arrangements = SNAP_CALLOC(lh->arrangementCount ? lh->arrangementCount : 1, Arrangement);
+	L->vehicleSpawners = SNAP_CALLOC(lh->vehicleSpawnerCount ? lh->vehicleSpawnerCount : 1, VehicleSpawner);
+	L->basicLayers = SNAP_CALLOC(lh->basicAnimCount ? lh->basicAnimCount : 1, const char*);
 	// (the FX's render priorities, each name one pointer: the stage keeps the layers it looked up by pointer)
-	L->fxLayers = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(const char*));
+	L->fxLayers = SNAP_CALLOC(lh->fxCount ? lh->fxCount : 1, const char*);
 	{
 		const char* names[8];
 		int nameCount = 0;
@@ -1368,15 +1416,15 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			L->fxLayers[i] = k < nameCount ? names[k] : p;
 		}
 	}
-	L->basicRows = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(int));
-	L->basicVariants = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, 1);
-	L->cutscenePlayers = calloc(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, sizeof(CutscenePlayer));
+	L->basicRows = SNAP_CALLOC(lh->basicAnimCount ? lh->basicAnimCount : 1, int);
+	L->basicVariants = SNAP_CALLOC(lh->basicAnimCount ? lh->basicAnimCount : 1, uint8_t);
+	L->cutscenePlayers = SNAP_CALLOC(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, CutscenePlayer);
 	L->cutsceneLib = (CutsceneLibrary){
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
 		(const LvlCutsceneAction*)(lvl + lh->cutsceneActionsOffset),
 		(const LvlCutsceneVO*)(lvl + lh->cutsceneVOsOffset),
 	};
-	L->patternSets = calloc(lh->particlePatternCount ? lh->particlePatternCount : 1, sizeof(AnimSet*));
+	L->patternSets = (const AnimSet**)SNAP_CALLOC(lh->particlePatternCount ? lh->particlePatternCount : 1, AnimSet*);
 	if (!L->autoScrolls || !L->sequencers || !L->arrangements || !L->vehicleSpawners) {
 		*failed = "(out of memory)";
 		return false;
@@ -1407,7 +1455,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 	for (uint32_t i = 0; i < lh->particlePatternCount; i++)
 		if (L->particles.particlePatterns[i].animSet[0])
 			L->patternSets[i] = dataSet(L->particles.particlePatterns[i].animSet);
-	RoomExit* roomExits = calloc(lh->roomExitCount ? lh->roomExitCount : 1, sizeof(RoomExit));
+	RoomExit* roomExits = SNAP_CALLOC(lh->roomExitCount ? lh->roomExitCount : 1, RoomExit);
 	L->roomExits = roomExits;
 	if (!roomExits) {
 		*failed = "(out of memory)";
@@ -1558,7 +1606,7 @@ static bool levelLoad(Level* L, void* blob, bool objects, Scene* scenes, const A
 			const LvlStaticHazard* hd = (const LvlStaticHazard*)(lvl + lh->staticHazardsOffset) + o->data;
 			if ((set = dataSet(path = hd->animSet))) {
 				if (hd->isBaxterLaser) {
-					if ((L->baxterLasers[o->data] = malloc(sizeof(BaxterLaser))))
+					if ((L->baxterLasers[o->data] = SNAP_CALLOC(1, BaxterLaser)))
 						baxterLaserInit(L->baxterLasers[o->data], hd, o, set, s);
 				} else {
 					staticHazardInit(&L->staticHazards[o->data], hd, o, set, attacks, s);
@@ -2083,8 +2131,11 @@ static void drawAcceptPrompt(float ox, float oy)
 static const GameFont* fontNamed(const char* name)
 {
 	for (unsigned i = 0; i < sizeof(kFontNames) / sizeof(kFontNames[0]); i++)
-		if (!strcmp(kFontNames[i], name) && gFonts[i].ok)
-			return &gFonts[i];
+		if (!strcmp(kFontNames[i], name)) {
+			if (!gFonts[i].ok) // (one the stage didn't load: the arcade's NutshellNewsEmboss, the pause's dash's)
+				fontLoad(&gFonts[i], kFontNames[i]);
+			return gFonts[i].ok ? &gFonts[i] : NULL;
+		}
 	return NULL;
 }
 
@@ -2784,10 +2835,11 @@ static int gStageTotal; // (StageList's stages: CompleteSeason's "All")
 // The player info across an arcade game's stages: its lives and score stay (GamePlayerInfo.StartLevel resets the
 // rest: HP, ninja power, combo, the stage's tally, which a fresh player has already). Set on going to the next
 // stage; any other load starts a new game.
-static struct {
+typedef struct {
 	bool carry;
 	int  score[SCENE_MAX_PLAYERS], lives[SCENE_MAX_PLAYERS]; // (each player's)
-} gArcadeInfo;
+} ArcadeCarry;
+static ArcadeCarry gArcadeInfo;
 // GameInfo.ArcadeContinuesLeft (ResetArcade: ArcadeStartingContinueCount for the difficulty, set with the first
 // stage's settings; -1 until then)
 static int gContinuesLeft = -1;
@@ -4465,6 +4517,7 @@ static bool loadCharacters(Characters* c)
 		return false;
 	}
 	c->chars = (const TchrCharacter*)(c->hdr + 1);
+	snapAsset("characters.bin", c->blob, size);
 	return true;
 }
 
@@ -4478,6 +4531,7 @@ static bool loadAttacks(void** blob, AttackList* attacks)
 		return false;
 	}
 	*attacks = (AttackList){ (const AttackStats*)(atk + 12), (int)((const uint32_t*)atk)[2] };
+	snapAsset("attacks.bin", atk, size);
 	return true;
 }
 
@@ -5093,6 +5147,7 @@ static const Player* viewPlayer(void)
 }
 
 static int gRoomsLoaded; // the rooms with their stage's data loaded and their scene set up
+static int gRoom;        // the room playing (its scene, camera and stage the stage loop's scene, cam and st)
 
 // PlayerManager.RemovePlayer for a co-op player whose 3DS has left the game, before the frame's tick: out of
 // PlayerManager's players, then message 4 (JoinLeaveGame): the player itself (the host's handling: its grabs let go, an
@@ -5544,6 +5599,16 @@ static void sweepPrint(const SweepRow* rows, int count)
 static PauseInfo pauseInfo(const Scene* scene, const Player* pl, const GameStory* story)
 {
 	PauseInfo info = { (gStory ? 0 : gArcadeSessionTime) + scene->timeInStage, gDifficulty, gStory };
+	// (the multiplayer dash: an arcade game with no other player in it, this 3DS the party's host or no party yet;
+	// another 3DS can join it as it goes)
+	int me = gCoop ? gCoop->local : 0;
+	bool alone = true;
+	for (int k = 0; k < gPlayerCount; k++)
+		if (k != me && gInSession[k])
+			alone = false;
+	info.partyUp = alone && me == 0 && (partyState() == PARTY_OFFLINE || partyIsHost());
+	info.animSet = pl->chr ? pl->chr->animSet : NULL;
+	info.heroPalette = paletteOf(pl);
 	if (gStory) {
 		const SaveLevelInfo* l = saveLevelInfo(saveGet(), gStoryStage);
 		info.challenges = &gChallenges;
@@ -5593,6 +5658,7 @@ static u32      gNetDown;    // (hidKeysDown since this 3DS's last input went)
 static int      gNetWaiting; // (frames waited for the others' inputs)
 static uint32_t gNetWaitedTotal; // (all this game's)
 static int      gPausedBy;   // (co-op: the player whose START paused the game: the pause menu is theirs)
+
 static float    gNetOldX[SCENE_MAX_PLAYERS], gNetOldY[SCENE_MAX_PLAYERS]; // (each player's stick the frame before)
 
 static uint32_t netNowMs(void) { return (uint32_t)osGetTime(); }
@@ -5956,16 +6022,108 @@ static bool openPause(const Scene* scene, const Player* pl, const GameStory* sto
 	return open;
 }
 
+// The snapshot (snapshot.h, a player joining a co-op game in progress): the stage's state as the game holds it. The
+// rest of what's here is this 3DS's own: graphics, sounds, the HUD's look, the network.
+static void gameSnapStatics(void)
+{
+	// (the program's code and data, where every copy of the build has them: pointers there stay as they are)
+	extern char __start__[], __end__[];
+	snapSetImage((uintptr_t)__start__, (uintptr_t)__end__);
+	snapSetLinear(linearAlloc, linearFree); // (a survival dimension's enemies and projectiles: in the linear heap)
+	sceneSnapStatics();
+	SNAP_STATIC(gScenes, Scene);
+	SNAP_STATIC(gCams, StageCamera);
+	SNAP_STATIC(gMaps, CollisionMap);
+	SNAP_STATIC(gStageRooms, StageRooms);
+	SNAP_STATIC(gLevel, Level);
+	SNAP_STATIC(gPlayers, Player);
+	SNAP_STATIC(gPlayersIn, bool);
+	SNAP_STATIC(gInSession, bool);
+	SNAP_STATIC(gPastScoreTotal, int);
+	SNAP_STATIC(gChallenges, Challenges);
+	SNAP_STATIC(gArcadeInfo, ArcadeCarry);
+	SNAP_STATIC(gContinuesLeft, int);
+	SNAP_STATIC(gArcadeSessionTime, float);
+	SNAP_STATIC(gPlayedLevelIntroVO, bool); // (its line's pick draws from the game's generator)
+	SNAP_STATIC(gDelayLevelIntroVO, float);
+	SNAP_STATIC(gContextSkips, int);
+	SNAP_STATIC(gContextSwitching, bool);
+	SNAP_STATIC(gContextSwitched, bool);
+	SNAP_STATIC(gCalledGameOver, bool);
+	SNAP_STATIC(gDelayGameOver, float);
+	SNAP_STATIC(gNetOldX, float); // (the players' sticks a frame ago: their "just pressed")
+	SNAP_STATIC(gNetOldY, float);
+	SNAP_STATIC(gRoom, int);
+}
+
+// (the party's host, a place free in its game for a guest that may be waiting in its character select: the guest told
+// the game stops a while, a load's)
+static void holdWaitingGuest(const GameCoop* coop)
+{
+	if (partyIsHost() && (!coop || (coop->local == 0 && coop->left)))
+		partyHold();
+}
+
+// The joining side: the host's state just taken in place of the stage this 3DS loaded (its first room playing). What's
+// this 3DS's own follows it: the playing room's graphics (and the first one's gone), its scene, camera and stage.
+static void takeSnapshotRoom(Scene** scene, StageCamera** cam, Stage** st)
+{
+	sceneSnapRestored();
+	int room = gRoom >= 0 && gRoom < gRoomsLoaded ? gRoom : 0;
+	if (room != 0) {
+		stageFreeGraphics(*st);
+		*st = &gStages[room];
+		dataDecodeBegin();
+		if (!stageLoadGraphics(*st))
+			printf("\x1b[31mCan't load the room's stage graphics.\x1b[0m\n");
+		stageLoadAnimSets(*st);
+		dataDecodeEnd();
+	}
+	*scene = &gScenes[room];
+	*cam = &gCams[room];
+}
+
+#ifdef SNAP_SELFTEST
+// The snapshot's self-test build (make COOP_SELFTEST=<frames> SNAP_SELFTEST=<frame>): at that frame of the stage the
+// state's copied out; the next SNAPTEST_FRAMES frames are played, their inputs and fingerprints kept; then the stage's
+// loaded again, the copy taken in as a joining 3DS would, and those frames played again from the same inputs. Every
+// frame's fingerprint must be the same (playtest.log: "snaptest").
+#define SNAPTEST_FRAMES 600
+static struct {
+	int        phase; // 0 playing to the frame, 1 keeping the frames, 2 loading again, 3 playing them again, 4 done
+	SnapBuffer desc, bytes;
+	NetInput   in[SNAPTEST_FRAMES][NET_MAX_PLAYERS];
+	uint32_t   print[SNAPTEST_FRAMES];
+	int        n, at;
+} gSnapTest;
+
+static bool snapTestLoadAsset(void* ctx, const char* key)
+{
+	(void)ctx;
+	return !strncmp(key, "set ", 4) && dataSet(key + 4) != NULL;
+}
+#endif
+
+#include "game_join.inl"
+
+// (the joining 3DS: its JOIN_READY said each frame of this session till the host's first inputs come; 0 none)
+static uint32_t gJoinReadySession;
+
 bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int difficulty, GameStory* story,
              GameCoop* coop)
 {
+	gameSnapStatics();
 	gStory = story != NULL;
 	gCoop = coop;
 	gPlayerCount = coop ? coop->players : 1;
 	if (coop)
 		coop->ended = COOP_END_QUIT;
 	const int local = coop ? coop->local : 0; // (this 3DS's player)
+	const bool partyGame = coop != NULL;      // (a party's game from its start; else a solo one, its pause able to make one)
 	coopGameStart(coop);
+	void* coopControls = coop ? coop->controls : NULL; // (the players' control options: every 3DS's own copy, alike)
+	if (coopControls)
+		snapAsset("coop controls", coopControls, sizeof(coop->controls));
 	for (int k = 0; k < SCENE_MAX_PLAYERS; k++)
 		gInSession[k] = k < gPlayerCount && !(coop && (coop->left >> k & 1));
 	gPastScoreTotal = 0;
@@ -5976,8 +6134,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		fxForgetRandomized();
 		coopTraceReset();
 	}
-	if (story)
+	if (story) {
 		story->ended = STORY_END_QUIT;
+		story->openedCoop = NULL;
+	}
 	for (int k = 0; k < SCENE_MAX_PLAYERS; k++) { // (each player's save: this 3DS's own, the other's the party's copy)
 		gStorySaves[k] = coop && k != local && coop->saves[k] ? coop->saves[k] : saveGet();
 		gStoryHeroes[k] = NULL;
@@ -5991,7 +6151,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		gTopRight = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
 	Characters chars;
 	void* attackBlob;
-	AttackList attacks;
+	static AttackList attacks; // (static: the scenes and objects keep its address, the same on every 3DS)
 	if (!loadCharacters(&chars) || !loadAttacks(&attackBlob, &attacks)) {
 		printf("\x1b[31mCan't read " TMN_DATA_ROOT "characters.bin or attacks.bin.\x1b[0m\nSTART for menu.\n");
 		free(chars.blob);
@@ -6052,6 +6212,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		gPlayerPalettes[k] = pal > 0 ? pal : DEFAULT_PALETTE;
 	}
 	int character = characters[0]; // (P1's: the debug menu's and the recorder's)
+	const JoinEnv joinEnv = { &chars, characters, &attacks, hud, hudOthers, &completionHUD, joinAddPlayer };
+	gJoinReadySession = 0;
 	if (coop)
 		difficulty = coop->difficulty;
 	gDifficulty = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
@@ -6155,6 +6317,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			st = &gStages[0];
 			scene = &gScenes[0];
 			cam = &gCams[0];
+			gRoom = 0;
 			stageLoaded = loaded = false;
 			if (!stageCount) {
 				printf("\x1b[31mNo stages found.\x1b[0m START for the menu.\n");
@@ -6169,6 +6332,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					C3D_FrameEnd(0);
 				}
 				printf("Loading...\n");
+				holdWaitingGuest(coop);
 				dataDecodeBegin(); // (its textures decoded as the next ones are read; all done before the card's in)
 				audioFreePreloadedMusic(); // (the menus' and the story intro's songs: not the stage's)
 				loadLevelBanks(levelPath, chr->animSet);
@@ -6431,6 +6595,43 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			statusTimer = 0;
 			if (coop && loaded) {
 				coopLoadDone(coop);
+				if (coop->joining) { // (joining the host's game as it goes: its state in place of this load's)
+					if (!joinerTakeGame(&joinEnv, coop, &scene, &cam, &st)) {
+						coop->ended = COOP_END_LOST;
+						quit = true;
+						continue;
+					}
+					viewUpdate(&view, cam, st, viewPlayer(), true);
+					gJoinReadySession = gNetSession;
+					if (gRoom) { // (the log's: the room it's joined in)
+						char context[32];
+						const char* n = strstr(stagePaths[stageIndex], "Stage_");
+						snprintf(context, sizeof(context), "Stage_%02d room %d", n ? atoi(n + 6) : 0, gRoom + 1);
+						playlogSetContext(context);
+					}
+				}
+#ifdef SNAP_SELFTEST
+				if (gSnapTest.phase == 2) {
+					u64 t = svcGetSystemTick();
+					bool ok = snapApplyBegin(gSnapTest.desc.data, gSnapTest.desc.size, snapTestLoadAsset, NULL) &&
+					          snapApplyBytes(0, gSnapTest.bytes.data, gSnapTest.bytes.size) && snapApplyEnd();
+					SnapStats ss = snapStats();
+					playlogNote("snaptest: taken in %s (%.1f ms): %d pointers fixed (%d moved), %d kept%s%s", ok ? "OK" : "FAILED",
+					            (svcGetSystemTick() - t) / (float)CPU_TICKS_PER_MSEC, ss.pointersFixed, ss.pointersMoved,
+					            ss.pointersKept, ok ? "" : ": ", ok ? "" : snapError());
+					if (ok) {
+						takeSnapshotRoom(&scene, &cam, &st);
+						if (gRoom)
+							hudRoomChanged(hud);
+						viewUpdate(&view, cam, st, viewPlayer(), true);
+						gSnapTest.phase = 3;
+						gSnapTest.at = 0;
+					} else {
+						gSnapTest.phase = 4;
+					}
+					playlogFlush();
+				}
+#endif
 			} else if (coop) { // (the other 3DS's waiting for this one: it's told)
 				netplayStart(&gNet, &coop->link, gNetSession, coop->local, coop->players, netNowMs());
 				netplaySendQuit(&gNet);
@@ -6440,6 +6641,43 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			}
 		}
 
+		// (the party's host, a place free in its game, or a solo arcade game with a party made from its pause: the party's
+		// answered, a guest that's picked its hero taken in)
+		if (loaded && partyIsHost() && partyState() != PARTY_OFFLINE && (coop ? !coop->joining && coop->local == 0 : true)) {
+			int place = coop ? -1 : 1;
+			for (int k = 1; coop && k < gPlayerCount; k++)
+				if (!gInSession[k])
+					place = k;
+			if (place == 1) {
+				static int saveIn;
+				if (gStory && --saveIn <= 0) { // (story mode: this 3DS's save as it is now, for a joining player's 3DS)
+					partySetSave(saveGet(), sizeof(SaveGame));
+					saveIn = 30;
+				}
+				partyInGame(true);
+				PartyMember guest;
+				PlayerControls guestControls;
+				if (partyJoinWanted(&guest, &guestControls) && joinSafe(scene, menu.open, hudState)) {
+					if (paused) { // (waiting in the pause menu: closed, the game going on with the new player)
+						pauseClose();
+						paused = false;
+					}
+					if (!coop) { // (a solo game: from here a co-op one; story mode's goes on in step after the stage)
+						coop = joinOpenCoop(hud, hudOthers, &hudEnv, scene);
+						if (story)
+							story->openedCoop = coop;
+					}
+					hostTakeJoin(&joinEnv, coop, scene, scene->stageNumber, place, &guest, &guestControls);
+				}
+			}
+		}
+		// (the joining 3DS: in, its JOIN_READY said till the host's first inputs show it's heard)
+		if (coop && gJoinReadySession) {
+			if (gNetSession == gJoinReadySession && gNet.have[coop->host] <= NET_INPUT_DELAY)
+				joinSend(coop, gJoinReadySession, JOIN_READY, 0, 0);
+			else
+				gJoinReadySession = 0;
+		}
 		hidScanInput();
 		u32 down = hidKeysDown();
 #ifdef INPUT_RECORDER
@@ -6458,11 +6696,19 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				gspWaitForVBlank();
 				continue;
 			}
+#ifdef SNAP_SELFTEST
+			if (gSnapTest.phase == 1)
+				memcpy(gSnapTest.in[gSnapTest.n], netIn, sizeof(gSnapTest.in[0]));
+			else if (gSnapTest.phase == 3 && gSnapTest.at < gSnapTest.n)
+				memcpy(netIn, gSnapTest.in[gSnapTest.at], sizeof(gSnapTest.in[0]));
+#endif
 			down = netAll(netIn, false); // (START from anyone pauses)
 			for (int k = 0; k < gPlayerCount; k++)
 				if (gInSession[k] && !netplayIn(&gNet, k, gNet.frame - 1)) {
 					coopPlayerLeft(scene, k);
 					hudPanelLeave(k ? hudOthers[k] : hud);
+					if (k != local && partyIsHost())
+						partyGuestGone(); // (another 3DS can join the game in its place)
 					if (paused && gPausedBy == k) { // (its pause menu: this player's now, the game paused still)
 						pauseClose();
 						paused = openPause(scene, &gPlayers[local], story, fontNamed, &logWriteIn);
@@ -6859,7 +7105,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				sy = rin.sy;
 			}
 #endif
-			PlayerInput in = inputFrom(simHeld, simDown, sx, sy, &oldStickX, &oldStickY);
+			static PlayerInput in; // (static: the player keeps a pointer to it, the same on every 3DS)
+			in = inputFrom(simHeld, simDown, sx, sy, &oldStickX, &oldStickY);
 			// Same order as the game: the scene's objects update (against the camera as it was), then the
 			// camera follows.
 			playerSetInput(pl, &in);
@@ -6940,6 +7187,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				scene = &gScenes[to];
 				cam = &gCams[to];
 				st = &gStages[to];
+				gRoom = to;
 				dataDecodeBegin(); // (its textures decoded as the next ones are read)
 				if (!stageLoadGraphics(st))
 					printf("\x1b[31mCan't load the next room's stage graphics.\x1b[0m\n");
@@ -7045,6 +7293,40 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		}
 		if (coop && loaded && gNet.frame > 0)
 			coopTraceFrame(scene, netIn, gNet.frame - 1, paused);
+#ifdef SNAP_SELFTEST
+		if (coop && loaded && gNet.frame > 0) {
+			uint32_t fp = coopFingerprint(scene);
+			if (gSnapTest.phase == 0 && gNet.frame - 1 == SNAP_SELFTEST) {
+				u64 t = svcGetSystemTick();
+				bool ok = snapDescribe(&gSnapTest.desc) && snapCopyOut(&gSnapTest.bytes);
+				SnapStats ss = snapStats();
+				playlogNote("snaptest: copied out at frame %d (%.1f ms) %s: %d statics %u bytes, %d blocks %u bytes, %d loaded; "
+				            "description %u bytes%s%s", SNAP_SELFTEST, (svcGetSystemTick() - t) / (float)CPU_TICKS_PER_MSEC,
+				            ok ? "OK" : "FAILED", ss.statics, (unsigned)ss.staticBytes, ss.heap, (unsigned)ss.heapBytes, ss.assets,
+				            (unsigned)gSnapTest.desc.size, snapRegistrationError() ? ": " : "",
+				            snapRegistrationError() ? snapRegistrationError() : "");
+				gSnapTest.phase = ok ? 1 : 4;
+				gSnapTest.n = 0;
+			} else if (gSnapTest.phase == 1) {
+				gSnapTest.print[gSnapTest.n++] = fp;
+				if (gSnapTest.n == SNAPTEST_FRAMES) {
+					gSnapTest.phase = 2;
+					needLoad = true; // (the same stage again)
+				}
+			} else if (gSnapTest.phase == 3) {
+				if (fp != gSnapTest.print[gSnapTest.at]) {
+					playlogNote("snaptest: DIFFERS at frame %d after the copy (fingerprint %08lx, before %08lx)", gSnapTest.at + 1,
+					            (unsigned long)fp, (unsigned long)gSnapTest.print[gSnapTest.at]);
+					gSnapTest.phase = 4;
+				} else if (++gSnapTest.at == gSnapTest.n) {
+					playlogNote("snaptest: all %d frames after the copy the same", gSnapTest.n);
+					gSnapTest.phase = 4;
+				}
+				if (gSnapTest.phase == 4)
+					playlogFlush();
+			}
+		}
+#endif
 		// (co-op: every NET_PRINT_EVERY frames, the game's fingerprint, checked against the other 3DS's)
 		if (coop && loaded && gNet.frame > 0 && (gNet.frame - 1) % NET_PRINT_EVERY == 0) {
 			netplayPrint(&gNet, gNet.frame - 1, coopFingerprint(scene));
@@ -7321,6 +7603,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	gAudioHooks = NULL;
 	gContextLoading = false;
 	audioExit();
+	snapAssetForget(attackBlob);
+	snapAssetForget(chars.blob);
+	snapAssetForget(coopControls);
+	snapAssetForget(gOpenCoop.controls);
+	// (a party made in this solo game: over with it; story mode's that a player joined goes on, on the world map)
+	if (!partyGame && partyState() != PARTY_OFFLINE && !(story && story->openedCoop))
+		partyLeave();
+	gOpenCoop.started = false;
 	free(attackBlob);
 	free(chars.blob);
 	gfxSet3D(false);
@@ -7575,7 +7865,7 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	}
 	Characters chars;
 	void* attackBlob = NULL;
-	AttackList attacks;
+	static AttackList attacks; // (static: the scenes and objects keep its address, the same on every 3DS)
 	if (!loadCharacters(&chars) || !loadAttacks(&attackBlob, &attacks)) {
 		free(chars.blob);
 		return aptMainLoop();
@@ -7826,6 +8116,8 @@ static bool runHowToPlay(C3D_RenderTarget* top, int difficulty, bool story)
 	gAudioHooks = NULL;
 	audioStopAll();
 	audioExit();
+	snapAssetForget(attackBlob);
+	snapAssetForget(chars.blob);
 	free(attackBlob);
 	free(chars.blob);
 	dataUseVideoMemory(false);

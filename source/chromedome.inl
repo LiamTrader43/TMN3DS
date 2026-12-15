@@ -43,7 +43,7 @@ static void cdSetPunchFlipped(Enemy* e, bool flipped)
 
 static void cdInit(Enemy* e, const AttackList* attacks, const AnimSet* pov)
 {
-	ChromeDomeState* cd = calloc(1, sizeof(ChromeDomeState));
+	ChromeDomeState* cd = SNAP_CALLOC(1, ChromeDomeState);
 	e->boss->cd = cd;
 	if (!cd)
 		return;

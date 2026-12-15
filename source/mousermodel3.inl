@@ -44,7 +44,7 @@ static const FlashAnim kMM3JumpAttackFlash = { 0.03f, FLASH_MODE_FLASH, 2, kMM3J
 
 static void mm3Init(Enemy* e, const AnimSet* set)
 {
-	e->mm3 = calloc(1, sizeof(MouserModel3State));
+	e->mm3 = SNAP_CALLOC(1, MouserModel3State);
 	if (e->mm3)
 		animatorInit(&e->mm3->arms, set); // (ArmObject: its owner's set)
 }

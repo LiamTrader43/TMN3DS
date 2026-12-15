@@ -1,4 +1,5 @@
 #include "character.h"
+#include "snapshot.h"
 #include "player.h"
 #include "enemy.h"
 #include "survival.h"
@@ -1093,7 +1094,7 @@ static HitEvent* addHit(Character* c)
 {
 	if (c->hitCount == c->hitCap) {
 		int cap = c->hitCap ? c->hitCap * 2 : 32;
-		HitEvent* h = realloc(c->hits, (size_t)cap * sizeof(HitEvent));
+		HitEvent* h = SNAP_REALLOC(c->hits, cap, HitEvent);
 		if (!h)
 			return NULL;
 		c->hits = h;

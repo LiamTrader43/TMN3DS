@@ -32,5 +32,7 @@ bool netlinkIsHost(void);
 int  netlinkOthers(void); // the other 3DSes connected now (-1: not in a network any more)
 // This 3DS's name in the network (its profile name)
 void netlinkOwnName(char* out, size_t size);
-// Its packets: to every other 3DS in the network, and the next one waiting
-NetLink netlinkLink(void);
+// Its packets: to every other 3DS in the network, and the next one waiting. Each kind of packet has its own link (by
+// its first four bytes, its magic): the lockstep's, the party's, a joining player's transfer, all read at once, each
+// getting only its own (the others' kept for them a while).
+NetLink netlinkLinkFor(uint32_t magic);

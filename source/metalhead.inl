@@ -22,7 +22,7 @@ typedef struct MetalheadState {
 
 static bool isMetalhead(const Enemy* e) { return e->boss && e->boss->mh; }
 bool enemyIsMetalhead(const Enemy* e) { return isMetalhead(e); }
-static void metalheadInit(Enemy* e) { e->boss->mh = calloc(1, sizeof(MetalheadState)); }
+static void metalheadInit(Enemy* e) { e->boss->mh = SNAP_CALLOC(1, MetalheadState); }
 static MetalheadState* MH(Enemy* e) { return e->boss->mh; }
 
 // Metalhead.Reset (after BossHenchman's)

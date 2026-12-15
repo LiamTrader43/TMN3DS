@@ -34,8 +34,8 @@ static bool isStatue(const Enemy* e) { return e->boss && e->boss->statue; }
 static void statueFree(Enemy* e)
 {
 	if (e->boss->statue)
-		free(e->boss->statue->layerAnims);
-	free(e->boss->statue);
+		SNAP_FREE(e->boss->statue->layerAnims);
+	SNAP_FREE(e->boss->statue);
 	e->boss->statue = NULL;
 }
 static StatueState* STS(Enemy* e) { return e->boss->statue; }
@@ -113,7 +113,7 @@ static void stFXSet(StatueState* st, const char* name)
 
 static void statueInit(Enemy* e, const AttackList* attacks, const AnimSet* fxSet)
 {
-	StatueState* st = calloc(1, sizeof(StatueState));
+	StatueState* st = SNAP_CALLOC(1, StatueState);
 	e->boss->statue = st;
 	if (!st)
 		return;
@@ -129,7 +129,7 @@ static void statueInit(Enemy* e, const AttackList* attacks, const AnimSet* fxSet
 	if (fxSet)
 		animatorInit(&st->specialFX, fxSet);
 	int n = set ? (int)set->hdr->animCount : 0;
-	st->layerAnims = malloc((size_t)(n > 0 ? n : 1) * 3 * sizeof(int));
+	st->layerAnims = SNAP_CALLOC((n > 0 ? n : 1) * 3, int);
 	for (int i = 0; st->layerAnims && i < n; i++) { // (_animationLayerInfos)
 		char buf[96];
 		const char* name = animString(set, set->anims[i].name);

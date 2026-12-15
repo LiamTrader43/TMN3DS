@@ -9,6 +9,12 @@ enum { WANDER_TOP, WANDER_MIDDLE, WANDER_BOTTOM };
 static bool  gWanderTokens[2][3];
 static float gWanderOffsets[3]; // WanderScreenOffsetPosition Top, Middle, Bottom (0: the defaults)
 
+void enemySnapStatics(void)
+{
+	SNAP_STATIC(gWanderTokens, bool);
+	SNAP_STATIC(gWanderOffsets, float);
+}
+
 void enemyResetWanderSpots(void)
 {
 	memset(gWanderTokens, 0, sizeof(gWanderTokens));

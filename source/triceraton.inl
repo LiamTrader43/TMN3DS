@@ -162,7 +162,7 @@ void enemyInitShield(Enemy* e, const AnimSet* set)
 {
 	if (!set || !F(e)->shieldAnimSet[0])
 		return;
-	e->shield = calloc(1, sizeof(EnforcerShield));
+	e->shield = SNAP_CALLOC(1, EnforcerShield);
 	animatorInit(&e->shield->anim, set);
 	e->shield->maxHP = F(e)->shieldHP;
 	e->shield->hp = e->shield->maxHP;

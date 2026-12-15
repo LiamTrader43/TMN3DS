@@ -8,6 +8,11 @@
 // there, in order, and the test also checks that each ported call site draws as often as the game's.
 // What the port can't run yet comes from the trace: the player and camera during cutscenes, and the
 // wave-blocking state of cutscene players and spawners.
+//
+// The snapshot (source/snapshot.h, joining a co-op game in progress): SCNSNAP=<frame> SCNSNAPFILE=<file> writes the whole
+// state after that frame (SCNSNAPEXIT=1: and stops there); SCNRESTORE=<file> loads the stage as usual, takes that state in
+// place of its own and goes on from the frame after, compared as ever (tools/snapshot/run_snaptest.sh). SCNSNAPDUMP=<dir>:
+// the program's statics as the snapshot left them (host.bin, join.bin; tools/snapshot/staticdiff.py compares them).
 #include <ctype.h>
 #include <math.h>
 #include <stdbool.h>
@@ -41,6 +46,7 @@
 #include "../../source/exotic.h"
 #include "../../source/howtoplay.h"
 #include "../../source/survival.h"
+#include "../../source/snapshot.h"
 
 static void* readAll(const char* path, size_t* size)
 {
@@ -589,6 +595,11 @@ static void loadStage(const char* path, CollisionMap* map, const float** camPath
 {
 	size_t size;
 	uint8_t* stg = readAll(path, &size);
+	static uint8_t* lastStg; // (a survival dimension's before: not the state's any more, as on the 3DS)
+	if (lastStg)
+		snapAssetForget(lastStg);
+	lastStg = stg;
+	snapAsset(path, stg, size); // (the camera's path and the playfield's map point into it)
 	const TstgHeader* h = (const TstgHeader*)stg;
 	if (h->magic != TSTG_MAGIC || h->version != TSTG_VERSION) {
 		fprintf(stderr, "%s: not a v%d stage\n", path, TSTG_VERSION);
@@ -640,6 +651,11 @@ static const AnimSet* loadSet(const char* romfs, const char* rel)
 		fprintf(stderr, "%s: bad animation set\n", path);
 		exit(2);
 	}
+	char key[160];
+	snprintf(key, sizeof(key), "set %s", rel);
+	snapAsset(key, &l->set, sizeof(l->set));
+	snprintf(key, sizeof(key), "file %s", rel);
+	snapAsset(key, blob, size);
 	return &l->set;
 }
 
@@ -707,9 +723,65 @@ static ParticleLibrary* gGrowParticles;
 
 // GameObjectPoolManager.AddPoolInternal for a pool that's run out: new copies of its first object, named on from
 // the pool's last (POOLED_<name>_<index>). (Projectiles, effects and particle effects: the pools seen running out.)
+static int growPoolIn(Scene* s, int pool, SceneObject** out, int count);
+
+static int byObject(const void* a, const void* b)
+{
+	uintptr_t x = (uintptr_t)*(SceneObject* const*)a, y = (uintptr_t)*(SceneObject* const*)b;
+	return x < y ? -1 : x > y;
+}
+
+// (a survival dimension switch: what the 3DS's levelFree frees of the level's objects and its pools' grown ones, freed
+// here too: their hit lists, bosses' parts, emitters, cutscene players' own; the objects' blocks are forgotten with the
+// load's tag)
+static void levelObjectsFree(Scene* s)
+{
+	int n = s->levelCount;
+	for (int i = 0; i < s->poolCount; i++)
+		n += s->pools[i].count;
+	SceneObject** all = malloc((size_t)(n ? n : 1) * sizeof(SceneObject*));
+	int k = 0;
+	for (int i = 0; i < s->levelCount; i++)
+		if (s->level[i])
+			all[k++] = s->level[i];
+	for (int i = 0; i < s->poolCount; i++)
+		for (int j = 0; j < s->pools[i].count; j++)
+			all[k++] = s->pools[i].objects[j];
+	qsort(all, (size_t)k, sizeof(all[0]), byObject);
+	for (int i = 0; i < k; i++) {
+		SceneObject* o = all[i];
+		if (i > 0 && all[i - 1] == o)
+			continue;
+		if (o->kind == OBJ_ENEMY) {
+			SNAP_FREE(((Enemy*)o)->c.hits);
+			((Enemy*)o)->c.hits = NULL;
+			enemyFreeBoss((Enemy*)o);
+		} else if (o->kind == OBJ_PROJECTILE) {
+			SNAP_FREE(((Projectile*)o)->c.hits);
+			((Projectile*)o)->c.hits = NULL;
+			projectileFree((Projectile*)o);
+		} else if (o->kind == OBJ_BREAKABLE) {
+			SNAP_FREE(((Breakable*)o)->c.hits);
+			((Breakable*)o)->c.hits = NULL;
+		} else if (o->kind == OBJ_PARTICLEFX) {
+			particleFXFree((ParticleFX*)o);
+		} else if (o->kind == OBJ_CUTSCENE) {
+			cutscenePlayerFree((CutscenePlayer*)o);
+		}
+	}
+	free(all);
+}
 static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 {
 	(void)ctx;
+	uint8_t was = snapSetTag(1); // (the level's, as the load's: forgotten at a survival dimension switch)
+	int made = growPoolIn(s, pool, out, count);
+	snapSetTag(was);
+	return made;
+}
+
+static int growPoolIn(Scene* s, int pool, SceneObject** out, int count)
+{
 	const LvlHeader* lh = (const LvlHeader*)gLvl;
 	const LvlPool* pd = (const LvlPool*)(gLvl + lh->poolsOffset) + pool;
 	const LvlObject* t = (const LvlObject*)(gLvl + lh->objectsOffset) + pd->firstObject;
@@ -722,19 +794,19 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 	int made = 0;
 	for (; made < count; made++) {
 		SceneObject* o = NULL;
-		char* name = malloc(base + 8);
+		char* name = SNAP_CALLOC(base + 8, char);
 		if (t->kind == LVL_OBJ_PROJECTILE) {
 			const LvlProjectile* data = (const LvlProjectile*)(gLvl + lh->projectilesOffset) + t->data;
-			Projectile* p = calloc(1, sizeof(Projectile));
+			Projectile* p = SNAP_CALLOC(1, Projectile);
 			if (p && name) {
 				projectileInit(p, data, t, loadSet(gRomfs, data->animSet), gGrowAttacks, gGrowParticles, s);
 				o = &p->c.obj;
 			} else {
-				free(p);
+				SNAP_FREE(p);
 			}
 		} else if (t->kind == LVL_OBJ_ENEMY) { // (co-op: more spawned than one player's pool has, Mother Mouser's mousers)
 			const LvlEnemy* data = (const LvlEnemy*)(gLvl + lh->enemiesOffset) + t->data;
-			Enemy* en = calloc(1, sizeof(Enemy));
+			Enemy* en = SNAP_CALLOC(1, Enemy);
 			if (en && name) {
 				enemyInit(en, data, t, loadSet(gRomfs, data->e.animSet),
 				          data->e.equipmentAnimSet[0] ? loadSet(gRomfs, data->e.equipmentAnimSet) : NULL,
@@ -748,29 +820,29 @@ static int growPool(Scene* s, int pool, SceneObject** out, int count, void* ctx)
 				}
 				o = &en->c.obj;
 			} else {
-				free(en);
+				SNAP_FREE(en);
 			}
 		} else if (t->kind == LVL_OBJ_FX) {
 			const LvlFX* data = (const LvlFX*)(gLvl + lh->fxOffset) + t->data;
-			FX* fx = calloc(1, sizeof(FX));
+			FX* fx = SNAP_CALLOC(1, FX);
 			if (fx && name) {
 				fxInit(fx, data, t, loadSet(gRomfs, data->animSet), s);
 				o = &fx->obj;
 			} else {
-				free(fx);
+				SNAP_FREE(fx);
 			}
 		} else {
 			const LvlParticleFX* data = (const LvlParticleFX*)(gLvl + lh->particleFXOffset) + t->data;
-			ParticleFX* pfx = calloc(1, sizeof(ParticleFX));
+			ParticleFX* pfx = SNAP_CALLOC(1, ParticleFX);
 			if (pfx && name) {
 				particleFXInit(pfx, data, t, gGrowParticles, s);
 				o = &pfx->obj;
 			} else {
-				free(pfx);
+				SNAP_FREE(pfx);
 			}
 		}
 		if (!o) {
-			free(name);
+			SNAP_FREE(name);
 			break;
 		}
 		snprintf(name, base + 8, "%.*s_%03d", (int)base, t->name, s->pools[pool].count + made);
@@ -1028,8 +1100,173 @@ static void printLevelCompleteInfo(const Scene* s)
 	}
 }
 
+// ---- Snapshot ----
+
+// (story mode: GameInfo.StartStage's challenges, their progress the stage's)
+static Challenges gChallenges;
+
+// (the arrays the loop reads, the snapshot turning them into the restored ones)
+typedef struct {
+	WaveProxy*  proxies;
+	Enemy*      enemies;
+	Breakable*  breakables;
+} LoadedArrays;
+static LoadedArrays gLoaded;
+
+// The test's own state at the snapshot (the extra block): the frame, the room, the cameras' targets, the draw queues' places
+typedef struct {
+	int  frame, room, hiddenNext, queueCount;
+	bool playerLive;
+	bool cameraTargetedBy[SCENE_MAX_PLAYERS];
+	// (survival: the dimension's level and stage the run's in, loaded before the state's taken in; the wave draws' count)
+	bool survival;
+	char lvl[256], stg[256];
+	long waveDraws;
+	int  lastWaveMti;
+} HarnessState;
+typedef struct {
+	char key[96];
+	int  next;
+} QueuePlace;
+
+static void snapRegisterTest(void)
+{
+	sceneSnapStatics();
+	SNAP_STATIC(gScenes, Scene);
+	SNAP_STATIC(gCams, StageCamera);
+	SNAP_STATIC(gCamObjs, CameraObject);
+	SNAP_STATIC(gMaps, CollisionMap);
+	SNAP_STATIC(gStage, StageRooms);
+	SNAP_STATIC(gPlayers, StagePlayer);
+	SNAP_STATIC(gLoaded, LoadedArrays);
+	SNAP_STATIC(gChallenges, Challenges);
+	SNAP_STATIC(gSurvInfo, SurvivalInfo);
+	SNAP_STATIC(gSurv, Survival);
+	SNAP_STATIC(gSurvRun, SurvivalContextRun);
+	SNAP_STATIC(gPlayerCanVote, bool);
+	// (this program's image: pointers into it, code and constants, are the same in every run of it: linked without ASLR)
+	extern char __ImageBase;
+	const uint8_t* pe = (const uint8_t*)&__ImageBase;
+	__asm__("" : "+r"(pe)); // (the whole image, not one char: no bounds warnings)
+	uint32_t nt = *(const uint32_t*)(pe + 0x3C);
+	uint32_t imageSize = *(const uint32_t*)(pe + nt + 24 + 56);
+	snapSetImage((uintptr_t)pe, (uintptr_t)pe + imageSize);
+}
+
+// (SCNSNAPDUMP) the program's .data and .bss, as they are
+static void snapDumpStatics(const char* path)
+{
+	extern char __ImageBase;
+	const uint8_t* pe = (const uint8_t*)&__ImageBase;
+	__asm__("" : "+r"(pe)); // (the whole image, not one char: no bounds warnings)
+	uint32_t nt = *(const uint32_t*)(pe + 0x3C);
+	uint16_t sections = *(const uint16_t*)(pe + nt + 6), optSize = *(const uint16_t*)(pe + nt + 20);
+	const uint8_t* sh = pe + nt + 24 + optSize;
+	FILE* f = fopen(path, "wb");
+	if (!f)
+		return;
+	for (int i = 0; i < sections; i++, sh += 40) {
+		if (strncmp((const char*)sh, ".data", 8) && strncmp((const char*)sh, ".bss", 8))
+			continue;
+		uint32_t size = *(const uint32_t*)(sh + 8), rva = *(const uint32_t*)(sh + 12);
+		uint64_t at = (uint64_t)(uintptr_t)(pe + rva);
+		fwrite(&at, 8, 1, f);
+		fwrite(&size, 4, 1, f);
+		fwrite(pe + rva, 1, size, f);
+	}
+	fclose(f);
+}
+
+static bool snapLoadAsset(void* ctx, const char* key)
+{
+	(void)ctx;
+	if (!strncmp(key, "set ", 4)) { // (a set the run had loaded by then, a pool grown, a cutscene's)
+		loadSet(gRomfs, key + 4);
+		return true;
+	}
+	return false;
+}
+
+static void snapWrite(int frame, int room, bool playerLive, const bool* targeted, bool survival, const char* lvl,
+                      const char* stg)
+{
+	size_t n = sizeof(HarnessState) + (size_t)gQueueCount * sizeof(QueuePlace);
+	uint8_t* extra = calloc(1, n);
+	HarnessState* h = (HarnessState*)extra;
+	h->frame = frame;
+	h->room = room;
+	h->hiddenNext = gHiddenNext;
+	h->queueCount = gQueueCount;
+	h->playerLive = playerLive;
+	memcpy(h->cameraTargetedBy, targeted, sizeof(h->cameraTargetedBy));
+	h->survival = survival;
+	snprintf(h->lvl, sizeof(h->lvl), "%s", lvl);
+	snprintf(h->stg, sizeof(h->stg), "%s", stg);
+	h->waveDraws = gWaveDraws;
+	h->lastWaveMti = gLastWaveMti;
+	QueuePlace* q = (QueuePlace*)(h + 1);
+	for (int i = 0; i < gQueueCount; i++) {
+		snprintf(q[i].key, sizeof(q[i].key), "%s", gQueues[i].key);
+		q[i].next = gQueues[i].next;
+	}
+	const char* path = getenv("SCNSNAPFILE") ? getenv("SCNSNAPFILE") : "snapshot.bin";
+	if (snapRegistrationError())
+		printf("  snapshot: %s\n", snapRegistrationError());
+	SnapStats st = snapStats();
+	if (!snapWriteFile(path, extra, n)) {
+		printf("snapshot at frame %d: can't write %s\n", frame, path);
+		exit(1);
+	}
+	printf("snapshot at frame %d: %d statics %zu bytes, %d blocks %zu bytes, %d loaded %zu bytes\n", frame, st.statics,
+	       st.staticBytes, st.heap, st.heapBytes, st.assets, st.assetBytes);
+	if (getenv("SCNSNAPDUMP")) {
+		char dump[512];
+		snprintf(dump, sizeof(dump), "%s/host.bin", getenv("SCNSNAPDUMP"));
+		snapDumpStatics(dump);
+	}
+	free(extra);
+}
+
+// Takes the snapshot's state in place of this run's; the test's own state back as it was then
+static void snapRestore(const char* path, HarnessState* out)
+{
+	// (other blocks first: this run's own come at other addresses than the host's)
+	for (int i = 0; i < 97; i++)
+		if (!malloc(64 + (size_t)i * 40))
+			break;
+	void* extra = NULL;
+	size_t n = 0;
+	if (!snapReadFile(path, snapLoadAsset, NULL, &extra, &n) || n < sizeof(HarnessState)) {
+		printf("restore from %s FAILED: %s\n", path, snapError() ? snapError() : "no test state");
+		exit(1);
+	}
+	sceneSnapRestored();
+	*out = *(HarnessState*)extra;
+	const QueuePlace* q = (const QueuePlace*)((HarnessState*)extra + 1);
+	for (int i = 0; i < out->queueCount; i++) {
+		SiteQueue* sq = queueFor(q[i].key, true);
+		if (sq)
+			sq->next = q[i].next;
+	}
+	gHiddenNext = out->hiddenNext;
+	SnapStats st = snapStats();
+	printf("restored frame %d from %s: %d pointers fixed (%d moved), %d kept\n", out->frame, path, st.pointersFixed,
+	       st.pointersMoved, st.pointersKept);
+	if (getenv("SCNSNAPDUMP")) {
+		char dump[512];
+		snprintf(dump, sizeof(dump), "%s/join.bin", getenv("SCNSNAPDUMP"));
+		snapDumpStatics(dump);
+	}
+	free(extra);
+}
+
 int main(int argc, char** argv)
 {
+	snapRegisterTest();
+	if (getenv("SCNRESTORE")) // (the joining run's memory laid out unlike the host's from the start)
+		for (int i = 0; i < 211; i++)
+			if (!malloc(24 + (size_t)(i * 7919) % 5000))
+				break;
 	gPlayerSetLoader = loadSetForCutscene; // (radical mode's flash)
 	gLevelCompleteInfoHook = printLevelCompleteInfo;
 	if (argc < 7) {
@@ -1052,10 +1289,26 @@ int main(int argc, char** argv)
 	// frame of the switch)
 	const char* lvlPath = argv[3];
 	const char* stgPath = argv[2];
+	static HarnessState peek; // (a survival snapshot's: its dimension's level and stage, loaded in place of the first's)
+	if (getenv("SCNRESTORE")) {
+		void* e = NULL;
+		size_t n = 0;
+		if (snapPeekExtra(getenv("SCNRESTORE"), &e, &n) && n >= sizeof(HarnessState)) {
+			peek = *(HarnessState*)e;
+			if (peek.survival) {
+				lvlPath = peek.lvl;
+				stgPath = peek.stg;
+			}
+		}
+		free(e);
+	}
 	static char nextLvlPath[512], nextStgPath[512];
 	int resumeFrame = -1;
 	bool traceLoaded = false;
 reload:;
+	// (a survival dimension's level: what's made from it forgotten at the next switch, as the 3DS frees it there; this
+	// harness keeps it in memory)
+	snapSetTag(1);
 	gInSetup = true; // (a next dimension's setup: the recording's draws of the switch, labeled as a setup's)
 	size_t size;
 	uint8_t* lvl = readAll(lvlPath, &size);
@@ -1070,6 +1323,11 @@ reload:;
 		lvl = d;
 		size = lzSize;
 	}
+	static uint8_t* lastLvl;
+	if (lastLvl)
+		snapAssetForget(lastLvl);
+	lastLvl = lvl;
+	snapAsset(lvlPath, lvl, size);
 	const LvlHeader* lh = (const LvlHeader*)lvl;
 	if (lh->magic != LVL_MAGIC) {
 		fprintf(stderr, "%s: not a level file\n", lvlPath);
@@ -1080,7 +1338,7 @@ reload:;
 	const LvlSurvival* sv = lh->survivalOffset ? (const LvlSurvival*)(lvl + lh->survivalOffset) : NULL;
 	bool survival = sv != NULL;
 	const LvlSurvivalPortal* survPortalData = (const LvlSurvivalPortal*)(lvl + lh->survivalPortalsOffset);
-	SurvivalPortal* survPortals = calloc(lh->survivalPortalCount ? lh->survivalPortalCount : 1, sizeof(SurvivalPortal));
+	SurvivalPortal* survPortals = SNAP_CALLOC(lh->survivalPortalCount ? lh->survivalPortalCount : 1, SurvivalPortal);
 	// (SCNSTORY=1: a story mode game, as the game's GameMode: the level given its story mode export)
 	bool story = getenv("SCNSTORY") && atoi(getenv("SCNSTORY"));
 	const LvlEnemy* enemies = (const LvlEnemy*)(lvl + lh->enemiesOffset);
@@ -1097,10 +1355,13 @@ reload:;
 	char path[512];
 	snprintf(path, sizeof(path), "%s/attacks.bin", romfs);
 	uint8_t* atk = readAll(path, &size);
-	AttackList attacks = { (const AttackStats*)(atk + 12), (int)((const uint32_t*)atk)[2] };
+	snapAsset("attacks.bin", atk, size);
+	static AttackList attacks; // (static: the scenes and objects keep its address, the same in every run)
+	attacks = (AttackList){ (const AttackStats*)(atk + 12), (int)((const uint32_t*)atk)[2] };
 
 	snprintf(path, sizeof(path), "%s/characters.bin", romfs);
 	uint8_t* chars = readAll(path, &size);
+	snapAsset("characters.bin", chars, size);
 	const TchrHeader* ch = (const TchrHeader*)chars;
 	const TchrCharacter* chr = NULL;
 	for (int i = 0; i < ch->count; i++)
@@ -1138,17 +1399,19 @@ reload:;
 		loadStage(stagePath, &gMaps[rm], &camPath, &pathCount, &camX, &camY);
 		cameraInit(&gCams[rm], camPath, pathCount, (float)(gMaps[rm].width * gMaps[rm].tileSize),
 		           (float)(gMaps[rm].height * gMaps[rm].tileSize), camX, camY);
+		if (resumeFrame >= 0) // (a survival dimension switch: the scene before's lists freed, as the 3DS does)
+			sceneFree(&gScenes[rm]);
 		sceneInit(&gScenes[rm], &gCams[rm], &gMaps[rm], &attacks);
 		if (getenv("SCNDIFF")) // (0 easy, 1 normal, 2 hard)
 			gScenes[rm].difficulty = atoi(getenv("SCNDIFF"));
 		gScenes[rm].story = story;
 	}
 	// (story mode: GameInfo.StartStage's challenges, the difficulty's, none completed before: a fresh save)
-	static Challenges challenges;
+	Challenges* challengesOf = &gChallenges; // (the run's: the snapshot copies them)
 	if (story) {
-		challengesStart(&challenges, &gSettings, getenv("SCNDIFF") ? atoi(getenv("SCNDIFF")) : 1, NULL);
+		challengesStart(challengesOf, &gSettings, getenv("SCNDIFF") ? atoi(getenv("SCNDIFF")) : 1, NULL);
 		for (int rm = 0; rm < gRoomCount; rm++)
-			gScenes[rm].challenges = &challenges;
+			gScenes[rm].challenges = challengesOf;
 	}
 	int room = 0;
 	Scene* sc = &gScenes[0];
@@ -1165,38 +1428,38 @@ reload:;
 	gGrabEscapeMash = !(getenv("SCNGRABHOLD") && atoi(getenv("SCNGRABHOLD")));
 	const LvlSpawner* spawnerData = (const LvlSpawner*)(lvl + lh->spawnersOffset);
 	const LvlPool* poolData = (const LvlPool*)(lvl + lh->poolsOffset);
-	AnimatedSpawner* spawners = calloc(lh->spawnerCount ? lh->spawnerCount : 1, sizeof(AnimatedSpawner));
-	Enemy* enemyObjs = calloc(lh->enemyCount, sizeof(Enemy));
+	AnimatedSpawner* spawners = SNAP_CALLOC(lh->spawnerCount ? lh->spawnerCount : 1, AnimatedSpawner);
+	Enemy* enemyObjs = SNAP_CALLOC(lh->enemyCount, Enemy);
 	const LvlProjectile* projData = (const LvlProjectile*)(lvl + lh->projectilesOffset);
-	Projectile* projObjs = calloc(lh->projectileCount ? lh->projectileCount : 1, sizeof(Projectile));
+	Projectile* projObjs = SNAP_CALLOC(lh->projectileCount ? lh->projectileCount : 1, Projectile);
 	const LvlBreakable* brkData = (const LvlBreakable*)(lvl + lh->breakablesOffset);
-	Breakable* brkObjs = calloc(lh->breakableCount ? lh->breakableCount : 1, sizeof(Breakable));
-	CamBlock* blockObjs = calloc(lh->camBlockCount, sizeof(CamBlock));
+	Breakable* brkObjs = SNAP_CALLOC(lh->breakableCount ? lh->breakableCount : 1, Breakable);
+	CamBlock* blockObjs = SNAP_CALLOC(lh->camBlockCount, CamBlock);
 	const LvlTrigger3D* trigData = (const LvlTrigger3D*)(lvl + lh->trigger3DsOffset);
-	Trigger3D* triggers = calloc(lh->trigger3DCount ? lh->trigger3DCount : 1, sizeof(Trigger3D));
+	Trigger3D* triggers = SNAP_CALLOC(lh->trigger3DCount ? lh->trigger3DCount : 1, Trigger3D);
 	const LvlFX* fxData = (const LvlFX*)(lvl + lh->fxOffset);
-	FX* fxObjs = calloc(lh->fxCount ? lh->fxCount : 1, sizeof(FX));
+	FX* fxObjs = SNAP_CALLOC(lh->fxCount ? lh->fxCount : 1, FX);
 	const LvlBasicAnim* basicData = (const LvlBasicAnim*)(lvl + lh->basicAnimsOffset);
-	BasicAnim* basicObjs = calloc(lh->basicAnimCount ? lh->basicAnimCount : 1, sizeof(BasicAnim));
+	BasicAnim* basicObjs = SNAP_CALLOC(lh->basicAnimCount ? lh->basicAnimCount : 1, BasicAnim);
 	const LvlTexture* textureData = (const LvlTexture*)(lvl + lh->texturesOffset);
-	TextureObject* textureObjs = calloc(lh->textureCount ? lh->textureCount : 1, sizeof(TextureObject));
+	TextureObject* textureObjs = SNAP_CALLOC(lh->textureCount ? lh->textureCount : 1, TextureObject);
 	const LvlPickup* pickupData = (const LvlPickup*)(lvl + lh->pickupsOffset);
-	Pickup* pickupObjs = calloc(lh->pickupCount ? lh->pickupCount : 1, sizeof(Pickup));
+	Pickup* pickupObjs = SNAP_CALLOC(lh->pickupCount ? lh->pickupCount : 1, Pickup);
 	int balloonCoordCount = 0;
 	for (int i = 0; i < nall; i++)
 		balloonCoordCount += objs[i].kind == LVL_OBJ_BALLOON_COORDINATOR;
-	BalloonCoordinator* balloonCoords = calloc(balloonCoordCount ? balloonCoordCount : 1, sizeof(BalloonCoordinator));
+	BalloonCoordinator* balloonCoords = SNAP_CALLOC(balloonCoordCount ? balloonCoordCount : 1, BalloonCoordinator);
 	balloonCoordCount = 0;
 	const LvlExotic* exoticData = (const LvlExotic*)(lvl + lh->exoticsOffset);
-	LeatherheadTrap* traps = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(LeatherheadTrap));
-	FrogCoaster* coasters = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FrogCoaster));
-	VacuumPortal* portals = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(VacuumPortal));
-	MouserFactory* factories = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(MouserFactory));
-	FireLinkParticle* fireLinks = calloc(lh->exoticCount ? lh->exoticCount : 1, sizeof(FireLinkParticle));
+	LeatherheadTrap* traps = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, LeatherheadTrap);
+	FrogCoaster* coasters = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, FrogCoaster);
+	VacuumPortal* portals = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, VacuumPortal);
+	MouserFactory* factories = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, MouserFactory);
+	FireLinkParticle* fireLinks = SNAP_CALLOC(lh->exoticCount ? lh->exoticCount : 1, FireLinkParticle);
 	const LvlSpawnCoordinator* coordData = (const LvlSpawnCoordinator*)(lvl + lh->spawnCoordinatorsOffset);
-	SpawnCoordinator* coordObjs = calloc(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, sizeof(SpawnCoordinator));
+	SpawnCoordinator* coordObjs = SNAP_CALLOC(lh->spawnCoordinatorCount ? lh->spawnCoordinatorCount : 1, SpawnCoordinator);
 	const LvlHazard* hazardData = (const LvlHazard*)(lvl + lh->hazardsOffset);
-	Hazard* hazardObjs = calloc(lh->hazardCount ? lh->hazardCount : 1, sizeof(Hazard));
+	Hazard* hazardObjs = SNAP_CALLOC(lh->hazardCount ? lh->hazardCount : 1, Hazard);
 	gRomfs = romfs;
 	CutsceneLibrary cutsceneLib = {
 		(const LvlCutscene*)(lvl + lh->cutscenesOffset), (const LvlCutsceneCast*)(lvl + lh->cutsceneCastsOffset),
@@ -1204,9 +1467,9 @@ reload:;
 		(const LvlCutsceneVO*)(lvl + lh->cutsceneVOsOffset),
 	};
 	const LvlCutscenePlayer* cutscenePlayerData = (const LvlCutscenePlayer*)(lvl + lh->cutscenePlayersOffset);
-	CutscenePlayer* cutscenePlayers = calloc(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, sizeof(CutscenePlayer));
+	CutscenePlayer* cutscenePlayers = SNAP_CALLOC(lh->cutscenePlayerCount ? lh->cutscenePlayerCount : 1, CutscenePlayer);
 	const LvlParticleFX* pfxData = (const LvlParticleFX*)(lvl + lh->particleFXOffset);
-	ParticleFX* pfxObjs = calloc(lh->particleFXCount ? lh->particleFXCount : 1, sizeof(ParticleFX));
+	ParticleFX* pfxObjs = SNAP_CALLOC(lh->particleFXCount ? lh->particleFXCount : 1, ParticleFX);
 	static ParticleLibrary plib;
 	plib.projects = (const LvlParticleProject*)(lvl + lh->particleProjectsOffset);
 	plib.emitterInstances = (const LvlEmitterInstance*)(lvl + lh->emitterInstancesOffset);
@@ -1218,8 +1481,8 @@ reload:;
 		if (plib.particlePatterns[i].animSet[0])
 			patternSets[i] = loadSet(romfs, plib.particlePatterns[i].animSet);
 	plib.patternSets = patternSets;
-	WaveProxy* proxies = calloc((size_t)nobj, sizeof(WaveProxy));
-	Bumper* bumpers = calloc((size_t)nobj, sizeof(Bumper));
+	WaveProxy* proxies = SNAP_CALLOC((size_t)nobj, WaveProxy);
+	Bumper* bumpers = SNAP_CALLOC((size_t)nobj, Bumper);
 	// The boards (VehicleSpawner.Init and the riding enemies' classes load them)
 	vehicleSetAnimSet(VEHICLE_CHEAPSKATE_FOOT, loadSet(romfs, "anim/Objects/FootBoard/FootBoard.anm"));
 	vehicleSetAnimSet(VEHICLE_CHEAPSKATE_PLAYER, loadSet(romfs, "anim/Objects/Cheapskate/Cheapskate.anm"));
@@ -1238,12 +1501,12 @@ reload:;
 		gScenes[0].hudTickInFreezeFrame = true; // (HowToPlay.IgnoreFreezeFrame)
 		gScenes[0].plainCamera = true; // (its GameCamera2d)
 	}
-	AutoScroll* autoScrolls = calloc(lh->autoScrollCount + 1, sizeof(AutoScroll));
-	Sequencer* sequencers = calloc(lh->sequencerCount + 1, sizeof(Sequencer));
-	Arrangement* arrangements = calloc(lh->arrangementCount + 1, sizeof(Arrangement));
-	VehicleSpawner* vehicleSpawners = calloc(lh->vehicleSpawnerCount + 1, sizeof(VehicleSpawner));
-	StaticHazard* staticHazards = calloc(lh->staticHazardCount + 1, sizeof(StaticHazard));
-	RoomExit* roomExits = calloc(lh->roomExitCount + 1, sizeof(RoomExit));
+	AutoScroll* autoScrolls = SNAP_CALLOC(lh->autoScrollCount + 1, AutoScroll);
+	Sequencer* sequencers = SNAP_CALLOC(lh->sequencerCount + 1, Sequencer);
+	Arrangement* arrangements = SNAP_CALLOC(lh->arrangementCount + 1, Arrangement);
+	VehicleSpawner* vehicleSpawners = SNAP_CALLOC(lh->vehicleSpawnerCount + 1, VehicleSpawner);
+	StaticHazard* staticHazards = SNAP_CALLOC(lh->staticHazardCount + 1, StaticHazard);
+	RoomExit* roomExits = SNAP_CALLOC(lh->roomExitCount + 1, RoomExit);
 	// Each room's objects into its scene, then the pools' (made in the first room's: spawned, they join the current one)
 	for (int i = 0; i < nall; i++) {
 		const LvlObject* o = &objs[i];
@@ -1306,7 +1569,7 @@ reload:;
 		} else if (o->kind == LVL_OBJ_STATIC_HAZARD) {
 			const LvlStaticHazard* hd = (const LvlStaticHazard*)(lvl + lh->staticHazardsOffset) + o->data;
 			if (hd->isBaxterLaser)
-				baxterLaserInit(calloc(1, sizeof(BaxterLaser)), hd, o, loadSet(romfs, hd->animSet), sc);
+				baxterLaserInit(SNAP_CALLOC(1, BaxterLaser), hd, o, loadSet(romfs, hd->animSet), sc);
 			else
 				staticHazardInit(&staticHazards[o->data], hd, o, loadSet(romfs, hd->animSet), &attacks, sc);
 		} else if (o->kind == LVL_OBJ_VEHICLE_SPAWNER) {
@@ -1376,6 +1639,7 @@ reload:;
 	}
 	gGrowAttacks = &attacks;
 	gGrowParticles = &plib;
+	gLoaded = (LoadedArrays){ proxies, enemyObjs, brkObjs };
 	// CameraBlockSequencer.Init: its blocks (all of them in its scene by now)
 	for (int rm = 0; rm < gRoomCount; rm++)
 		for (int i = gRoomFirst[rm]; i < gRoomFirst[rm] + gRoomObjects[rm]; i++)
@@ -1433,6 +1697,8 @@ reload:;
 			survivalInfoStart(&gSurvInfo, sv, getenv("SCNWAVESEED") ? atoi(getenv("SCNWAVESEED")) : 1,
 			                  getenv("SCNDIMENSION") && getenv("SCNDIMENSION")[0] ? sv->dimension : -1,
 			                  getenv("SCNSKIPLEVEL") ? atoi(getenv("SCNSKIPLEVEL")) : 0); // (SurvivalInfo.SkipToLevel)
+		if (getenv("SCNRESTORE") && peek.survival) // (restoring: the run's state comes with the snapshot)
+			gSurvInfo.currentDimension = sv->dimension;
 		if (gSurvInfo.currentDimension != sv->dimension) {
 			fprintf(stderr, "the run starts in dimension %d, the level is %d\n", gSurvInfo.currentDimension, sv->dimension);
 			return 2;
@@ -1511,7 +1777,28 @@ reload:;
 		gPlayers[i].livesSet = false; // (SCNLIVES: again in a next dimension's run, as before co-op)
 	}
 	bool cameraTargetedBy[SCENE_MAX_PLAYERS] = { false };
-	for (int f = resumeFrame >= 0 ? resumeFrame : 0; f < frames; f++) {
+	int firstFrame = resumeFrame >= 0 ? resumeFrame : 0;
+	snapSetTag(0);
+	if (getenv("SCNRESTORE") && resumeFrame < 0) {
+		if (htp) {
+			printf("SCNRESTORE: not for How To Play runs\n");
+			return 2;
+		}
+		HarnessState hs;
+		snapRestore(getenv("SCNRESTORE"), &hs);
+		proxies = gLoaded.proxies;
+		enemyObjs = gLoaded.enemies;
+		brkObjs = gLoaded.breakables;
+		room = hs.room;
+		sc = &gScenes[room], cm = &gCams[room], co = &gCamObjs[room], mp = &gMaps[room];
+		playerLive = hs.playerLive;
+		memcpy(cameraTargetedBy, hs.cameraTargetedBy, sizeof(cameraTargetedBy));
+		gWaveDraws = hs.waveDraws;
+		gLastWaveMti = hs.lastWaveMti;
+		firstFrame = hs.frame + 1;
+	}
+	int snapAt = getenv("SCNSNAP") ? atoi(getenv("SCNSNAP")) : -1;
+	for (int f = firstFrame; f < frames; f++) {
 		gFrame = f;
 		{
 			extern int gSurvivalDebugFrame;
@@ -1591,6 +1878,8 @@ reload:;
 				lvlPath = nextLvlPath;
 				stgPath = nextStgPath;
 				resumeFrame = f;
+				levelObjectsFree(sc);
+				snapForgetTagged(1);
 				goto reload;
 			}
 			if (fr == SURVIVAL_FRAME_TICK) {
@@ -2068,6 +2357,11 @@ reload:;
 		if (bad) {
 			printf("FAIL at frame %d of %d\n", f, frames);
 			return 1;
+		}
+		if (f == snapAt) {
+			snapWrite(f, room, playerLive, cameraTargetedBy, survival, lvlPath, stgPath);
+			if (getenv("SCNSNAPEXIT") && atoi(getenv("SCNSNAPEXIT")))
+				return 0;
 		}
 	}
 	if (sc->levelCompleted)

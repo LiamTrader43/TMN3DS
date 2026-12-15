@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "camera.h"
+#include "snapshot.h"
 #include "combat.h"
 #include "physics.h"
 #include "random.h"
@@ -125,8 +126,10 @@ struct SceneObject {
 #else
 #define CACHE_ALIGNED
 #endif
-// calloc for an array of scene objects, the first on a cache line on the 3DS (freed with free)
-void* sceneObjectsAlloc(size_t count, size_t size);
+// calloc for an array of scene objects, the first on a cache line on the 3DS (freed with SNAP_FREE): registered with the
+// snapshot as count of the type named
+void* sceneObjectsAlloc(size_t count, size_t size, const char* type);
+#define SCENE_OBJECTS_ALLOC(n, T) ((T*)sceneObjectsAlloc((n), sizeof(T), #T))
 
 // Objects with a body and boxes (a Character underneath).
 static inline bool sceneHasBody(const SceneObject* o)
@@ -355,6 +358,11 @@ static inline ObjectKind sceneKindAt(const Scene* s, int i) { return (ObjectKind
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks);
 void sceneFree(Scene* s);
+// The snapshot (snapshot.h): the shared game logic's statics registered (once, at start), and its speed-only caches emptied
+// after the state was copied in (what they keep is keyed by objects' addresses)
+void sceneSnapStatics(void);
+void sceneSnapRestored(void);
+void sceneSnapCachesClear(void); // (the caches alone: a copy given up halfway, snapApplyAbort)
 void sceneAdd(Scene* s, SceneObject* o);
 // Scene2d.AddGameObject of an object not saved with the stage (a SelfTriggerHazard's trigger): at the list's end.
 void sceneAddTransient(Scene* s, SceneObject* o);

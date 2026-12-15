@@ -18,7 +18,7 @@ static TraagState* TG(Enemy* e) { return e->boss->traag; }
 
 static void traagInit(Enemy* e, const AttackList* attacks)
 {
-	TraagState* t = calloc(1, sizeof(TraagState));
+	TraagState* t = SNAP_CALLOC(1, TraagState);
 	e->boss->traag = t;
 	if (t)
 		t->shootAttack = attackAt(attacks, BD(e)->traagShootAttack);

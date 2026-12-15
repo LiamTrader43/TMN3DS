@@ -1,4 +1,5 @@
 #include "combat.h"
+#include "snapshot.h"
 
 #include <math.h>
 #include <string.h>
@@ -24,6 +25,8 @@ const AttackStats* attackAt(const AttackList* list, int index)
 
 // DamageInfo._nextAttackID: one counter for every attack in the game.
 static int32_t nextAttackId = 1;
+
+void combatSnapStatics(void) { SNAP_STATIC(nextAttackId, int32_t); }
 
 static int32_t newAttackId(void)
 {

@@ -139,6 +139,12 @@ typedef struct {
 	const char* character;
 	int         palette, powerLevel;
 	bool        survival;   // survival mode's (Quit Run, its warning; no difficulty shown)
+	// The multiplayer dash (MainHUD's paused MultiDash, the pause this 3DS's player's): Y's Party Up, the game open to
+	// another 3DS joining it as it goes (an arcade game with no other player in it). The player's character (its
+	// animation set's path) and palette, as the party shows them.
+	bool        partyUp;
+	const char* animSet;
+	int         heroPalette;
 } PauseInfo;
 enum { PAUSE_OPEN, PAUSE_RESUME, PAUSE_QUIT, PAUSE_DEBUG, PAUSE_MAP };
 // (info: the mode's layout and the story's power level icon, loaded with it)
@@ -245,6 +251,8 @@ void lairReset(void);
 bool lairOpen(const LairInfo* info, bool lockDojo);
 // Whether a character of that internal name is there (CharacterManager.GetCharacterIndexByInternalName)
 bool frontendIsCharacter(const char* internalName);
+// A front end hero's animation folder (anim/Players/<it>/: a party member's hero, joining a game as it goes)
+const char* frontendHeroAnimProject(int hero);
 // CharacterInfo.MenuColor (RGBA) of the character of that internal or animation project name; false if none
 bool frontendCharMenuColor(const char* name, uint8_t rgba[4]);
 // NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a

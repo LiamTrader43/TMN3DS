@@ -17,7 +17,7 @@ static bool isBlimp(const Enemy* e) { return e->data->e.kind == ENEMY_FOOT_BLIMP
 // FootBlimp.Init: never pushed back
 static void blimpInit(Enemy* e)
 {
-	e->blimp = calloc(1, sizeof(BlimpState));
+	e->blimp = SNAP_CALLOC(1, BlimpState);
 	e->c.canBePushedBack = false;
 }
 

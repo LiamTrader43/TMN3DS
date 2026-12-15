@@ -8,9 +8,11 @@
 # recording was made with: SCNLIVES=99 for the l99/d recordings, SCNSEED its seed (the number in its name: l99 3,
 # s5 5, np4 4, ...), SCNNP=1 for the np recordings, SCNDIFF for the difficulty ones (d0 easy, d2 hard).
 # Needs the CLion MinGW gcc on PATH (tools/scene_test/run.sh builds scene_test.exe).
+# SCN_JOBS_ONLY=1: only lists the runs ("<name>|<env> <command>"), with SCN_EXE in place of scene_test.exe.
 cd "$(dirname "$0")/../.."
 export PATH="/c/Program Files/JetBrains/CLion 2025.2.4/bin/mingw/bin:$PATH"
-[ -x tools/scene_test/scene_test.exe ] || bash tools/scene_test/run.sh > /dev/null || exit 1
+[ -n "$SCN_JOBS_ONLY" ] || [ -x tools/scene_test/scene_test.exe ] || bash tools/scene_test/run.sh > /dev/null || exit 1
+exe=${SCN_EXE:-tools/scene_test/scene_test.exe}
 filter="${1:-}"
 jobs=$(mktemp)
 for scn in extracted/scene/Stage_*.scn; do
@@ -43,7 +45,7 @@ for scn in extracted/scene/Stage_*.scn; do
 		s3c) env="SCNSEED=3" ;;
 		s*) env="SCNSEED=${name#s}" ;;
 	esac
-	echo "$base|$env tools/scene_test/scene_test.exe romfs $stg romfs/level/$lvl.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
+	echo "$base|$env $exe romfs $stg romfs/level/$lvl.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
 done
 # The How To Play demo (TMNTExtract howtoplay, seed 1): HowToPlay_a1 in arcade mode, HowToPlay_s1 in story mode,
 # HowToPlay_s1pl6 in story mode with a played save (every hero at power level 6, score 1166: SCNPL, SCNSCORE)
@@ -53,7 +55,12 @@ for base in HowToPlay_a1 HowToPlay_s1 HowToPlay_s1pl6; do
 	env=""
 	[ "$base" = HowToPlay_s1 ] && env="SCNSTORY=1"
 	[ "$base" = HowToPlay_s1pl6 ] && env="SCNSTORY=1 SCNPL=6 SCNSCORE=1166"
-	echo "$base|$env tools/scene_test/scene_test.exe romfs romfs/stage/HowToPlay.stg romfs/level/HowToPlay.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
+	echo "$base|$env $exe romfs romfs/stage/HowToPlay.stg romfs/level/HowToPlay.lvl Leo extracted/scene/$base.scn extracted/scene/$base.rng" >> "$jobs"
 done
+if [ -n "$SCN_JOBS_ONLY" ]; then
+	cat "$jobs"
+	rm -f "$jobs"
+	exit 0
+fi
 xargs -P 8 -I{} sh -c 'line="{}"; name=${line%%|*}; cmd=${line#*|}; echo "$name: $(eval env $cmd 2>&1 | tail -1)"' < "$jobs"
 rm -f "$jobs"

@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "fx.h"
+#include "snapshot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -183,6 +184,12 @@ static RandomizedFX gRandomizedFX[SCENE_MAX_RANDOMIZED_FX];
 static int          gRandomizedFXCount;
 
 void fxForgetRandomized(void) { gRandomizedFXCount = 0; }
+
+void fxSnapStatics(void)
+{
+	SNAP_STATIC(gRandomizedFX, RandomizedFX);
+	SNAP_STATIC(gRandomizedFXCount, int);
+}
 
 const char* sceneSelectRandomizedFX(Scene* s, const LvlPathList* list)
 {

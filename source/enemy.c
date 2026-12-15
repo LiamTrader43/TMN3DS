@@ -1,4 +1,5 @@
 #include "enemy.h"
+#include "snapshot.h"
 #include "survival.h"
 #include "spawncoord.h"
 

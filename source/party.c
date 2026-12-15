@@ -8,7 +8,7 @@
 #include "playlog.h"
 
 #define PARTY_MAGIC    0x4C4E4D54u       // "TMNL"
-#define COOP_BUILD     TMN_VERSION " c8" // (raised when what the 3DSes send each other, or the game they play in step, changes)
+#define COOP_BUILD     TMN_VERSION " c11" // (raised when what the 3DSes send each other, or the game they play in step, changes)
 #define MSG_STATE      1                 // a member's panel, sent every update
 #define MSG_START      2                 // the host's game: every member starts it
 #define MSG_KICK       3                 // the host's: leave the party
@@ -20,6 +20,7 @@
 #define SILENT_MS      5000              // (the other 3DS gone, nothing heard for this long)
 #define FIRST_MS       10000             // (joined, or joined by one: this long for its first news)
 #define START_WAIT_MS  3000              // (the host waits this long for the other to answer its start)
+#define HOLD_MS        90000             // (the host's said its game stops a while (a load): its silence allowed this long)
 #define BEACON_EVERY   30                // updates between the beacon's changes
 #define KICK_UPDATES   20                // (a kicked guest's told for this many updates, then put out)
 #define LEAVE_WAIT_NS  80000000LL        // (the last packets' time to go out before the network's left)
@@ -39,6 +40,10 @@ typedef struct {
 	uint8_t  skipToLevel, survivalIntro; // (survival) a start's: the host's dimension skip, its story intro to play
 	uint32_t saveSize, saveCrc;     // (story) this 3DS's save, as it sends it
 	uint32_t saveGotCrc, saveGot;   // (story) the pieces it has of the other's (the one with that check)
+	uint8_t  joining, stage;        // (a start's: joining the host's game as it goes, at its stage...)
+	uint8_t  hold;                  // (the host's state: its game's stopping a while, partyHold)
+	uint8_t  note;                  // (a kick's: why, PARTY_NOTE_*; 0: kicked)
+	uint32_t session, mapVisits;    // (...the lockstep's next number there, story mode's world map visits so far)
 } PartyMsg;
 
 // A piece of a member's save (story mode)
@@ -53,7 +58,7 @@ typedef struct {
 // What the host's beacon says of its party (NETLINK_APPDATA bytes at most)
 typedef struct {
 	uint32_t magic, build, dataHash;
-	uint8_t  difficulty, members, playing, pad;
+	uint8_t  difficulty, members, playing, pad; // (playing: 1 its game's started, 2 and a place is free in it; pad: the mode)
 	uint8_t  hero[PARTY_MAX], palette[PARTY_MAX];
 } PartyBeacon;
 _Static_assert(sizeof(PartyBeacon) <= NETLINK_APPDATA, "PartyBeacon must fit the beacon");
@@ -77,6 +82,8 @@ static struct {
 	int           state, note;
 	bool          wirelessOn;  // (a job's turned it on: to be turned off)
 	bool          host, searching, starting, started;
+	bool          joinable;    // (the host's game as it goes: a place free)
+	bool          joinAnswered;
 	uint32_t      dataHash, build;
 	int           difficulty;
 	PartyFound    found[PARTY_MAX_FOUND];
@@ -85,8 +92,11 @@ static struct {
 	PlayerControls own, theirs;
 	uint32_t      heardMs, startMs, startGen;
 	uint32_t      graceMs;     // (silence allowed till then: back from a game, the other's still loading its menus)
+	bool          held;        // (the host's: a hold said, the guest's news from the next update on)
+	bool          holding;     // (the guest's: graceMs the host's hold's)
 	int           others;      // (the host's: the 3DSes in its network, as last seen)
 	int           kicking;     // (the host's: the updates left of KICK_UPDATES)
+	int           kickNote;    // (...and the note it gives, PARTY_NOTE_KICKED or PARTY_NOTE_CLOSED)
 	PartyMsg      startMsg;
 	PartyGame     game;
 	int           beaconIn;
@@ -238,6 +248,8 @@ static void offline(int note)
 {
 	P.state = PARTY_OFFLINE;
 	P.starting = P.started = P.searching = false;
+	P.joinable = P.joinAnswered = false;
+	P.held = P.holding = false;
 	setHost(true);
 	clearMember(1);
 	if (note != PARTY_NOTE_NONE)
@@ -263,7 +275,8 @@ int partyDifficulty(void) { return P.difficulty; }
 
 static PartyBeacon beaconNow(bool playing)
 {
-	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), playing, (uint8_t)P.mode,
+	uint8_t play = playing ? (P.joinable && !P.members[1].here ? 2 : 1) : 0;
+	PartyBeacon b = { PARTY_MAGIC, P.build, P.dataHash, (uint8_t)P.difficulty, (uint8_t)partyCount(), play, (uint8_t)P.mode,
 	                  { 0 }, { 0 } };
 	for (int k = 0; k < PARTY_MAX; k++) {
 		const PartyMember* m = &P.members[k];
@@ -314,7 +327,7 @@ bool partyJoin(int i)
 	if (P.state != PARTY_OFFLINE || P.searching || P.busy || i < 0 || i >= P.foundCount)
 		return false;
 	const PartyFound* f = &P.found[i];
-	if (!f->same || f->playing || f->members >= PARTY_MAX) {
+	if (!f->same || (f->playing && !f->joinable) || f->members >= PARTY_MAX) {
 		P.note = !f->same ? PARTY_NOTE_VERSION : PARTY_NOTE_FULL;
 		return false;
 	}
@@ -359,7 +372,7 @@ static void fillMsg(PartyMsg* m, int kind)
 
 static void sendMsg(const PartyMsg* m)
 {
-	NetLink link = netlinkLink();
+	NetLink link = netlinkLinkFor(PARTY_MAGIC);
 	link.send(link.ctx, m, sizeof(*m));
 }
 
@@ -384,6 +397,18 @@ void partyKick(void)
 		return;
 	clearMember(1);
 	P.kicking = KICK_UPDATES;
+	P.kickNote = PARTY_NOTE_KICKED;
+}
+
+void partyTurnAway(void)
+{
+	if (P.state != PARTY_ONLINE || !P.host || !P.members[1].here || P.kicking || P.busy)
+		return;
+	playlogNote("party: the game's closed to joining: the guest sent away");
+	clearMember(1);
+	P.starting = P.joinAnswered = false;
+	P.kicking = KICK_UPDATES;
+	P.kickNote = PARTY_NOTE_CLOSED;
 }
 
 void partySetOwn(int hero, int selected, int palette, bool ready, const PlayerControls* controls)
@@ -435,6 +460,7 @@ static void readFound(void)
 		f->story = f->mode == PARTY_STORY;
 		f->members = b.members;
 		f->playing = b.playing != 0;
+		f->joinable = b.playing == 2;
 		for (int k = 0; k < PARTY_MAX; k++) {
 			f->hero[k] = b.hero[k] == NO_HERO ? -1 : b.hero[k];
 			f->palette[k] = b.palette[k];
@@ -498,6 +524,10 @@ static void takeGame(const PartyMsg* s)
 	g->storyNew = s->storyNew != 0;
 	g->skipToLevel = s->skipToLevel;
 	g->survivalIntro = s->survivalIntro != 0;
+	g->joining = s->joining != 0;
+	g->stage = s->stage;
+	g->session = s->session;
+	g->mapVisits = s->mapVisits;
 	for (int k = 0; k < PARTY_MAX; k++) {
 		g->hero[k] = s->heroes[k];
 		g->palette[k] = s->palettes[k];
@@ -523,7 +553,7 @@ static void takeMsg(const PartyMsg* m)
 	switch (m->kind) {
 	case MSG_KICK:
 		if (!P.host)
-			offline(PARTY_NOTE_KICKED);
+			offline(m->note == PARTY_NOTE_CLOSED ? PARTY_NOTE_CLOSED : PARTY_NOTE_KICKED);
 		return;
 	case MSG_LEAVING:
 		if (P.host)
@@ -557,12 +587,25 @@ static void takeMsg(const PartyMsg* m)
 			P.theirOk = false;
 		}
 		if (!P.host) {
+			if (m->hold) { // (the host's game stopping a while: its silence allowed till its next news)
+				P.graceMs = (nowMs() + HOLD_MS) | 1;
+				if (!P.holding)
+					playlogNote("party: the host's holding");
+				P.holding = true;
+			} else if (P.holding) {
+				P.graceMs = 0;
+				P.holding = false;
+			}
 			P.mode = m->mode <= PARTY_SURVIVAL ? m->mode : PARTY_ARCADE;
 			P.difficulty = m->difficulty < 3 ? m->difficulty : 1;
 			if (P.state == PARTY_JOINING)
 				P.state = PARTY_ONLINE;
 		} else if (P.starting && m->startGen == P.startMsg.startGen) {
-			takeGame(&P.startMsg);
+			if (P.startMsg.joining) { // (the game's going already: the guest's on its way into it)
+				P.starting = false;
+				P.joinAnswered = true;
+			} else
+				takeGame(&P.startMsg);
 		}
 		return;
 	}
@@ -593,7 +636,7 @@ static void sendSave(void)
 	uint32_t all = saveAll(P.ownSize), chunks = saveChunks(P.ownSize);
 	if ((P.ownAcked & all) == all)
 		return;
-	NetLink link = netlinkLink();
+	NetLink link = netlinkLinkFor(PARTY_MAGIC);
 	static PartySaveMsg s;
 	for (int sent = 0, tries = 0; sent < SAVE_PER_UPDATE && tries < (int)chunks; tries++) {
 		int c = P.ownNext;
@@ -624,7 +667,7 @@ void partyUpdate(void)
 	if (!in)
 		return;
 	// What the other 3DS said
-	NetLink link = netlinkLink();
+	NetLink link = netlinkLinkFor(PARTY_MAGIC);
 	static union {
 		PartyMsg     m;
 		PartySaveMsg s;
@@ -642,6 +685,10 @@ void partyUpdate(void)
 	}
 	if (P.busy || P.state == PARTY_OFFLINE)
 		return;
+	if (P.held) { // (back from a hold: the guest's news, kept from it meanwhile, from now)
+		P.held = false;
+		P.heardMs = nowMs();
+	}
 	// Gone: the host's network, the other 3DS, or nothing heard
 	int others = netlinkOthers();
 	if (P.graceMs && (int32_t)(nowMs() - P.graceMs) >= 0) // (the grace over)
@@ -673,7 +720,10 @@ void partyUpdate(void)
 		playlogNote("party: the start wasn't answered");
 	}
 	if (P.kicking > 0) {
-		sendKind(MSG_KICK, 1);
+		PartyMsg k;
+		fillMsg(&k, MSG_KICK);
+		k.note = (uint8_t)P.kickNote;
+		sendMsg(&k);
 		if (--P.kicking == 0 || others == 0) {
 			netlinkEject();
 			P.kicking = 0;
@@ -746,6 +796,7 @@ void partyGrace(void)
 void partyRestart(void)
 {
 	P.starting = P.started = false;
+	P.joinable = P.joinAnswered = false;
 	P.startGen = 0;
 	memset(&P.game, 0, sizeof(P.game));
 	for (int k = 0; k < PARTY_MAX; k++) { // (each to pick again: the character select's panels from the start)
@@ -756,6 +807,7 @@ void partyRestart(void)
 	saveExchangeReset();
 	P.heardMs = nowMs();
 	P.graceMs = (nowMs() + FIRST_MS) | 1; // (the other 3DS's own way back to its menus: its loads, a while yet)
+	P.holding = false;
 }
 
 void partySetSave(const void* save, size_t size)
@@ -782,6 +834,81 @@ const void* partyOtherSave(size_t* size)
 	if (size)
 		*size = P.theirOk ? P.theirSize : 0;
 	return P.theirOk ? P.theirSave : NULL;
+}
+
+// ---- The host's game as it goes ----
+
+void partyInGame(bool joinable)
+{
+	if (!P.host || P.state != PARTY_ONLINE)
+		return;
+	if (joinable != P.joinable) {
+		P.joinable = joinable;
+		P.beaconIn = 0; // (the beacon says so at once)
+	}
+	PartyMember* own = &P.members[0]; // (its name once it's online: a party made from a game's pause, set up before)
+	if (!own->name[0] && P.ownName[0])
+		snprintf(own->name, sizeof(own->name), "%s", P.ownName);
+	partyUpdate();
+}
+
+void partyHold(void)
+{
+	if (!P.host || P.state != PARTY_ONLINE || P.busy || !P.members[1].here)
+		return;
+	PartyMsg m;
+	fillMsg(&m, MSG_STATE);
+	m.hold = 1;
+	for (int i = 0; i < 3; i++)
+		sendMsg(&m);
+	P.held = true;
+}
+
+bool partyJoinWanted(PartyMember* out, PlayerControls* controls)
+{
+	const PartyMember* g = &P.members[1];
+	if (!P.host || P.state != PARTY_ONLINE || !P.joinable || !g->here || !g->ready || g->selected < 0 ||
+	    g->selected == P.members[0].selected || (P.mode != PARTY_ARCADE && !partySavesDone()))
+		return false;
+	*out = *g;
+	*controls = P.theirs;
+	return true;
+}
+
+void partyStartJoin(int stage, uint32_t session, uint32_t mapVisits, uint32_t seed, bool disableShake,
+                    const int hero[PARTY_MAX], const int palette[PARTY_MAX], const PlayerControls controls[PARTY_MAX])
+{
+	fillMsg(&P.startMsg, MSG_START);
+	PartyMsg* s = &P.startMsg;
+	s->shake = disableShake;
+	s->seed = seed; // (the game's: its number, every stage's generator from it)
+	s->startGen = ((uint32_t)svcGetSystemTick() ^ nowMs()) | 1;
+	s->joining = 1;
+	s->stage = (uint8_t)stage;
+	s->session = session;
+	s->mapVisits = mapVisits;
+	for (int k = 0; k < PARTY_MAX; k++) {
+		s->heroes[k] = (uint8_t)hero[k];
+		s->palettes[k] = (uint8_t)palette[k];
+		s->controls[k] = controls[k];
+	}
+	P.starting = true;
+	P.joinAnswered = false;
+	P.startMs = nowMs();
+}
+
+bool partyJoinAnswered(void) { return P.joinAnswered; }
+
+void partyGuestGone(void)
+{
+	if (!P.host)
+		return;
+	clearMember(1);
+	P.starting = P.joinAnswered = false;
+	P.heardMs = nowMs();
+	P.beaconIn = 0;
+	if (P.state == PARTY_ONLINE && netlinkOthers() > 0)
+		netlinkEject(); // (its place in the network freed for the next one)
 }
 
 bool partyStarting(void) { return P.starting; }

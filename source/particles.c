@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "particles.h"
+#include "snapshot.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -360,7 +361,7 @@ static ParticleEmitter* spawnEmitter(ParticleSystem* sys, const LvlEmitterInstan
 {
 	if (sys->emitterCount >= sys->emitterCap) {
 		int cap = sys->emitterCap ? sys->emitterCap * 2 : 4;
-		ParticleEmitter* m = realloc(sys->emitters, (size_t)cap * sizeof(ParticleEmitter));
+		ParticleEmitter* m = SNAP_REALLOC(sys->emitters, cap, ParticleEmitter);
 		if (!m)
 			return NULL;
 		sys->emitters = m;
@@ -392,7 +393,7 @@ static Particle* spawnRawParticle(ParticleSystem* sys, const LvlParticleInstance
 		return NULL;
 	if (sys->particleCount >= sys->particleCap) {
 		int cap = sys->particleCap ? sys->particleCap * 2 : 8;
-		Particle* m = realloc(sys->particles, (size_t)cap * sizeof(Particle));
+		Particle* m = SNAP_REALLOC(sys->particles, cap, Particle);
 		if (!m)
 			return NULL;
 		sys->particles = m;
@@ -792,8 +793,8 @@ void particleFXInit(ParticleFX* p, const LvlParticleFX* data, const LvlObject* o
 void particleFXFree(ParticleFX* p)
 {
 	for (int i = 0; i < p->systemCount; i++) {
-		free(p->systems[i].emitters);
-		free(p->systems[i].particles);
+		SNAP_FREE(p->systems[i].emitters);
+		SNAP_FREE(p->systems[i].particles);
 		p->systems[i].emitters = NULL;
 		p->systems[i].particles = NULL;
 	}

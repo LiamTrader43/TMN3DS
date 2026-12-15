@@ -462,6 +462,8 @@ static void orderDimensionObjects(Survival* sm)
 	qsort(sm->dimensionOrder, (size_t)sm->dimensionObjectCount, sizeof(sm->dimensionOrder[0]), byAddress);
 }
 
+void survivalSnapRestored(Survival* sm) { orderDimensionObjects(sm); }
+
 static void groupForEach(Survival* sm, int group, void (*fn)(Survival*, int levelIndex, void*), void* ctx)
 {
 	if (group < 0 || group >= sm->groups->groupCount)

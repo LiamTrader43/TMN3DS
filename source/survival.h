@@ -318,6 +318,8 @@ extern void (*gSurvivalSaveHighestLevel)(int level);
 void survivalSaveHighestLevel(int level);
 // The current survival manager (SurvivalContext.Manager: objects ask it, as the game's do through the context)
 extern Survival* gSurvival;
+// (after a snapshot's taken in: the objects' new addresses ordered again for the lookups by address)
+void survivalSnapRestored(Survival* sm);
 // SurvivalManager.OnWaveCleared (BeatEmUpCamera's, when a survival block's waves are done)
 void survivalOnWaveCleared(Survival* sm);
 // SurvivalManager.ApplyEnemyRanks (CameraBlockTrigger.InternalStartWave's)

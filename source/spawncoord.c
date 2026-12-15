@@ -1,4 +1,5 @@
 #include "spawncoord.h"
+#include "snapshot.h"
 
 #include <string.h>
 
@@ -170,7 +171,7 @@ void spawnCoordinatorInit(SpawnCoordinator* sc, const LvlSpawnCoordinator* data,
 
 SpawnCoordinator* spawnCoordinatorMakeCopy(SpawnCoordinator* reuse, const SpawnCoordinator* tmpl, Scene* s)
 {
-	SpawnCoordinator* sc = reuse ? reuse : sceneObjectsAlloc(1, sizeof(SpawnCoordinator));
+	SpawnCoordinator* sc = reuse ? reuse : SCENE_OBJECTS_ALLOC(1, SpawnCoordinator);
 	if (!sc)
 		return NULL;
 	memset(sc, 0, sizeof(*sc));

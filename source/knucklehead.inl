@@ -10,7 +10,7 @@ enum { KNUCKLEHEAD_DROP_WARNING = 40, KNUCKLEHEAD_DROP_DESCENDING, KNUCKLEHEAD_D
 static void knuckleheadInit(Enemy* e)
 {
 	const LvlEnemyFields* f = F(e);
-	e->roamer = calloc(1, sizeof(LargeRoamer));
+	e->roamer = SNAP_CALLOC(1, LargeRoamer);
 	LargeRoamer* r = e->roamer;
 	r->slotsToAcquire = SLOT_WAIT;
 	r->retargetPlayerDelay = f->knRoamRetargetPlayerDelay;

@@ -26,7 +26,7 @@ typedef struct LeatherheadState {
 } LeatherheadState;
 
 static bool isLeatherhead(const Enemy* e) { return e->boss && e->boss->lh; }
-static void leatherheadInit(Enemy* e) { e->boss->lh = calloc(1, sizeof(LeatherheadState)); }
+static void leatherheadInit(Enemy* e) { e->boss->lh = SNAP_CALLOC(1, LeatherheadState); }
 static LeatherheadState* LH(Enemy* e) { return e->boss->lh; }
 
 // (attacks: tail slap standardAttack, big bite chargeAttack, its grab blastAttack, whack-a-mole laserFrenzyAttack)

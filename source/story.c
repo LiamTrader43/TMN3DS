@@ -19,6 +19,7 @@
 // the main menu (true) or the app closes (false)
 enum { FROM_MAP, FROM_STAGE, FROM_SELECT };
 static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, int stage, bool intro, int completed);
+static bool storyGoCoop(C3D_RenderTarget* top, FrontendChoice* choice, const GameStory* done);
 
 bool storyRun(C3D_RenderTarget* top, FrontendChoice* choice)
 {
@@ -73,6 +74,8 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 		GameStory gs = { .stage = stage, .intro = intro, .secrets = worldMapStageSecrets(name) };
 		intro = false;
 		gameRun(top, choice->animProject, choice->palette, choice->difficulty, &gs, NULL);
+		if (gs.openedCoop) // (a player joined it: the story in step from here)
+			return storyGoCoop(top, choice, &gs);
 		switch (gs.ended) {
 		case STORY_END_COMPLETED: // (GameInfo.HasJustCompletedCurrentLevel: the map reveals what a first completion unlocks)
 			justCompleted = stage;
@@ -101,78 +104,66 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 	}
 }
 
-bool storyRunCoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop)
+// The co-op story's loop: the world map in step and its stages (map: from the map; else the stage, `stage`), until the
+// party's game ends; `done`: a stage just played (a solo one a player joined), what follows it first
+static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop, SaveGame* host, bool map, bool intro,
+                          int stage, const GameStory* done)
 {
-	// (the map the host's save's, on every 3DS: WorldMap's NetworkedHostPlayer.Save; on the other 3DS the copy of it)
-	SaveGame* host = coop->local == 0 ? saveGet() : coop->saves[0];
-	if (!host) {
-		coop->ended = COOP_END_LOST;
-		return true;
-	}
-	// (this 3DS's player's hero: its own story, should it go on alone)
-	snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
-	choice->palette = coop->palette[coop->local];
-	choice->difficulty = coop->difficulty;
-	// (a new story: CharacterSelect.StartLevel, its intro and first stage, the story intro in step on every 3DS; else
-	// the world map)
-	bool intro = coop->storyNew, map = !coop->storyNew;
-	frontendStoryStarted();
-	playlogNote("co-op story: %s, player %d", coop->storyNew ? "a new story" : "the map", coop->local);
-	if (coop->storyNew) {
-		host->storyDifficulty = coop->difficulty;
-		if (host == saveGet())
-			saveWrite();
-	}
 	worldMapUseSave(host);
-	int stage = 1, justCompleted = 0;
-	uint32_t visits = 0;
+	int justCompleted = 0;
 	bool alive = true, alone = false;
+	GameStory gs = { 0 };
+	if (done)
+		gs = *done;
 	for (;;) {
-		if (map) {
-			worldMapSetCoop(coop, MAP_SESSION + visits++, coop->local);
-			int r = worldMapRun(top, choice, justCompleted, &stage);
-			alone = worldMapCoopAlone();
-			worldMapSetCoop(NULL, 0, 0);
-			justCompleted = 0;
-			if (r == WORLDMAP_COOP_END && coop->ended == COOP_END_QUIT && coop->left) {
-				// (the host gone from the map: this player's own story, on its own map, alone)
-				coop->ended = COOP_END_ALONE;
-				worldMapUseSave(NULL);
-				partyLeave();
-				return storyLoop(top, choice, FROM_MAP, stage, false, 0);
+		if (!done) {
+			if (map) {
+				worldMapSetCoop(coop, MAP_SESSION + coop->mapVisits++, coop->local);
+				int r = worldMapRun(top, choice, justCompleted, &stage);
+				alone = worldMapCoopAlone();
+				worldMapSetCoop(NULL, 0, 0);
+				justCompleted = 0;
+				if (r == WORLDMAP_COOP_END && coop->ended == COOP_END_QUIT && coop->left) {
+					// (the host gone from the map: this player's own story, on its own map, alone)
+					coop->ended = COOP_END_ALONE;
+					worldMapUseSave(NULL);
+					partyLeave();
+					return storyLoop(top, choice, FROM_MAP, stage, false, 0);
+				}
+				if (r == WORLDMAP_COOP_END)
+					break;
+				if (r == WORLDMAP_QUIT) {
+					coop->ended = COOP_END_QUIT;
+					alive = false;
+					break;
+				}
+				if (r == WORLDMAP_LEFT_PARTY) { // (this 3DS's player left the map: its own character select, alone)
+					coop->ended = COOP_END_SELECT_HERO;
+					coop->players = 1;
+					break;
+				}
+				if (alone) { // (the other player left the map: this story goes on alone, the party closed)
+					coop->ended = COOP_END_ALONE;
+					worldMapUseSave(NULL);
+					partyLeave();
+					return storyLoop(top, choice, r == WORLDMAP_LEAVE ? FROM_SELECT : FROM_STAGE, stage, false, 0);
+				}
+				if (r == WORLDMAP_LEAVE) { // (the host's B on the map: everyone to the party's character select)
+					coop->ended = COOP_END_SELECT_HERO;
+					break;
+				}
 			}
-			if (r == WORLDMAP_COOP_END)
-				break;
-			if (r == WORLDMAP_QUIT) {
-				coop->ended = COOP_END_QUIT;
-				alive = false;
-				break;
-			}
-			if (r == WORLDMAP_LEFT_PARTY) { // (this 3DS's player left the map: its own character select, alone)
-				coop->ended = COOP_END_SELECT_HERO;
-				coop->players = 1;
-				break;
-			}
-			if (alone) { // (the other player left the map: this story goes on alone, the party closed)
-				coop->ended = COOP_END_ALONE;
-				worldMapUseSave(NULL);
-				partyLeave();
-				return storyLoop(top, choice, r == WORLDMAP_LEAVE ? FROM_SELECT : FROM_STAGE, stage, false, 0);
-			}
-			if (r == WORLDMAP_LEAVE) { // (the host's B on the map: everyone to the party's character select)
-				coop->ended = COOP_END_SELECT_HERO;
-				break;
-			}
+			snprintf(host->lastStagePlayed, sizeof(host->lastStagePlayed), "Stage%02d", stage);
+			if (host == saveGet())
+				saveWrite();
+			char name[16];
+			snprintf(name, sizeof(name), "Stage%02d", stage);
+			gs = (GameStory){ .stage = stage, .intro = intro, .secrets = worldMapStageSecrets(name) };
+			intro = false;
+			coop->stage = stage;
+			gameRun(top, choice->animProject, choice->palette, coop->difficulty, &gs, coop);
 		}
-		snprintf(host->lastStagePlayed, sizeof(host->lastStagePlayed), "Stage%02d", stage);
-		if (host == saveGet())
-			saveWrite();
-		char name[16];
-		snprintf(name, sizeof(name), "Stage%02d", stage);
-		GameStory gs = { .stage = stage, .intro = intro, .secrets = worldMapStageSecrets(name) };
-		intro = false;
-		coop->stage = stage;
-		gameRun(top, choice->animProject, choice->palette, coop->difficulty, &gs, coop);
+		done = NULL;
 		if (coop->left && (coop->ended == COOP_END_QUIT || coop->ended == COOP_END_MENU) &&
 		    (gs.ended == STORY_END_COMPLETED || gs.ended == STORY_END_MAP || gs.ended == STORY_END_RETRY ||
 		     gs.ended == STORY_END_SELECT_HERO)) {
@@ -202,5 +193,44 @@ bool storyRunCoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop)
 			justCompleted = stage;
 	}
 	worldMapUseSave(NULL);
+	return alive;
+}
+
+bool storyRunCoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop)
+{
+	// (the map the host's save's, on every 3DS: WorldMap's NetworkedHostPlayer.Save; on the other 3DS the copy of it)
+	SaveGame* host = coop->local == 0 ? saveGet() : coop->saves[0];
+	if (!host) {
+		coop->ended = COOP_END_LOST;
+		return true;
+	}
+	// (this 3DS's player's hero: its own story, should it go on alone)
+	snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
+	choice->palette = coop->palette[coop->local];
+	choice->difficulty = coop->difficulty;
+	// (a new story: CharacterSelect.StartLevel, its intro and first stage, the story intro in step on every 3DS; joining
+	// the host's game as it goes: its stage; else the world map)
+	bool intro = coop->storyNew && !coop->joining, map = !coop->storyNew && !coop->joining;
+	frontendStoryStarted();
+	playlogNote("co-op story: %s, player %d", coop->joining ? "joining a stage" : coop->storyNew ? "a new story" : "the map",
+	            coop->local);
+	if (intro) {
+		host->storyDifficulty = coop->difficulty;
+		if (host == saveGet())
+			saveWrite();
+	}
+	if (!coop->joining)
+		coop->mapVisits = 0;
+	return coopStoryLoop(top, choice, coop, host, map, intro, coop->joining ? coop->stage : 1, NULL);
+}
+
+// A stage this 3DS played alone, a player joining it from its pause's party: the story in step from the stage's end, this
+// 3DS the host (its save the map's); then the party's over (the main menu)
+static bool storyGoCoop(C3D_RenderTarget* top, FrontendChoice* choice, const GameStory* done)
+{
+	GameCoop* coop = done->openedCoop;
+	playlogNote("co-op story: a player joined stage %d, the story goes on in step", done->stage);
+	bool alive = coopStoryLoop(top, choice, coop, saveGet(), true, false, done->stage, done);
+	partyLeave();
 	return alive;
 }

@@ -1497,7 +1497,7 @@ static void drawMenuItem(const char* text, float x, float y, int alignment, bool
 
 // ---- The multiplayer dash (frontend_party.inl) ----
 
-static void dashLoad(void);
+static void dashLoad(bool preload);
 static void dashFree(void);
 static bool dashThere(void);
 static void dashShow(bool visible, bool canCreate, int difficulty);
@@ -1539,6 +1539,22 @@ static void applySelectHeroColor(FeCtl* c, int step)
 }
 
 static const FeChar* charAt(int i) { return &gChars[(i % gCharCount + gCharCount) % gCharCount]; }
+
+const char* frontendHeroAnimProject(int hero) { return gCharCount ? charAt(hero)->animProject : ""; }
+
+// The front end hero whose animation folder an animation set's in (anim/Players/<folder>/...; -1: none)
+static int heroOfAnimSet(const char* animSet)
+{
+	const char* p = animSet ? strstr(animSet, "Players/") : NULL;
+	if (!p)
+		return -1;
+	p += 8;
+	size_t n = strcspn(p, "/");
+	for (int i = 0; i < gCharCount; i++)
+		if (strlen(gChars[i].animProject) == n && !strncmp(gChars[i].animProject, p, n))
+			return i;
+	return -1;
+}
 
 // HeroInfo.GetSurvivalPowerLevel: the power levels its crystals reach
 static int survPowerLevel(int crystalTotal)
@@ -2005,14 +2021,17 @@ static void partyToGame(GameCoop* g)
 	}
 	g->players = PARTY_MAX;
 	g->local = p->local;
-	g->stage = 1;
+	g->stage = p->joining ? p->stage : 1; // (joining the host's game as it goes: its stage)
+	g->joining = p->joining;
+	g->joinSession = p->session;
+	g->mapVisits = p->mapVisits;
 	g->difficulty = p->difficulty;
 	g->disableShake = p->disableShake;
 	g->seed = p->seed;
 	g->storyNew = p->storyNew;
 	g->skipToLevel = p->skipToLevel;
 	g->survivalIntro = p->survivalIntro;
-	g->link = netlinkLink();
+	g->link = netlinkLinkFor(NET_MAGIC);
 	for (int k = 0; k < PARTY_MAX; k++) {
 		snprintf(g->animProject[k], sizeof(g->animProject[k]), "%s", charAt(p->hero[k])->animProject);
 		g->palette[k] = gForceClassicPalette ? 1 : p->palette[k]; // (how this 3DS draws them: its own option)
@@ -2451,7 +2470,7 @@ static void preloadMenus(void)
 	// after it
 	if (!preloadAnswer())
 		return;
-	dashLoad();
+	dashLoad(true);
 	if (!preloadAnswer())
 		return;
 	crystalsPreload();
@@ -3249,6 +3268,7 @@ static struct {
 	int         powerLevelBar, powerLevelTitle, powerLevel, powerLevelValue;
 	float       timerTextX;
 	ButtonGlyph window, arrowLeft, arrowRight;
+	ButtonGlyph partyY, partyIcon; // (the dash's button over the pause, before the dash is loaded)
 	struct { char name[24]; ButtonGlyph g; } inl[MAX_INLINE]; // (the move list's buttons and icons)
 	PauseInfo   info;
 	bool        open;
@@ -3747,7 +3767,15 @@ static void pauseLoadGlyphs(void)
 	loadGlyph(&gPause.window, "WindowNinePatch");
 	loadGlyph(&gPause.arrowLeft, "ArrowLeft");
 	loadGlyph(&gPause.arrowRight, "ArrowRight");
+	loadGlyph(&gPause.partyY, "ButtonY");
+	loadGlyph(&gPause.partyIcon, "Party");
 }
+
+// (the pause menu's dash: after the dash's code, below)
+static bool pauseDashUpdate(u32 down, const PauseInfo* info, bool pausedState);
+static void pauseDashDraw(const PauseInfo* info, bool pausedState);
+static bool pauseDashHasFocus(void);
+static void pauseDashClose(void);
 
 // A text's buttons and icons (drawRichText's), loaded
 static void preloadRichText(const char* text)
@@ -4058,6 +4086,7 @@ bool pauseOpen(const GameFont* (*fontSource)(const char* name), const PauseInfo*
 
 void pauseClose(void)
 {
+	pauseDashClose(); // (the party, if one was made, goes on: only its panel's gone)
 	if (!gPause.kept) {
 		pauseFree();
 		return;
@@ -4071,6 +4100,7 @@ void pauseClose(void)
 
 void pauseFree(void)
 {
+	pauseDashClose();
 	if (gPause.m && gPause.state == PAUSE_STATE_OPTIONS && gOptionsChanged)
 		saveSettings();
 	gMenus[0] = gMenus[1] = NULL;
@@ -4081,6 +4111,8 @@ void pauseFree(void)
 	freeGlyph(&gPause.window);
 	freeGlyph(&gPause.arrowLeft);
 	freeGlyph(&gPause.arrowRight);
+	freeGlyph(&gPause.partyY);
+	freeGlyph(&gPause.partyIcon);
 	freeGlyph(&gButtonA);
 	freeGlyph(&gButtonB);
 	freeAllSets();
@@ -4143,6 +4175,10 @@ int pauseUpdate(u32 down, const PauseInfo* info)
 	if (!gPause.m || !gPause.open)
 		return PAUSE_RESUME;
 	gPause.info = *info;
+	if (pauseDashUpdate(down, info, gPause.state == PAUSE_STATE_PAUSED)) { // (the dash's: MainHUD.DisableInput)
+		menuTick(gPause.m, FRAME_TIME);
+		return PAUSE_OPEN;
+	}
 	if (gPause.state == PAUSE_STATE_POPUP && gPause.popupAccepted) { // (left: the switch's fade on)
 		return PAUSE_OPEN;
 	} else if (gPause.state == PAUSE_STATE_POPUP) { // (Popup, OkBack)
@@ -4244,8 +4280,11 @@ void pauseDraw(void)
 			menuDraw(p, ox, oy);
 		}
 	}
+	// The multiplayer dash over it (its prompts in place of the pause's while it has the input)
+	pauseDashDraw(&gPause.info, gPause.state == PAUSE_STATE_PAUSED);
 	// ButtonDisplay: Accept and Cancel (the move list: Cancel)
-	drawPrompts(gPause.state != PAUSE_STATE_MOVE_LIST, true);
+	if (!pauseDashHasFocus())
+		drawPrompts(gPause.state != PAUSE_STATE_MOVE_LIST, true);
 }
 
 // ---- The main menu (MainMenu after the title: StateMainMenu with the port's items of it, StateDifficulty as Arcade's
@@ -5241,6 +5280,59 @@ static void format1(char* out, size_t max, const char* fmt, const char* arg)
 
 #include "frontend_party.inl"
 
+// ---- The pause menu's dash (MainHUD's paused MultiDash: the game open to another 3DS joining it as it goes) ----
+//
+// Its button's drawn over the pause (Y: Party Up, or the party's state) without the dash: the dash is loaded once Y's
+// pressed (its sheets as they're drawn: the stage's memory) and freed as the pause closes, the party going on.
+
+static bool gPauseDash; // (loaded in this pause)
+
+static bool pauseDashUpdate(u32 down, const PauseInfo* info, bool pausedState)
+{
+	if (!gPauseDash) {
+		if (!info->partyUp || !pausedState || !(down & KEY_Y))
+			return false;
+		dashLoad(false);
+		if (!dashThere())
+			return true;
+		gPauseDash = true;
+		if (partyState() == PARTY_OFFLINE) { // (a party made here: the game's mode's; story mode's, this 3DS's save in it)
+			partySetMode(info->survival ? PARTY_SURVIVAL : info->story ? PARTY_STORY : PARTY_ARCADE);
+			partySetStoryNew(false);
+			if (info->story || info->survival)
+				partySetSave(saveGet(), sizeof(SaveGame));
+		}
+		// (this 3DS's player as the party shows it: its hero picked, ready, its options)
+		int hero = heroOfAnimSet(info->animSet);
+		PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+		partySetOwn(hero >= 0 ? hero : 0, hero >= 0 ? hero : 0, info->heroPalette, true, &own);
+		dashShow(true, partyState() == PARTY_OFFLINE, info->difficulty);
+		gDash.canJoin = false; // (another's game: not from inside this one)
+	}
+	bool focus = dashHasFocus();
+	dashTick(down, pausedState);
+	return focus || dashHasFocus();
+}
+
+static bool pauseDashHasFocus(void) { return gPauseDash && dashHasFocus(); }
+
+static void pauseDashDraw(const PauseInfo* info, bool pausedState)
+{
+	if (gPauseDash)
+		dashDraw();
+	else if (info->partyUp && pausedState)
+		dashDrawStateWith(&gPause.partyY, &gPause.partyIcon);
+}
+
+static void pauseDashClose(void)
+{
+	if (!gPauseDash)
+		return;
+	dashFree();
+	gPauseDash = false;
+	freeUnusedSets(); // (its sets: the stage's memory back)
+}
+
 // ---- The world map's dash (story mode, the map's one player's: GameContextManager.MultiDash over WorldMap) ----
 
 static bool gMapDashTwo; // (the party's two: said once, the map fading out from there)
@@ -5248,7 +5340,7 @@ static bool gMapDashTwo; // (the party's two: said once, the map fading out from
 bool mapDashOpen(int difficulty)
 {
 	gMapDashTwo = false;
-	dashLoad();
+	dashLoad(true);
 	if (!dashThere())
 		return false;
 	if (partyState() == PARTY_OFFLINE) { // (a party made here: story mode's, the story going on)

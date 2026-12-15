@@ -2217,6 +2217,12 @@ void hudPanelLeave(Hud* h)
 	setVisible(h, h->panel, false);
 }
 
+void hudPanelRejoin(Hud* h)
+{
+	if (h)
+		h->panelGone = false;
+}
+
 void hudPanelSkipStatAnimations(Hud* h)
 {
 	if (h)

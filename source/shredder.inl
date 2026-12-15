@@ -31,7 +31,7 @@ static bool isShredderClone(const Enemy* e) { return isShredder(e) && e->boss->d
 
 static void shredderInit(Enemy* e, const AttackList* attacks)
 {
-	ShredderState* sh = calloc(1, sizeof(ShredderState));
+	ShredderState* sh = SNAP_CALLOC(1, ShredderState);
 	e->boss->shredder = sh;
 	if (!sh)
 		return;

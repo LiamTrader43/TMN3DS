@@ -65,8 +65,8 @@ static SuperShredderState* SS(Enemy* e) { return e->boss->ss; }
 static void superShredderFree(Enemy* e)
 {
 	if (e->boss->ss)
-		free(e->boss->ss->fxAnims);
-	free(e->boss->ss);
+		SNAP_FREE(e->boss->ss->fxAnims);
+	SNAP_FREE(e->boss->ss);
 	e->boss->ss = NULL;
 }
 
@@ -83,7 +83,7 @@ static void psSpawnBurstAttack(Enemy* e, Scene* s);
 
 static void superShredderInit(Enemy* e, const AttackList* attacks)
 {
-	SuperShredderState* ss = calloc(1, sizeof(SuperShredderState));
+	SuperShredderState* ss = SNAP_CALLOC(1, SuperShredderState);
 	e->boss->ss = ss;
 	if (!ss)
 		return;
@@ -104,7 +104,7 @@ static void superShredderInit(Enemy* e, const AttackList* attacks)
 		animatorInit(&ss->bgFX, set);
 	}
 	int n = set ? (int)set->hdr->animCount : 0;
-	ss->fxAnims = malloc((size_t)(n > 0 ? n : 1) * 2 * sizeof(int));
+	ss->fxAnims = SNAP_CALLOC((n > 0 ? n : 1) * 2, int);
 	for (int i = 0; ss->fxAnims && i < n; i++) { // (_animationInfos)
 		char buf[96];
 		const char* name = animString(set, set->anims[i].name);

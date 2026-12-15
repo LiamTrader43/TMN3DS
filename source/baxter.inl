@@ -36,7 +36,7 @@ static BaxterState* BX(Enemy* e) { return e->boss->bx; }
 // Baxter.Init: his quick fire, and where it starts and ends (the arena's corners, or its sides' middles)
 static void baxterInit(Enemy* e, const AttackList* attacks)
 {
-	BaxterState* x = calloc(1, sizeof(BaxterState));
+	BaxterState* x = SNAP_CALLOC(1, BaxterState);
 	e->boss->bx = x;
 	if (!x)
 		return;

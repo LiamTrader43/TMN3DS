@@ -48,7 +48,7 @@ static const int kMissilePatternCounts[10] = { 1, 2, 4, 7, 6, 7, 5, 6, 6, 4 };
 static bool isWingnut(const Enemy* e) { return e->boss && F(e)->kind == ENEMY_WINGNUT; }
 static WingnutState* W(Enemy* e) { return e->boss->wing; }
 
-static void wingnutInit(Enemy* e) { e->boss->wing = calloc(1, sizeof(WingnutState)); }
+static void wingnutInit(Enemy* e) { e->boss->wing = SNAP_CALLOC(1, WingnutState); }
 
 static int diveAttackCountCurrent(const Enemy* e) { return isEnraged(e) ? BD(e)->diveAttackCountEnraged : BD(e)->diveAttackCountNormal; }
 static int missileWaveCountCurrent(const Enemy* e)

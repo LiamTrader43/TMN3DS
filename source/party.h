@@ -28,6 +28,7 @@ enum {
 	PARTY_NOTE_VERSION,      // (the port's: the other 3DS's app or game data isn't the same)
 	PARTY_NOTE_WIRELESS,     // (the port's: the wireless can't start)
 	PARTY_NOTE_DESYNC,       // (the port's: the two games went different ways)
+	PARTY_NOTE_CLOSED,       // (the port's: the host's game can't be joined any more, a survival run past its waves')
 };
 
 // A member, player 0 the host (GamePlayerInfo: NetInfo.DisplayName, SelectedCharacter, SelectedPalette; and its panel's
@@ -48,6 +49,7 @@ typedef struct {
 	int  difficulty, members;
 	int  hero[PARTY_MAX], palette[PARTY_MAX]; // each member's picked hero (-1: none)
 	bool playing;  // (its game's started)
+	bool joinable; // (playing, a place free: another 3DS can join the game as it goes)
 	bool same;     // the same version of the app and the same game data as ours
 	bool story;    // its mode: story mode's
 	int  mode;     // PARTY_ARCADE, PARTY_STORY, PARTY_SURVIVAL
@@ -93,6 +95,11 @@ typedef struct {
 	bool           storyNew; // (story) the host's: a new story
 	int            skipToLevel;   // (survival) the host's dimension skip (SurvivalInfo.SkipToLevel; 0 none)
 	bool           survivalIntro; // (survival) the host's: its story intro first (GameInfo.HasSeenSurvivalIntro)
+	// (joining the host's game as it goes) the stage it's on and the lockstep's next number there; story mode's world map
+	// visits so far (its lockstep's numbers go on from them)
+	bool           joining;
+	int            stage;
+	uint32_t       session, mapVisits;
 } PartyGame;
 const PartyGame* partyGame(void);
 // Story mode's party (the host's mode, its character select's; a guest's the host's): each 3DS's save goes to the other
@@ -115,6 +122,26 @@ void partySetSave(const void* save, size_t size); // this 3DS's save as it is no
 bool partySavesDone(void);
 const void* partyOtherSave(size_t* size);         // the other 3DS's (once done)
 extern GameCoop gPartyCoop; // the same as gameRun takes it (the front end's, as it ends: the heroes' folders)
+
+// The host's game as it goes, with a place free (the other player's left it): the party's messages answered, the beacon
+// saying it can be joined, a 3DS joining it brought to its character select. Once a frame while playing.
+void partyInGame(bool joinable);
+// The host's, its game about to stop a while (a stage's load, a survival dimension's): a guest waiting in its character
+// select told to wait (its silence allowed till the host's next news, HOLD_MS at most)
+void partyHold(void);
+// The host's, its game not to be joined any more (a survival run past the waves it takes players in): a guest waiting in
+// its character select sent away (PARTY_NOTE_CLOSED), its place freed
+void partyTurnAway(void);
+// The guest's picked and ready (the host's game joinable; story mode: both saves sent): its name, hero, palette and
+// control options
+bool partyJoinWanted(PartyMember* out, PlayerControls* controls);
+// The host's game started for the guest (joining it as it goes): the stage, the lockstep's next number; said again until
+// it's answered (partyJoinAnswered)
+void partyStartJoin(int stage, uint32_t session, uint32_t mapVisits, uint32_t seed, bool disableShake,
+                    const int hero[PARTY_MAX], const int palette[PARTY_MAX], const PlayerControls controls[PARTY_MAX]);
+bool partyJoinAnswered(void);
+// The guest gone (left the game, or the join given up): its place free again
+void partyGuestGone(void);
 
 // The app closing: everything ended, waited for
 void partyExit(void);

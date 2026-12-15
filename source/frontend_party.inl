@@ -26,7 +26,7 @@ static struct {
 	uint32_t    cursorFrame, cursorBlueFrame, cursorLobbyFrame, stripesFrame, stripesLobbyFrame;
 	ButtonGlyph y, l, x, party, refreshIcon, bubble, bubbleTip;
 	MainPopup   popup;
-	bool        visible, canCreate;
+	bool        visible, canCreate, canJoin;
 	int         difficulty;     // (the game's the party would be for)
 	int         state, previous;
 	float       timer, x0, pos; // the slide: from where, and where the panel is
@@ -87,7 +87,9 @@ static void dashShowCtl(int i, bool visible)
 }
 
 // MultiplayerDash.Init and Reset: with the menus (without its layout in the data, an older build's: no dash)
-static void dashLoad(void)
+// (preload: everything's sheets now, kept (the menus'); else as they're drawn, freed with the menu: the pause menu's, in
+// a stage's memory)
+static void dashLoad(bool preload)
 {
 	memset(&gDash, 0, sizeof(gDash));
 	gDash.popup = (MainPopup){ .dialog = -1, .box = -1, .titleSection = -1, .titleText = -1, .forWhat = -1, .slot = 4 };
@@ -111,7 +113,7 @@ static void dashLoad(void)
 		gDash.m = gMenus[3] = NULL;
 		return;
 	}
-	for (int i = 0; i < m->count; i++)
+	for (int i = 0; preload && i < m->count; i++)
 		if (m->ctl[i].set >= 0)
 			preloadSet(gSets[m->ctl[i].set].path, gSets[m->ctl[i].set].row);
 	const int lists[] = { gDash.playerList, gDash.mainList, gDash.gameList };
@@ -129,8 +131,9 @@ static void dashLoad(void)
 	gDash.stripesSet = loadListAnimNamed(stripes, "Left", &gDash.stripesFrame);
 	gDash.stripesLobby = loadListAnimNamed(stripes, "Lobbyoverview", &gDash.stripesLobbyFrame);
 	// (the heroes' small portraits, in the palette each starts in: another's is loaded as it's shown)
-	preloadSet("anim/Menu/LevelComplete/LevelComplete.anm", 1);
-	for (int i = 0; i < gCharCount; i++) {
+	if (preload)
+		preloadSet("anim/Menu/LevelComplete/LevelComplete.anm", 1);
+	for (int i = 0; preload && i < gCharCount; i++) {
 		char path[96];
 		snprintf(path, sizeof(path), "anim/Menu/LevelComplete/%s/%s.anm", gChars[i].internalName, gChars[i].internalName);
 		preloadSet(path, 1);
@@ -172,6 +175,7 @@ static void dashShow(bool visible, bool canCreate, int difficulty) // (Visible; 
 {
 	gDash.visible = visible && gDash.m;
 	gDash.canCreate = canCreate;
+	gDash.canJoin = true;
 	gDash.difficulty = difficulty;
 }
 
@@ -274,6 +278,7 @@ static void dashNote(int note)
 	case PARTY_NOTE_VERSION:      text = "Failed to join game.\nBoth systems need the same version of TMN3DS and the same game data."; break;
 	case PARTY_NOTE_WIRELESS:     text = "Local wireless isn't available.\nCheck that wireless is switched on."; break;
 	case PARTY_NOTE_DESYNC:       text = "The two systems went out of sync, so the game had to end."; break;
+	case PARTY_NOTE_CLOSED:       text = "Failed to join game.\nThe game can't be joined any more."; break;
 	}
 	if (text && text[0])
 		mainPopupShow(&gDash.popup, NULL, text, DASH_POPUP_NOTE);
@@ -332,7 +337,8 @@ static bool dashTick(u32 down, bool active)
 			gDash.mainSelection = (gDash.mainSelection + 1) % DASH_ITEM_COUNT; // (two items: either way's the other)
 			dashUpdateMainSelection();
 			playSound("Menus\\MainMenu_Move");
-		} else if ((down & KEY_A) && (gDash.mainSelection != DASH_ITEM_CREATE || gDash.canCreate)) {
+		} else if ((down & KEY_A) && (gDash.mainSelection != DASH_ITEM_CREATE || gDash.canCreate) &&
+		           (gDash.mainSelection != DASH_ITEM_JOIN || gDash.canJoin)) {
 			playSound("Menus\\MainMenu_Confirm");
 			if (gDash.mainSelection == DASH_ITEM_CREATE) {
 				partyCreate(gDash.difficulty);
@@ -566,7 +572,8 @@ static void drawButtonText(const ButtonGlyph* g, const char* text, float x, floa
 
 // The state's button (UpdateStatus: "Party Up", "Creating Party", "Joining", "In Party" and how many are in it), at the
 // 3DS screen's bottom left as it's at the game's; not under a section of its own (the lair's...)
-static void dashDrawState(void)
+// (its button and the party's state: the dash's glyphs, or the pause menu's before the dash is loaded)
+static void dashDrawStateWith(const ButtonGlyph* glyphY, const ButtonGlyph* glyphParty)
 {
 	int party = partyState();
 	const char* id = party == PARTY_ONLINE ? "mnuNetStateOnline" : party == PARTY_JOINING ? "mnuNetStateJoining"
@@ -574,24 +581,26 @@ static void dashDrawState(void)
 	u32 outline = C2D_Color32(0, 80, 205, 255);
 	float x = 9, y = (float)SCREEN_H - 9;
 	if (party != PARTY_ONLINE) {
-		drawButtonText(&gDash.y, str(id), x, y, 0, outline);
+		drawButtonText(glyphY, str(id), x, y, 0, outline);
 		return;
 	}
 	const GameFont* f = font("NutshellNewsOutline");
 	char buf[48], count[16];
 	snprintf(buf, sizeof(buf), "%s (", str(id));
 	upper(buf);
-	drawButtonText(&gDash.y, buf, x, y, 0, outline);
-	if (!f || !gDash.y.ok || !gDash.party.ok)
+	drawButtonText(glyphY, buf, x, y, 0, outline);
+	if (!f || !glyphY->ok || !glyphParty->ok)
 		return;
-	float tx = x + (float)gDash.y.w + kTextOffset[0] + fontMeasureWidth(f, buf), ty = y + kTextOffset[1];
+	float tx = x + (float)glyphY->w + kTextOffset[0] + fontMeasureWidth(f, buf), ty = y + kTextOffset[1];
 	int ah = fontGlyphHeight(f, 'A');
-	drawGlyph(&gDash.party, tx, ty - (float)gDash.party.h - (float)(int)((float)(ah - gDash.party.h) / 2.0f) - 1);
-	tx += (float)gDash.party.w + 1;
+	drawGlyph(glyphParty, tx, ty - (float)glyphParty->h - (float)(int)((float)(ah - glyphParty->h) / 2.0f) - 1);
+	tx += (float)glyphParty->w + 1;
 	snprintf(count, sizeof(count), "%d)", partyCount());
 	menuDrawTextAligned(f, count, tx, ty + 1, 0, 1, C2D_Color32(0, 0, 0, 255), outline);
 	menuDrawTextAligned(f, count, tx, ty, 0, 1, C2D_Color32(255, 255, 255, 255), outline);
 }
+
+static void dashDrawState(void) { dashDrawStateWith(&gDash.y, &gDash.party); }
 
 // MultiplayerDash.Render, over the menu behind; then its popup (and its prompts while it has the input)
 static void dashDraw(void)

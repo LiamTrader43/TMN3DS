@@ -1,4 +1,5 @@
 #include "stage.h"
+#include "snapshot.h"
 
 #include <dirent.h>
 #include <math.h>
@@ -99,6 +100,11 @@ bool stageLoadData(Stage* st, const char* path)
 	st->strings = (const char*)p;              p += h->stringBytes;
 	if ((size_t)(p - (uint8_t*)st->blob) != size)
 		goto fail;
+	{
+		char key[112]; // (the snapshot's: the playfield's map and the camera's path point into it)
+		snprintf(key, sizeof(key), "stage %s", path);
+		snapAsset(key, st->blob, size);
+	}
 
 	st->sheets = calloc(h->sheetCount, sizeof(C3D_Tex));
 	st->animSets = calloc(h->animSetCount, sizeof(AnimSet));
@@ -169,6 +175,7 @@ void stageFreeGraphics(Stage* st)
 
 void stageFree(Stage* st)
 {
+	snapAssetForget(st->blob);
 	stageFreeGraphics(st);
 	free(st->sheets);
 	free(st->animSets);

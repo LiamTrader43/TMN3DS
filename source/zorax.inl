@@ -33,7 +33,7 @@ static ZoraxState* ZX(Enemy* e) { return e->boss->zx; }
 
 static void zoraxInit(Enemy* e)
 {
-	e->boss->zx = calloc(1, sizeof(ZoraxState));
+	e->boss->zx = SNAP_CALLOC(1, ZoraxState);
 	if (e->shield) {
 		const LvlBoss* d = BD(e);
 		e->shield->offset = (Vec3){ d->shieldOffset[0], d->shieldOffset[1], d->shieldOffset[2] };

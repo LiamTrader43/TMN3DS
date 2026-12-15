@@ -36,7 +36,7 @@ static float snapToFraction(float value, int stepCount)
 
 static void setColors(FlashAnim* a, uint8_t mode, int count)
 {
-	free(a->colors);
+	free(a->colors); // (not the snapshot's: built from the settings, the same on every 3DS, kept by statics it doesn't copy)
 	a->delay = 0.01f;
 	a->mode = mode;
 	a->count = count;

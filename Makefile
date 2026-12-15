@@ -93,6 +93,12 @@ endif
 ifneq ($(COOP_SELFTEST),)
 CFLAGS	+=	-DCOOP_SELFTEST=$(COOP_SELFTEST)
 endif
+# SNAP_SELFTEST=<frame> (with COOP_SELFTEST): at that frame the game's state is copied out, 600 more frames played, then
+# the stage loaded again and the copy taken in, as a 3DS joining a game would, and the 600 frames played again from the
+# same inputs: each frame's fingerprint must be the same (source/game.c gSnapTest; playtest.log "snaptest")
+ifneq ($(SNAP_SELFTEST),)
+CFLAGS	+=	-DSNAP_SELFTEST=$(SNAP_SELFTEST)
+endif
 # VERSION: the port's version on the title screen and the main menu (tools/cia/build_cia.sh gives the CIA the same;
 # 1.0.2 unless set: make VERSION=1.0.3)
 VERSION	?=	1.0.2

@@ -790,6 +790,13 @@ void audioResetAll(void)
 		A.channels[i].userCount = 0;
 }
 
+void audioJoinReset(void)
+{
+	audioResetAll();
+	A.time = 0;
+	A.playSeq = 0;
+}
+
 bool audioBankLoaded(const char* name)
 {
 	for (int i = 0; A.ok && i < A.bankCount; i++)
@@ -868,6 +875,36 @@ void audioFreeBanks(void)
 	for (int i = 0; i < A.bankCount; i++)
 		linearFree(A.banks[i]);
 	A.bankCount = 0;
+}
+
+void audioFreeBank(const char* name)
+{
+	int k = -1;
+	for (int i = 0; A.ok && i < A.bankCount; i++)
+		if (!strcmp(A.bankNames[i], name))
+			k = i;
+	if (k < 0)
+		return;
+	const uint8_t* lo = A.banks[k];
+	const uint8_t* hi = lo + A.bankSizes[k];
+	for (int i = 0; i < A.soundCount; i++) {
+		const uint8_t* p = A.audio[i].frames[0];
+		if (!(p >= lo && p < hi))
+			continue;
+		for (int j = 0; j < MAX_POOL; j++) { // (its voices stopped: the DSP reads from the bank; the plays' logic goes on)
+			freeVoice(&A.sfx[i].inst[j].voice[0]);
+			freeVoice(&A.sfx[i].inst[j].voice[1]);
+		}
+		A.sfx[i].audio = NULL;
+		memset(&A.audio[i], 0, sizeof(Audio));
+	}
+	linearFree(A.banks[k]);
+	for (int i = k; i + 1 < A.bankCount; i++) {
+		A.banks[i] = A.banks[i + 1];
+		A.bankSizes[i] = A.bankSizes[i + 1];
+		memcpy(A.bankNames[i], A.bankNames[i + 1], sizeof(A.bankNames[0]));
+	}
+	A.bankCount--;
 }
 
 void audioFreeBanksExcept(const char* keep)
@@ -1545,6 +1582,33 @@ void audioStopMusic(float fadeDuration)
 }
 
 const char* audioCurrentMusic(void) { return gSong.playing && !gSong.stopping ? gSong.name : ""; }
+
+void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume)
+{
+	*inIntro = *loop = false;
+	*volume = 1;
+	if (gNextSong.pending && !gNextSong.asSound) {
+		snprintf(song, size, "%s", gNextSong.name);
+		*inIntro = gNextSong.intro[0] != 0;
+		*loop = gNextSong.loop;
+		*volume = gNextSong.volume;
+	} else if (gSong.playing && !gSong.stopping && !gSong.asSound) {
+		snprintf(song, size, "%s", gSong.name);
+		*inIntro = gSong.hasIntro && (gSong.opening || gSong.nextBlock <= gSong.introBlocks);
+		*loop = gSong.loop;
+		*volume = gSong.volume;
+	} else {
+		snprintf(song, size, "%s", "");
+	}
+}
+
+static void musicTick(float dt);
+
+void audioMusicTick(float dt)
+{
+	if (A.ok)
+		musicTick(dt);
+}
 
 static void musicTick(float dt)
 {

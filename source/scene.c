@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "scene.h"
+#include "snapshot.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -15,20 +16,22 @@
 #include "enemy.h"
 #include "player.h"
 #include "settings.h"
+#include "survival.h"
 #ifdef __3DS__
 #include <malloc.h>
 #endif
 
-void* sceneObjectsAlloc(size_t count, size_t size)
+void* sceneObjectsAlloc(size_t count, size_t size, const char* type)
 {
 #ifdef __3DS__
 	void* p = memalign(32, count * size);
 	if (p)
 		memset(p, 0, count * size);
-	return p;
 #else
-	return calloc(count, size);
+	void* p = calloc(count, size);
 #endif
+	snapTrack(p, count, size, type);
+	return p;
 }
 
 void sceneInit(Scene* s, StageCamera* camera, const CollisionMap* map, const AttackList* attacks)
@@ -44,11 +47,11 @@ void sceneFree(Scene* s)
 {
 	for (int i = 0; i < s->poolCount; i++)
 		if (s->pools[i].ownsObjects)
-			free(s->pools[i].objects);
+			SNAP_FREE(s->pools[i].objects);
 	for (int i = 0; i < 256; i++)
-		free(s->links[i]);
+		SNAP_FREE(s->links[i]);
 	memset(s->links, 0, sizeof(s->links));
-	free(s->unlinkPending);
+	SNAP_FREE(s->unlinkPending);
 	s->unlinkPending = NULL;
 	s->unlinkPendingCount = s->unlinkPendingCap = 0;
 }
@@ -453,12 +456,12 @@ SceneObject* sceneSpawnPooled(Scene* s, int pool, Vec3 pos)
 	if (!o && s->growPool && p->count > 0) {
 		// All in use: GameObjectPoolManager makes a fifth more (rounded up), then spawns from them
 		int n = (int)ceil((double)((float)p->count * 0.2f));
-		SceneObject** grown = malloc((size_t)(p->count + n) * sizeof(SceneObject*));
+		SceneObject** grown = SNAP_CALLOC(p->count + n, SceneObject*);
 		if (grown) {
 			memcpy(grown, p->objects, (size_t)p->count * sizeof(SceneObject*));
 			int made = s->growPool(s, pool, grown + p->count, n, s->growPoolCtx);
 			if (p->ownsObjects)
-				free(p->objects);
+				SNAP_FREE(p->objects);
 			p->objects = grown;
 			p->ownsObjects = true;
 			p->count += made;
@@ -574,7 +577,7 @@ void sceneLink(Scene* s, int message, SceneObject* o)
 		return;
 	if (s->linkCount[message] == s->linkCap[message]) {
 		int cap = s->linkCap[message] ? s->linkCap[message] * 2 : 32;
-		SceneObject** links = realloc(s->links[message], (size_t)cap * sizeof(SceneObject*));
+		SceneObject** links = SNAP_REALLOC(s->links[message], cap, SceneObject*);
 		if (!links)
 			return;
 		s->links[message] = links;
@@ -620,7 +623,7 @@ void sceneUnlinkLater(Scene* s, SceneObject* o)
 {
 	if (s->unlinkPendingCount == s->unlinkPendingCap) {
 		int cap = s->unlinkPendingCap ? s->unlinkPendingCap * 2 : 256;
-		SceneObject** p = realloc(s->unlinkPending, (size_t)cap * sizeof(SceneObject*));
+		SceneObject** p = SNAP_REALLOC(s->unlinkPending, cap, SceneObject*);
 		if (!p) {
 			sceneUnlinkAll(s, o); // (now, the ones before it first)
 			return;
@@ -1370,6 +1373,37 @@ float sceneFaderIntensity(const Scene* s)
 }
 
 ContextFade gContextFade;
+
+void fxSnapStatics(void);
+void combatSnapStatics(void);
+void enemySnapStatics(void);
+
+void sceneSnapStatics(void)
+{
+	SNAP_STATIC(gContextFade, ContextFade);
+	SNAP_STATIC(gRandom, Random);
+	SNAP_STATIC(gSettings, GameSettings); // (the randomized effects' lists are shuffled in it)
+	SNAP_STATIC(gContextLoading, bool);   // (the animations' sounds off while it's on: their picks draw from gRandom)
+	fxSnapStatics();
+	combatSnapStatics();
+	enemySnapStatics();
+}
+
+void sceneSnapCachesClear(void)
+{
+	memset(gVulnCache, 0, sizeof(gVulnCache));
+	gVulnSerial++;
+	gVulnNext = 0;
+	gStaticStateCount = 0;
+	gStaticStateScene = NULL;
+}
+
+void sceneSnapRestored(void)
+{
+	sceneSnapCachesClear();
+	if (gSurvival) // (survival's objects found by address: at new ones now)
+		survivalSnapRestored(gSurvival);
+}
 
 void contextFadeReset(void)
 {

@@ -22,7 +22,7 @@ static bool isKrangTorso(const Enemy* e) { return F(e)->kind == ENEMY_KRANG_TORS
 
 static void krangInit(Enemy* e, const AttackList* attacks)
 {
-	KrangState* k = calloc(1, sizeof(KrangState));
+	KrangState* k = SNAP_CALLOC(1, KrangState);
 	e->boss->krang = k;
 	if (k)
 		k->rocketPunchAttack = attackAt(attacks, BD(e)->krangRocketPunchAttack);
@@ -347,7 +347,7 @@ static bool krangRunState(Enemy* e, Scene* s, uint8_t st, int step, float dt)
 // KrangTorso.Init / Reset: its roamer (around its owner's pacing area), out of play until Krang splits up
 static void ktInit(Enemy* t)
 {
-	t->roamer = calloc(1, sizeof(LargeRoamer));
+	t->roamer = SNAP_CALLOC(1, LargeRoamer);
 }
 
 static void ktReset(Enemy* t, Scene* s)

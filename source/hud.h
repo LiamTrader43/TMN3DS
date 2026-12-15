@@ -78,6 +78,8 @@ void hudPanelStart(Hud* h, struct Player* pl);
 // The panel's player gone from the game (CharacterSelectionPanel back to StatePressToJoin: the port shows no press to
 // join there, a 3DS having one player): hidden until a player's in it again
 void hudPanelLeave(Hud* h);
+// Its player's back in the game (a player joining it as it goes): the panel as hudPanelStart sets it up
+void hudPanelRejoin(Hud* h);
 void hudPanelSkipStatAnimations(Hud* h);
 void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
 void hudPanelDraw(Hud* h, float ox, float oy);

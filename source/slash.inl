@@ -29,7 +29,7 @@ static const AttackStats* slashAttack(const Enemy* e, int index) { return attack
 
 static void slashInit(Enemy* e, const AttackList* attacks)
 {
-	SlashState* sl = calloc(1, sizeof(SlashState));
+	SlashState* sl = SNAP_CALLOC(1, SlashState);
 	e->boss->slash = sl;
 	if (!sl)
 		return;

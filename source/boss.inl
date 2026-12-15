@@ -3294,7 +3294,7 @@ static void bossShoot(Enemy* e, Scene* s)
 
 void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, const AttackList* attacks)
 {
-	struct BossState* b = calloc(1, sizeof(*b));
+	struct BossState* b = SNAP_CALLOC(1, struct BossState);
 	if (!b)
 		return;
 	e->boss = b;
@@ -3349,27 +3349,27 @@ void enemyInitBoss(Enemy* e, const LvlBoss* data, const AnimSet* blastFXSet, con
 void enemyFreeBoss(Enemy* e)
 {
 	if (e->boss) {
-		free(e->boss->wing);
-		free(e->boss->lh);
-		free(e->boss->mh);
-		free(e->boss->zx);
-		free(e->boss->bx);
-		free(e->boss->traag);
-		free(e->boss->cd);
-		free(e->boss->slash);
-		free(e->boss->krang);
-		free(e->boss->shredder);
+		SNAP_FREE(e->boss->wing);
+		SNAP_FREE(e->boss->lh);
+		SNAP_FREE(e->boss->mh);
+		SNAP_FREE(e->boss->zx);
+		SNAP_FREE(e->boss->bx);
+		SNAP_FREE(e->boss->traag);
+		SNAP_FREE(e->boss->cd);
+		SNAP_FREE(e->boss->slash);
+		SNAP_FREE(e->boss->krang);
+		SNAP_FREE(e->boss->shredder);
 		statueFree(e);
 		superShredderFree(e);
 	}
-	free(e->boss);
+	SNAP_FREE(e->boss);
 	e->boss = NULL;
-	free(e->roamer);
+	SNAP_FREE(e->roamer);
 	e->roamer = NULL;
-	free(e->blimp);
+	SNAP_FREE(e->blimp);
 	e->blimp = NULL;
-	free(e->mm3);
-	free(e->shield);
+	SNAP_FREE(e->mm3);
+	SNAP_FREE(e->shield);
 	e->shield = NULL;
 	e->mm3 = NULL;
 }

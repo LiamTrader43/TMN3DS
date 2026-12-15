@@ -21,6 +21,9 @@ typedef struct {
 	bool intro;   // the story intro first (CharacterSelect.StartLevel: a new story's first stage)
 	int  secrets; // its cameos and collectibles (StageData.CameoPickups and SideMissionCollectibles: the pause's count)
 	int  ended;  // out: STORY_END_*
+	// out: the stage played alone, opened from its pause to a player who joined it: the co-op game it became (the story
+	// goes on in step from its end)
+	struct GameCoop* openedCoop;
 } GameStory;
 
 // Local wireless co-op (a party's game: every 3DS in it plays the same arcade game, each one of its players): the
@@ -51,6 +54,11 @@ typedef struct GameCoop {
 	bool     survivalIntro; // (survival) the host's: the survival story intro first
 	uint32_t seed;         // (each stage's start: the generator seeded with it and the stage's load's number)
 	NetLink  link;
+	// (joining the host's game as it goes: its stage loaded, then its state taken in place of this 3DS's; the lockstep's
+	// number from there)
+	bool     joining;
+	uint32_t joinSession;
+	uint32_t mapVisits;    // (story mode: the world map's visits, its lockstep's numbers from them)
 	// (the game as it goes: the player whose buttons run what the host's do, the menus and the cutscenes' skips (the
 	// party's host's, or the one left once it's gone: PC's host migration); the players that have left the game, a bit
 	// each; whether the game's begun, its lockstep's number set)

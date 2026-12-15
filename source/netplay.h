@@ -18,6 +18,7 @@
 #define NET_SEND_BACK   16 // the newest inputs a packet repeats (more than the most a console can be ahead: 2 delays + 1)
 #define NET_PRINT_EVERY 60 // frames between fingerprints
 #define NET_PRINT_RING  8
+#define NET_MAGIC       0x504E4D54u // "TMNP": every lockstep packet's first four bytes
 
 // A frame's input as the console read it: the buttons (hidKeysHeld, and hidKeysDown since the last input taken) and the
 // circle pad's raw position (hidCircleRead). Every console turns it into the game's input the same way.
@@ -78,6 +79,8 @@ bool netplayPeerQuitDesync(const Netplay* np);
 // A player out of the game: its inputs from frame `at` on (at most the ones here already) not waited for, empty ones in
 // their place; for the rest of the game. -1: none of its frames from here on.
 void netplayDrop(Netplay* np, int player, uint32_t at);
+// A player back in the game (joining it as it goes): waited for again, from the next session's start
+void netplayRejoin(Netplay* np, int player);
 // Whether a player's in the game for a frame (its input's taken for it)
 bool netplayIn(const Netplay* np, int player, uint32_t frame);
 // The players that quit (said so) or went silent for more than ms, and are still in: a bit each
