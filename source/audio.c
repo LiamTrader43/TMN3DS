@@ -1076,6 +1076,12 @@ typedef struct {
 	uint8_t  order[MUSIC_BUFS]; // the buffers asked for, in order, not queued to the DSP yet
 	int      orderFirst, orderCount;
 	bool     ended;             // no more blocks to ask for (a song that doesn't loop, or a read failed)
+	// (audioPlayMusicFrom's: begun at a place, its block and sample as they were at seekStamp, osGetTime's)
+	bool     seek;
+	uint32_t seekBlock, seekSample;
+	uint64_t seekStamp;
+	uint32_t skipFrames;        // (the first block queued: its frames before the place left out)
+	uint32_t bufStart[MUSIC_BUFS]; // (each buffer's first sample in its block: a block begun partway)
 } Song;
 
 static Song gSong;
@@ -1325,6 +1331,19 @@ static bool musicRequest(int i)
 	return true;
 }
 
+// A block's samples (a part's last one is short)
+static uint32_t musicBlockSamples(uint32_t blk)
+{
+	bool inLoop = blk >= gSong.introBlocks;
+	uint32_t partBlk = inLoop ? blk - gSong.introBlocks : blk;
+	uint32_t partBlocks = inLoop ? gSong.loopBlocks : gSong.introBlocks;
+	uint32_t partSamples = inLoop ? gSong.loopSamples : gSong.introSamples;
+	uint32_t samples = gSong.blockFrames * 14;
+	if (partBlk == partBlocks - 1)
+		samples = partSamples - partBlk * gSong.blockFrames * 14;
+	return samples;
+}
+
 // Queues buffer i's block, in, to the DSP
 static void musicSubmit(int i)
 {
@@ -1333,21 +1352,23 @@ static void musicSubmit(int i)
 	DSP_FlushDataCache(gSong.buf[i], bytes * 2);
 	bool inLoop = blk >= gSong.introBlocks;
 	uint32_t partBlk = inLoop ? blk - gSong.introBlocks : blk;
-	uint32_t partBlocks = inLoop ? gSong.loopBlocks : gSong.introBlocks;
-	uint32_t partSamples = inLoop ? gSong.loopSamples : gSong.introSamples;
-	uint32_t samples = gSong.blockFrames * 14;
-	if (partBlk == partBlocks - 1)
-		samples = partSamples - partBlk * gSong.blockFrames * 14;
+	uint32_t samples = musicBlockSamples(blk);
+	// (a song begun at a place: its first block from the frame holding it, the decoder's history unknown there)
+	uint32_t skip = gSong.skipFrames;
+	if (samples && skip > (samples - 1) / 14)
+		skip = (samples - 1) / 14;
+	gSong.skipFrames = 0;
+	gSong.bufStart[i] = skip * 14;
 	for (int c = 0; c < 2; c++) {
 		ndspWaveBuf* wb = &gSong.wb[i][c];
 		memset(wb, 0, sizeof(*wb));
-		wb->data_adpcm = gSong.buf[i] + (uint32_t)c * bytes;
-		wb->nsamples = samples;
-		if (partBlk == 0) {
+		wb->data_adpcm = gSong.buf[i] + (uint32_t)c * bytes + skip * 8;
+		wb->nsamples = samples - skip * 14;
+		if (partBlk == 0 || skip) {
 			// (a part's start: the decoder's history as the encoder had it)
 			gSong.adpcm[i][c].index = wb->data_adpcm[0];
-			gSong.adpcm[i][c].history0 = inLoop ? gSong.loopHist[c][0] : 0;
-			gSong.adpcm[i][c].history1 = inLoop ? gSong.loopHist[c][1] : 0;
+			gSong.adpcm[i][c].history0 = inLoop && !skip ? gSong.loopHist[c][0] : 0;
+			gSong.adpcm[i][c].history1 = inLoop && !skip ? gSong.loopHist[c][1] : 0;
 			wb->adpcm_data = &gSong.adpcm[i][c];
 		}
 		ndspChnWaveBufAdd(c == 0 ? MUSIC_CH_L : MUSIC_CH_R, wb);
@@ -1456,6 +1477,22 @@ static void musicBegin(const uint8_t* head)
 	gSong.loopBlocks = (gSong.loopSamples + blockSamples - 1) / blockSamples;
 	gSong.dataStart = MUSIC_HEAD;
 	gSong.nextBlock = gSong.hasIntro ? 0 : gSong.introBlocks;
+	if (gSong.seek) { // (begun at a place: where it's got to by now, the song's own way, looping as it does)
+		gSong.seek = false;
+		uint32_t total = gSong.introBlocks + gSong.loopBlocks, blk = gSong.seekBlock;
+		uint64_t now = osGetTime();
+		uint64_t s = gSong.seekSample + (now > gSong.seekStamp ? (now - gSong.seekStamp) * (uint64_t)DSP_RATE / 1000 : 0);
+		bool on = blk < total;
+		while (on && s >= musicBlockSamples(blk) && musicBlockSamples(blk) > 0) {
+			s -= musicBlockSamples(blk);
+			if (++blk >= total) {
+				on = gSong.loop && gSong.loopBlocks;
+				blk = gSong.introBlocks;
+			}
+		}
+		gSong.nextBlock = on ? blk : total; // (past a song's end that doesn't loop: nothing left of it)
+		gSong.skipFrames = on ? (uint32_t)(s / 14) : 0;
+	}
 	if (!A.dsp)
 		return;
 	for (int c = 0; c < 2; c++) {
@@ -1479,10 +1516,21 @@ static void musicBegin(const uint8_t* head)
 	musicSubmitReady();
 }
 
-static bool musicStart(const char* name, bool hasIntro, bool loop, float volume, bool asSound)
+typedef struct {
+	uint32_t block, sample;
+	uint64_t stamp;
+} MusicPlace;
+
+static bool musicStart(const char* name, bool hasIntro, bool loop, float volume, bool asSound, const MusicPlace* at)
 {
 	musicFree();
 	gSong.asSound = asSound;
+	if (at) {
+		gSong.seek = true;
+		gSong.seekBlock = at->block;
+		gSong.seekSample = at->sample;
+		gSong.seekStamp = at->stamp;
+	}
 	uint8_t head[MUSIC_HEAD];
 	char path[256], file[64];
 	if (asSound) // (a sound of its own: never a remix)
@@ -1552,7 +1600,7 @@ static void playStream(const char* song, const char* intro, bool loop, bool allo
 		}
 		if (!song[0])
 			return;
-		musicStart(song, intro && intro[0], loop, volume, asSound);
+		musicStart(song, intro && intro[0], loop, volume, asSound, NULL);
 	} else if (gSong.stopping) {
 		gSong.stopping = false;
 		gSong.fade = 1;
@@ -1583,11 +1631,20 @@ void audioStopMusic(float fadeDuration)
 
 const char* audioCurrentMusic(void) { return gSong.playing && !gSong.stopping ? gSong.name : ""; }
 
-void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume)
+void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume, uint32_t* block, uint32_t* sample)
 {
 	*inIntro = *loop = false;
 	*volume = 1;
+	*block = AUDIO_NO_PLACE;
+	*sample = 0;
+	// (the place playing: the buffer the DSP's in, how far in)
+	for (int i = 0; gSong.playing && !gSong.stopping && !gSong.opening && A.dsp && i < MUSIC_BUFS; i++)
+		if (gSong.buf[i] && gSong.state[i] == BUF_QUEUED && gSong.wb[i][0].status == NDSP_WBUF_PLAYING) {
+			*block = gSong.blk[i];
+			*sample = gSong.bufStart[i] + ndspChnGetSamplePos(MUSIC_CH_L);
+		}
 	if (gNextSong.pending && !gNextSong.asSound) {
+		*block = AUDIO_NO_PLACE; // (the next one: from its start)
 		snprintf(song, size, "%s", gNextSong.name);
 		*inIntro = gNextSong.intro[0] != 0;
 		*loop = gNextSong.loop;
@@ -1603,6 +1660,20 @@ void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* vo
 }
 
 static void musicTick(float dt);
+
+void audioPlayMusicFrom(const char* song, bool intro, bool loop, float volume, uint32_t block, uint32_t sample,
+                        uint64_t stamp)
+{
+	if (!A.ok || !song || !song[0])
+		return;
+	if (block == AUDIO_NO_PLACE) {
+		playStream(song, intro ? song : "", loop, true, volume, false);
+		return;
+	}
+	gNextSong.pending = false;
+	MusicPlace at = { block, sample, stamp };
+	musicStart(song, intro, loop, volume, false, &at);
+}
 
 void audioMusicTick(float dt)
 {
@@ -1658,7 +1729,7 @@ static void musicTick(float dt)
 	}
 	if (!gSong.playing && gNextSong.pending) {
 		gNextSong.pending = false;
-		musicStart(gNextSong.name, gNextSong.intro[0] != 0, gNextSong.loop, gNextSong.volume, gNextSong.asSound);
+		musicStart(gNextSong.name, gNextSong.intro[0] != 0, gNextSong.loop, gNextSong.volume, gNextSong.asSound, NULL);
 	}
 }
 

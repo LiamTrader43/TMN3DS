@@ -16,9 +16,10 @@ typedef struct {
 	uint32_t magic, id;
 	uint8_t  kind, pad[3];
 	uint32_t descSize, bytesSize;
-	char     music[64];          // (JOIN_INFO: the host's song, "" none; the joining 3DS plays the same)
+	char     music[64];          // (JOIN_INFO: the host's song, "" none; the joining 3DS plays the same...)
 	uint8_t  musicIntro, musicLoop, pad2[2];
 	float    musicVolume;
+	uint32_t musicBlock, musicSample; // (...from the same place: where it is as this is sent, AUDIO_NO_PLACE its start)
 } JoinMsg;
 
 #define JOIN_START_MS   12000 // (the party's start for the guest: answered by then, or given up)
@@ -47,7 +48,7 @@ static void joinSend(const GameCoop* coop, uint32_t session, int kind, uint32_t 
 	JoinMsg m = { JOIN_MAGIC, joinId(coop, session), (uint8_t)kind, { 0 }, descSize, bytesSize };
 	if (kind == JOIN_INFO) {
 		bool intro, loop;
-		audioMusicNow(m.music, sizeof(m.music), &intro, &loop, &m.musicVolume);
+		audioMusicNow(m.music, sizeof(m.music), &intro, &loop, &m.musicVolume, &m.musicBlock, &m.musicSample);
 		m.musicIntro = intro;
 		m.musicLoop = loop;
 	}
@@ -454,16 +455,28 @@ static bool joinerReceiveState(GameCoop* coop)
 	uint32_t t0 = netNowMs(), phaseMs = t0, sentMs = 0, bytesSize = 0;
 	bool ok = false, applying = false;
 	const char* why = "the app closing";
-	static JoinMsg info; // (the host's sizes and music)
+	static JoinMsg info; // (the host's sizes; its music, the latest said, heard at infoAt)
+	uint64_t infoAt = 0;
 	void* ownLevel = gLevel.blob; // (this 3DS's level file: gLevel's, a static the copy overwrites)
 	while (aptMainLoop()) {
 		uint32_t now = netNowMs();
 		JoinMsg m;
 		int kind;
-		while ((kind = joinRecv(coop, session, &m)) != 0)
+		while ((kind = joinRecv(coop, session, &m)) != 0) {
+			if (kind == JOIN_INFO && phase > 0) { // (the host's music, where it's got to)
+				memcpy(info.music, m.music, sizeof(info.music));
+				info.music[sizeof(info.music) - 1] = 0;
+				info.musicIntro = m.musicIntro;
+				info.musicLoop = m.musicLoop;
+				info.musicVolume = m.musicVolume;
+				info.musicBlock = m.musicBlock;
+				info.musicSample = m.musicSample;
+				infoAt = osGetTime();
+			}
 			if (kind == JOIN_INFO && phase == 0) {
 				info = m;
 				info.music[sizeof(info.music) - 1] = 0;
+				infoAt = osGetTime();
 				desc.data = malloc(m.descSize ? m.descSize : 1);
 				desc.size = desc.cap = m.descSize;
 				bytesSize = m.bytesSize;
@@ -475,6 +488,7 @@ static bool joinerReceiveState(GameCoop* coop)
 				phase = 1;
 				phaseMs = now;
 			}
+		}
 		if (phase == 0 && now - sentMs >= 150) { // (loaded: said till the host's sizes come)
 			joinSend(coop, session, JOIN_LOADED, 0, 0);
 			sentMs = now;
@@ -546,11 +560,13 @@ done:
 	            ss.pointersFixed, ss.pointersMoved);
 	sceneSnapRestored();
 	// (the host's song, not the one this 3DS's load started: the same one going on if it is)
-	playlogNote("join: the host's music %s (this 3DS's %s)", info.music[0] ? info.music : "none",
+	playlogNote("join: the host's music %s at block %d sample %u, heard %u ms ago (this 3DS's %s)",
+	            info.music[0] ? info.music : "none", info.musicBlock == AUDIO_NO_PLACE ? -1 : (int)info.musicBlock,
+	            (unsigned)info.musicSample, (unsigned)(osGetTime() - infoAt),
 	            audioCurrentMusic()[0] ? audioCurrentMusic() : "none");
-	if (info.music[0])
-		audioPlayMusic(info.music, info.musicIntro ? info.music : "", info.musicLoop != 0, true,
-		               info.musicVolume > 0 ? info.musicVolume : 1);
+	if (info.music[0]) // (from the place it's got to: both 3DSes on the same beat)
+		audioPlayMusicFrom(info.music, info.musicIntro != 0, info.musicLoop != 0,
+		                   info.musicVolume > 0 ? info.musicVolume : 1, info.musicBlock, info.musicSample, infoAt);
 	else
 		audioStopMusic(0.3f);
 	return true;

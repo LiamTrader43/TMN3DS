@@ -74,9 +74,14 @@ void audioSetRemix(bool on);
 void audioMuteOutput(bool mute);
 const char* audioCurrentMusic(void);
 // A player joining a co-op game as it goes: the song playing (or the one coming, the current one fading out for it; ""
-// none), whether it's in its intro yet, its loop and volume: the joining 3DS plays the same (audioPlayMusic, its intro
-// if the host's in it)
-void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume);
+// none), whether it's in its intro yet, its loop and volume, and the place playing in it (the block, the sample in it;
+// AUDIO_NO_PLACE: from its start): the joining 3DS plays the same from the same place (audioPlayMusicFrom)
+#define AUDIO_NO_PLACE 0xFFFFFFFFu
+void audioMusicNow(char* song, size_t size, bool* inIntro, bool* loop, float* volume, uint32_t* block, uint32_t* sample);
+// ...a song from a place (audioMusicNow's, as it was at `stamp`, osGetTime's): from where it's got to since, the song
+// playing now stopped at once
+void audioPlayMusicFrom(const char* song, bool intro, bool loop, float volume, uint32_t block, uint32_t sample,
+                        uint64_t stamp);
 // The music's own tick alone (its stream fed, its fades), no sound's state changed: a game held while a player joins
 void audioMusicTick(float dt);
 // A song read whole into memory now (the regular heap): played from there, not streamed from the card. Kept until
