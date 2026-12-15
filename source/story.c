@@ -118,6 +118,10 @@ static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoo
 	for (;;) {
 		if (!done) {
 			if (map) {
+				// (this 3DS's player's hero as the game has it now: one picked in a stage it joined as it went; none yet:
+				// it picks it on the map, the host's in its place till then)
+				snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
+				choice->palette = coop->palette[coop->local];
 				worldMapSetCoop(coop, MAP_SESSION + coop->mapVisits++, coop->local);
 				int r = worldMapRun(top, choice, justCompleted, &stage);
 				alone = worldMapCoopAlone();

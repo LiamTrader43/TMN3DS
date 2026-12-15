@@ -285,19 +285,27 @@ static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, 
 
 // ---- The joining player's hero, picked in the game (CharacterSelectionPanel's game mode) ----
 
-// The front end hero another player has (CharacterManager.GetPlayerIDForCharacter: someone in PlayerManager's players
-// with it picked)
-static bool pickTaken(int k, int hero)
+// The front end hero of an animation folder (anim/Players/<it>/; -1: none)
+static int pickHeroOfProject(const char* project)
 {
-	for (int j = 0; j < gPlayerCount; j++)
-		if (j != k && gInSession[j] && !picking(j) && gPlayers[j].chr && frontendHeroOfAnimSet(gPlayers[j].chr->animSet) == hero)
+	char set[48];
+	snprintf(set, sizeof(set), "Players/%s/", project);
+	return frontendHeroOfAnimSet(set);
+}
+
+// The front end hero another player has (CharacterManager.GetPlayerIDForCharacter: someone in PlayerManager's players
+// with it picked: the game's players still in it, their heroes as the co-op game has them, in a stage or on the map)
+static bool pickTaken(const GameCoop* c, int k, int hero)
+{
+	for (int j = 0; c && j < c->players && j < NET_MAX_PLAYERS; j++)
+		if (j != k && !(c->left >> j & 1) && !(c->picking >> j & 1) && pickHeroOfProject(c->animProject[j]) == hero)
 			return true;
 	return false;
 }
 
 // CharacterManager.GetNextAvailableCharacterIndex (dir 1) / GetPreviousAvailableCharacterIndex (-1): from the one after
 // (before) start, the first the player's save has open and no other player has; 0 for none
-static int pickAvailable(int k, int start, int dir)
+static int pickAvailable(const GameCoop* c, int k, int start, int dir)
 {
 	int n = frontendHeroCount();
 	if (n > JOIN_HEROES)
@@ -306,21 +314,28 @@ static int pickAvailable(int k, int start, int dir)
 		return 0;
 	int num = dir > 0 ? (start + 1) % n : start - 1 < 0 ? n - 1 : start - 1, first = num;
 	do {
-		if ((gPickHeroes[k].open >> num & 1) && !pickTaken(k, num))
+		if ((gPickHeroes[k].open >> num & 1) && !pickTaken(c, k, num))
 			return num;
 		num = dir > 0 ? (num + 1) % n : num - 1 < 0 ? n - 1 : num - 1;
 	} while (num != first);
 	return 0;
 }
 
-// The hero's HUD panel set (anim/HUD/PlayerHUD/<it>/): its palette rows
+// The hero's panel set's palette rows (the HUD's, anim/HUD/PlayerHUD/<it>/, and the world map's, as many: kept from the
+// join's load of the HUD's, for the map)
+static int gPickRows[JOIN_HEROES];
 static int pickRows(int hero)
 {
-	char path[96];
-	const char* n = frontendHeroInternalName(hero);
-	snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
-	const AnimSet* set = dataSet(path);
-	return set ? set->hdr->paletteRows : 0;
+	if (hero < 0 || hero >= JOIN_HEROES)
+		return 0;
+	if (!gPickRows[hero]) {
+		char path[96];
+		const char* n = frontendHeroInternalName(hero);
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
+		const AnimSet* set = dataSet(path);
+		gPickRows[hero] = set ? set->hdr->paletteRows + 1 : 1; // (+1: known)
+	}
+	return gPickRows[hero] - 1;
 }
 
 // CharacterInfo.ApplyNextValidPalette (dir 1) / ApplyPrevValidPalette (-1) on the panel's texture row: the next one the
@@ -357,6 +372,20 @@ static void pickShow(const JoinEnv* e, int k)
 	             !gForceClassicPalette, false);
 }
 
+// Every hero's HUD panel loaded now (with the stage's sets): no SD card read as the player goes through them
+static void pickPreloadPanels(void)
+{
+	for (int i = 0; i < frontendHeroCount(); i++) {
+		char path[96];
+		const char* n = frontendHeroInternalName(i);
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
+		const AnimSet* set = dataSet(path);
+		if (set)
+			preloadAllSheets(set, DEFAULT_PALETTE);
+		pickRows(i);
+	}
+}
+
 // This 3DS's own heroes, for its JOIN_LOADED (and its own panel): what its save has open
 static void joinOwnHeroes(int local)
 {
@@ -391,16 +420,8 @@ static void joinAddPicker(const JoinEnv* e, Scene* scene, int k, const PlayerCon
 	}
 	if (e->setPicking)
 		e->setPicking(k, true);
-	// (every hero's panel loaded now: no SD card read as the player goes through them)
-	for (int i = 0; i < frontendHeroCount(); i++) {
-		char path[96];
-		const char* n = frontendHeroInternalName(i);
-		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", n, n);
-		const AnimSet* set = dataSet(path);
-		if (set)
-			preloadAllSheets(set, DEFAULT_PALETTE);
-	}
-	gPickHero[k] = pickAvailable(k, k - 1, 1);
+	pickPreloadPanels();
+	gPickHero[k] = pickAvailable(coop, k, k - 1, 1);
 	gPickPalette[k] = DEFAULT_PALETTE; // (SelectedPalette 1)
 	Hud* h = k ? e->hudOthers[k] : e->hud;
 	hudPanelRejoin(h);
@@ -421,6 +442,7 @@ static void joinPickResume(const JoinEnv* e, Scene* scene, int k)
 	scene->spawnPlayer = gameSpawnPlayer;
 	if (e->setPicking)
 		e->setPicking(k, true);
+	pickPreloadPanels();
 	pickShow(e, k);
 }
 
@@ -430,20 +452,19 @@ static void joinPickResume(const JoinEnv* e, Scene* scene, int k)
 // the classic one), A: picked (ConfirmCharacter, unless another player has it): the player set up with it, the spawner to
 // bring it in. The move sound heard on its own 3DS only (played alike on both: the sounds' state the same). Survival, its
 // run closed to joining meanwhile (SurvivalInfo.IsLocked): the player's out of it (PlayerManager.RemovePlayer): -1.
-static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
+// StateSelectCharacter's input (the game's mode and the world map's): left and right the hero, down and up its palette
+// (unless the player's 3DS forces the classic one), the move sound heard on its own 3DS only (played alike on both: the
+// sounds' state the same). 1 moved, 2 A (ConfirmCharacter: unless another player has the hero), 0 neither.
+static int pickInput(const GameCoop* c, int k, u32 down)
 {
-	if (!picking(k))
-		return 0;
-	if (e->closed && e->closed())
-		return -1;
 	int hero = gPickHero[k];
 	bool moved = false;
 	if (down & KEY_LEFT) {
-		gPickHero[k] = pickAvailable(k, hero, -1);
+		gPickHero[k] = pickAvailable(c, k, hero, -1);
 		gPickPalette[k] = pickRows(gPickHero[k]) > 0 ? 1 : 0; // (AnimationTextureIDMin)
 		moved = true;
 	} else if (down & KEY_RIGHT) {
-		gPickHero[k] = pickAvailable(k, hero, 1);
+		gPickHero[k] = pickAvailable(c, k, hero, 1);
 		gPickPalette[k] = pickRows(gPickHero[k]) > 0 ? 1 : 0;
 		moved = true;
 	} else if (!gPickHeroes[k].classicPalette && (down & KEY_DOWN)) {
@@ -454,19 +475,60 @@ static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
 		moved = true;
 	}
 	if (moved) {
-		audioPlayHeard("Menus\\CharacterSelection_Move", k == gCoop->local);
-		pickShow(e, k);
-		return 0;
+		audioPlayHeard("Menus\\CharacterSelection_Move", k == c->local);
+		return 1;
 	}
-	if (!(down & KEY_A) || pickTaken(k, hero))
+	return (down & KEY_A) && !pickTaken(c, k, hero) ? 2 : 0;
+}
+
+// The picked hero's palette row as this 3DS draws it (its own Force classic palette option)
+static int pickDrawPalette(int k) { return gForceClassicPalette ? DEFAULT_PALETTE : gPickPalette[k]; }
+
+static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
+{
+	if (!picking(k))
 		return 0;
-	int palette = gPickPalette[k];
-	if (k != gCoop->local && gForceClassicPalette) // (how this 3DS draws the other's: its own option)
-		palette = DEFAULT_PALETTE;
+	if (e->closed && e->closed())
+		return -1;
+	int r = pickInput(gCoop, k, down);
+	if (r == 1)
+		pickShow(e, k);
+	if (r != 2)
+		return 0;
+	int hero = gPickHero[k];
+	int palette = pickDrawPalette(k);
 	e->addPlayer(e, scene, k, joinCharacterOf(e->chars, hero), palette, &gCoop->controls[k]);
 	if (e->setPicking)
 		e->setPicking(k, false);
 	return 1;
+}
+
+// ---- The world map (a co-op story's, in step): a player still picking its hero picks it there (its map panel's
+// CharacterSelectionPanel, WorldMap mode), the same on both 3DSes; nothing loaded, the hero the next stage's ----
+
+int gameMapPicking(const GameCoop* coop) { return coop ? (int)coop->picking : 0; }
+
+void gameMapPickNow(int k, int* hero, int* palette)
+{
+	*hero = gPickHero[k];
+	*palette = pickDrawPalette(k);
+}
+
+int gameMapPickTick(GameCoop* coop, int k, u32 down)
+{
+	if (!coop || k < 0 || k >= NET_MAX_PLAYERS || !(coop->picking >> k & 1))
+		return 0;
+	int r = pickInput(coop, k, down);
+	if (r != 2)
+		return r;
+	// (ConfirmCharacter, SetCharacter: the player's hero from here, the next stage's; ready, StateReady)
+	char set[64];
+	snprintf(set, sizeof(set), "anim/Players/%s/", frontendHeroAnimProject(gPickHero[k]));
+	joinSetCoopCharacter(coop, k, set, pickDrawPalette(k));
+	coop->picking &= ~(1u << k);
+	playlogNote("join: player %d picked %s (palette %d) on the world map", k + 1, frontendHeroInternalName(gPickHero[k]),
+	            gPickPalette[k]);
+	return 2;
 }
 
 // The lockstep from here: its next session, every player in it waited for from its first frame

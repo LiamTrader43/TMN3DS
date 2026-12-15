@@ -34,6 +34,11 @@ int  gameCoopStep(struct GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
 uint32_t gameCoopLeft(const struct GameCoop* coop);
 void gameCoopPrint(uint32_t frame, uint32_t print);
 void gameCoopMute(bool mute);
+// (game.c's: a co-op player still picking its hero (joined a stage as it went), picking it on the map, in step: who's
+// picking (a bit each), the hero and palette row it's on, its input's tick: 1 moved, 2 picked)
+int  gameMapPicking(const struct GameCoop* coop);
+void gameMapPickNow(int k, int* hero, int* palette);
+int  gameMapPickTick(struct GameCoop* coop, int k, u32 down);
 
 #ifndef FRAME_TIME
 #define FRAME_TIME  (1.0f / 60.0f)
@@ -2915,6 +2920,11 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 		stageLoadAnimSets(&st);
 	}
 	bool hudOk = mapHudOpen(choice->animProject, choice->palette);
+	if (hudOk && gMapCoop && (gameMapPicking(gMapCoop) >> gMapLocal & 1)) { // (this 3DS's player picking its hero here)
+		int hero, palette;
+		gameMapPickNow(gMapLocal, &hero, &palette);
+		mapHudPanel(hero, palette, true);
+	}
 	bool dataOk = loadData();
 	dataDecodeEnd();
 	if (!stageOk || !hudOk || !dataOk) {
@@ -3025,6 +3035,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 		if (gMapCoop) // (this 3DS's own Turtle Lair, on its own buttons: before the step, its buttons out of it from X)
 			ownLairFrame(down);
 		NetInput mine = { 0 }; // (co-op: this 3DS's player's, in step)
+		u32 pickDown[NET_MAX_PLAYERS] = { 0 }; // (co-op: each player's buttons for its panel, picking its hero)
 		if (gMapCoop) { // (the frame's buttons the host's, as every 3DS has them; none yet: the frame waits)
 			NetInput in[NET_MAX_PLAYERS];
 			int r = gameCoopStep(gMapCoop, in);
@@ -3071,6 +3082,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 			}
 			if (tick && !(gGuestPopup && gMapLocal == 1)) // (not under its own popup)
 				mine = in[gMapLocal];
+			for (int k = 0; tick && gMapCoop && k < NET_MAX_PLAYERS; k++) // (not the guest's under its exit popup)
+				pickDown[k] = k == 1 && gGuestPopup ? 0 : in[k].down;
 			down = tick ? in[0].down : 0;
 			held = tick ? in[0].held : 0;
 			cp.dx = tick ? in[0].cx : 0;
@@ -3092,6 +3105,18 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 		if (tick && contextTick()) {
 			popupTick(down);
 			if (!H.leaving) {
+				// (WorldMap.Tick's first: CharacterSelectionContainer.Tick, a player still picking its hero picking it, its
+				// input off in the side mission's state, SetInputEnabled(false))
+				for (int k = 0; gMapCoop && k < NET_MAX_PLAYERS; k++) {
+					if (!(gameMapPicking(gMapCoop) >> k & 1))
+						continue;
+					int r = gameMapPickTick(gMapCoop, k, H.state == ST_SIDE_MISSION ? 0 : pickDown[k]);
+					if (r && k == gMapLocal) {
+						int hero, palette;
+						gameMapPickNow(k, &hero, &palette);
+						mapHudPanel(hero, palette, r == 1);
+					}
+				}
 				for (int k = 0; k < M.wpCount; k++)
 					tickWaypoint(&M.wp[k], FRAME_TIME);
 				vehicleTick(FRAME_TIME);
@@ -3116,7 +3141,8 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 				leaveMap(WORLDMAP_PARTY);
 		}
 		if (tick && gMapCoop && ++coopFrame % NET_PRINT_EVERY == 0) { // (the map's state in a number: compared)
-			float f[] = { V.x, V.y, (float)V.current, (float)H.state, (float)H.stage, (float)H.leaving }; // (not the
+			float f[] = { V.x, V.y, (float)V.current, (float)H.state, (float)H.stage, (float)H.leaving,
+			               (float)gameMapPicking(gMapCoop) }; // (not the
 			// camera: each 3DS's own, its player's pan)
 			uint32_t h = 2166136261u;
 			for (unsigned i = 0; i < sizeof(f); i++)

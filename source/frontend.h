@@ -183,6 +183,9 @@ typedef struct {
 	bool  revealPrompt;      // with its accept prompt (ButtonDisplay's Accept)
 } MapHudView;
 bool mapHudOpen(const char* animProject, int palette);
+// A co-op story's player still picking its hero on the map, this 3DS's (CharacterSelectionPanel's WorldMap mode): its
+// panel on the hero it's on (a front end hero), in that palette row, the arrows with it; picking false: picked, ready
+void mapHudPanel(int hero, int palette, bool picking);
 // The level overview's stage (1-16) and its values; bestTime NULL: none (hidden)
 void mapHudLevel(int stage, const char* challenges, const char* collectibles, const char* bestTime);
 // WorldMap.UpdateSideMissionOverview: the header's "Special Request", the side mission's (its NPCName's) title and

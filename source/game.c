@@ -6510,9 +6510,6 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							for (int k = 0; k < gPlayerCount; k++) // (a player that's left: no panel)
 								if (!gInSession[k])
 									hudPanelLeave(k ? hudOthers[k] : hud);
-							for (int k = 1; k < gPlayerCount; k++) // (one still picking its hero: its panel picking)
-								if (gInSession[k] && picking(k))
-									joinPickResume(&joinEnv, scene, k);
 							// (the level complete screen's portraits, star and banner)
 							LevelCompleteInfo players;
 							completionPlayers(&players, sceneSessionPlayers(scene));
@@ -6535,6 +6532,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							}
 						}
 						dataUseVideoMemory(true);
+						// (one still picking its hero: its panel picking, the heroes the front end's, in with the pause menu)
+						for (int k = 1; coop && k < gPlayerCount; k++)
+							if (gInSession[k] && picking(k))
+								joinPickResume(&joinEnv, scene, k);
 						if (gStory && pl->unlockedRadicalMode) // (radical mode's flash, with the level)
 							preloadAllSheets(dataSet("anim/FX/RadicalMode/RadicalMode.anm"), OBJECT_PALETTE);
 						animResetLateLoads(); // (from here on, a sheet loading is one the preload missed)

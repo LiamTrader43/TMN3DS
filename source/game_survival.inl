@@ -1111,6 +1111,13 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		loaded = survLoad(top, hud, true, switchFrame == 1, &failed);
 		if (coop && loaded)
 			coopLoadDone(coop);
+		if (loaded) { // (the pause menu's, so pausing loads nothing; in the linear heap. Before a joining 3DS takes the
+			          // host's state in: the front end's heroes with it, what its player picks from)
+			dataUseVideoMemory(false);
+			PauseInfo info = survPauseInfo();
+			pausePreload(fontNamed, &info);
+			dataUseVideoMemory(true);
+		}
 		if (coop && loaded && coop->joining) { // (joining the host's run as it goes: its state in place of this load's)
 			if (!joinerReceiveState(coop)) {
 				loaded = false;
@@ -1124,11 +1131,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			}
 		}
 	}
-	if (loaded) { // (the pause menu's, so pausing loads nothing; in the linear heap)
-		dataUseVideoMemory(false);
-		PauseInfo info = survPauseInfo();
-		pausePreload(fontNamed, &info);
-		dataUseVideoMemory(true);
+	if (loaded) {
 		if (!titleCardBottomShown()) { // (the bottom screen's picture stays)
 			consoleClear();
 			dataPrintMemoryFree();
@@ -1450,10 +1453,15 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					if (gSurvHudOthers[k] && gInSession[k]) {
 						if (picking(k)) { // (its hero being picked in its panel: the same on both 3DSes)
 							if (joinPickTick(&gSurvJoinEnv, scene, k, netIn[k].down) < 0) {
-								// (the run closed to joining meanwhile: PlayerManager.RemovePlayer. The other 3DS's player
-								// out from the next frame; this 3DS's: it leaves the run, the menus saying why)
+								// (the run closed to joining meanwhile: PlayerManager.RemovePlayer, this frame on both 3DSes.
+								// The other 3DS's player out of the game, the next frame's tick without it; this 3DS's: it
+								// leaves the run, the menus saying why)
 								if (k != local) {
 									coopDrop(coop, k, gNet.frame);
+									coopPlayerLeft(&gScenes[0], k);
+									hudPanelLeave(gSurvHudOthers[k]);
+									if (partyIsHost())
+										partyGuestGone();
 								} else if (!coopQuit) {
 									playlogNote("join: the run closed to joining before the hero was picked: leaving it");
 									gSurvClosedOut = true;

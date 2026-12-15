@@ -4984,6 +4984,7 @@ static struct {
 	int         popupDialog, popupBox;
 	bool        popupOpen;
 	char        hero[24]; // the map's character (CharacterInfo.InternalName: its HeroInfo in the save)
+	bool        pickLoaded; // (the heroes' panels loaded: this 3DS's player picking its hero on the map)
 } gMap;
 
 // (its NinePatchControls, the window's: WindowNinePatch, 8 px margins, Size as the box)
@@ -5004,6 +5005,68 @@ static void mapText(int i, const char* text)
 {
 	if (i >= 0)
 		snprintf(gMap.m->ctl[i].text, sizeof(gMap.m->ctl[i].text), "%s", text);
+}
+
+// CharacterSelectionPanel (WorldMap mode) of this 3DS's player, Panel0 (the port's one panel: a 3DS has one player):
+// UpdateCharacterSelection, the hero's panel in its palette row (this 3DS's Force classic palette option: the first),
+// its full name and its power level (the value's frame, paused); picking (StateSelectCharacter): the arrows, the
+// palette's and its square too unless the classic one's forced, no hero yet (its side missions' rewards none); else
+// ready (StateReady: none of them)
+static void mapPanelShow(const FeChar* ch, int palette, bool picking)
+{
+	FeMenu* m = gMap.m;
+	if (!m || gMap.panel < 0)
+		return;
+	int row = gForceClassicPalette || palette < 1 ? 1 : palette;
+	mapShow(find(m, "PressToJoin", gMap.panel), false);
+	int group = find(m, "CharacterSelectGroup", gMap.panel);
+	mapShow(group, true);
+	mapShow(find(m, "OnlineName", group), false);
+	mapShow(find(m, "ArrowLeft", group), picking);
+	mapShow(find(m, "ArrowRight", group), picking);
+	mapShow(find(m, "ArrowsPalette", group), picking && !gForceClassicPalette);
+	mapShow(find(m, "PaletteSquare", group), picking && !gForceClassicPalette);
+	snprintf(gMap.hero, sizeof(gMap.hero), "%s", ch && !picking ? ch->internalName : "");
+	int panel = find(m, "CharacterPanel", group), square = find(m, "PaletteSquare", group);
+	if (ch && panel >= 0) {
+		char path[128], anim[40];
+		snprintf(path, sizeof(path), "anim/Menu/WorldMap/PlayerPanels/%s/%s.anm", ch->internalName, ch->internalName);
+		ctlSetSet(&m->ctl[panel], path, row);
+		snprintf(anim, sizeof(anim), "Panel%s", ch->internalName);
+		for (char* p = anim + 5; *p; p++)
+			*p = (char)tolower((unsigned char)*p);
+		ctlPlay(&m->ctl[panel], anim);
+	}
+	if (ch && square >= 0 && picking) { // (its AnimationPath the hero's HUD panel's, in the same row)
+		char path[128];
+		snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", ch->internalName, ch->internalName);
+		ctlSetSet(&m->ctl[square], path, row);
+		ctlPlay(&m->ctl[square], "Palettesquare");
+	}
+	mapText(find(m, "CharacterName", group), ch ? ch->fullName : "");
+	int value = find(m, "PowerValue", group);
+	const SaveHero* hero = ch ? saveHero(saveGet(), ch->internalName) : NULL; // (Save.Heroes[...].PowerLevel)
+	if (value >= 0 && m->ctl[value].set >= 0) {
+		animatorSetFrame(&m->ctl[value].anim, hero ? hero->powerLevel : 0);
+		m->ctl[value].anim.paused = true;
+	}
+}
+
+void mapHudPanel(int hero, int palette, bool picking)
+{
+	if (!gMap.m || hero < 0 || hero >= gCharCount)
+		return;
+	if (picking && !gMap.pickLoaded) { // (every hero's panels now: no SD card read as the player goes through them)
+		gMap.pickLoaded = true;
+		for (int i = 0; i < gCharCount; i++) {
+			char path[128];
+			snprintf(path, sizeof(path), "anim/Menu/WorldMap/PlayerPanels/%s/%s.anm", gChars[i].internalName, gChars[i].internalName);
+			preloadSet(path, 1);
+			snprintf(path, sizeof(path), "anim/HUD/PlayerHUD/%s/%s.anm", gChars[i].internalName, gChars[i].internalName);
+			preloadSet(path, 1);
+		}
+	}
+	mapPanelShow(&gChars[hero], palette, picking);
 }
 
 bool mapHudOpen(const char* animProject, int palette)
@@ -5063,40 +5126,11 @@ bool mapHudOpen(const char* animProject, int palette)
 		snprintf(name, sizeof(name), "Panel%d", k);
 		mapShow(find(m, name, -1), false);
 	}
-	if (gMap.panel >= 0) {
-		mapShow(find(m, "PressToJoin", gMap.panel), false);
-		int group = find(m, "CharacterSelectGroup", gMap.panel);
-		mapShow(group, true);
-		mapShow(find(m, "OnlineName", group), false);
-		mapShow(find(m, "ArrowLeft", group), false);
-		mapShow(find(m, "ArrowRight", group), false);
-		mapShow(find(m, "ArrowsPalette", group), false);
-		mapShow(find(m, "PaletteSquare", group), false);
-		// CharacterSelectionPanel.UpdateCharacterSelection (WorldMap): the character's panel in its palette, its full
-		// name, its power level (the value's frame, paused)
-		const FeChar* ch = NULL;
-		for (int i = 0; i < gCharCount && !ch; i++)
-			if (!strcmp(gChars[i].animProject, animProject))
-				ch = &gChars[i];
-		snprintf(gMap.hero, sizeof(gMap.hero), "%s", ch ? ch->internalName : "");
-		int panel = find(m, "CharacterPanel", group);
-		if (ch && panel >= 0) {
-			char path[128], anim[40];
-			snprintf(path, sizeof(path), "anim/Menu/WorldMap/PlayerPanels/%s/%s.anm", ch->internalName, ch->internalName);
-			ctlSetSet(&m->ctl[panel], path, palette);
-			snprintf(anim, sizeof(anim), "Panel%s", ch->internalName);
-			for (char* p = anim + 5; *p; p++)
-				*p = (char)tolower((unsigned char)*p);
-			ctlPlay(&m->ctl[panel], anim);
-		}
-		mapText(find(m, "CharacterName", group), ch ? ch->fullName : "");
-		int value = find(m, "PowerValue", group);
-		const SaveHero* hero = ch ? saveHero(saveGet(), ch->internalName) : NULL; // (Save.Heroes[...].PowerLevel)
-		if (value >= 0 && m->ctl[value].set >= 0) {
-			animatorSetFrame(&m->ctl[value].anim, hero ? hero->powerLevel : 0);
-			m->ctl[value].anim.paused = true;
-		}
-	}
+	const FeChar* ch = NULL;
+	for (int i = 0; i < gCharCount && !ch; i++)
+		if (!strcmp(gChars[i].animProject, animProject))
+			ch = &gChars[i];
+	mapPanelShow(ch, palette, false);
 	if (gMap.popup) {
 		gMap.popupDialog = find(gMap.popup, "DialogControl", -1);
 		gMap.popupBox = find(gMap.popup, "ColoredBoxControl", -1);
