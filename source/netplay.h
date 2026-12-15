@@ -46,13 +46,19 @@ typedef struct {
 	bool     printed;
 	int64_t  desyncFrame;                 // the first frame whose fingerprints differed (-1: none)
 	uint32_t nowMs, lastHeardMs[NET_MAX_PLAYERS];
+	bool     left[NET_MAX_PLAYERS];       // a player that's left the game (netplayDrop)...
+	uint32_t until[NET_MAX_PLAYERS];      // ...its frames ending below this one
+	uint32_t game;                        // (the game's number: a quit's for the whole game, whichever load it was in)
 	bool     quit[NET_MAX_PLAYERS];       // a console said it's leaving
 	bool     quitDesync;                  // ...because the games parted (it saw the fingerprints differ first)
 	uint32_t packetsIn, packetsOut, dropped; // (for the bottom screen's numbers)
 } Netplay;
 
-// A session's start (each stage's): every player's first NET_INPUT_DELAY frames are empty inputs
+// A session's start (each stage's): every player's first NET_INPUT_DELAY frames are empty inputs. The game's number
+// (netplaySetGame) and who's left it carry over from the session before.
 void netplayStart(Netplay* np, const NetLink* link, uint32_t session, int local, int players, uint32_t nowMs);
+// A new game (its own number, the same on every console: a quit from it counts in any of its sessions); everyone in it
+void netplaySetGame(Netplay* np, uint32_t game);
 // Whether this console's input for the next frame it hasn't got one for is wanted now (it stays NET_INPUT_DELAY ahead)
 bool netplayWantsLocal(const Netplay* np);
 void netplayAddLocal(Netplay* np, const NetInput* in);
@@ -67,4 +73,15 @@ void netplayPrint(Netplay* np, uint32_t frame, uint32_t print);
 uint32_t netplaySilentMs(const Netplay* np);
 // Leaving: said a few times (the others then stop waiting for this console)
 void netplaySendQuit(Netplay* np);    // (with desyncFrame set: says so)
-bool netplayPeerQuit(const Netplay* np);
+bool netplayPeerQuit(const Netplay* np);  // (one that's still in the game: not dropped yet)
+bool netplayPeerQuitDesync(const Netplay* np);
+// A player out of the game: its inputs from frame `at` on (at most the ones here already) not waited for, empty ones in
+// their place; for the rest of the game. -1: none of its frames from here on.
+void netplayDrop(Netplay* np, int player, uint32_t at);
+// Whether a player's in the game for a frame (its input's taken for it)
+bool netplayIn(const Netplay* np, int player, uint32_t frame);
+// The players that quit (said so) or went silent for more than ms, and are still in: a bit each
+uint32_t netplayQuitters(const Netplay* np);
+uint32_t netplaySilent(const Netplay* np, uint32_t ms);
+// How many consoles are left in the game (this one too)
+int netplayCount(const Netplay* np);

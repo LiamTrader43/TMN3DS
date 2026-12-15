@@ -145,7 +145,7 @@ void completionCoopStart(CompletionHUD* h, const LevelCompleteInfo* players)
 		return;
 	for (int id = 0; id < COMPLETION_PLAYERS; id++) {
 		h->portraitSet[id] = NULL;
-		const char* name = id < players->players ? players->character[id] : "";
+		const char* name = players->character[id]; // (by PlayerID: "" for none)
 		if (!name[0])
 			continue;
 		char path[96]; // (2d\Animations\Menu\LevelComplete\{InternalName}\{InternalName})
@@ -440,7 +440,7 @@ static void runState(CompletionHUD* h, int state, int step, float dt)
 				char value[16];
 				snprintf(value, sizeof(value), "%d", (int)h->streakShown);
 				float valueWidth = measure(h, h->longestStreakValue, value);
-				for (int id = 0; id < info->players && id < COMPLETION_PLAYERS; id++) {
+				for (int id = 0; id < COMPLETION_PLAYERS; id++) { // (by PlayerID: one that's left the game has none)
 					if (!(info->longestHitStreakWinners & (1u << id)) || h->streakPlayerCount >= COMPLETION_STREAK_WINNERS ||
 					    !info->character[id][0])
 						continue;

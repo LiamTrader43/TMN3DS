@@ -335,13 +335,22 @@ struct Player* scenePlayerById(const Scene* s, int id)
 
 static bool hasPlayerId(const Scene* s, int id) { return scenePlayerById(s, id) != NULL; }
 
+void sceneSetSession(Scene* s, int count, const int8_t* ids)
+{
+	s->sessionPlayerCount = count;
+	for (int i = 0; i < count && i < SCENE_MAX_PLAYERS; i++)
+		s->sessionIds[i] = ids[i];
+	s->sessionIdsSet = true;
+}
+
 // Scene2d.SpawnPlayers / SpawnPlayer: each of PlayerManager's players (PlayerIDs in join order) not in the scene yet,
 // if the host has it spawn (its CanCurrentlySpawn)
 static void spawnPlayers(Scene* s, bool atSpawnPoint);
 void sceneSpawnPlayers(Scene* s, bool atSpawnPoint) { spawnPlayers(s, atSpawnPoint); }
 static void spawnPlayers(Scene* s, bool atSpawnPoint)
 {
-	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+	for (int i = 0; i < sceneSessionPlayers(s); i++) {
+		int id = sceneSessionId(s, i);
 		if (!spawnerEnabled(s) || !s->spawnPlayer || hasPlayerId(s, id))
 			continue;
 		Vec3 pos;

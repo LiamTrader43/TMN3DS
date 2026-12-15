@@ -536,7 +536,7 @@ static void actionStart(CutscenePlayer* cp, int i)
 			pos = castPosition(cp, &cp->casts[a->targetCast]);
 		// SpawnPlayerCutsceneAction: the cast's player (PlayerManager's with its PlayerID), not in the scene yet, comes in
 		// there
-		if (cast && cast->data->kind == CS_CAST_PLAYER && cast->data->playerId < sceneSessionPlayers(s)) {
+		if (cast && cast->data->kind == CS_CAST_PLAYER && sceneSessionHas(s, cast->data->playerId)) {
 			resolvePlayer(cp, cast);
 			if (!cast->obj && s->spawnPlayer &&
 			    s->spawnPlayer(s, cast->data->playerId, pos, true, s->spawnPlayerCtx)) {

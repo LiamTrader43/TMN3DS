@@ -1247,8 +1247,8 @@ static void teleportToClimbOutPosition(Ctx* c, bool forceGroundLevel, float addi
 		return;
 	// Another player's climb-out position on screen (PlayerManager's players in order: one in the scene with control)
 	Scene* s = S(p);
-	for (int id = 0; id < sceneSessionPlayers(s); id++) {
-		Player* o = scenePlayerById(s, id);
+	for (int i = 0; i < sceneSessionPlayers(s); i++) {
+		Player* o = scenePlayerById(s, sceneSessionId(s, i));
 		if (!o || o == p || !playerHasControl(o) || !(o->climbOutPos.x + (float)o->c.box.x > cam->x &&
 		                                              o->climbOutPos.x + (float)o->c.box.x + (float)o->c.box.w < cam->x + (float)CAMERA_FRAME_W))
 			continue;
@@ -9578,8 +9578,8 @@ static int compareAwardRank(int type, const Player* a, const Player* b)
 // GameInfo.IsValidAwardType: some player in the scene can have it
 static bool awardTypeValid(const Scene* s, int type)
 {
-	for (int id = 0; id < sceneSessionPlayers(s); id++) // (PlayerManager's players)
-		if (awardRankValid(type, scenePlayerById(s, id)))
+	for (int i = 0; i < sceneSessionPlayers(s); i++) // (PlayerManager's players)
+		if (awardRankValid(type, scenePlayerById(s, sceneSessionId(s, i))))
 			return true;
 	return false;
 }
@@ -9600,7 +9600,7 @@ void playersCreateLevelCompleteInfo(Scene* s)
 		const Player* best = NULL;
 		int bestIndex = -1;
 		for (int i = 0; i < n; i++) {
-			const Player* p = scenePlayerById(s, i);
+			const Player* p = scenePlayerById(s, sceneSessionId(s, i));
 			if (!p || !awardRankValid(award, p))
 				continue;
 			bool take = true;
@@ -9629,7 +9629,8 @@ void playersCreateLevelCompleteInfo(Scene* s)
 	s->levelCompleteStreakWinners = 0;
 	for (int i = 0; i < SCENE_MAX_PLAYERS; i++)
 		s->levelCompleteKOs[i] = -1;
-	for (int id = 0; id < n; id++) {
+	for (int i = 0; i < n; i++) {
+		int id = sceneSessionId(s, i);
 		const Player* p = scenePlayerById(s, id);
 		if (!p)
 			continue;
@@ -10598,6 +10599,37 @@ void playerRemoveFromScene(Player* p, Scene* s)
 {
 	sceneSetActive(s, &p->c.obj, false);
 	sceneRemovePlayer(s, p);
+}
+
+// Player.OnMessage 4 (JoinLeaveGame) for a player whose 3DS left the game, as the host takes it (IsHost, the player not
+// its own): IsLeavingGame, every special grab it's in let go (its grabber told), and an attack it's in stopped
+void playerLeaveGame(Player* p)
+{
+	playerInterruptLassoGrab(p);
+	playerInterruptBigBiteGrab(p);
+	playerInterruptPizzaMonsterBiteGrab(p);
+	playerInterruptSmallBiteGrab(p);
+	playerInterruptWhipGrab(p);
+	if (p->c.state == PLAYER_STATE_RAT_KING_GRAB_REACTION) { // (InterruptRatKingGrab)
+		Ctx c = ctxOf(p);
+		changeState(&c, PLAYER_STATE_IDLE);
+	}
+	playerInterruptMouserModel3Grab(p);
+	playerInterruptSuperShredderGrab(p);
+	if (!p->c.stateChanged && p->c.attackState != ATTACK_STATE_NONE) {
+		Ctx c = ctxOf(p);
+		changeState(&c, PLAYER_STATE_IDLE);
+	}
+}
+
+// Scene2d.CleanupRemovedPlayers for it: out of the scene (the camera's targets are the players in it), its heavy swing's
+// charge glow gone with it (Player.Removed)
+void playerRemoveLeft(Player* p, Scene* s)
+{
+	if (p->heavySwingChargeFX)
+		p->heavySwingChargeFX->obj.active = false;
+	p->heavySwingChargeFX = NULL;
+	playerRemoveFromScene(p, s);
 }
 
 

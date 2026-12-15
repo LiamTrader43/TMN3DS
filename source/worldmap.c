@@ -31,6 +31,7 @@
 struct GameCoop;
 void gameCoopBegin(struct GameCoop* coop, uint32_t session);
 int  gameCoopStep(struct GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
+uint32_t gameCoopLeft(const struct GameCoop* coop);
 void gameCoopPrint(uint32_t frame, uint32_t print);
 void gameCoopMute(bool mute);
 
@@ -3030,6 +3031,17 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 			if (r < 0) {
 				H.result = WORLDMAP_COOP_END;
 				break;
+			}
+			if (gameCoopLeft(gMapCoop)) { // (the other player's 3DS gone from the game: no step from here on)
+				gGuestPopup = false;
+				if (gMapLocal == 0) { // (the host's map goes on alone, as when the other leaves it)
+					gMapCoop = NULL;
+					gMapAlone = true;
+				} else { // (the host gone: this player's own map, its own save's)
+					H.result = WORLDMAP_COOP_END;
+					break;
+				}
+				r = 0; // (this frame: none)
 			}
 			tick = r > 0;
 			// (the other player's own exit popup, on its buttons: B opens it, B closes it, A leaves the map and the party,

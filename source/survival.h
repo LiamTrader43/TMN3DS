@@ -329,5 +329,7 @@ void survivalAddCrystalShards(Survival* sm, int amount, bool showCountEach);
 // SurvivalInfo.IsPerkActive (a perk's status effect: 3..10)
 bool survivalIsPerkActive(const SurvivalInfo* info, int perk);
 void survivalRemoveUltraRadFrom(Survival* sm, struct Player* p);
+// A player out of the game (message 4): its portal votes and its place among the mutations' picks gone
+void survivalOnPlayerLeft(Survival* sm, int id);
 // SurvivalInfo.GetCurrentDimensionCrystalPalette
 int survivalCrystalPalette(const SurvivalInfo* info);

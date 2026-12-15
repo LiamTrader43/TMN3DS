@@ -234,8 +234,12 @@ struct Scene {
 	const char*         sessionCharacters[SCENE_MAX_PLAYERS];
 	int                 sessionCharacterCount;
 	// PlayerManager.Players.Count: the players in the game, in the scene yet or not (0: one, as before co-op). The
-	// spawner brings in PlayerIDs 0 to this - 1; what scales with the number of players reads it (sceneSessionPlayers).
+	// spawner brings them in; what scales with the number of players reads it (sceneSessionPlayers).
 	int                 sessionPlayerCount;
+	// ...and their PlayerIDs, in PlayerManager's order (sessionIdsSet false: 0 to sessionPlayerCount - 1). A player
+	// that's left the game isn't in it any more (PlayerManager.RemovePlayer), the others keeping theirs.
+	int8_t              sessionIds[SCENE_MAX_PLAYERS];
+	bool                sessionIdsSet;
 	// The PlayerID of this console's own player (its save's stats count its moves only; 0 until co-op sets it)
 	int                 localPlayerId;
 	// (GetGameObjectsOfType<Player>'s cache for this tick: the players in the list as the tick began, kept even if
@@ -455,6 +459,18 @@ void sceneUnaddPlayer(Scene* s, struct Player* p);
 struct Player* scenePlayerById(const Scene* s, int id);
 // PlayerManager.Players.Count (sessionPlayerCount, one when the host hasn't set it)
 static inline int sceneSessionPlayers(const Scene* s) { return s->sessionPlayerCount > 0 ? s->sessionPlayerCount : 1; }
+// PlayerManager.Players[i].PlayerID (i below sceneSessionPlayers)
+static inline int sceneSessionId(const Scene* s, int i) { return s->sessionIdsSet ? s->sessionIds[i] : i; }
+// Whether a PlayerID's in PlayerManager.Players
+static inline bool sceneSessionHas(const Scene* s, int id)
+{
+	for (int i = 0; i < sceneSessionPlayers(s); i++)
+		if (sceneSessionId(s, i) == id)
+			return true;
+	return false;
+}
+// PlayerManager's players set: their PlayerIDs in its order
+void sceneSetSession(Scene* s, int count, const int8_t* ids);
 // MultiplayerInt/Float.Get: a level value's for PlayerManager's player count (1 to 6; more: 0)
 static inline int sceneMultiplayerInt(const Scene* s, const int32_t v[6])
 {

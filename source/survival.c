@@ -296,6 +296,9 @@ static void playReviveVFXOnPlayerHUD(Survival* sm, int index);
 // The session's players (PlayerManager.Players, by PlayerID) and their GamePlayerInfo: Lives and HP are its player's
 // while it's in the scene, the host's (as it left) while it's out
 static int sessionPlayers(const Survival* sm) { return sceneSessionPlayers(sm->s); }
+// (a loop over them: each one's PlayerID, in PlayerManager's order; one that's left the game isn't in it)
+#define FOR_SESSION_ID(sm, id) \
+	for (int id##Index = 0, id = 0; id##Index < sessionPlayers(sm) && ((id = sceneSessionId((sm)->s, id##Index)), 1); id##Index++)
 static Player* playerOfId(Survival* sm, int id) { return (Player*)scenePlayerById(sm->s, id); }
 static bool infoOf(Survival* sm, int id, int* lives, int* hp)
 {
@@ -337,7 +340,7 @@ static bool canBeConsideredToVote(Survival* sm, int id)
 static int consideredToVote(Survival* sm)
 {
 	int n = 0;
-	for (int id = 0; id < sessionPlayers(sm); id++)
+	FOR_SESSION_ID(sm, id)
 		n += canBeConsideredToVote(sm, id);
 	return n;
 }
@@ -845,7 +848,7 @@ static int selectReward(Survival* sm)
 		in[i] = true;
 	// (a player in the scene, alive and mutated)
 	bool mutated = false;
-	for (int id = 0; id < sessionPlayers(sm); id++) {
+	FOR_SESSION_ID(sm, id) {
 		Player* p = playerOfId(sm, id);
 		if (p && !charIsDead(&p->c) && playerIsMutationApplied(p))
 			mutated = true;
@@ -925,7 +928,7 @@ static void applyReward(Survival* sm, int reward)
 		return;
 	// A boss transformation: a player in the scene alive and not mutated gets it (one not picked lately first) (138)
 	int list[SCENE_MAX_PLAYERS], n = 0;
-	for (int id = 0; id < sessionPlayers(sm); id++) {
+	FOR_SESSION_ID(sm, id) {
 		Player* p = playerOfId(sm, id);
 		if (p && !charIsDead(&p->c) && !playerIsMutationApplied(p)) {
 			list[n++] = id;
@@ -1676,7 +1679,7 @@ void survivalHudUpdateCollapse(Survival* sm, float dt)
 static void hudResetPanels(Survival* sm)
 {
 	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
-		sm->hud.panelState[id] = id >= sessionPlayers(sm) ? SURV_PANEL_PRESS_TO_JOIN
+		sm->hud.panelState[id] = !sceneSessionHas(sm->s, id) ? SURV_PANEL_PRESS_TO_JOIN
 		                         : infoLives(sm, id) <= 0  ? SURV_PANEL_GAME_OVER
 		                         : playerOfId(sm, id)      ? SURV_PANEL_READY
 		                                                   : SURV_PANEL_WAIT_FOR_SPAWN;
@@ -1687,15 +1690,18 @@ static void hudResetPanels(Survival* sm)
 static void hudTickPanels(Survival* sm)
 {
 	int ready = 0;
-	for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++) {
+	FOR_SESSION_ID(sm, id) {
 		uint8_t* st = &sm->hud.panelState[id];
 		if (*st == SURV_PANEL_WAIT_FOR_SPAWN && playerOfId(sm, id))
 			*st = SURV_PANEL_READY;
 		else if (*st == SURV_PANEL_READY && infoLives(sm, id) <= 0 && infoHP(sm, id) == 0)
 			*st = SURV_PANEL_GAME_OVER;
 	}
-	for (int id = 0; id < SCENE_MAX_PLAYERS; id++)
+	for (int id = 0; id < SCENE_MAX_PLAYERS; id++) { // (a panel whose player's left the game: back to press to join)
+		if (!sceneSessionHas(sm->s, id))
+			sm->hud.panelState[id] = SURV_PANEL_PRESS_TO_JOIN;
 		ready += sm->hud.panelState[id] == SURV_PANEL_READY;
+	}
 	if (ready > sm->info->highestPlayerCount)
 		sm->info->highestPlayerCount = ready;
 }
@@ -2262,7 +2268,7 @@ static void stateCelebration(Survival* sm, int step, float dt)
 		cleanupAfterArena(sm);
 		if (DIM(sm)->hasFinalBoss) {
 			sm->info->hasDefeatedFinalBoss = true;
-			for (int id = 0; id < sessionPlayers(sm); id++) { // (every player: SetupCrystalTracker, AddSurvivalCrystals)
+			FOR_SESSION_ID(sm, id) { // (every player: SetupCrystalTracker, AddSurvivalCrystals)
 				playerAddSurvivalCrystal(id, 5);
 				if (infoLives(sm, id) <= 0) { // (IsLocalPlayer: each 3DS's own here)
 					infoRevive(sm, id);
@@ -2350,7 +2356,7 @@ static void stateRewardPortal(Survival* sm, int step, float dt)
 		}
 		sm->winningPortal = NULL;
 	} else if (step == 1) {
-		for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++)
+		FOR_SESSION_ID(sm, id)
 			gPlayerCanVote[id] = infoHP(sm, id) > 0; // (GamePlayerInfo.CanVote = HP > 0)
 		if (sm->activeSpawnPortal) {
 			for (int i = 0; i < s->playerCount; i++) {
@@ -2657,8 +2663,8 @@ static void stateCrystalMeterAcquisition(Survival* sm, int step, float dt)
 		if (!(sm->timer <= 0))
 			return;
 		bool revive = false;
-		for (int id = 0; id < sessionPlayers(sm) && !sm->info->kidsMode; id++)
-			revive |= infoLives(sm, id) <= 0;
+		FOR_SESSION_ID(sm, id)
+			revive |= !sm->info->kidsMode && infoLives(sm, id) <= 0;
 		// (message 151)
 		if (revive)
 			changeState(sm, SURV_CRYSTAL_METER_REVIVE);
@@ -2684,7 +2690,7 @@ static void stateCrystalMeterRevive(Survival* sm, int step, float dt)
 	if (step == 0) {
 		sm->s->spawnerOff = true;
 		sm->timer = 2;
-		for (int id = 0; id < sessionPlayers(sm); id++)
+		FOR_SESSION_ID(sm, id)
 			if (infoLives(sm, id) <= 0) {
 				infoRevive(sm, id); // (IsLocalPlayer: each 3DS's own here)
 				playReviveVFXOnPlayerHUD(sm, id);
@@ -2706,7 +2712,7 @@ static void stateCrystalMeterCelebration(Survival* sm, int step, float dt)
 		sm->s->spawnerOff = true;
 		sm->activePortalCount = 0;
 		if (!sm->info->kidsMode)
-			for (int id = 0; id < sessionPlayers(sm); id++) // (every player's: SetupCrystalTracker, AddSurvivalCrystals)
+			FOR_SESSION_ID(sm, id) // (every player's: SetupCrystalTracker, AddSurvivalCrystals)
 				playerAddSurvivalCrystal(id, DIM(sm)->dimensionNumber - 1);
 		infoSetCrystalShardCount(sm->info, sm, sm->info->crystalShardCount - sm->info->crystalShardsRequired); // (OnCrystalMeterFilled)
 		if (sm->winningPortal)
@@ -2753,7 +2759,7 @@ static void stateDCP(Survival* sm, int step, float dt)
 		if (!sm->generatedPortalsFromCutscene)
 			for (int i = 0; i < sm->activePortalCount; i++)
 				portalOpen(sm->activePortals[i], s, false, false);
-		for (int id = 0; id < sessionPlayers(sm) && id < SCENE_MAX_PLAYERS; id++)
+		FOR_SESSION_ID(sm, id)
 			gPlayerCanVote[id] = true;
 		sm->isMultiplayerVote = s->playerCount > 1;
 		sm->timer = sm->isMultiplayerVote ? SET->portalMaxDuration : 0;
@@ -3247,6 +3253,28 @@ int survivalContextFrame(SurvivalContextRun* r, float dt)
 
 // SurvivalInfo.RemoveUltraRadFrom: the player out of PlayerIDUltraRadActive; with no one left in it, the HUD's perk
 // gauge goes (UnsetPerk)
+// SurvivalManager.OnMessage 4 (JoinLeaveGame: a player out of the game): its votes out of the portals' (while they're
+// being voted on), and out of _pastPlayerMutationSelectedIDs
+void survivalOnPlayerLeft(Survival* sm, int id)
+{
+	if (sm->state == SURV_REWARD_PORTAL || sm->state == SURV_DCP)
+		for (int i = 0; i < sm->activePortalCount; i++) {
+			SurvivalPortal* p = sm->activePortals[i];
+			for (int k = 0; k < p->voteCount; k++)
+				if (p->votes[k] == id) { // (List.Remove: the first)
+					memmove(&p->votes[k], &p->votes[k + 1], (size_t)(p->voteCount - k - 1));
+					p->voteCount--;
+					break;
+				}
+		}
+	for (int k = 0; k < sm->pastMutationCount; k++)
+		if (sm->pastMutationIds[k] == id) {
+			memmove(&sm->pastMutationIds[k], &sm->pastMutationIds[k + 1], (size_t)(sm->pastMutationCount - k - 1));
+			sm->pastMutationCount--;
+			break;
+		}
+}
+
 void survivalRemoveUltraRadFrom(Survival* sm, Player* p)
 {
 	if (p && p->playerId >= 0 && p->playerId < 8)

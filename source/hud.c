@@ -186,6 +186,7 @@ struct Hud {
 	    gameOver, pressToJoin, continuePanel, livesInfinite, livesInfiniteOutline, arrowLeft, arrowsPalette,
 	    paletteSquare;
 	int   panelState; // 0 waiting for the player, 4 ready, 5 game over
+	bool  panelGone;  // (its player's left the game: hudPanelLeave)
 	bool  skipStatAnimations; // (RequestSkipStatUpdateAnimations: done at the panel's next tick)
 	// CharacterLifeBar (the player's; the mutation's isn't shown)
 	bool  lifeBarVisible, lifeBarWasVisible, lifeBarWasPrimary, transitionActive, transitionOpening;
@@ -1504,6 +1505,11 @@ static void gaugeStop(Gauge* g)
 // the menu's controls (GameMenu.Tick)
 static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
 {
+	if (h->panelGone) { // (its player's left the game: no panel, whatever's set up in its place)
+		h->panelState = 0;
+		setVisible(h, h->panel, false);
+		return;
+	}
 	if (h->panelState == 0 && pl->c.obj.active)
 		panelReady(h, pl);
 	if (h->panelState == 4) {
@@ -2200,6 +2206,15 @@ void hudCoopStart(Hud* h)
 			animatorSetAnim(&h->revive, a);
 	}
 	h->reviveShown = false;
+}
+
+void hudPanelLeave(Hud* h)
+{
+	if (!h || !h->ok)
+		return;
+	h->panelGone = true;
+	h->panelState = 0;
+	setVisible(h, h->panel, false);
 }
 
 void hudPanelSkipStatAnimations(Hud* h)

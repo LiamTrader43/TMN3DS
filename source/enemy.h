@@ -352,6 +352,8 @@ void enemyResetWanderSpots(void);
 void enemySetWanderScreenOffsets(float top, float middle, float bottom);
 // ISpecialGrabInstigator.OnSpecialGrabVictimInterrupt: the lassoed player got out
 void enemyOnSpecialGrabVictimInterrupt(Enemy* e, Scene* s, struct Player* victim);
+// A player out of the game (PlayerManager.RemovePlayer's message 4): not its target any more, and the rest
+void enemyOnPlayerLeft(Enemy* e, Scene* s, struct Player* p);
 // MouserModel3: what the player its arms grab needs (ArmsCurrentTileLength, OnGrabbedPlayer)
 bool enemyIsMouserModel3(const Enemy* e);
 bool enemyIsMetalhead(const Enemy* e);

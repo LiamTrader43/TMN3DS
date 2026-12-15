@@ -691,6 +691,10 @@ void playerEndMouserModel3Grab(Player* p, const DamageInfo* dmg);
 // EndSuperShredderGrab (thrown: hurt on landing)
 void playerStartSuperShredderGrab(Player* p, struct Enemy* attacker, const AttackStats* attack);
 void playerInterruptSuperShredderGrab(Player* p);
+// A player whose 3DS left the game (PlayerManager.RemovePlayer): its message 4 (grabs let go, an attack stopped), then
+// out of the scene (Scene2d.CleanupRemovedPlayers)
+void playerLeaveGame(Player* p);
+void playerRemoveLeft(Player* p, Scene* s);
 void playerEndSuperShredderGrab(Player* p, const DamageInfo* dmg);
 void playerSetGrabReactionPosition(Player* p, Vec3 pos);
 // Player.StartThrown: Character's, then its thrown state

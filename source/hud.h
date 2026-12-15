@@ -75,6 +75,9 @@ void hudPausedTick(Hud* h, bool pausedState, float dt);
 // (x, y) on the game's 480x270 screen, hudPanelDraw draws it with that screen's top left at (ox, oy) on the 3DS's
 // (nothing before it's ready); RequestSkipStatUpdateAnimations: its counts and bars as they are at its next tick.
 void hudPanelStart(Hud* h, struct Player* pl);
+// The panel's player gone from the game (CharacterSelectionPanel back to StatePressToJoin: the port shows no press to
+// join there, a 3DS having one player): hidden until a player's in it again
+void hudPanelLeave(Hud* h);
 void hudPanelSkipStatAnimations(Hud* h);
 void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
 void hudPanelDraw(Hud* h, float ox, float oy);

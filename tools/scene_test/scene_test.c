@@ -1013,7 +1013,8 @@ static void printLevelCompleteInfo(const Scene* s)
 	       s->levelCompleteAward == AWARD_COUNT ? 11 : s->levelCompleteAward, s->levelCompleteAwardWinner,
 	       fmtR(t, sizeof(t), s->levelCompleteTime), s->levelCompleteHits, s->levelCompleteStreak,
 	       winners[0] ? winners : "-", kos);
-	for (int id = 0; id < sceneSessionPlayers(s); id++) {
+	for (int i = 0; i < sceneSessionPlayers(s); i++) {
+		int id = sceneSessionId(s, i);
 		const Player* p = scenePlayerById(s, id);
 		if (!p) {
 			printf("  player %d: not in the scene\n", id);

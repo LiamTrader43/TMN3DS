@@ -85,6 +85,10 @@ static int gPlayerPalettes[SCENE_MAX_PLAYERS] = { DEFAULT_PALETTE, DEFAULT_PALET
 // The game's players (P1 first; local wireless co-op: one per 3DS, the same on every one of them)
 static Player gPlayers[SCENE_MAX_PLAYERS];
 #define gPlayer gPlayers[0]
+// Each player still in the game (PlayerManager.Players): co-op's player whose 3DS has left it is out for the rest of it
+static bool gInSession[SCENE_MAX_PLAYERS];
+// GameInfo.ArcadePastScoreTotal / SurvivalPastScoreTotal: the scores of the players that have left the game
+static int  gPastScoreTotal;
 static int gPlayerCount = 1;
 static GameCoop*   gCoop;            // (a local wireless co-op game's; NULL: one player on this 3DS)
 // (co-op, the last level's endings starting: CutsceneContext.DisconnectOnStart, each 3DS's own game from there)
@@ -2855,8 +2859,9 @@ static Ending* nextEnding(void)
 static void stageSwitchToContext(float duration);
 static void cutsceneContextDoneLoading(void);
 
-// What the level complete screen shows of each of PlayerManager's players (the first n): its character, palette and
-// colors (CharacterInfo.InternalName, MenuColor, MenuStarAColor; GamePlayerInfo.SelectedPalette)
+// What the level complete screen shows of each of PlayerManager's players (n of them; by PlayerID, a co-op player that's
+// left the game none): its character, palette and colors (CharacterInfo.InternalName, MenuColor, MenuStarAColor;
+// GamePlayerInfo.SelectedPalette)
 static void completionPlayers(LevelCompleteInfo* info, int n)
 {
 	info->players = n;
@@ -2866,9 +2871,9 @@ static void completionPlayers(LevelCompleteInfo* info, int n)
 		memset(info->menuColor[k], 255, 4);
 		memset(info->menuStarAColor[k], 255, 4);
 	}
-	for (int k = 0; k < n && k < SCENE_MAX_PLAYERS; k++) {
+	for (int k = 0; k < gPlayerCount && k < SCENE_MAX_PLAYERS; k++) {
 		const Player* p = &gPlayers[k];
-		if (!p->pf)
+		if (!p->pf || !gInSession[k])
 			continue;
 		snprintf(info->character[k], sizeof(info->character[k]), "%s", p->pf->internalName);
 		info->palette[k] = paletteOf(p);
@@ -4953,7 +4958,7 @@ static void playCutscene(C3D_RenderTarget* top, Ending* e)
 			if (r < 0) // (the other 3DS gone: the game's over, coop->ended says why)
 				break;
 			stepped = r > 0;
-			held = stepped ? in[0].held : 0;
+			held = stepped ? in[coop->host].held : 0;
 		}
 		bool skipTick = !stepped || stageContextTick();
 		if (!skipTick && !gContextSwitching) {
@@ -5059,6 +5064,22 @@ static void playlogOtherMemory(void)
 static bool       gPlayersIn[SCENE_MAX_PLAYERS];
 #define gPlayerIn gPlayersIn[0]
 
+// PlayerManager's players, for a scene: the ones still in the game (their PlayerIDs in the party's order) and their
+// characters
+static void setSessionPlayers(Scene* s)
+{
+	int8_t ids[SCENE_MAX_PLAYERS];
+	int n = 0;
+	for (int k = 0; k < gPlayerCount; k++)
+		if (gInSession[k]) {
+			s->sessionCharacters[n] = gPlayers[k].pf ? gPlayers[k].pf->internalName : NULL;
+			ids[n++] = (int8_t)k;
+		}
+	s->sessionCharacterCount = n;
+	if (gPlayerCount > 1)
+		sceneSetSession(s, n, ids);
+}
+
 // The player the 3DS's view keeps on screen (drawing only): this 3DS's once it's in, else the first one in
 static const Player* viewPlayer(void)
 {
@@ -5072,6 +5093,33 @@ static const Player* viewPlayer(void)
 }
 
 static int gRoomsLoaded; // the rooms with their stage's data loaded and their scene set up
+
+// PlayerManager.RemovePlayer for a co-op player whose 3DS has left the game, before the frame's tick: out of
+// PlayerManager's players, then message 4 (JoinLeaveGame): the player itself (the host's handling: its grabs let go, an
+// attack stopped), the enemies (their target, the Rat King's and Slash's throws), the survival manager (its votes);
+// GameInfo's past score total takes its score. Then Scene2d.CleanupRemovedPlayers: out of the scene.
+static void coopPlayerLeft(Scene* scene, int k)
+{
+	if (!gInSession[k])
+		return;
+	gInSession[k] = false;
+	Player* p = &gPlayers[k];
+	for (int r = 0; r < gRoomsLoaded; r++)
+		setSessionPlayers(&gScenes[r]);
+	if (gPlayersIn[k])
+		playerLeaveGame(p);
+	for (int i = 0; i < scene->objectCount; i++)
+		if (scene->objects[i]->kind == OBJ_ENEMY && !scene->objects[i]->disposed)
+			enemyOnPlayerLeft((Enemy*)scene->objects[i], scene, p);
+	if (gSurvival)
+		survivalOnPlayerLeft(gSurvival, k);
+	gPastScoreTotal += p->score;
+	if (gPlayersIn[k]) {
+		playerRemoveLeft(p, scene);
+		gPlayersIn[k] = false;
+	}
+	playlogNote("co-op: player %d out of the game (score %d)", k + 1, p->score);
+}
 
 // ---- PuddleRendererObject (Stages 1, 4, 5; drawing only) and the Statue's shadow mask (Stage 16) ----
 
@@ -5201,7 +5249,7 @@ static void onRoomExit(Scene* s, const LvlRoomExit* exit, void* ctx)
 static bool gameSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id < 0 || id >= gPlayerCount || gPlayersIn[id])
+	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id])
 		return false;
 	Player* p = &gPlayers[id];
 	sceneAdd(s, &p->c.obj);
@@ -5651,7 +5699,7 @@ static void coopSeed(const GameCoop* coop, uint32_t salt)
 static void coopLoadDone(GameCoop* coop)
 {
 	coopSeed(coop, 0x5BD1E995u);
-	netplayStart(&gNet, &coop->link, gNetSession, coop->local, coop->players, netNowMs());
+	netplayStart(&gNet, &coop->link, gNetSession, coop->local, coop->players, netNowMs()); // (those that left: still out)
 	gNetDown = 0;
 	gNetWaiting = 0;
 	gPausedBy = 0;
@@ -5707,8 +5755,33 @@ static void coopWaitLine(bool show)
 		GSPGPU_FlushDataCache(fb, (u32)fbW * fbH * 2);
 }
 
-// The next frame's inputs, every player's (this 3DS's read and sent): 1 once they're all in, 0 waiting for them, -1
-// the game's over (coop->ended says why)
+// A party's game begun (its lockstep's number: a quit counts in any of its loads; everyone in it)
+static void coopGameStart(GameCoop* coop)
+{
+	if (!coop || coop->started)
+		return;
+	coop->started = true;
+	coop->host = 0;
+	coop->left = 0;
+	netplaySetGame(&gNet, coop->seed);
+}
+
+// A player out of the game from a frame on (its inputs up to it played; UINT32_MAX: all of them here): the lockstep
+// stops waiting for it, and the host's part is the one left's (PC's host migration)
+static void coopDrop(GameCoop* coop, int player, uint32_t at)
+{
+	if (player == coop->local || (coop->left >> player & 1))
+		return;
+	netplayDrop(&gNet, player, at);
+	coop->left |= 1u << player;
+	if (coop->host == player)
+		coop->host = coop->local;
+	playlogNote("co-op: player %d left the game (its inputs end at frame %u; frame %u)", player + 1,
+	            (unsigned)gNet.until[player], (unsigned)gNet.frame);
+}
+
+// The next frame's inputs, every player's (this 3DS's read and sent; a player that's left the game, empty ones): 1 once
+// they're all in, 0 waiting for them, -1 the game's over (coop->ended says why)
 static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 {
 	gNetDown |= hidKeysDown();
@@ -5749,28 +5822,26 @@ static int coopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS])
 		coopTraceWrite();
 		return -1;
 	}
-	if (netplayPeerQuit(&gNet)) {
-		coop->ended = COOP_END_LEFT;
-		if (gNet.quitDesync) { // (it saw the games part before this one did: its record here too)
-			coop->ended = COOP_END_DESYNC;
-			coop->desyncFrame = gNet.frame;
-			playlogNote("co-op: desync, seen by the other 3DS; at frame %u here (player %d)", (unsigned)gNet.frame, coop->local + 1);
-			coopTraceWrite();
-		}
+	if (netplayPeerQuit(&gNet) && gNet.quitDesync) { // (it saw the games part before this one did: its record here too)
+		coop->ended = COOP_END_DESYNC;
+		coop->desyncFrame = gNet.frame;
+		playlogNote("co-op: desync, seen by the other 3DS; at frame %u here (player %d)", (unsigned)gNet.frame, coop->local + 1);
+		coopTraceWrite();
 		return -1;
 	}
+	// (a player whose 3DS left the game (said so, or a while without a word from it; before its first one this load, it
+	// may still be loading): out of it, its inputs here played, empty ones after them; the game goes on without it, the
+	// host's part the one left's (PC's host migration))
+	uint32_t gone = netplayQuitters(&gNet) | netplaySilent(&gNet, gNet.packetsIn ? 8000u : 60000u);
+	for (int p = 0; p < gNet.players; p++)
+		if (gone >> p & 1)
+			coopDrop(coop, p, UINT32_MAX);
 	if (netplayReady(&gNet)) {
 		netplayTake(&gNet, out);
 		if (gNetWaiting >= 30)
 			coopWaitLine(false);
 		gNetWaiting = 0;
 		return 1;
-	}
-	// (a while without a word from the other 3DS: gone. Before its first one this stage, it may still be loading.)
-	if (netplaySilentMs(&gNet) > (gNet.packetsIn ? 8000u : 60000u)) {
-		coop->ended = COOP_END_LOST;
-		playlogNote("co-op: the other 3DS stopped answering at frame %u", (unsigned)gNet.frame);
-		return -1;
 	}
 	if ((hidKeysHeld() & (KEY_START | KEY_SELECT)) == (KEY_START | KEY_SELECT)) {
 		netplaySendQuit(&gNet);
@@ -5804,6 +5875,8 @@ void gameCoopBegin(GameCoop* coop, uint32_t session)
 
 int gameCoopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS]) { return coopStep(coop, out); }
 
+uint32_t gameCoopLeft(const GameCoop* coop) { return coop->left; }
+
 // The last level's endings starting in co-op (CutsceneContext.DisconnectOnStart): the other 3DS told, this one's game
 // its own from here (its player's ending, skip, credits), *coop NULL, *parted the game's
 static void coopPart(GameCoop** coop, GameCoop** parted)
@@ -5830,7 +5903,7 @@ static int coopMenuStep(u32* down)
 {
 	NetInput in[NET_MAX_PLAYERS];
 	int r = coopStep(gCoopMenu, in);
-	*down = r > 0 ? in[0].down : 0;
+	*down = r > 0 ? in[gCoopMenu->host].down : 0;
 	return r;
 }
 
@@ -5840,6 +5913,8 @@ static bool playersOut(void)
 {
 	bool any = false;
 	for (int k = 0; k < gPlayerCount; k++) {
+		if (!gInSession[k]) // (PlayerManager's players only)
+			continue;
 		const Player* p = &gPlayers[k];
 		bool ko = p->c.state == PLAYER_STATE_KO || p->c.state == 63;
 		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : p->lifeCount > 0)
@@ -5890,6 +5965,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	if (coop)
 		coop->ended = COOP_END_QUIT;
 	const int local = coop ? coop->local : 0; // (this 3DS's player)
+	coopGameStart(coop);
+	for (int k = 0; k < SCENE_MAX_PLAYERS; k++)
+		gInSession[k] = k < gPlayerCount && !(coop && (coop->left >> k & 1));
+	gPastScoreTotal = 0;
 	if (coop) { // (nothing left from what this 3DS played before: the other's is another)
 		gNetSession = 0;
 		gNetWaitedTotal = 0;
@@ -6174,13 +6253,10 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							if (cls)
 								playerSetClass(p, cls);
 						}
-						// (PlayerManager's players, for every room: their characters, in the scene yet or not)
+						// (PlayerManager's players, for every room: their characters, in the scene yet or not; a co-op
+						// player that's left the game not among them)
 						for (int r = 0; r < gRoomsLoaded; r++) {
-							for (int k = 0; k < gPlayerCount; k++)
-								gScenes[r].sessionCharacters[k] = gPlayers[k].pf ? gPlayers[k].pf->internalName : NULL;
-							gScenes[r].sessionCharacterCount = gPlayerCount;
-							if (gPlayerCount > 1)
-								gScenes[r].sessionPlayerCount = gPlayerCount;
+							setSessionPlayers(&gScenes[r]);
 							gScenes[r].localPlayerId = local; // (this 3DS's player: its save's stats and achievements)
 						}
 						for (int k = 0; gStory && k < gPlayerCount; k++) { // (each hero's power level and score: its player's save's)
@@ -6205,8 +6281,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							sceneTakeBackLast(scene);
 							gPlayersIn[k] = false;
 						}
-						gPlayerIn = !hasLevel || !levelIntroSpawnsPlayer(&gLevel);
-						if (!gPlayerIn) // The intro brings it in: out of the scene until then.
+						gPlayerIn = gInSession[0] && (!hasLevel || !levelIntroSpawnsPlayer(&gLevel));
+						if (!gPlayerIn) // The intro brings it in: out of the scene until then (or never: it left).
 							sceneTakeBackLast(scene);
 						if (!gPlayerIn || gPlayerCount > 1)
 							scene->spawnPlayer = gameSpawnPlayer;
@@ -6260,6 +6336,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							hudCoopStart(hud);
 							for (int k = 1; k < gPlayerCount; k++)
 								hudPanelStart(hudOthers[k], &gPlayers[k]);
+							for (int k = 0; k < gPlayerCount; k++) // (a player that's left: no panel)
+								if (!gInSession[k])
+									hudPanelLeave(k ? hudOthers[k] : hud);
 							// (the level complete screen's portraits, star and banner)
 							LevelCompleteInfo players;
 							completionPlayers(&players, sceneSessionPlayers(scene));
@@ -6380,6 +6459,16 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				continue;
 			}
 			down = netAll(netIn, false); // (START from anyone pauses)
+			for (int k = 0; k < gPlayerCount; k++)
+				if (gInSession[k] && !netplayIn(&gNet, k, gNet.frame - 1)) {
+					coopPlayerLeft(scene, k);
+					hudPanelLeave(k ? hudOthers[k] : hud);
+					if (paused && gPausedBy == k) { // (its pause menu: this player's now, the game paused still)
+						pauseClose();
+						paused = openPause(scene, &gPlayers[local], story, fontNamed, &logWriteIn);
+						gPausedBy = local;
+					}
+				}
 		}
 		// (ContextManager.Tick: the stage start's updates that don't tick the stage, and its fade; not with the debug
 		// menu open, the port's own, which halts everything)
@@ -6526,7 +6615,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// MainHUD's pause states (the music and the sounds playing on: the game's not ticked)
 			if (logWriteIn > 0 && --logWriteIn == 0)
 				playlogFlush(); // (a quiet moment, the menu on screen: the log out)
-			PauseInfo info = pauseInfo(scene, pl, story);
+			PauseInfo info = pauseInfo(scene, coop ? &gPlayers[local] : pl, story);
 			pauseSetWhose(!coop ? PAUSE_ALONE : gPausedBy == local ? PAUSE_OURS : PAUSE_THEIRS);
 			int r = pauseUpdate(coop ? netIn[gPausedBy].down : down, &info);
 			hudPausedTick(hud, pauseInPausedState(), FRAME_TIME);
@@ -6539,6 +6628,13 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (r == PAUSE_RESUME) {
 				pauseClose();
 				paused = false;
+			} else if (r == PAUSE_QUIT && coop && gPausedBy != local) {
+				// (the other player's return to the main menu: its 3DS leaves the game (Disconnect), its inputs from the
+				// next frame on none; the menu stays, this player's now (Paused stays: START resumes))
+				coopDrop(coop, gPausedBy, gNet.frame);
+				pauseClose();
+				paused = openPause(scene, &gPlayers[local], story, fontNamed, &logWriteIn);
+				gPausedBy = local;
 			} else if (r == PAUSE_QUIT || r == PAUSE_MAP) {
 				// (SwitchToContext(the main menu or the world map, 1 s, black, the music faded): the stage no longer
 				// ticked, the pause menu under the fade)
@@ -6547,6 +6643,14 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				stageSwitchToContext(1);
 				if (coop)
 					coop->ended = COOP_END_MENU;
+				if (coop && r == PAUSE_QUIT) { // (this 3DS leaves the game (Disconnect): the other told now, its fade its own)
+					netplaySendQuit(&gNet);
+					playlogNote("co-op: this 3DS left the game (frame %u)", (unsigned)gNet.frame);
+					parted = coop;
+					coop = NULL;
+					gCoop = NULL;
+					pauseSetWhose(PAUSE_ALONE);
+				}
 			} else if (r == PAUSE_DEBUG) {
 				menu = (PauseMenu){ .open = true, .item = MENU_RESUME, .stage = stageIndex, .character = character,
 				                    .difficulty = gDifficulty };
@@ -6612,7 +6716,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 		} else if (!halted && hudState >= 6) {
 			// (the frame's buttons for the game; co-op: the host's, the stage's cutscenes' skip being its alone,
 			// CutsceneContext.End's message from the host)
-			u32 simHeld = coop ? netIn[0].held : hidKeysHeld();
+			u32 simHeld = coop ? netIn[coop->host].held : hidKeysHeld();
 #ifdef INPUT_RECORDER
 			{
 				RecInput rin = { simHeld, down, 0, 0 };
@@ -6620,8 +6724,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				simHeld = rin.held;
 			}
 #endif
-			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted, false, simHeld,
-			                        stageIndex, stagePaths);
+			hudState = tickLevelEnd(scene, coop ? &gPlayers[coop->host] : pl, hud, &completionHUD, hudState,
+			                        &postCreditStarted, false, simHeld, stageIndex, stagePaths);
 			coopPart(&coop, &parted);
 			// (AudioManager.Tick: after the context's tick; a switch's last update handed over to the next context, its
 			// audio tick and frame after that one's load)
@@ -6886,8 +6990,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			enemyChromeDomeRender(scene); // (the frame's Render: what the game reads back from it)
 			playerMutationRender(scene);
 			// (MainHUD.ShowCompletionHUD: the screen's PauseOwner is the host's player, the only one whose A it takes)
-			hudState = tickLevelEnd(scene, pl, hud, &completionHUD, hudState, &postCreditStarted,
-			                        ((coop ? netIn[0].down : simDown) & KEY_A) != 0, simHeld, stageIndex, stagePaths);
+			hudState = tickLevelEnd(scene, coop ? &gPlayers[coop->host] : pl, hud, &completionHUD, hudState,
+			                        &postCreditStarted, ((coop ? netIn[coop->host].down : simDown) & KEY_A) != 0, simHeld,
+			                        stageIndex, stagePaths);
 			coopPart(&coop, &parted);
 #ifdef PLAYTEST
 			// (the playtest build: the lives topped up, so a playthrough doesn't end in a game over)
@@ -6920,13 +7025,15 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				hudButtonsPressed(hud, (p1Down & KEY_A) != 0, (p1Down & KEY_X) != 0, (p1Down & KEY_L) != 0);
 				hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
 				for (int k = 1; k < gPlayerCount && coop; k++) {
+					if (!gInSession[k])
+						continue;
 					hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
 					                  (netIn[k].down & KEY_L) != 0);
 					hudPlayerTick(hudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
 				}
 			}
 			if (pausing) { // (MainHUD.Paused: the pause menu; the frame's PostTick and cameras held for the resume)
-				paused = openPause(scene, pl, story, fontNamed, &logWriteIn);
+				paused = openPause(scene, coop ? &gPlayers[local] : pl, story, fontNamed, &logWriteIn);
 				gPauseResumePending = paused;
 			}
 			// AudioManager.Tick: after the context's whole tick in the game's frame (the scene's, the camera's, a room's
@@ -7026,7 +7133,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (loaded) {
 				hudDraw(hud, scene, pl);
 				for (int k = 1; k < gPlayerCount; k++) // (the panels in a row, P1's first: each in its place already)
-					hudPanelDraw(hudOthers[k], 0, 0);
+					if (gInSession[k])
+						hudPanelDraw(hudOthers[k], 0, 0);
 				for (int k = 0; k < gPlayerCount; k++)
 					if (gPlayersIn[k])
 						drawRadicalModeGroup(&gPlayers[k], drawX, drawY, 0.9f);
@@ -7040,7 +7148,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			completionDraw(&completionHUD, (400.0f - CAMERA_FRAME_W) / 2, (240.0f - CAMERA_FRAME_H) / 2, fontNamed);
 			// (The prompt hangs off the screen's bottom right corner: the 3DS screen's, not the centered game screen's.)
 			// (CompletionHUD.StateActiveIdle: the host's only)
-			if (completionIsIdle(&completionHUD) && local == 0)
+			if (completionIsIdle(&completionHUD) && (!coop || coop->host == local))
 				drawAcceptPrompt(400.0f - CAMERA_FRAME_W, 240.0f - CAMERA_FRAME_H);
 			// (the stage gone from the stage's end on, its switch's fade out done: black under the cutscenes)
 			if (hudState >= 7 && hudState != 14 && !gEnding)

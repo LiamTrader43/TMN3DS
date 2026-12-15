@@ -72,6 +72,7 @@ typedef struct {
 	int      stalls, ticks;
 	int      breakAt; // (a frame its game goes off at: a desync; -1 none)
 	bool     quitAt3s, sawQuit;
+	int      droppedAt; // (the frame the other player's out from, once it left; -1 still in)
 } Console;
 
 static NetInput readInput(Console* c)
@@ -92,8 +93,15 @@ static void consoleFrame(Console* c)
 		netplayAddLocal(&c->np, &c->local[f]);
 	}
 	netplayPump(&c->np, (uint32_t)gNow);
+	// The other one gone (said so, or silent 8 s): the game goes on without it (as game.c's coopStep does)
+	uint32_t gone = netplayQuitters(&c->np) | netplaySilent(&c->np, 8000);
 	if (netplayPeerQuit(&c->np))
 		c->sawQuit = true;
+	for (int p = 0; p < NET_MAX_PLAYERS; p++)
+		if (gone & (1u << p)) {
+			netplayDrop(&c->np, p, UINT32_MAX);
+			c->droppedAt = (int)c->np.until[p];
+		}
 	if (!netplayReady(&c->np)) {
 		c->stalls++;
 		return;
@@ -123,6 +131,9 @@ typedef struct {
 	int breakB, seconds;
 	bool quitA;
 	int minFrames; // (the frames both must get to; 0: not checked)
+	bool silentA;  // (console 1 just stops at 3 s, saying nothing)
+	bool sessionA; // (console 1 quits from the next session: a load ahead of console 2)
+	int minFramesB; // (the frames console 2 must get to on its own; 0: not checked)
 } Case;
 
 static int runCase(const Case* k)
@@ -145,7 +156,9 @@ static int runCase(const Case* k)
 		c->rng = 777u + 1000u * (uint32_t)i;
 		c->h = 2166136261u;
 		c->breakAt = i == 1 ? k->breakB : -1;
+		c->droppedAt = -1;
 		NetLink link = { &c->ctx, linkSend, linkRecv };
+		netplaySetGame(&c->np, 0xC0FFEEu);
 		netplayStart(&c->np, &link, 42, i, 2, 0);
 	}
 	double end = k->seconds * 1000.0;
@@ -154,8 +167,12 @@ static int runCase(const Case* k)
 		Console* c = con[0].next <= con[1].next ? &con[0] : &con[1];
 		gNow = c->next;
 		c->next += c->frameMs;
-		if (k->quitA && c == &con[0] && gNow >= 3000) {
-			if (!quitSent)
+		if ((k->quitA || k->silentA) && c == &con[0] && gNow >= 3000) {
+			if (!quitSent && k->sessionA) { // (on to its next load, then out from there)
+				NetLink link = c->np.link;
+				netplayStart(&c->np, &link, 43, 0, 2, (uint32_t)gNow);
+			}
+			if (!quitSent && k->quitA)
 				netplaySendQuit(&c->np);
 			quitSent = true;
 			continue; // (it's gone)
@@ -179,8 +196,9 @@ static int runCase(const Case* k)
 		}
 	}
 	int64_t wantDesync = k->breakB >= 0 ? (k->breakB + NET_PRINT_EVERY - 1) / NET_PRINT_EVERY * NET_PRINT_EVERY : -1;
+	bool leaves = k->quitA || k->silentA;
 	for (int i = 0; i < 2; i++)
-		if (!k->quitA && con[i].np.desyncFrame != wantDesync) {
+		if (!leaves && con[i].np.desyncFrame != wantDesync) {
 			printf("  console %d: desync at %lld, want %lld\n", i + 1, (long long)con[i].np.desyncFrame,
 			       (long long)wantDesync);
 			bad++;
@@ -197,6 +215,25 @@ static int runCase(const Case* k)
 		printf("  only %d frames ticked\n", both);
 		bad++;
 	}
+	// The one left: on alone, with every input console 1 sent before it went, then empty ones for it
+	if (leaves) {
+		if (con[1].droppedAt < 0) {
+			printf("  console 2 never let console 1 go\n");
+			bad++;
+		} else if (con[1].droppedAt < con[0].ticks) {
+			printf("  console 2 let console 1 go at frame %d, before its last (%d)\n", con[1].droppedAt, con[0].ticks);
+			bad++;
+		}
+		for (int f = con[1].droppedAt; f >= 0 && f < con[1].ticks && bad < 5; f++)
+			if (con[1].ticked[f][0].held || con[1].ticked[f][0].down || con[1].ticked[f][0].cx || con[1].ticked[f][0].cy) {
+				printf("  frame %d: console 1's input after it left\n", f);
+				bad++;
+			}
+		if (k->minFramesB && con[1].ticks < k->minFramesB) {
+			printf("  console 2 went on only to frame %d\n", con[1].ticks);
+			bad++;
+		}
+	}
 	printf("%-34s %s: %d frames, stalls %d / %d, packets in %u / %u, silent %u ms\n", k->name, bad ? "FAIL" : "ok", both,
 	       con[0].stalls, con[1].stalls, con[0].np.packetsIn, con[1].np.packetsIn, netplaySilentMs(&con[1].np));
 	return bad != 0;
@@ -212,7 +249,11 @@ int main(void)
 		{ "slower console (59.5 Hz)", 0.1, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 59.5, -1, 60, false, 3500 },
 		{ "desync at frame 1234", 0.1, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, 1234, 60, false, 3500 },
 		{ "desync at frame 600", 0.1, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, 600, 60, false, 3500 },
-		{ "console 1 leaves at 3 s", 0.2, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, -1, 10, true, 0 },
+		{ "console 1 leaves at 3 s", 0.2, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, -1, 10, true, 0, false, false, 580 },
+		{ "console 1 leaves from its next load", 0.2, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, -1, 10, true, 0, false,
+		  true, 580 },
+		{ "console 1 goes silent at 3 s", 0.2, 0, 2, 10, -1, -1, 1000.0 / 60, 1000.0 / 60, -1, 20, false, 0, true, false,
+		  580 },
 	};
 	int failed = 0;
 	for (size_t i = 0; i < sizeof(kCases) / sizeof(kCases[0]); i++)

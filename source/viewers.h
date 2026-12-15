@@ -51,6 +51,12 @@ typedef struct GameCoop {
 	bool     survivalIntro; // (survival) the host's: the survival story intro first
 	uint32_t seed;         // (each stage's start: the generator seeded with it and the stage's load's number)
 	NetLink  link;
+	// (the game as it goes: the player whose buttons run what the host's do, the menus and the cutscenes' skips (the
+	// party's host's, or the one left once it's gone: PC's host migration); the players that have left the game, a bit
+	// each; whether the game's begun, its lockstep's number set)
+	int      host;
+	uint32_t left;
+	bool     started;
 	int      ended;        // out: COOP_END_*
 	int64_t  desyncFrame;  // out (COOP_END_DESYNC): the first frame whose fingerprints differed
 	// (story mode: each player's save, PlayerInfo.Save; the other 3DS's player's the copy of it the party brought, kept
@@ -77,6 +83,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 // NET_PRINT_EVERY frames; this 3DS leaving said to the others
 void gameCoopBegin(GameCoop* coop, uint32_t session);
 int  gameCoopStep(GameCoop* coop, NetInput out[NET_MAX_PLAYERS]);
+uint32_t gameCoopLeft(const GameCoop* coop); // (the players that have left the game, a bit each)
 void gameCoopPrint(uint32_t frame, uint32_t print);
 void gameCoopLeave(void);
 // The How To Play (GameSettings.GameContextHowToPlay: its scene with its HowToPlay HUD) on that difficulty, story

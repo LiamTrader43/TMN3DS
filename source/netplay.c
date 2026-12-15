@@ -19,9 +19,21 @@ static void put16(uint8_t** p, uint16_t v) { memcpy(*p, &v, 2); *p += 2; }
 static uint32_t get32(const uint8_t** p) { uint32_t v; memcpy(&v, *p, 4); *p += 4; return v; }
 static uint16_t get16(const uint8_t** p) { uint16_t v; memcpy(&v, *p, 2); *p += 2; return v; }
 
+void netplaySetGame(Netplay* np, uint32_t game)
+{
+	memset(np->left, 0, sizeof(np->left));
+	np->game = game;
+}
+
 void netplayStart(Netplay* np, const NetLink* link, uint32_t session, int local, int players, uint32_t nowMs)
 {
+	// (the game's, kept: its number, and who's left it, gone from this session's first frame)
+	bool left[NET_MAX_PLAYERS];
+	memcpy(left, np->left, sizeof(left));
+	uint32_t game = np->game;
 	memset(np, 0, sizeof(*np));
+	memcpy(np->left, left, sizeof(left));
+	np->game = game;
 	np->link = *link;
 	np->session = session;
 	np->local = local;
@@ -77,13 +89,16 @@ static void sendInputs(Netplay* np)
 	np->packetsOut++;
 }
 
-// A fingerprint, ours or another's: compared once both are in
+// A fingerprint, ours or another's: compared once both are in (not a player's that's left the game, for its frames
+// after it left: its game went on its own way there)
 static void comparePrint(Netplay* np, int from, uint32_t frame, uint32_t print)
 {
+	if (from >= 0 && !netplayIn(np, from, frame))
+		return;
 	for (int i = 0; i < NET_PRINT_RING; i++) {
 		if (from < 0) { // (ours: against the others' for that frame)
 			for (int q = 0; q < np->players; q++)
-				if (q != np->local && np->theirs[q][i].set && np->theirs[q][i].frame == frame &&
+				if (q != np->local && netplayIn(np, q, frame) && np->theirs[q][i].set && np->theirs[q][i].frame == frame &&
 				    np->theirs[q][i].print != print && (np->desyncFrame < 0 || frame < (uint32_t)np->desyncFrame))
 					np->desyncFrame = frame;
 		} else if (np->prints[i].set && np->prints[i].frame == frame && np->prints[i].print != print &&
@@ -103,17 +118,18 @@ static void receive(Netplay* np, const uint8_t* buf, size_t size)
 	int type = *p++, from = *p++;
 	uint32_t count = *p++, flags = *p++;
 	uint32_t session = get32(&p);
+	// (a quit: for the whole game, whatever load the console was in; its number where an input packet has its first)
+	if (type == NET_PKT_QUIT && from >= 0 && from < np->players && from != np->local && get32(&p) == np->game) {
+		np->quit[from] = true;
+		np->quitDesync |= (flags & NET_FLAG_DESYNC) != 0;
+		return;
+	}
 	if (from < 0 || from >= np->players || from == np->local || session != np->session) {
 		np->dropped++;
 		return;
 	}
 	np->packetsIn++;
 	np->lastHeardMs[from] = np->nowMs;
-	if (type == NET_PKT_QUIT) {
-		np->quit[from] = true;
-		np->quitDesync |= (flags & NET_FLAG_DESYNC) != 0;
-		return;
-	}
 	if (type != NET_PKT_INPUT || size < NET_HEADER_SIZE + count * NET_INPUT_SIZE)
 		return;
 	uint32_t first = get32(&p);
@@ -158,10 +174,15 @@ void netplayPump(Netplay* np, uint32_t nowMs)
 	sendInputs(np);
 }
 
+bool netplayIn(const Netplay* np, int player, uint32_t frame)
+{
+	return player >= 0 && player < np->players && (!np->left[player] || frame < np->until[player]);
+}
+
 bool netplayReady(const Netplay* np)
 {
 	for (int p = 0; p < np->players; p++)
-		if (np->have[p] <= np->frame)
+		if (netplayIn(np, p, np->frame) && np->have[p] <= np->frame)
 			return false;
 	return true;
 }
@@ -169,8 +190,46 @@ bool netplayReady(const Netplay* np)
 void netplayTake(Netplay* np, NetInput out[NET_MAX_PLAYERS])
 {
 	for (int p = 0; p < NET_MAX_PLAYERS; p++)
-		out[p] = p < np->players ? np->in[p][np->frame % NET_RING] : (NetInput){ 0 };
+		out[p] = netplayIn(np, p, np->frame) ? np->in[p][np->frame % NET_RING] : (NetInput){ 0 };
 	np->frame++;
+}
+
+void netplayDrop(Netplay* np, int player, uint32_t at)
+{
+	if (player < 0 || player >= np->players || player == np->local)
+		return;
+	uint32_t until = at < np->have[player] ? at : np->have[player]; // (frames it has no input here for: none of them)
+	if (until < np->frame) // (the ones ticked already were)
+		until = np->frame;
+	if (!np->left[player] || until < np->until[player])
+		np->until[player] = until;
+	np->left[player] = true;
+}
+
+uint32_t netplayQuitters(const Netplay* np)
+{
+	uint32_t bits = 0;
+	for (int p = 0; p < np->players; p++)
+		if (p != np->local && np->quit[p] && !np->left[p])
+			bits |= 1u << p;
+	return bits;
+}
+
+uint32_t netplaySilent(const Netplay* np, uint32_t ms)
+{
+	uint32_t bits = 0;
+	for (int p = 0; p < np->players; p++)
+		if (p != np->local && !np->left[p] && np->nowMs - np->lastHeardMs[p] > ms)
+			bits |= 1u << p;
+	return bits;
+}
+
+int netplayCount(const Netplay* np)
+{
+	int n = 0;
+	for (int p = 0; p < np->players; p++)
+		n += !np->left[p];
+	return n;
 }
 
 void netplayPrint(Netplay* np, uint32_t frame, uint32_t print)
@@ -189,7 +248,7 @@ uint32_t netplaySilentMs(const Netplay* np)
 {
 	uint32_t most = 0;
 	for (int p = 0; p < np->players; p++)
-		if (p != np->local && np->nowMs - np->lastHeardMs[p] > most)
+		if (p != np->local && !np->left[p] && np->nowMs - np->lastHeardMs[p] > most)
 			most = np->nowMs - np->lastHeardMs[p];
 	return most;
 }
@@ -203,14 +262,11 @@ void netplaySendQuit(Netplay* np)
 	*p++ = 0;
 	*p++ = np->desyncFrame >= 0 || np->quitDesync ? NET_FLAG_DESYNC : 0;
 	put32(&p, np->session);
+	put32(&p, np->game);
 	for (int i = 0; i < 4; i++) // (lost ones: said again)
 		np->link.send(np->link.ctx, buf, sizeof(buf));
 }
 
-bool netplayPeerQuit(const Netplay* np)
-{
-	for (int p = 0; p < np->players; p++)
-		if (p != np->local && np->quit[p])
-			return true;
-	return false;
-}
+bool netplayPeerQuit(const Netplay* np) { return netplayQuitters(np) != 0; }
+
+bool netplayPeerQuitDesync(const Netplay* np) { return np->quitDesync; }

@@ -5386,8 +5386,8 @@ static Player* playerInCone(const Enemy* e, Scene* s, float distance, float angl
 {
 	Player* list[SCENE_MAX_PLAYERS];
 	int n = 0;
-	for (int id = 0; id < sceneSessionPlayers(s); id++) {
-		Player* p = scenePlayerById(s, id);
+	for (int i = 0; i < sceneSessionPlayers(s); i++) {
+		Player* p = scenePlayerById(s, sceneSessionId(s, i));
 		if (p && p != exclude && (positionInCone(e, p->c.obj.pos.x, p->c.obj.pos.y, -1, 0, distance, angle) ||
 		                          positionInCone(e, p->c.obj.pos.x, p->c.obj.pos.y, 1, 0, distance, angle)))
 			list[n++] = p;
@@ -5479,6 +5479,27 @@ bool superShredderBlocks(const Enemy* e, const DamageInfo* d) { return isSuperSh
 void statueAfterPostTick(Enemy* e) { statuePostTick(e); }
 void statuePlayLayers(Enemy* e, const char* name, bool keepFrame, float speed) { statueOnPlayAnimation(e, name, keepFrame, speed); }
 bool statueHitsEveryoneNow(const Enemy* e) { return statueHitsEveryone(e); }
+
+// Message 4 (JoinLeaveGame: PlayerManager.RemovePlayer, a player out of the game): Enemy.OnMessage lets it go as its
+// target and the one that KO'd it; the Rat King and Slash forget it as the one to throw at, and the Rat King's rats of
+// its own pool go with it (GameObjectPoolManager.RemoveOwnedPool: each one unspawned)
+void enemyOnPlayerLeft(Enemy* e, Scene* s, Player* p)
+{
+	if (e->target == p)
+		setTarget(e, s, NULL);
+	if (e->koInstigator == p)
+		e->koInstigator = NULL;
+	if (isRatKing(e)) {
+		int pool = ratKingOwnedPool(e, s, p->playerId);
+		for (int i = 0; pool >= 0 && i < s->pools[pool].count; i++)
+			if (s->pools[pool].objects[i]->active)
+				sceneSetActive(s, s->pools[pool].objects[i], false);
+		if (B(e)->playerToThrowTo == p)
+			B(e)->playerToThrowTo = NULL;
+	}
+	if (isSlash(e) && SL(e)->playerToThrowTo == p)
+		SL(e)->playerToThrowTo = NULL;
+}
 
 // KrangTorso.Hurt: its owner hurt for it (character.c)
 void enemyOnOwnerHurt(Character* c) { ktOwnerHurt((Enemy*)c); }

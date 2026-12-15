@@ -51,7 +51,7 @@ static void survInitPlayer(Scene* s, int id)
 static bool survSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 {
 	(void)ctx;
-	if (id < 0 || id >= gPlayerCount || gPlayersIn[id])
+	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id])
 		return false;
 	if (gSurvCarrying[id] && gSurvCarry[id].lifeCount <= 0)
 		return false;
@@ -521,8 +521,7 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 	scene->growPoolCtx = &gLevel;
 	scene->spawnPlayer = survSpawnPlayer;
 	scene->disableCameraShake = gDisableCameraShake;
-	if (gPlayerCount > 1) // (PlayerManager's players, in the scene yet or not)
-		scene->sessionPlayerCount = gPlayerCount;
+	setSessionPlayers(scene); // (PlayerManager's players, in the scene yet or not; one that's left the game not among them)
 	scene->localPlayerId = gSurvLocal; // (this 3DS's player: its save's stats and achievements)
 	gRoomsLoaded = 1;
 	AudioRandom r = { audioRandInt, audioRandFloat, scene };
@@ -597,14 +596,16 @@ static bool survLoadDimension(Hud* hud, bool first, const char** failed)
 		if (cls)
 			playerSetClass(&gPlayers[k], cls);
 		preloadPlayer(&gLevel, scene, &gPlayers[k], gSurvPlayerSets[k], gPlayerCount > 1);
-		scene->sessionCharacters[k] = gPlayers[k].pf ? gPlayers[k].pf->internalName : NULL; // (their characters)
 	}
-	scene->sessionCharacterCount = gPlayerCount;
+	setSessionPlayers(scene); // (their characters too, now their classes are set)
 	stageLoadAnimSets(st);
 	hudStart(hud, scene, &gPlayer); // (each dimension's scene its own MainHUD: P1's panel; a party's others their own)
 	for (int k = 1; k < gPlayerCount; k++)
 		if (gSurvHudOthers[k])
 			hudPanelStart(gSurvHudOthers[k], &gPlayers[k]);
+	for (int k = 0; k < gPlayerCount; k++) // (a player that's left the game: no panel)
+		if (!gInSession[k])
+			hudPanelLeave(k ? gSurvHudOthers[k] : hud);
 	hudSurvivalStart(hud, &gSurv);
 	gSurvActive = true;
 	return true;
@@ -786,7 +787,7 @@ static void survDraw(C3D_RenderTarget* top, Hud* hud, const ScreenView* view, bo
 	if (!gSurv.hud.hidden) {
 		hudDraw(hud, scene, &gPlayer);
 		for (int k = 1; k < gPlayerCount; k++) // (the panels in a row, P1's first: each in its place already)
-			if (gSurvHudOthers[k])
+			if (gSurvHudOthers[k] && gInSession[k])
 				hudPanelDraw(gSurvHudOthers[k], 0, 0);
 		for (int k = 0; k < gPlayerCount; k++)
 			if (gPlayersIn[k])
@@ -830,7 +831,8 @@ static int survResultsStep(u32* down)
 {
 	NetInput in[NET_MAX_PLAYERS];
 	int r = coopStep(gCoopMenu, in);
-	*down = r > 0 ? (in[0].down & ~FRONTEND_GUEST_LEAVE) | ((in[1].down & KEY_B) ? FRONTEND_GUEST_LEAVE : 0) : 0;
+	int host = gCoopMenu->host, guest = 1 - host;
+	*down = r > 0 ? (in[host].down & ~FRONTEND_GUEST_LEAVE) | ((in[guest].down & KEY_B) ? FRONTEND_GUEST_LEAVE : 0) : 0;
 	return r;
 }
 
@@ -866,6 +868,10 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	gPlayerCount = coop ? coop->players : 1;
 	gSurvLocal = coop ? coop->local : 0;
 	const int local = gSurvLocal;
+	coopGameStart(coop);
+	for (int k = 0; k < SCENE_MAX_PLAYERS; k++)
+		gInSession[k] = k < gPlayerCount && !(coop && (coop->left >> k & 1));
+	gPastScoreTotal = 0;
 	if (coop) {
 		coop->ended = COOP_END_QUIT;
 		gNetSession = 0;
@@ -1025,6 +1031,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	bool quitRun = false; // (the pause menu's Quit Run: the main menu's context starts on its title)
 	int leave = -1; // (SURVIVAL_LEAVE_*: where the context's switch went)
 	bool coopGone = false; // (a party's: the other 3DS left, or the two went different ways)
+	bool coopQuit = false; // (this 3DS left the game: its Quit Run, its fade its own)
 	float oldStickX = 0, oldStickY = 0;
 	int logWriteIn = 0;
 	u64 lastFrameEnd = svcGetSystemTick();
@@ -1050,7 +1057,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 		u32 down = hidKeysDown(), held = hidKeysHeld();
 		// Co-op: the frame's inputs, every player's (this 3DS's sent); the game holds until they're all in, the screen
 		// as it was
-		if (coop) {
+		if (coop && !coopQuit) {
 			int r = coopStep(coop, netIn);
 			if (r < 0) {
 				coopGone = true;
@@ -1062,6 +1069,22 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			}
 			down = netAll(netIn, false); // (START from anyone pauses)
 			held = netAll(netIn, true);
+			for (int k = 0; k < gPlayerCount; k++)
+				if (gInSession[k] && !netplayIn(&gNet, k, gNet.frame - 1)) {
+					if (gSurvActive) {
+						coopPlayerLeft(&gScenes[0], k);
+					} else { // (between dimensions: out of the next one's PlayerManager)
+						gInSession[k] = false;
+						gPastScoreTotal += gSurvCarrying[k] ? gSurvCarry[k].score : 0;
+					}
+					hudPanelLeave(k ? gSurvHudOthers[k] : hud);
+					if (paused && gPausedBy == k) { // (its pause menu: this player's now, the game paused still)
+						PauseInfo info = survPauseInfo();
+						pauseClose();
+						paused = pauseOpen(fontNamed, &info);
+						gPausedBy = local;
+					}
+				}
 		}
 		Scene* scene = &gScenes[0];
 		float tickMs = 0;
@@ -1099,12 +1122,23 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					scenePostTick(scene, FRAME_TIME);
 					survAfterSceneTick(scene);
 				}
+			} else if (r == PAUSE_QUIT && coop && gPausedBy != local) {
+				// (the other player's Quit Run: its 3DS leaves the game (Disconnect), its inputs from the next frame on
+				// none; the menu stays, this player's now)
+				coopDrop(coop, gPausedBy, gNet.frame);
+				pauseClose();
+				paused = pauseOpen(fontNamed, &info);
+				gPausedBy = local;
 			} else if (r == PAUSE_QUIT) { // (ConfirmedReturnToMainMenu: the main menu's context, on its title)
 				quitFade = 0;
 				quitRun = true;
 				survivalContextSwitch(&gSurvRun, SURVIVAL_LEAVE_MAIN_MENU, SURV_QUIT_FADE);
-				if (coop)
+				if (coop) { // (this 3DS leaves the game (Disconnect): the other told now, its fade its own)
 					coop->ended = COOP_END_MENU;
+					netplaySendQuit(&gNet);
+					coopQuit = true;
+					pauseSetWhose(PAUSE_ALONE);
+				}
 			}
 			audioTick(FRAME_TIME);
 		} else {
@@ -1227,7 +1261,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 				hudButtonsPressed(hud, (d0 & KEY_A) != 0, (d0 & KEY_X) != 0, (d0 & KEY_L) != 0);
 				hudTick(hud, scene, &gPlayer, &gCams[0], false, FRAME_TIME);
 				for (int k = 1; k < gPlayerCount; k++)
-					if (gSurvHudOthers[k]) {
+					if (gSurvHudOthers[k] && gInSession[k]) {
 						hudButtonsPressed(gSurvHudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
 						                  (netIn[k].down & KEY_L) != 0);
 						hudPlayerTick(gSurvHudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
@@ -1249,10 +1283,10 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			}
 			tickMs = (svcGetSystemTick() - tickStart) / (float)CPU_TICKS_PER_MSEC;
 		}
-		if (coop && gNet.frame > 0)
+		if (coop && !coopQuit && gNet.frame > 0)
 			coopTraceFrame(&gScenes[0], netIn, gNet.frame - 1, paused);
 		// (co-op: every NET_PRINT_EVERY frames, the game's fingerprint, checked against the other 3DS's)
-		if (coop && gNet.frame > 0 && (gNet.frame - 1) % NET_PRINT_EVERY == 0)
+		if (coop && !coopQuit && gNet.frame > 0 && (gNet.frame - 1) % NET_PRINT_EVERY == 0)
 			netplayPrint(&gNet, gNet.frame - 1, coopFingerprint(&gScenes[0]));
 		survDraw(top, hud, &view, paused, -1); // (Quit Run's fade: ContextManager's, drawn with it)
 		u64 now = svcGetSystemTick();
@@ -1270,10 +1304,14 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 	playlogFlush();
 	// The run's results (its score and time, each hero's crystals then and now), before everything of it goes
 	SurvivalResults results = { 0 };
-	results.players = gPlayerCount;
-	results.local = local;
+	results.players = 0;
+	results.local = 0;
 	for (int k = 0; k < gPlayerCount; k++) {
-		SurvivalResultsPlayer* rp = &results.player[k];
+		if (!gInSession[k]) // (ApplyArenaEndSurvivalStats: PlayerManager's players; one that left, its score the past total's)
+			continue;
+		if (k == local)
+			results.local = results.players;
+		SurvivalResultsPlayer* rp = &results.player[results.players++];
 		snprintf(rp->character, sizeof(rp->character), "%s", gSurvChrs[k]->name);
 		const char* proj = strstr(gSurvChrs[k]->animSet, "Players/");
 		snprintf(rp->animProject, sizeof(rp->animProject), "%.*s", proj ? (int)strcspn(proj + 8, "/") : 0, proj ? proj + 8 : "");
@@ -1285,20 +1323,20 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			rp->startingCrystals[i] = gSurvTracked[k] ? gSurvStartCrystals[k][i] : rp->crystals[i];
 		}
 	}
-	memcpy(results.character, results.player[local].character, sizeof(results.character));
+	memcpy(results.character, results.player[results.local].character, sizeof(results.character));
 	if (coop)
-		memcpy(results.animProject, results.player[local].animProject, sizeof(results.animProject));
+		memcpy(results.animProject, results.player[results.local].animProject, sizeof(results.animProject));
 	else
 		snprintf(results.animProject, sizeof(results.animProject), "%s", animProject ? animProject : "");
 	results.palette = gPlayerPalettes[local];
-	results.score = 0; // (GameInfo.SurvivalScore: every player's, the session's)
-	for (int k = 0; k < gPlayerCount; k++)
+	results.score = gPastScoreTotal; // (GameInfo.SurvivalScore: every player's, the session's, and SurvivalPastScoreTotal)
+	for (int k = 0; k < results.players; k++)
 		results.score += results.player[k].score;
 	results.time = gSurvInfo.sessionTime;
 	results.level = gSurvInfo.level;
 	results.success = gSurvInfo.success;
-	memcpy(results.crystals, results.player[local].crystals, sizeof(results.crystals));
-	memcpy(results.startingCrystals, results.player[local].startingCrystals, sizeof(results.startingCrystals));
+	memcpy(results.crystals, results.player[results.local].crystals, sizeof(results.crystals));
+	memcpy(results.startingCrystals, results.player[results.local].startingCrystals, sizeof(results.startingCrystals));
 	bool success = gSurvInfo.success;
 	survUnload();
 	saveAchievements();
