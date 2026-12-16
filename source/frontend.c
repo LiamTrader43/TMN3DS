@@ -1723,6 +1723,16 @@ uint32_t frontendHeroesOpen(void)
 
 uint32_t frontendHeroPalettesOpen(int hero) { return frontendHeroPalettesOpenIn(saveGet(), hero); }
 
+void frontendOwnControls(PlayerControls* out)
+{
+	PlayerControls c = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
+	const SaveGame* s = saveGet();
+	c.heroesOpen = frontendHeroesOpenIn(s);
+	for (int i = 0; i < PLAYER_PICK_HEROES && i < gCharCount; i++)
+		c.heroPalettes[i] = frontendHeroPalettesOpenIn(s, i);
+	*out = c;
+}
+
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
 static bool gSelectStory;
 static bool gSelectSurvival; // (GameMode Survival: the panels' crystal power level)
@@ -2126,7 +2136,8 @@ static int runJoinWait(C3D_RenderTarget* top, FrontendChoice* out)
 	printf("Joining...\n");
 	audioStopMusic(0.5f);
 	playlogNote("party: joining the game as it goes (its hero picked in it)");
-	PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
+	PlayerControls own;
+	frontendOwnControls(&own);
 	int result = -1;
 	while (aptMainLoop()) {
 		hidScanInput();
@@ -2427,7 +2438,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 			else if (p->onlineName >= 0)
 				c[p->onlineName].visible = false;
 			if (partyState() != PARTY_JOINING && leaveResult != 3) { // (joined: the host's character select picks, not this one)
-				PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
+				PlayerControls own;
+				frontendOwnControls(&own);
 				partySetOwn(p->current, p->selected, p->selected >= 0 ? p->currentPalette : 1, p->state == PANEL_READY, &own);
 			}
 		}
@@ -2864,6 +2876,8 @@ static int loadListAnimNamed(const char* path, const char* name, uint32_t* frame
 // case, outlined black: BigAppleEmboss in TextSelected when selected, else BigAppleOutline in TextDeselected)
 static const char* const kContinueIds[2] = { "mnuContinueContinue", "mnuContinueAbandon" }; // (ContinueMenuItems)
 
+static int (*gCoopInput)(u32* down); // (a co-op game's game over menu: frontendSetCoopInput)
+
 static void drawContinueList(FeMenu* m, int i, float x, float y)
 {
 	(void)m;
@@ -2957,8 +2971,14 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 		while (aptMainLoop()) {
 			hidScanInput();
 			testScreen("gameover");
-			bool ticked = ctxTick();
-			u32 down = ticked && !gCtx.switching ? hidKeysDown() : 0;
+			u32 coopDown = 0;
+			int coopIn = gCoopInput ? gCoopInput(&coopDown) : 1; // (co-op: the host's buttons, once they're in)
+			if (coopIn < 0) {
+				result = -2;
+				break;
+			}
+			bool ticked = coopIn > 0 && ctxTick();
+			u32 down = ticked && !gCtx.switching ? (gCoopInput ? coopDown : hidKeysDown()) : 0;
 			if (ticked) {
 				// MenuBase.Tick: the state's tick (StateContinue's: its music once), the menu's (its selection moved:
 				// MoveUp / MoveDown, wrapping, no sound), then Accept (input from the context's fade in on)
@@ -3019,7 +3039,8 @@ int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft)
 					menuDrawTextAligned(f, buf, ox + d->x, oy + d->y + c[remaining].dy, 1, 1, c[remaining].textColor,
 					                    c[remaining].outlineColor);
 			}
-			drawButtonPrompts(false); // (ActiveButtons: Accept)
+			if (!gCoopInput || partyIsHost()) // (co-op: the host's menu, its prompt; GameOverMenu.Tick: none for the others)
+				drawButtonPrompts(false); // (ActiveButtons: Accept)
 			frameEndCtx();
 			if (gCtx.switched) {
 				result = leaveResult;
@@ -3069,8 +3090,6 @@ static void drawStoryGameOverList(FeMenu* m, int i, float x, float y)
 		drawMenuItem(str(kStoryGameOverIds[k]), x, iy, 0, selected);
 	}
 }
-
-static int (*gCoopInput)(u32* down);
 
 void frontendSetCoopInput(int (*step)(u32* down)) { gCoopInput = step; }
 
@@ -5443,7 +5462,8 @@ static bool pauseDashUpdate(u32 down, const PauseInfo* info, bool pausedState)
 		}
 		// (this 3DS's player as the party shows it: its hero picked, ready, its options)
 		int hero = heroOfAnimSet(info->animSet);
-		PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
+		PlayerControls own;
+		frontendOwnControls(&own);
 		partySetOwn(hero >= 0 ? hero : 0, hero >= 0 ? hero : 0, info->heroPalette, true, &own);
 		dashShow(true, partyState() == PARTY_OFFLINE, info->difficulty);
 		gDash.canJoin = false; // (another's game: not from inside this one)

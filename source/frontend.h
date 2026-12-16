@@ -59,14 +59,14 @@ int frontendTakeSwitch(void);
 // alongside the menus'): the caller plays and destroys it.
 Ending* frontendTakeIntro(void);
 
-// The game over (GameOverMenu, one player in arcade), the stage gone: Continue? with continues left (using one:
-// *continuesLeft goes down), else Game Over. 1: continue (the stage again), 0: the game's over (to the title), -1: the
-// app is closing. Loads the menus' sound bank (and frees the banks after).
+// The game over (GameOverMenu in arcade), the stage gone: Continue? with continues left (using one: *continuesLeft goes
+// down), else Game Over. 1: continue (the stage again), 0: the game's over (to the title), -1: the app is closing, -2 the
+// co-op game's over (frontendSetCoopInput). Loads the menus' sound bank (and frees the banks after).
 int frontendGameOver(C3D_RenderTarget* top, int* continuesLeft);
 // The game over in story mode (GameOverMenu's GameOver state with its list): 0 Retry, 1 Go to Map, 2 Select Hero,
 // 3 Quit to Menu, -1 the app is closing. Loads the menus' sound bank (and frees the banks after).
 int frontendStoryGameOver(C3D_RenderTarget* top);
-// A story co-op game's game over menu (NULL: none): its buttons each frame from the lockstep (the host's, as every 3DS has
+// A co-op game's game over menu (NULL: none): its buttons each frame from the lockstep (the host's, as every 3DS has
 // them: GameOverMenu's IsHost), the frame waiting till they're in (0); the co-op game over (-1): the menu gives up, -2
 void frontendSetCoopInput(int (*step)(u32* down));
 // (a story begun: what goes back to the character select from here (the map's party, co-op's Select Hero) continues it,
@@ -271,6 +271,10 @@ uint32_t frontendHeroPalettesOpen(int hero);
 struct SaveGame;
 uint32_t frontendHeroesOpenIn(const struct SaveGame* s);
 uint32_t frontendHeroPalettesOpenIn(const struct SaveGame* s, int hero);
+// This 3DS's player as a co-op game takes it from here: its control options, and its save's heroes and their palettes
+// (picking one again in the game: an arcade continue's)
+struct PlayerControls;
+void frontendOwnControls(struct PlayerControls* out);
 // CharacterInfo.MenuColor (RGBA) of the character of that internal or animation project name; false if none
 bool frontendCharMenuColor(const char* name, uint8_t rgba[4]);
 // NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a

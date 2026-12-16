@@ -2846,6 +2846,16 @@ static ArcadeCarry gArcadeInfo;
 // GameInfo.ArcadeContinuesLeft (ResetArcade: ArcadeStartingContinueCount for the difficulty, set with the first
 // stage's settings; -1 until then)
 static int gContinuesLeft = -1;
+// A co-op arcade game's players out of lives (CharacterSelectionPanel's game mode, each PlayerID's panel past StateReady):
+// CONT_PROMPT its Continue? (StateContinue: YES or NO, gContNo its NO), CONT_OVER its Game Over (StateGameOver), CONT_NONE
+// neither. Alike on every 3DS, from the players' lockstep inputs: MainHUD.ShouldGameOver reads them. gContScore: a
+// continue's score held over (_gameOverArcadeScoreToTransfer, its player's again once a player spawns); gContPicking: its
+// hero being picked again after a continue (its lives the starting ones: it can spawn, CanCurrentlySpawn).
+enum { CONT_NONE, CONT_PROMPT, CONT_OVER };
+static int  gContState[SCENE_MAX_PLAYERS];
+static bool gContNo[SCENE_MAX_PLAYERS];
+static int  gContScore[SCENE_MAX_PLAYERS];
+static bool gContPicking[SCENE_MAX_PLAYERS];
 // GameInfo.ArcadeSessionTime: the arcade game's earlier stages' times (ApplyLevelEndArcadeStats, at a stage's end and
 // the game over), the pause menu's timer counting on from it
 static float gArcadeSessionTime;
@@ -5175,6 +5185,9 @@ static void coopPlayerLeft(Scene* scene, int k)
 	gPastScoreTotal += picking(k) ? 0 : p->score; // (GamePlayerInfo.Score: 0 with no hero picked)
 	if (gCoop)
 		gCoop->picking &= ~(1u << k);
+	gContState[k] = CONT_NONE; // (its panel back to PressToJoin)
+	gContPicking[k] = false;
+	gContScore[k] = 0;
 	if (gPlayersIn[k]) {
 		playerRemoveLeft(p, scene);
 		gPlayersIn[k] = false;
@@ -5313,11 +5326,20 @@ static bool gameSpawnPlayer(Scene* s, int id, Vec3 pos, bool forced, void* ctx)
 	if (id < 0 || id >= gPlayerCount || gPlayersIn[id] || !gInSession[id] || picking(id))
 		return false;
 	Player* p = &gPlayers[id];
+	if (!gStory && p->lifeCount <= 0) // (GamePlayerInfo.CanCurrentlySpawn: lives left, story mode aside)
+		return false;
 	sceneAdd(s, &p->c.obj);
 	playerLinkMessages(p);
 	playerSpawn(p, pos.x, pos.y, pos.z, forced);
 	cameraAddTarget(s->camera, p->c.obj.pos.x, p->c.obj.pos.y, p->c.floorHeight);
 	gPlayersIn[id] = true;
+	// (message 16, PlayerSpawned: every panel's; one holding a continue's score gives it back to its player)
+	for (int k = 0; k < gPlayerCount; k++)
+		if (gContScore[k] > 0) {
+			gPlayers[k].score = gContScore[k];
+			gContScore[k] = 0;
+			playlogNote("continue: player %d's score %d back (player %d spawned)", k + 1, gPlayers[k].score, id + 1);
+		}
 	return true;
 }
 
@@ -5980,20 +6002,34 @@ static int coopMenuStep(u32* down)
 }
 
 // Every player out (MainHUD.ShouldGameOver): each one in the scene KO'd with no lives left, none still to come in with
-// lives (the spawner's yet to bring it in)
+// lives (the spawner's yet to bring it in: one picking its hero again after a continue too). Then in arcade, a co-op
+// game's: everyone's panel at Game Over, or no continues left, or a player alone (CharacterSelectionContainer
+// .EveryoneGameOver, ArcadeContinuesLeft, PlayerManager.Players.Count).
 static bool playersOut(void)
 {
 	bool any = false;
+	int players = 0;
 	for (int k = 0; k < gPlayerCount; k++) {
 		if (!gInSession[k]) // (PlayerManager's players only)
 			continue;
+		players++;
 		const Player* p = &gPlayers[k];
 		bool ko = p->c.state == PLAYER_STATE_KO || p->c.state == 63;
-		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : !picking(k) && p->lifeCount > 0) // (CanCurrentlySpawn)
-			return false;
+		if (gPlayersIn[k] ? !(ko && p->lifeCount <= 0) : (!picking(k) || gContPicking[k]) && p->lifeCount > 0)
+			return false; // (CanCurrentlySpawn)
 		any |= gPlayersIn[k];
 	}
-	return any;
+	if (!any)
+		return false;
+	if (gStory || !gCoop)
+		return true;
+	bool everyoneOver = true;
+	for (int k = 0; k < gPlayerCount; k++)
+		if (gInSession[k] && gContState[k] != CONT_OVER)
+			everyoneOver = false;
+	if (everyoneOver)
+		return true;
+	return gContinuesLeft > 0 ? players <= 1 : true;
 }
 
 // The players' buttons together (co-op: what's the game's, not one player's: the completion screen, the HUD)
@@ -6049,6 +6085,10 @@ static void gameSnapStatics(void)
 	SNAP_STATIC(gChallenges, Challenges);
 	SNAP_STATIC(gArcadeInfo, ArcadeCarry);
 	SNAP_STATIC(gContinuesLeft, int);
+	SNAP_STATIC(gContState, int);
+	SNAP_STATIC(gContNo, bool);
+	SNAP_STATIC(gContScore, int);
+	SNAP_STATIC(gContPicking, bool);
 	SNAP_STATIC(gArcadeSessionTime, float);
 	SNAP_STATIC(gPlayedLevelIntroVO, bool); // (its line's pick draws from the game's generator)
 	SNAP_STATIC(gDelayLevelIntroVO, float);
@@ -6112,6 +6152,145 @@ static bool snapTestLoadAsset(void* ctx, const char* key)
 
 #include "game_join.inl"
 
+// ---- A co-op arcade game's continues (CharacterSelectionPanel's game mode: StateReady out of lives, StateContinue,
+// UseContinue, StateGameOver). The PC's host decides a continue and tells the others (ContinueAction, ConfirmUseContinue);
+// here every 3DS does it at once from the player's lockstep buttons. ----
+
+// PlayerManager.Players.Count
+static int sessionPlayerCount(void)
+{
+	int n = 0;
+	for (int k = 0; k < gPlayerCount; k++)
+		n += gInSession[k];
+	return n;
+}
+
+static bool coopArcade(void) { return gCoop && !gStory; }
+
+// (a continue taken this frame: its panel's StateSelectCharacter ticks from the next one, its A not a pick too)
+static bool gContJustNow[SCENE_MAX_PLAYERS];
+
+// StateSelectCharacter after StateContinue: its hero and palette as they were (CurrentSelection, CurrentPalette), the
+// player picking from its own save's heroes (its options' copy: the same on both 3DSes)
+static void continuePick(const JoinEnv* e, Scene* scene, int k)
+{
+	GameCoop* coop = gCoop;
+	JoinHeroes* o = &gPickHeroes[k];
+	memset(o, 0, sizeof(*o));
+	o->open = coop->controls[k].heroesOpen;
+	memcpy(o->palettes, coop->controls[k].heroPalettes, sizeof(o->palettes));
+	o->classicPalette = coop->controls[k].classicPalette;
+	coop->picking |= 1u << k;
+	for (int r = 0; r < gRoomsLoaded; r++)
+		setSessionPlayers(&gScenes[r]);
+	scene->spawnPlayer = gameSpawnPlayer;
+	pickPreloadPanels();
+	int hero = pickHeroOfProject(coop->animProject[k]);
+	gPickHero[k] = hero >= 0 ? hero : pickAvailable(coop, k, k - 1, 1);
+	gPickPalette[k] = coop->selectedPalette[k] > 0 ? coop->selectedPalette[k] : DEFAULT_PALETTE;
+	pickShow(e, k);
+}
+
+// UseContinue: a continue less, the player's score held for the next spawn, out of the scene (Scene2d.RemovePlayer), its
+// hero picked again with the lives a game starts with (SelectedCharacter 255, SelectedPalette 1)
+static void continueUse(const JoinEnv* e, Scene* scene, int k)
+{
+	Player* p = &gPlayers[k];
+	gContinuesLeft--;
+	gContScore[k] = p->score;
+	p->score = 0;
+	if (gPlayersIn[k]) {
+		playerRemoveLeft(p, scene);
+		gPlayersIn[k] = false;
+	}
+	p->lifeCount = gSettings.arcadeStartingLifeCount[gDifficulty];
+	gContState[k] = CONT_NONE;
+	gContPicking[k] = true;
+	gContJustNow[k] = true;
+	continuePick(e, scene, k);
+	playlogNote("continue: player %d continues (%d left, score %d held), picking its hero again (frame %u)", k + 1,
+	            gContinuesLeft, gContScore[k], (unsigned)gNet.frame);
+}
+
+// The players' panels past StateReady (CharacterSelectionContainer.Tick: MainHUD.Tick's, before its ShouldGameOver), each
+// from its own player's buttons: out of lives with no health, its Continue? (more than one player, continues left) or
+// its Game Over; Continue?'s left and right its YES or NO (MenuMove), A its choice (MenuAccept: UseContinue, or Game
+// Over); the continues gone meanwhile, Game Over.
+static void continueTick(const JoinEnv* e, Scene* scene, const NetInput* in)
+{
+	memset(gContJustNow, 0, sizeof(gContJustNow));
+	if (!coopArcade())
+		return;
+	int players = sessionPlayerCount();
+	for (int k = 0; k < gPlayerCount; k++) {
+		if (!gInSession[k] || picking(k))
+			continue;
+		const Player* p = &gPlayers[k];
+		if (gContState[k] == CONT_NONE) {
+			if (gPlayersIn[k] && p->lifeCount <= 0 && p->c.hp == 0) {
+				gContState[k] = players > 1 && gContinuesLeft > 0 ? CONT_PROMPT : CONT_OVER;
+				gContNo[k] = false; // (StateContinue's constructor: ContinueSelection YES)
+				playlogNote("continue: player %d out of lives: %s (%d continues left, frame %u)", k + 1,
+				            gContState[k] == CONT_PROMPT ? "Continue?" : "Game Over", gContinuesLeft, (unsigned)gNet.frame);
+			}
+		} else if (gContState[k] == CONT_PROMPT) {
+			if (gContinuesLeft <= 0) {
+				gContState[k] = CONT_OVER;
+				continue;
+			}
+			u32 down = in[k].down;
+			if (down & (KEY_LEFT | KEY_RIGHT))
+				gContNo[k] = !gContNo[k];
+			if (!(down & KEY_A))
+				continue;
+			if (!gContNo[k]) {
+				continueUse(e, scene, k);
+			} else { // (CancelContinue)
+				gContState[k] = CONT_OVER;
+				playlogNote("continue: player %d said no (frame %u)", k + 1, (unsigned)gNet.frame);
+			}
+		}
+	}
+}
+
+// Each player's panel as the continues have it, for the HUDs' tick (drawing only)
+static void continuePanelsShow(const JoinEnv* e)
+{
+	for (int k = 0; coopArcade() && k < gPlayerCount; k++)
+		if (gInSession[k] && !picking(k))
+			hudPanelContinue(k ? e->hudOthers[k] : e->hud,
+			                 gContState[k] == CONT_PROMPT ? 6 : gContState[k] == CONT_OVER ? 5 : 0, !gContNo[k],
+			                 gContinuesLeft);
+}
+
+// CharacterSelectionContainer.Reset (a scene's MainHUD.Reset: the stage's start, a room's): each player's new panel as
+// its player is: out of lives in arcade, its Continue? with continues left, else its Game Over (asked again: the old
+// panel's answer and a continue's score held over gone with it). One still picking its hero (pickers: at a room's; the
+// stage's start has joinPickResume) picks from the start again (StateSelectCharacter's constructor from none).
+static void continuePanelsReset(const JoinEnv* e, bool pickers)
+{
+	for (int k = 0; k < SCENE_MAX_PLAYERS; k++) {
+		gContScore[k] = 0;
+		gContNo[k] = false;
+		gContState[k] = CONT_NONE;
+		if (k >= gPlayerCount || !gInSession[k]) {
+			gContPicking[k] = false;
+			continue;
+		}
+		if (picking(k)) {
+			if (pickers) {
+				gPickHero[k] = pickAvailable(gCoop, k, k - 1, 1);
+				gPickPalette[k] = DEFAULT_PALETTE;
+				pickShow(e, k);
+			}
+			continue;
+		}
+		gContPicking[k] = false;
+		if (coopArcade() && gPlayers[k].lifeCount <= 0)
+			gContState[k] = gContinuesLeft <= 0 ? CONT_OVER : CONT_PROMPT;
+	}
+}
+
 // (the joining 3DS: its JOIN_READY said each frame of this session till the host's first inputs come; 0 none)
 static uint32_t gJoinReadySession;
 
@@ -6119,8 +6298,12 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
              GameCoop* coop)
 {
 	gameSnapStatics();
+	joinSnapStatics();
 	gStory = story != NULL;
 	gCoop = coop;
+	memset(gContState, 0, sizeof(gContState)); // (a new game's panels)
+	memset(gContPicking, 0, sizeof(gContPicking));
+	memset(gContScore, 0, sizeof(gContScore));
 	gPlayerCount = coop ? coop->players : 1;
 	if (coop)
 		coop->ended = COOP_END_QUIT;
@@ -6318,6 +6501,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 				blob = readLevel(gStory ? storyPath : levelPath, &levelThere);
 				blobSize = blob ? gReadLevelSize : 0;
 			}
+			if (coop) // (P1's as the co-op game has it now: picked again after a continue, maybe another)
+				character = characters[0];
 			if (loaded || stageLoaded)
 				freeSets(blob, blobSize, chars.chars[character].animSet);
 			st = &gStages[0];
@@ -6442,6 +6627,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						gArcadeInfo.carry = false;
 						if (gContinuesLeft < 0)
 							gContinuesLeft = gSettings.arcadeStartingContinueCount[gDifficulty];
+						continuePanelsReset(&joinEnv, false); // (the stage's MainHUD.Reset)
 #ifdef BOSS_TEST
 						float bossX = 0, bossY = 0;
 						bool bossTest = hasLevel && bossTestSetup(&gLevel, scene, &bossX, &bossY);
@@ -6452,7 +6638,9 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							sceneTakeBackLast(scene);
 							gPlayersIn[k] = false;
 						}
-						gPlayerIn = gInSession[0] && (!hasLevel || !levelIntroSpawnsPlayer(&gLevel));
+						// (not one out of lives outside story mode, nor one picking its hero: CanCurrentlySpawn)
+						gPlayerIn = gInSession[0] && !picking(0) && (gStory || pl->lifeCount > 0) &&
+						            (!hasLevel || !levelIntroSpawnsPlayer(&gLevel));
 						if (!gPlayerIn) // The intro brings it in: out of the scene until then (or never: it left).
 							sceneTakeBackLast(scene);
 						if (!gPlayerIn || gPlayerCount > 1)
@@ -6533,7 +6721,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 						}
 						dataUseVideoMemory(true);
 						// (one still picking its hero: its panel picking, the heroes the front end's, in with the pause menu)
-						for (int k = 1; coop && k < gPlayerCount; k++)
+						for (int k = 0; coop && k < gPlayerCount; k++)
 							if (gInSession[k] && picking(k))
 								joinPickResume(&joinEnv, scene, k);
 						if (gStory && pl->unlockedRadicalMode) // (radical mode's flash, with the level)
@@ -6713,8 +6901,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			else if (gSnapTest.phase == 3 && gSnapTest.at < gSnapTest.n)
 				memcpy(netIn, gSnapTest.in[gSnapTest.at], sizeof(gSnapTest.in[0]));
 #endif
-			for (int k = 0; k < gPlayerCount; k++) // (one picking its hero: its panel doesn't pause, StateSelectCharacter)
-				if (picking(k)) {
+			for (int k = 0; k < gPlayerCount; k++) // (one picking its hero, or at its Continue?: its panel doesn't pause)
+				if (picking(k) || gContState[k] == CONT_PROMPT) {
 					netIn[k].down &= ~(u32)KEY_START;
 					netIn[k].held &= ~(u32)KEY_START;
 				}
@@ -7066,22 +7254,29 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					continue;
 				}
 				saveWriteLater(); // (Stage.Uninit's)
-				if (coop) { // (each 3DS's own menu would part them: the game's over for both)
-					coop->ended = COOP_END_TITLE;
-					quit = true;
-					toTitle = true;
-					continue;
+				if (coop) { // (the menu in step on every 3DS, the host's: a session of its own)
+					gCoopMenu = coop;
+					gameCoopBegin(coop, 0x20000000u | gNetSession);
+					frontendSetCoopInput(coopMenuStep);
 				}
 				int r = frontendGameOver(top, &gContinuesLeft); // (its switch's last update: the next context's to finish)
+				frontendSetCoopInput(NULL);
 				if (r == 1) {
-					// (SetupContinue: the lives to start with; SwitchToStage: the stage again, the score kept)
+					// (SetupContinue: every player's lives the starting ones; SwitchToStage: the stage again, the scores
+					// kept)
 					gArcadeInfo.carry = true;
-					gArcadeInfo.score[0] = pl->score;
-					gArcadeInfo.lives[0] = lives;
+					for (int k = 0; k < gPlayerCount; k++) {
+						gArcadeInfo.score[k] = gPlayers[k].score;
+						gArcadeInfo.lives[k] = lives;
+					}
 					needLoad = true;
+					if (coop)
+						playlogNote("continue: the game over's continue, the stage again (%d left)", gContinuesLeft);
 				} else {
 					quit = true;
 					toTitle = r == 0;
+					if (coop && r == 0) // (ExitToArcadeResults: the party left, here the title for both)
+						coop->ended = COOP_END_TITLE;
 				}
 				continue;
 			}
@@ -7241,6 +7436,8 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 					}
 				stageRoomsSwitch(from, scene, entrancePos);
 				hudRoomChanged(hud);
+				if (coop)
+					continuePanelsReset(&joinEnv, true); // (the room's MainHUD.Reset)
 				viewUpdate(&view, cam, st, viewPlayer(), true);
 				{
 					char context[32];
@@ -7263,8 +7460,11 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (pl->lifeCount < 3)
 				pl->lifeCount = 9;
 #endif
-			// MainHUD.ShouldGameOver (arcade): every player KO with no lives left; 2 s on, OnGameOver (MainHUD.Tick's,
-			// like the GO arrow's: not in a freeze frame)
+			// MainHUD.Tick: its panels first (co-op arcade: a player out of lives, its Continue?), then ShouldGameOver
+			// (arcade): every player KO with no lives left; 2 s on, OnGameOver (like the GO arrow's: not in a freeze
+			// frame)
+			if (!scene->frozeThisFrame && coop)
+				continueTick(&joinEnv, scene, netIn);
 			if (!scene->frozeThisFrame && hudState == 0 && !gCalledGameOver && playersOut()) {
 				gCalledGameOver = true;
 				gDelayGameOver = 2;
@@ -7287,12 +7487,22 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			if (!scene->frozeThisFrame) {
 				u32 p1Down = coop ? netIn[0].down : simDown; // (each HUD's prompts flash with its own player's buttons)
 				hudButtonsPressed(hud, (p1Down & KEY_A) != 0, (p1Down & KEY_X) != 0, (p1Down & KEY_L) != 0);
+				if (coop && gInSession[0]) { // (P1 picking its hero again after a continue, in its panel)
+					if (picking(0)) {
+						if (!gContJustNow[0])
+							joinPickTick(&joinEnv, scene, 0, netIn[0].down);
+					} else {
+						hudPanelInScene(hud, gPlayersIn[0]);
+					}
+				}
+				continuePanelsShow(&joinEnv);
 				hudTick(hud, scene, pl, cam, hudState != 0, FRAME_TIME);
 				for (int k = 1; k < gPlayerCount && coop; k++) {
 					if (!gInSession[k])
 						continue;
 					if (picking(k)) { // (its hero being picked in its panel: the same on both 3DSes)
-						joinPickTick(&joinEnv, scene, k, netIn[k].down);
+						if (!gContJustNow[k])
+							joinPickTick(&joinEnv, scene, k, netIn[k].down);
 					} else {
 						hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
 						                  (netIn[k].down & KEY_L) != 0);

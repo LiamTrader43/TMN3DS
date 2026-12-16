@@ -125,9 +125,14 @@ typedef struct {
 
 // The options that change how a player plays (the options menu's Grab escape, Automatic back attacks, Sprint on analog
 // flick). Co-op: each player's come with it from its own 3DS, the same on both.
-typedef struct {
+#define PLAYER_PICK_HEROES 16
+typedef struct PlayerControls {
 	uint8_t grabEscapeMash, autoBackAttack, sprintOnFlick;
 	uint8_t classicPalette; // (its 3DS's Force classic palette option: no palette picked in a co-op game's panels)
+	// (its 3DS's save's heroes, for picking one again in a co-op game's panel (an arcade continue's): the ones it has open,
+	// a bit each in the front end's order, and each one's palettes, a bit a texture row)
+	uint32_t heroesOpen;
+	uint32_t heroPalettes[PLAYER_PICK_HEROES];
 } PlayerControls;
 
 // Picks a random float in [min, max] (the game's Range.GetRandomFloat), for the idle variations. Tests

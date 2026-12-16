@@ -87,10 +87,14 @@ void hudPanelRejoin(Hud* h);
 // that palette row; the arrows, the palette's unless paletteArrows is false: the classic palette forced) or
 // StateWaitForPlayerSpawn (picked: that hero, no arrows) as the game has it. hudPanelInScene: its player in the scene,
 // the panel ready from its next tick (hudPanelStart's set up done first, at the pick). hudPanelState: 0 none yet, 1
-// picking, 3 waiting for the spawn, 4 ready, 5 game over.
+// picking, 3 waiting for the spawn, 4 ready, 5 game over, 6 continue.
 void hudPanelPick(Hud* h, const char* internalName, const char* shortName, int palette, bool paletteArrows, bool picked);
 void hudPanelInScene(Hud* h, bool in);
 int  hudPanelState(const Hud* h);
+// A co-op arcade game's player out of lives, as the game has its panel (CharacterSelectionPanel's game mode, set each
+// frame before the HUD's tick): 6 StateContinue (Continue? YES / NO: yes its selection, `remaining` the game's continues
+// left), 5 StateGameOver, 0 neither (the panel's own states: ready, its hero being picked...)
+void hudPanelContinue(Hud* h, int state, bool yes, int remaining);
 void hudPanelSkipStatAnimations(Hud* h);
 void hudPanelTick(Hud* h, struct Player* pl, float x, float y, float dt);
 void hudPanelDraw(Hud* h, float ox, float oy);

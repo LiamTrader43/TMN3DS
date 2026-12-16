@@ -17,7 +17,7 @@ enum { JOIN_LOADED = 1, JOIN_INFO, JOIN_READY };
 // panel with it): the ones it can pick (a bit each, the front end's order: CharacterManager.Characters'), each one's
 // palettes (a bit a texture row), and its Force classic palette option (SettingsSaveGame.StaticForceClassicPalette: no
 // palette picked)
-#define JOIN_HEROES 16
+#define JOIN_HEROES PLAYER_PICK_HEROES
 typedef struct {
 	uint32_t open;
 	uint32_t palettes[JOIN_HEROES];
@@ -244,8 +244,13 @@ static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, 
 	joinLoadCharacterBank(kc->animSet);
 	const AnimSet* set = dataSet(kc->animSet);
 	Player* p = &gPlayers[k];
+	// (ConfirmCharacter: a joining player's StartGame, a continue's StartLevel: the stats from none, the score a continue's
+	// player has kept (GamePlayerInfo.Score: 0 since UseContinue, or given back by a spawn meanwhile))
+	int keptScore = gContPicking[k] ? p->score : 0;
 	playerInit(p, kc, &e->chars->hdr->settings, set, e->attacks, scene, NULL, NULL);
 	p->playerId = k;
+	p->score = keptScore;
+	gContPicking[k] = false;
 	p->controls = &coop->controls[k];
 	if (!strcmp(kc->name, "Casey") && k == coop->local) // (Player.LoadPlayerInfo: this 3DS's player's)
 		achievementUnlock(ACH_BEWARE_LAWBREAKERS);
@@ -408,6 +413,9 @@ static void joinAddPicker(const JoinEnv* e, Scene* scene, int k, const PlayerCon
 	coop->controls[k] = *controls;
 	coop->left &= ~(1u << k);
 	coop->picking |= 1u << k;
+	gContState[k] = CONT_NONE; // (a new panel's: nothing of the player that left)
+	gContPicking[k] = false;
+	gContScore[k] = 0;
 	netplayRejoin(&gNet, k);
 	gPlayersIn[k] = false;
 	gInSession[k] = true;
@@ -443,6 +451,9 @@ static void joinPickResume(const JoinEnv* e, Scene* scene, int k)
 	if (e->setPicking)
 		e->setPicking(k, true);
 	pickPreloadPanels();
+	// (the new panel's StateSelectCharacter from none: the first hero after its place its save has, SelectedPalette 1)
+	gPickHero[k] = pickAvailable(gCoop, k, k - 1, 1);
+	gPickPalette[k] = DEFAULT_PALETTE;
 	pickShow(e, k);
 }
 
@@ -556,6 +567,14 @@ int gameMapPickTick(GameCoop* coop, int k, u32 down)
 	return 2;
 }
 
+// The snapshot's (gameSnapStatics'): the players' picks (a joining 3DS takes a pick going on as the host has it)
+static void joinSnapStatics(void)
+{
+	SNAP_STATIC(gPickHero, int);
+	SNAP_STATIC(gPickPalette, int);
+	SNAP_STATIC(gPickHeroes, int32_t); // (no pointers: its words)
+}
+
 // The lockstep from here: its next session, every player in it waited for from its first frame
 static void joinStartSession(GameCoop* coop, uint32_t session)
 {
@@ -592,8 +611,7 @@ static GameCoop* joinOpenCoop(Hud* hud, Hud** hudOthers, const HudEnv* hudEnv, S
 	c->seed = ((uint32_t)svcGetSystemTick() ^ (uint32_t)osGetTime()) | 1;
 	c->link = netlinkLinkFor(NET_MAGIC);
 	joinSetCoopCharacter(c, 0, gPlayers[0].chr ? gPlayers[0].chr->animSet : NULL, gPlayerPalettes[0]);
-	c->controls[0] = (PlayerControls){ gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0,
-	                                   gForceClassicPalette };
+	frontendOwnControls(&c->controls[0]); // (its options, its save's heroes: the pause menu's front end data has them)
 	c->selectedPalette[0] = (uint8_t)gPlayerPalettes[0];
 	coopGameStart(c);
 	c->left = 1u << 1;
@@ -886,7 +904,13 @@ done:
 // ...then this 3DS's player added as the host adds it, and the lockstep's next session
 static void joinerFinish(const JoinEnv* e, GameCoop* coop, Scene* scene)
 {
+	for (int k = 0; k < coop->players && k < SCENE_MAX_PLAYERS; k++) // (one picking its hero again after a continue)
+		if (k != coop->local && gContPicking[k])
+			coop->picking |= 1u << k;
 	joinAddPicker(e, scene, coop->local, &coop->controls[coop->local]);
+	for (int k = 0; k < coop->players && k < SCENE_MAX_PLAYERS; k++) // (...its panel picking here too, where it is there)
+		if (k != coop->local && gContPicking[k])
+			pickShow(e, k);
 	joinStartSession(coop, coop->joinSession);
 	coop->joining = false;
 	playlogFlush();

@@ -184,9 +184,9 @@ struct Hud {
 	int panel, group, characterPanel, score, lives, livesIcon, livesLost, characterName, hp, hpLow, mutationHP,
 	    mutationHPLow, special[3], specialCount, specialInfinite, comboPoints, comboValue, comboText, radicalPrompt,
 	    gameOver, pressToJoin, continuePanel, livesInfinite, livesInfiniteOutline, arrowLeft, arrowsPalette,
-	    paletteSquare;
+	    paletteSquare, continueValue, continueYesArrow, continueNoArrow;
 	int   panelState; // 0 waiting for the player, 1 its hero being picked, 3 picked (waiting for it to spawn), 4 ready,
-	                  // 5 game over
+	                  // 5 game over, 6 continue (a co-op arcade game's: hudPanelContinue)
 	bool  panelGone;  // (its player's left the game: hudPanelLeave)
 	bool  skipStatAnimations; // (RequestSkipStatUpdateAnimations: done at the panel's next tick)
 	// CharacterLifeBar (the player's; the mutation's isn't shown)
@@ -885,6 +885,9 @@ void hudStart(Hud* h, Scene* s, Player* pl)
 	h->pressToJoin = find(h, "PressToJoin", h->panel);
 	h->gameOver = find(h, "GameOver", h->panel);
 	h->continuePanel = find(h, "Continue", h->panel);
+	h->continueValue = find(h, "RemainingTextValue", h->continuePanel);
+	h->continueYesArrow = find(h, "ContinueYesArrow", h->continuePanel);
+	h->continueNoArrow = find(h, "ContinueNoArrow", h->continuePanel);
 	h->characterPanel = find(h, "CharacterPanel", h->panel);
 	h->score = find(h, "Score", h->panel);
 	h->lives = find(h, "Lives", h->panel);
@@ -2259,10 +2262,42 @@ static void panelShowHero(Hud* h, const char* internalName, const char* shortNam
 		snprintf(h->hud.c[h->characterName].text, sizeof(h->hud.c[0].text), "%s", shortName);
 }
 
+// StateContinue's and StateGameOver's destructors: the character's panel back, theirs gone
+static void panelLeaveOut(Hud* h)
+{
+	if (h->panelState != 5 && h->panelState != 6)
+		return;
+	setVisible(h, h->characterPanel, true);
+	setVisible(h, h->continuePanel, false);
+	setVisible(h, h->gameOver, false);
+}
+
+void hudPanelContinue(Hud* h, int state, bool yes, int remaining)
+{
+	if (!h || !h->ok || h->panelGone || (state != 5 && state != 6))
+		return;
+	if (h->panelState != state) {
+		panelLeaveOut(h);
+		// (StateContinue's / StateGameOver's constructor: the panel to join's and the character's hidden, theirs shown)
+		setVisible(h, h->pressToJoin, false);
+		setVisible(h, h->characterPanel, false);
+		setVisible(h, state == 6 ? h->continuePanel : h->gameOver, true);
+		h->panelState = state;
+	}
+	if (state != 6)
+		return;
+	// (StateContinue's tick: the continues left; ContinueSelection's arrows)
+	if (h->continueValue >= 0)
+		snprintf(h->hud.c[h->continueValue].text, sizeof(h->hud.c[0].text), "%d", remaining);
+	setVisible(h, h->continueYesArrow, yes);
+	setVisible(h, h->continueNoArrow, !yes);
+}
+
 void hudPanelPick(Hud* h, const char* internalName, const char* shortName, int palette, bool paletteArrows, bool picked)
 {
 	if (!h || !h->ok)
 		return;
+	panelLeaveOut(h); // (from StateContinue: UseContinue)
 	h->panelGone = false;
 	h->panelState = picked ? 3 : 1;
 	// (StateSelectCharacter's / StateWaitForPlayerSpawn's constructor: the hero's panel, no life bar, score or lives;
