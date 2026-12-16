@@ -127,6 +127,7 @@ typedef struct {
 // flick). Co-op: each player's come with it from its own 3DS, the same on both.
 typedef struct {
 	uint8_t grabEscapeMash, autoBackAttack, sprintOnFlick;
+	uint8_t classicPalette; // (its 3DS's Force classic palette option: no palette picked in a co-op game's panels)
 } PlayerControls;
 
 // Picks a random float in [min, max] (the game's Range.GetRandomFloat), for the idle variations. Tests

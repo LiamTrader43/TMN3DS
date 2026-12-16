@@ -498,6 +498,7 @@ static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
 	int hero = gPickHero[k];
 	int palette = pickDrawPalette(k);
 	e->addPlayer(e, scene, k, joinCharacterOf(e->chars, hero), palette, &gCoop->controls[k]);
+	gCoop->selectedPalette[k] = (uint8_t)gPickPalette[k];
 	if (e->setPicking)
 		e->setPicking(k, false);
 	return 1;
@@ -507,6 +508,29 @@ static int joinPickTick(const JoinEnv* e, Scene* scene, int k, u32 down)
 // CharacterSelectionPanel, WorldMap mode), the same on both 3DSes; nothing loaded, the hero the next stage's ----
 
 int gameMapPicking(const GameCoop* coop) { return coop ? (int)coop->picking : 0; }
+
+bool gameMapUnpick(GameCoop* coop, int k)
+{
+	// (CharacterSelectionContainer.CancelCharacter: not the host's own player)
+	if (!coop || k <= 0 || k >= NET_MAX_PLAYERS || k >= coop->players || (coop->picking >> k & 1) || (coop->left >> k & 1))
+		return false;
+	int hero = pickHeroOfProject(coop->animProject[k]);
+	const SaveGame* s = k == coop->local ? saveGet() : coop->saves[k];
+	if (hero < 0 || !s)
+		return false;
+	// (what its save has open, as both 3DSes have it: its own here, the party's copy there; its 3DS's palette option)
+	JoinHeroes* o = &gPickHeroes[k];
+	memset(o, 0, sizeof(*o));
+	o->open = frontendHeroesOpenIn(s);
+	for (int i = 0; i < JOIN_HEROES && i < frontendHeroCount(); i++)
+		o->palettes[i] = frontendHeroPalettesOpenIn(s, i);
+	o->classicPalette = coop->controls[k].classicPalette;
+	gPickHero[k] = hero; // (StateSelectCharacter from StateReady: its CurrentSelection and palette kept)
+	gPickPalette[k] = coop->selectedPalette[k] > 0 ? coop->selectedPalette[k] : DEFAULT_PALETTE;
+	coop->picking |= 1u << k;
+	playlogNote("join: player %d dropped %s on the world map, picking again", k + 1, frontendHeroInternalName(hero));
+	return true;
+}
 
 void gameMapPickNow(int k, int* hero, int* palette)
 {
@@ -525,6 +549,7 @@ int gameMapPickTick(GameCoop* coop, int k, u32 down)
 	char set[64];
 	snprintf(set, sizeof(set), "anim/Players/%s/", frontendHeroAnimProject(gPickHero[k]));
 	joinSetCoopCharacter(coop, k, set, pickDrawPalette(k));
+	coop->selectedPalette[k] = (uint8_t)gPickPalette[k];
 	coop->picking &= ~(1u << k);
 	playlogNote("join: player %d picked %s (palette %d) on the world map", k + 1, frontendHeroInternalName(gPickHero[k]),
 	            gPickPalette[k]);
@@ -567,7 +592,9 @@ static GameCoop* joinOpenCoop(Hud* hud, Hud** hudOthers, const HudEnv* hudEnv, S
 	c->seed = ((uint32_t)svcGetSystemTick() ^ (uint32_t)osGetTime()) | 1;
 	c->link = netlinkLinkFor(NET_MAGIC);
 	joinSetCoopCharacter(c, 0, gPlayers[0].chr ? gPlayers[0].chr->animSet : NULL, gPlayerPalettes[0]);
-	c->controls[0] = (PlayerControls){ gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+	c->controls[0] = (PlayerControls){ gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0,
+	                                   gForceClassicPalette };
+	c->selectedPalette[0] = (uint8_t)gPlayerPalettes[0];
 	coopGameStart(c);
 	c->left = 1u << 1;
 	c->ended = COOP_END_QUIT;

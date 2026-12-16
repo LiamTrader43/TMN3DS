@@ -68,6 +68,8 @@ typedef struct GameCoop {
 	// (a player that's joined the game as it goes, its hero not picked yet (PlayerInfo.SelectedCharacter 255): a bit each.
 	// It's in PlayerManager's players, not in the scene; its HUD panel picks the hero, CharacterSelectionPanel's game mode)
 	uint32_t picking;
+	uint8_t  selectedPalette[NET_MAX_PLAYERS]; // (each player's palette as picked, GamePlayerInfo.SelectedPalette: the
+	                                           // same on every 3DS; palette[] is how this 3DS draws it, its own option)
 	bool     started;
 	int      ended;        // out: COOP_END_*
 	int64_t  desyncFrame;  // out (COOP_END_DESYNC): the first frame whose fingerprints differed

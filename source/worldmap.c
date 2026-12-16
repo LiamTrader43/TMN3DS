@@ -39,6 +39,8 @@ void gameCoopMute(bool mute);
 int  gameMapPicking(const struct GameCoop* coop);
 void gameMapPickNow(int k, int* hero, int* palette);
 int  gameMapPickTick(struct GameCoop* coop, int k, u32 down);
+// (...and a player with its hero dropping it, picking again: the host's own excepted)
+bool gameMapUnpick(struct GameCoop* coop, int k);
 
 #ifndef FRAME_TIME
 #define FRAME_TIME  (1.0f / 60.0f)
@@ -3055,8 +3057,9 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 				r = 0; // (this frame: none)
 			}
 			tick = r > 0;
-			// (the other player's own exit popup, on its buttons: B opens it, B closes it, A leaves the map and the party,
-			// the host's map going on alone; WorldMap's guest leaving: Disconnect)
+			// (the other player's own exit popup, on its buttons: B opens it while its panel's picking its hero, B closes it,
+			// A leaves the map and the party, the host's map going on alone; WorldMap's guest leaving: Disconnect. Its hero
+			// picked, B drops it (its panel's StateReady: CancelCharacter, not in the side mission's state), picking again)
 			u32 guest = tick ? in[1].down : 0;
 			bool guestLeft = false;
 			if (gGuestPopup && (guest & KEY_A))
@@ -3065,6 +3068,12 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 				gGuestPopup = false;
 				if (gMapLocal == 1)
 					mapHudPopup(false);
+			} else if (!gGuestPopup && (guest & KEY_B) && !H.leaving && !(gameMapPicking(gMapCoop) >> 1 & 1)) {
+				if (H.state != ST_SIDE_MISSION && gameMapUnpick(gMapCoop, 1) && gMapLocal == 1) {
+					int hero, palette;
+					gameMapPickNow(1, &hero, &palette);
+					mapHudPanel(hero, palette, true);
+				}
 			} else if (!gGuestPopup && (guest & KEY_B) && !H.leaving) {
 				gGuestPopup = true;
 				if (gMapLocal == 1)

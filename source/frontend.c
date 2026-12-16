@@ -1588,11 +1588,14 @@ static bool survStrict(int level, int total, int* need, int* have)
 }
 
 // CharacterInfo.IsValidPalette: a survival palette's crystals (a dimension pair's both, or the power level unlocking it)
-static bool validPalette(const FeChar* ch, int id)
+static bool validPaletteIn(const SaveGame* s, const FeChar* ch, int id)
 {
 	if (id == 0)
 		return true;
-	const uint8_t* c = saveHeroCrystals(saveGet(), ch->internalName);
+	const uint8_t* c = NULL; // (its crystals: none, a hero the save hasn't (not added to it: another 3DS's copy too))
+	for (int h = 0; h < s->heroCount && !c; h++)
+		if (!strncmp(s->heroes[h].name, ch->internalName, SAVE_NAME_LEN - 1))
+			c = s->survivalCrystals[h];
 	static const uint8_t none[SAVE_SURVIVAL_DIMENSIONS] = { 0 };
 	if (!c)
 		c = none;
@@ -1611,6 +1614,8 @@ static bool validPalette(const FeChar* ch, int id)
 		}
 	return true;
 }
+
+static bool validPalette(const FeChar* ch, int id) { return validPaletteIn(saveGet(), ch, id); }
 
 // HeroInfo.Lockstate: the save's, else (a hero it hasn't set) SaveGame.ResetHeroProgression's: locked with an unlock
 // condition
@@ -1676,26 +1681,47 @@ static int availableCharacter(int start, int dir)
 	return 0;
 }
 
-uint32_t frontendHeroesOpen(void)
+uint32_t frontendHeroesOpenIn(const SaveGame* s)
 {
-	checkNewUnlocks(); // (StateSelectCharacter's constructor: CharacterManager.CheckNewUnlocks(Save))
 	uint32_t open = 0;
-	for (int i = 0; i < gCharCount && i < 32; i++)
-		if (heroLock(&gChars[i]) != HERO_LOCKED)
+	for (int i = 0; i < gCharCount && i < 32; i++) {
+		const FeChar* ch = &gChars[i];
+		int lock = ch->unlockCondition[0] ? HERO_LOCKED : HERO_UNLOCKED;
+		for (int h = 0; h < s->heroCount; h++)
+			if (!strcmp(s->heroes[h].name, ch->internalName) && s->heroes[h].lockState != HERO_LOCK_DEFAULT)
+				lock = s->heroes[h].lockState;
+		// (CheckNewUnlocks as it'd leave it: locked without a condition, or with its stage completed, unlocked)
+		if (lock == HERO_LOCKED && !ch->unlockCondition[0])
+			lock = HERO_UNLOCKED;
+		else if (lock == HERO_LOCKED && !strncmp(ch->unlockCondition, "Stage", 5)) {
+			const SaveLevelInfo* l = saveLevelInfo((SaveGame*)s, ch->unlockCondition);
+			if (l && l->completionCount > 0)
+				lock = HERO_JUST_UNLOCKED;
+		}
+		if (lock != HERO_LOCKED)
 			open |= 1u << i;
+	}
 	return open;
 }
 
-uint32_t frontendHeroPalettesOpen(int hero)
+uint32_t frontendHeroPalettesOpenIn(const SaveGame* s, int hero)
 {
 	if (hero < 0 || hero >= gCharCount)
 		return 1;
 	uint32_t open = 0;
 	for (int id = 0; id < 32; id++)
-		if (validPalette(&gChars[hero], id))
+		if (validPaletteIn(s, &gChars[hero], id))
 			open |= 1u << id;
 	return open;
 }
+
+uint32_t frontendHeroesOpen(void)
+{
+	checkNewUnlocks(); // (StateSelectCharacter's constructor: CharacterManager.CheckNewUnlocks(Save))
+	return frontendHeroesOpenIn(saveGet());
+}
+
+uint32_t frontendHeroPalettesOpen(int hero) { return frontendHeroPalettesOpenIn(saveGet(), hero); }
 
 // The character select's game mode: story's (the heroes' power levels shown), else arcade's
 static bool gSelectStory;
@@ -2060,6 +2086,7 @@ static void partyToGame(GameCoop* g)
 	for (int k = 0; k < PARTY_MAX; k++) {
 		snprintf(g->animProject[k], sizeof(g->animProject[k]), "%s", charAt(p->hero[k])->animProject);
 		g->palette[k] = gForceClassicPalette ? 1 : p->palette[k]; // (how this 3DS draws them: its own option)
+		g->selectedPalette[k] = (uint8_t)p->palette[k];
 		g->controls[k] = p->controls[k];
 	}
 }
@@ -2099,7 +2126,7 @@ static int runJoinWait(C3D_RenderTarget* top, FrontendChoice* out)
 	printf("Joining...\n");
 	audioStopMusic(0.5f);
 	playlogNote("party: joining the game as it goes (its hero picked in it)");
-	PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+	PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
 	int result = -1;
 	while (aptMainLoop()) {
 		hidScanInput();
@@ -2400,7 +2427,7 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 			else if (p->onlineName >= 0)
 				c[p->onlineName].visible = false;
 			if (partyState() != PARTY_JOINING && leaveResult != 3) { // (joined: the host's character select picks, not this one)
-				PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+				PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
 				partySetOwn(p->current, p->selected, p->selected >= 0 ? p->currentPalette : 1, p->state == PANEL_READY, &own);
 			}
 		}
@@ -5416,7 +5443,7 @@ static bool pauseDashUpdate(u32 down, const PauseInfo* info, bool pausedState)
 		}
 		// (this 3DS's player as the party shows it: its hero picked, ready, its options)
 		int hero = heroOfAnimSet(info->animSet);
-		PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0 };
+		PlayerControls own = { gGrabEscapeMash, gAutoBackAttack, gSprintOnAnalogFlickOverride > 0, gForceClassicPalette };
 		partySetOwn(hero >= 0 ? hero : 0, hero >= 0 ? hero : 0, info->heroPalette, true, &own);
 		dashShow(true, partyState() == PARTY_OFFLINE, info->difficulty);
 		gDash.canJoin = false; // (another's game: not from inside this one)

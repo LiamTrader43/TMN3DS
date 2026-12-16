@@ -266,6 +266,11 @@ int frontendHeroOfAnimSet(const char* animSet);
 // first) and a hero's palettes (a bit a texture row: CharacterInfo.IsValidPalette)
 uint32_t frontendHeroesOpen(void);
 uint32_t frontendHeroPalettesOpen(int hero);
+// ...as another save has it (a co-op player's, its copy here: the same on both 3DSes), unchanged (CheckNewUnlocks's
+// unlocks counted, not written)
+struct SaveGame;
+uint32_t frontendHeroesOpenIn(const struct SaveGame* s);
+uint32_t frontendHeroPalettesOpenIn(const struct SaveGame* s, int hero);
 // CharacterInfo.MenuColor (RGBA) of the character of that internal or animation project name; false if none
 bool frontendCharMenuColor(const char* name, uint8_t rgba[4]);
 // NoMutagenAchievementInfo.UpdateNoMutagenAchievement's count: the heroes at the last power level (`count`), not a
