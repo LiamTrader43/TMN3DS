@@ -76,8 +76,11 @@ void frontendStoryStarted(void);
 // make a party or join one. mapDashOpen loads it (false: no dash data); mapDashTick each frame after the map's (`active`:
 // the map takes input), true once the party's two (this 3DS joined one, or one joined its party: the party's character
 // select next); mapDashHasFocus: the map gets no input meanwhile (WorldMap.DisableInput); mapDashDraw over the map;
-// mapDashClose before the map's menus go (stage: into a stage, a party still waiting left).
+// mapDashClose before the map's menus go (stage: into a stage, another's party being joined given up; this 3DS's own
+// party goes on). mapDashAlone: the co-op map gone on alone (the host's, the other player gone): the party open to
+// another, the dash from there (open: loaded; true if it is).
 bool mapDashOpen(int difficulty);
+bool mapDashAlone(int difficulty, bool open);
 bool mapDashTick(u32 down, bool active);
 bool mapDashHasFocus(void);
 void mapDashDraw(void);

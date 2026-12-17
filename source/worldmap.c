@@ -420,6 +420,16 @@ static struct { int state; float fade; } gOwnLair;
 static void ownLairDrop(void);
 static bool gMapDash; // (one player on the map: the multiplayer dash's over it, mapDashOpen's)
 
+// (the co-op map's host's, the other player gone from it: the map alone from here, one player's, its party open to
+// another, the dash over the map (WorldMap's lobby, kept as the guest's left)
+static void mapGoAlone(void)
+{
+	gMapCoop = NULL;
+	gMapAlone = true;
+	bool dash = mapDashAlone(mapSave()->storyDifficulty, !gMapDash);
+	gMapDash = gMapDash || dash;
+}
+
 void worldMapSetCoop(struct GameCoop* coop, uint32_t session, int local)
 {
 	gMapCoop = coop;
@@ -3048,8 +3058,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 			if (gameCoopLeft(gMapCoop)) { // (the other player's 3DS gone from the game: no step from here on)
 				gGuestPopup = false;
 				if (gMapLocal == 0) { // (the host's map goes on alone, as when the other leaves it)
-					gMapCoop = NULL;
-					gMapAlone = true;
+					mapGoAlone();
 				} else { // (the host gone: this player's own map, its own save's)
 					H.result = WORLDMAP_COOP_END;
 					break;
@@ -3087,7 +3096,7 @@ int worldMapRun(C3D_RenderTarget* top, const FrontendChoice* choice, int justCom
 					leaveMap(WORLDMAP_LEFT_PARTY);
 					tick = false;
 				} else
-					gMapAlone = true;
+					mapGoAlone();
 			}
 			if (tick && !(gGuestPopup && gMapLocal == 1)) // (not under its own popup)
 				mine = in[gMapLocal];

@@ -5026,6 +5026,10 @@ static void playCutscene(C3D_RenderTarget* top, Ending* e)
 				break;
 			stepped = r > 0;
 			held = stepped ? in[coop->host].held : 0;
+		} else if (partyIsHost() && partyState() != PARTY_OFFLINE) {
+			// (a solo game's party, its host's (started alone, kept from the map, made in a pause): answered, a guest in it
+			// meanwhile waiting in its character select till the game's going, then joining it)
+			partyUpdate();
 		}
 		bool skipTick = !stepped || stageContextTick();
 		if (!skipTick && !gContextSwitching) {
@@ -7838,9 +7842,20 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 	snapAssetForget(chars.blob);
 	snapAssetForget(coopControls);
 	snapAssetForget(gOpenCoop.controls);
-	// (a party made in this solo game: over with it; story mode's that a player joined goes on, on the world map)
-	if (!partyGame && partyState() != PARTY_OFFLINE && !(story && story->openedCoop))
-		partyLeave();
+	// (a party made in this solo game: over with it; story mode's that a player joined goes on, on the world map. Story
+	// mode's host's party alone goes on too, to the map, the stage again or the character select (WorldMap's lobby:
+	// GameOverMenu and MainHUD disconnect only for the main menu), its game shut meanwhile: a guest waiting to join it to
+	// the party's character select, the host's map taking it there, told to wait out the loads)
+	if (!partyGame && partyState() != PARTY_OFFLINE && !(story && story->openedCoop)) {
+		bool goesOn = story && partyIsHost() &&
+		              (story->ended == STORY_END_COMPLETED || story->ended == STORY_END_MAP ||
+		               story->ended == STORY_END_RETRY || story->ended == STORY_END_SELECT_HERO);
+		if (goesOn) {
+			partyInGame(false);
+			partyHold();
+		} else
+			partyLeave();
+	}
 	gOpenCoop.started = false;
 	free(attackBlob);
 	free(chars.blob);

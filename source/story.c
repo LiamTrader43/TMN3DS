@@ -21,6 +21,20 @@ enum { FROM_MAP, FROM_STAGE, FROM_SELECT };
 static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, int stage, bool intro, int completed);
 static bool storyGoCoop(C3D_RenderTarget* top, FrontendChoice* choice, const GameStory* done);
 
+// The character select (the map left, the game over's Select Hero), then the map: 1 the map, 0 the menus, -1 the app
+// closing. This 3DS's own party kept through the story (WorldMap's lobby): the party's character select instead, the
+// front end's (CharacterSelect's context, the lobby still there): 0, choice->characterSelect set
+static int selectHero(C3D_RenderTarget* top, FrontendChoice* choice)
+{
+	if (partyIsHost() && partyState() != PARTY_OFFLINE) {
+		choice->characterSelect = true;
+		choice->story = true;
+		choice->storyNew = false;
+		return 0;
+	}
+	return frontendSelectHero(top, choice);
+}
+
 bool storyRun(C3D_RenderTarget* top, FrontendChoice* choice)
 {
 	SaveGame* save = saveGet();
@@ -41,7 +55,7 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 	int justCompleted = completed;
 	bool map = from == FROM_MAP;
 	if (from == FROM_SELECT) { // (the map left: the character select, then the map again)
-		int r = frontendSelectHero(top, choice);
+		int r = selectHero(top, choice);
 		if (r <= 0)
 			return r == 0;
 		map = true;
@@ -59,7 +73,7 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 				return true;
 			}
 			if (r == WORLDMAP_LEAVE) { // (the map left: the character select, then the map again)
-				r = frontendSelectHero(top, choice);
+				r = selectHero(top, choice);
 				if (r < 0)
 					return false;
 				if (r == 0)
@@ -88,7 +102,7 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 			map = false;
 			break;
 		case STORY_END_SELECT_HERO: { // (the character select, then the world map)
-			int r = frontendSelectHero(top, choice);
+			int r = selectHero(top, choice);
 			if (r < 0)
 				return false;
 			if (r == 0)
@@ -96,7 +110,9 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 			map = true;
 			break;
 		}
-		case STORY_END_MAIN_MENU:
+		case STORY_END_MAIN_MENU: // (GameOverMenu's, MainHUD's: NetworkManager.Disconnect, a party kept through the story gone)
+			if (partyState() != PARTY_OFFLINE)
+				partyLeave();
 			return true;
 		default:
 			return false;
@@ -146,10 +162,15 @@ static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoo
 					coop->players = 1;
 					break;
 				}
-				if (alone) { // (the other player left the map: this story goes on alone, the party closed)
+				if (alone) { // (the other player left the map: this story goes on alone, the party open to another)
 					coop->ended = COOP_END_ALONE;
 					worldMapUseSave(NULL);
-					partyLeave();
+					if (r == WORLDMAP_PARTY) { // (another joined it on the map, alone: the party's character select)
+						choice->characterSelect = true;
+						choice->story = true;
+						choice->storyNew = false;
+						return true;
+					}
 					return storyLoop(top, choice, r == WORLDMAP_LEAVE ? FROM_SELECT : FROM_STAGE, stage, false, 0);
 				}
 				if (r == WORLDMAP_LEAVE) { // (the host's B on the map: everyone to the party's character select)
@@ -171,10 +192,14 @@ static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoo
 		if (coop->left && (coop->ended == COOP_END_QUIT || coop->ended == COOP_END_MENU) &&
 		    (gs.ended == STORY_END_COMPLETED || gs.ended == STORY_END_MAP || gs.ended == STORY_END_RETRY ||
 		     gs.ended == STORY_END_SELECT_HERO)) {
-			// (the other player left the game during the stage: this player's story goes on alone from its end)
+			// (the other player left the game during the stage: this player's story goes on alone from its end; the host's
+			// party open to another)
 			coop->ended = COOP_END_ALONE;
 			worldMapUseSave(NULL);
-			partyLeave();
+			if (coop->local == 0)
+				partyAlone();
+			else
+				partyLeave();
 			int from = gs.ended == STORY_END_RETRY ? FROM_STAGE : gs.ended == STORY_END_SELECT_HERO ? FROM_SELECT : FROM_MAP;
 			return storyLoop(top, choice, from, stage, false, gs.ended == STORY_END_COMPLETED ? stage : 0);
 		}
@@ -228,13 +253,27 @@ bool storyRunCoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop)
 	return coopStoryLoop(top, choice, coop, host, map, intro, coop->joining ? coop->stage : 1, NULL);
 }
 
-// A stage this 3DS played alone, a player joining it from its pause's party: the story in step from the stage's end, this
-// 3DS the host (its save the map's); then the party's over (the main menu)
+// A stage this 3DS played alone, a player joining it from its party (made in its pause, on the map, or kept from the
+// character select): the story in step from the stage's end, this 3DS the host (its save the map's). Then, as a party's
+// game started in the character select ends (main.c): Select Hero with both still there, the party's character select;
+// the story gone on alone to the party's character select, the party kept; else the party's over (the main menu)
 static bool storyGoCoop(C3D_RenderTarget* top, FrontendChoice* choice, const GameStory* done)
 {
 	GameCoop* coop = done->openedCoop;
 	playlogNote("co-op story: a player joined stage %d, the story goes on in step", done->stage);
 	bool alive = coopStoryLoop(top, choice, coop, saveGet(), true, false, done->stage, done);
-	partyLeave();
+	playlogNote("co-op: the game's over (%d), %d players, the party %d", coop->ended, coop->players, partyState());
+	if (alive && coop->ended == COOP_END_SELECT_HERO) {
+		if (coop->players > 1 && partyState() == PARTY_ONLINE)
+			partyRestart();
+		else
+			partyLeave();
+		choice->characterSelect = true;
+		choice->story = true;
+		choice->storyNew = false;
+		return true;
+	}
+	if (!(alive && coop->ended == COOP_END_ALONE && choice->characterSelect && partyState() != PARTY_OFFLINE))
+		partyLeave();
 	return alive;
 }

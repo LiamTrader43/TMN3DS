@@ -101,6 +101,10 @@ static bool play(C3D_RenderTarget* top)
 				choice.storyNew = false;
 				continue;
 			}
+			// (the story gone on alone, then to a party's character select (this 3DS's party kept, or one joined on the
+			// map): the party kept)
+			if (game.ended == COOP_END_ALONE && choice.characterSelect && partyState() != PARTY_OFFLINE)
+				continue;
 			partyLeave();
 			if (game.ended == COOP_END_QUIT)
 				break;

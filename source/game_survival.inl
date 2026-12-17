@@ -1194,9 +1194,9 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 					saveIn = 30;
 				}
 				bool open = gSurvInfo.kidsMode || !gSurv.data || gSurvInfo.waveCount <= gSurv.data->waveCountLock;
-				partyInGame(open);
-				if (!open) // (past the waves it takes players in: for good, a guest waiting for it sent away)
+				if (!open) // (past the waves it takes players in: for good, a guest waiting for it sent away, told so first)
 					partyTurnAway();
+				partyInGame(open);
 				PartyMember guest;
 				PlayerControls guestControls;
 				if (open && partyJoinWanted(&guest, &guestControls) && survJoinSafe(quitFade)) {

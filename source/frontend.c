@@ -2154,7 +2154,9 @@ static int runJoinWait(C3D_RenderTarget* top, FrontendChoice* out)
 			result = 0;
 			break;
 		}
-		if (partyState() == PARTY_ONLINE && !partyJoinedGame()) { // (the host's game over: the party's character select)
+		// (the host's game over, or not joinable any more for now (a story stage's end, the host on its way to the map):
+		// the party's character select, where the host's party comes to, or its game's joined again)
+		if (partyState() == PARTY_ONLINE && !partyJoinedGame()) {
 			result = 3;
 			break;
 		}
@@ -2338,10 +2340,12 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		bool dashFocus = party && dashHasFocus();
 		bool inputEnabled = ticked && intro == INTRO_DONE && !gCtx.switching && !toDimensionSkip && !dashFocus &&
 		                    !(party && partyStarting());
+		// (CharacterSelect.Accept: the host's, everyone in the party ready (GameInfo.EveryoneReady). The host alone in it:
+		// its game starts as a solo one's, the party left open, a player joining it later as it goes (the pause's Party
+		// Up's))
+		bool hostAlone = online && partyIsHost() && partyCount() == 1;
 		// (CharacterSelect.Tick's Find Players button (LB) isn't on the 3DS: the dash's Join Friends (Y) finds parties)
-		if (inputEnabled && online && (down & KEY_A) && p->state == PANEL_READY) {
-			// (Accept: the host's, everyone ready. The game would start with the party's places still free, others joining
-			// later; here it's played by the ones who are in it as it starts, so it waits for them)
+		if (inputEnabled && online && !hostAlone && (down & KEY_A) && p->state == PANEL_READY) {
 			if (partyIsHost() && partyCount() == 2 && o->state == PANEL_READY && partyMember(1)->ready) {
 				if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
 					// (survival: the host's hero's crystals open the dimension skip (NetworkedHostPlayer's save): the
@@ -2359,6 +2363,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 				}
 			}
 		} else if (inputEnabled && (down & KEY_A) && p->state == PANEL_READY) { // (everyone ready: Accept)
+			if (hostAlone)
+				playlogNote("party: the host's game starts alone, the party open to joining");
 			if (gSelectSurvival && survDimensionSkipOpen(charAt(p->selected))) {
 				// (the hero's crystals open the dimension skip: Show (the Turtle Lair's music, at once), then
 				// StateFadeToSection: RequestFadeOut(0.5), the music left on, the panels' input off)
@@ -2392,6 +2398,16 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 				ctxSwitch(1, true);
 				dashLeaving();
 				switching = true;
+			}
+			// (a guest here as its host started its game alone (in just as it did): that game's joined as it goes, its hero
+			// picked in it, as PacketPrepareJoinGame has it; through this character select's again (runJoinWait))
+			if (!switching && online && !partyIsHost() && partyHostJoinable()) {
+				partyJoinGoingGame();
+				if (partyJoinedGame()) {
+					leaveResult = 3;
+					ctxSwitch(1, true);
+					switching = true;
+				}
 			}
 			if (!switching) {
 				// The party made or gone: its two panels, or the player's alone (a guest's player the first panel's again)
@@ -2465,6 +2481,8 @@ static int runCharacterSelect(C3D_RenderTarget* top, FrontendChoice* out)
 		out->coop = true;
 		partyToGame(&gPartyCoop);
 	}
+	if (result == 1 || result == 2) // (the host alone, a guest in just as it started: told to wait out its load)
+		partyHold();
 	dashShow(false, false, 1);
 	if (result == 1 || result == 2) {
 		const FeChar* ch = charAt(p->selected);
@@ -2769,18 +2787,18 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 					if (runDimensionSkip(top, highest > 1 ? highest : 1, &level) < 0)
 						break;
 					out->skipToLevel = level;
-					if (partyState() == PARTY_ONLINE) { // (the party's host: its run started now, from that level)
+					// (the party's host with another in it: its run started now, from that level. Alone in it (or the
+					// other 3DS gone meanwhile): the run starts as a solo one's, the party left open to joining it, as
+					// CharacterSelect.Accept's host alone)
+					if (partyState() == PARTY_ONLINE && partyCount() > 1) {
 						int s = partyStartAfterSkip(top, level);
 						if (s < 0)
 							break;
-						if (s == 0) { // (the other 3DS gone meanwhile: the main menu, with what happened)
-							partyLeave();
-							toMenu = true;
-							out->survival = false;
-							continue;
-						}
-						out->coop = true;
-						partyToGame(&gPartyCoop);
+						if (s > 0) {
+							out->coop = true;
+							partyToGame(&gPartyCoop);
+						} else
+							playlogNote("party: the other 3DS gone at the start: the run starts alone, the party open");
 					}
 				}
 				ok = true;
@@ -5520,6 +5538,8 @@ bool mapDashTick(u32 down, bool active)
 	gMapDashTwo = true;
 	playlogNote("world map: a party of two (%s), to its character select", joined ? "joined" : "joined by one");
 	partyGrace(); // (both on their way to it, through loads)
+	partyHold();  // (the host's: a guest already in its character select (from a stage of the host's it waited to join)
+	              // told to wait out the map's end and the menus' load)
 	return true;
 }
 
@@ -5529,9 +5549,25 @@ void mapDashDraw(void) { dashDraw(); }
 void mapDashClose(bool stage)
 {
 	dashFree();
-	// (a stage alone with a party of its own still waiting: the party gone, as a stage can't be joined)
-	if (stage && partyState() != PARTY_OFFLINE && partyCount() < 2)
+	// (a stage alone with another's party being joined: given up. This 3DS's own party goes on into the stage, open to
+	// joining it as it goes: WorldMap's lobby, never left for a stage)
+	if (stage && partyState() != PARTY_OFFLINE && !partyIsHost())
 		partyLeave();
+}
+
+bool mapDashAlone(int difficulty, bool open)
+{
+	partyGuestGone(); // (the party a solo one's again, open to another)
+	partyAlone();
+	if (!open)
+		return false;
+	// (the dash over the map from here, its sheets loaded as they're drawn, as a pause's)
+	gMapDashTwo = false;
+	dashLoad(false);
+	if (!dashThere())
+		return false;
+	dashShow(true, true, difficulty);
+	return true;
 }
 
 void frontendStoryStarted(void) { gMainMenuStoryNew = false; }

@@ -139,6 +139,9 @@ bool partyJoinWanted(PartyMember* out, PlayerControls* controls);
 // picked in the game), and whether the host's game still says it can be joined
 bool partyJoinedGame(void);
 bool partyHostJoinable(void);
+// The guest's, in the host's character select as the host started its game alone (the party left open, CharacterSelect.
+// Accept's host alone): that game's joined as it goes from here (partyJoinedGame), as if it had been going at the join
+void partyJoinGoingGame(void);
 // The host's game started for the guest (joining it as it goes): the stage, the lockstep's next number; said again until
 // it's answered (partyJoinAnswered)
 void partyStartJoin(int stage, uint32_t session, uint32_t mapVisits, uint32_t seed, bool disableShake,
@@ -146,6 +149,10 @@ void partyStartJoin(int stage, uint32_t session, uint32_t mapVisits, uint32_t se
 bool partyJoinAnswered(void);
 // The guest gone (left the game, or the join given up): its place free again
 void partyGuestGone(void);
+// The host's, its party's story game over for the party (the other player gone from it, partyGuestGone) and the story
+// going on alone: a party of one again, as a solo game's, open to the next one (WorldMap's lobby kept, as PC's); a new
+// guest already in kept, told to wait out the loads
+void partyAlone(void);
 
 // The app closing: everything ended, waited for
 void partyExit(void);

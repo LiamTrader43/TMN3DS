@@ -606,6 +606,8 @@ static void takeMsg(const PartyMsg* m)
 				P.holding = false;
 			}
 			P.hostJoinable = m->joinable != 0;
+			if (!P.hostJoinable && !P.started) // (the game it was joining over, or shut for now: the party's own from here)
+				P.joinedGame = false;
 			P.mode = m->mode <= PARTY_SURVIVAL ? m->mode : PARTY_ARCADE;
 			P.difficulty = m->difficulty < 3 ? m->difficulty : 1;
 			if (P.state == PARTY_JOINING)
@@ -807,7 +809,7 @@ void partyRestart(void)
 {
 	P.starting = P.started = false;
 	P.joinable = P.joinAnswered = false;
-	P.joinedGame = false;
+	P.joinedGame = P.hostJoinable = false; // (the host's game said joinable: its next state says again)
 	P.startGen = 0;
 	memset(&P.game, 0, sizeof(P.game));
 	for (int k = 0; k < PARTY_MAX; k++) { // (each to pick again: the character select's panels from the start)
@@ -851,6 +853,10 @@ const void* partyOtherSave(size_t* size)
 
 void partyInGame(bool joinable)
 {
+	if (P.host && P.state == PARTY_CREATING) { // (one being made as the game started (the map's dash, a pause's): made)
+		partyUpdate();
+		return;
+	}
 	if (!P.host || P.state != PARTY_ONLINE)
 		return;
 	if (joinable != P.joinable) {
@@ -913,6 +919,14 @@ bool partyJoinAnswered(void) { return P.joinAnswered; }
 bool partyJoinedGame(void) { return !P.host && (P.state == PARTY_ONLINE || P.state == PARTY_JOINING) && P.joinedGame; }
 bool partyHostJoinable(void) { return P.hostJoinable; }
 
+void partyJoinGoingGame(void)
+{
+	if (!P.host && P.state == PARTY_ONLINE && P.hostJoinable && !P.started) {
+		P.joinedGame = true;
+		playlogNote("party: the host's game started alone: joining it as it goes");
+	}
+}
+
 void partyGuestGone(void)
 {
 	if (!P.host)
@@ -923,6 +937,21 @@ void partyGuestGone(void)
 	P.beaconIn = 0;
 	if (P.state == PARTY_ONLINE && netlinkOthers() > 0)
 		netlinkEject(); // (its place in the network freed for the next one)
+}
+
+void partyAlone(void)
+{
+	if (!P.host || P.state != PARTY_ONLINE)
+		return;
+	if (P.started || P.members[1].here)
+		playlogNote("party: the story goes on alone, the party open to another");
+	P.starting = P.started = false; // (no party's game going: the beacon's a party's again, a solo game's when it plays)
+	P.joinable = P.joinAnswered = false;
+	P.startGen = 0;
+	memset(&P.game, 0, sizeof(P.game));
+	P.beaconIn = 0;
+	partyHold(); // (a guest already in, waiting to join the game that's over: to the party's character select, the host's
+	             // loads waited out)
 }
 
 bool partyStarting(void) { return P.starting; }
