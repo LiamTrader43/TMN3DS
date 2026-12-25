@@ -80,6 +80,35 @@ keep a copy of the old file.
 
 The pause menu's Move List shows every move with the 3DS buttons.
 
+### Playing together
+
+Two players can play Story, Arcade and Survival together over local wireless, each on their own 3DS. An Old 3DS and a
+New 3DS can play together. Each 3DS needs TMN3DS and game data from the Data Builder, and they have to match: the same
+version of TMN3DS, and data built from the same version of the game with the same DLC. The two 3DSes each run the game
+and send each other only their button presses, so any difference would make them drift apart.
+
+1. On one 3DS, pick a mode, then press **Y** (**Party Up**) in the character select and choose **Create party**.
+2. On the other, press **Y** on the main menu or in a character select, choose **Join Friends**, and pick the party.
+   The list shows each party's mode and difficulty.
+3. Both pick a hero. When both are ready, the host's **A** starts the game.
+
+The host doesn't have to wait: their **A** starts the game alone, with the party left open. A game that's going can take
+the second player too, if its host makes a party in it (**Y** in the pause menu or on the world map). The other 3DS joins
+it through **Join Friends** in the same way. The host's game waits while the newcomer's 3DS loads the stage and gets
+a copy of the game, which can take up to about half a minute. The newcomer then picks a hero on their part of the
+HUD: left and right for the hero, up and down for the palette, and **A** to jump in. A Survival run can be joined only
+in its first three waves.
+
+- **Story mode:** each player keeps their own save, with their heroes' power levels. The world map, the open episodes
+  and the challenges already done are the host's. What you finish, complete or find together is saved on both 3DSes.
+- **Arcade mode:** the continues are shared. A player who loses their last life while the other is still playing can
+  spend one on their part of the HUD, and pick a hero again.
+- **Achievements:** each player's count on their own 3DS.
+- **Leaving:** **Return to main menu** in the pause menu leaves the game, and the other player plays on alone. If the
+  other 3DS stops answering, the game says "Waiting for the other 3DS..." and **START+SELECT** leaves.
+
+While you're in a party, closing the lid doesn't put the 3DS to sleep, so the other player isn't left waiting.
+
 ### What's in it
 
 - Story mode: the world map, all 16 episodes, challenges, collectables, cameos, side missions, power levels, the Turtle
@@ -87,13 +116,16 @@ The pause menu's Move List shows every move with the 3DS buttons.
 - Arcade mode: all 16 episodes, every enemy and boss.
 - Survival mode (with the Dimension Shellshock DLC): all six dimensions, perks, arena modifiers, mutations, crystals and
   the palettes they unlock, the Crystal Collection and Dimension Skip.
+- Two-player co-op over local wireless in every mode, with joining and leaving a game as it goes (see
+  [Playing together](#playing-together)).
 - All 30 achievements, tracked in the Turtle Lair's Dojo.
 - All 11 playable characters with their palettes (the four DLC characters when their files are in your install). Casey
   Jones unlocks when you finish Story mode.
 
 ### What isn't
 
-- Co-op and online play, including Survival's leaderboards.
+- Online play over the internet, including Survival's leaderboards.
+- Co-op for more than two players, or for two players on one 3DS.
 - Custom Game and control remapping.
 - A language option.
 - Stereoscopic 3D: normal builds ignore the 3D slider (see [The 3DS app](#the-3ds-app)).
@@ -109,7 +141,8 @@ aren't supported.
 
 **Does it run on an Old 3DS?** Yes, on every 3DS and 2DS model with custom firmware.
 
-**Is there co-op?** No. See [What isn't](#what-isnt).
+**Is there co-op?** Yes, for two players over local wireless, each on their own 3DS. See
+[Playing together](#playing-together). There's no online play.
 
 **Does it run in Azahar?** Yes. Install `TMN3DS.cia` with File → Install CIA, and put the data in Azahar's SD card
 folder (`%APPDATA%\Azahar\sdmc` in a normal install): pick that folder as the Data Builder's output folder, or copy the
@@ -130,6 +163,11 @@ sound and text. Please don't upload it or link to it: everyone builds their own 
 - **The top screen stays black and the bottom screen says it can't read `sdmc:/3ds/TMN3DS/characters.bin`.** The game
   data isn't where TMN3DS looks. The SD card needs the `3ds/TMN3DS` folder the Data Builder made (about 650 MB), at the
   card's root.
+- **A party shows "Different version" in Join Friends, or joining says "Both systems need the same version of TMN3DS
+  and the same game data."** Install the same TMN3DS release on both 3DSes, and build both systems' data with that
+  release's Data Builder, from the same version of the game with the same DLC. A 3DS whose data has the DLC characters
+  can't play with one whose data doesn't.
+- **A party says "Local wireless isn't available."** Switch the 3DS's wireless on.
 - **FBI can't install the CIA.** Copy `TMN3DS.cia` to the card again, and check its SHA-256 against the one on the
   release page: a file that didn't copy fully won't install.
 - **It crashes.** Luma3DS shows its crash screen, and TMN3DS first writes what went wrong to `/3ds/TMN3DS/crash.txt`.
@@ -246,7 +284,8 @@ Smaller tests check one system each against its own recordings: `tools/camera_te
 `tools/physics_test/run_all.sh` and `tools/player_test/run_all.sh` (each script's first lines name the TMNTExtract
 command that records its traces), and `tools/random_test/random_test.c` (the game's random numbers, from `TMNTExtract
 random`; build it with `source/random.c`). `tools/dialog_test/run.sh` lays out the story cutscenes' dialog text, to
-compare with `TMNTExtract dialoglines`.
+compare with `TMNTExtract dialoglines`. `tools/net_test/run.sh` tests co-op's lockstep, and the copy of the game a
+joining player gets, over a simulated link that drops packets.
 
 ## Credits
 
