@@ -22,7 +22,9 @@
 #include "dialog.h"
 #include "font.h"
 #include "howtoplay.h"
+#include "level_format.h"
 #include "logos.h"
+#include "lz11.h"
 #include "menu.h"
 #include "netlink.h"
 #include "party.h"
@@ -235,6 +237,56 @@ static void setPartyData(void)
 	for (int i = 0; i < gCharCount; i++)
 		h = hashMore(h, gChars[i].animProject, strlen(gChars[i].animProject));
 	partySetData(h);
+}
+
+// The data's version, as Stage 1's level file has it (every release's data builder writes its levels in the version the
+// app reads: data from another release's builder has another one, and its stages wouldn't load). 0: no level to say
+// (missing or unreadable: the other checks tell), else the version in it. Only the file's first bytes are read.
+static uint32_t dataLevelVersion(void)
+{
+	char path[256];
+	dataPath("level/Stage_01.lvl", path, sizeof(path));
+	FILE* f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	uint8_t in[64];
+	size_t n = fread(in, 1, sizeof(in), f);
+	fclose(f);
+	uint32_t h[2]; // (LvlHeader's magic and version)
+	size_t head, full = lz11Size(in, n, &head);
+	if (full) { // (packed: its first bytes unpacked)
+		if (full < sizeof(h) || !lz11Decode(in + head, n - head, (uint8_t*)h, sizeof(h)))
+			return 0;
+	} else if (n >= sizeof(h))
+		memcpy(h, in, sizeof(h));
+	else
+		return 0;
+	return h[0] == LVL_MAGIC ? h[1] : 0;
+}
+
+// The app's start with data from another release's data builder: says so on the bottom screen, the top black, until
+// START (or the HOME Menu's close). False then (the app's to close).
+static bool dataVersionCheck(C3D_RenderTarget* top)
+{
+	uint32_t version = dataLevelVersion();
+	if (!version || version == LVL_VERSION)
+		return true;
+	playlogNote("data: level/Stage_01.lvl is version %u, this app reads %u", (unsigned)version, (unsigned)LVL_VERSION);
+	playlogFlush();
+	consoleClear();
+	printf("\x1b[31mThe game data on the SD card is from\nanother version of TMN3DS.\x1b[0m\n\n"
+	       "Build it again with the Data Builder\nfrom TMN3DS-%s-windows.zip,\nthen start TMN3DS again.\n\n"
+	       "START: close\n", TMN_VERSION);
+	while (aptMainLoop()) {
+		hidScanInput();
+		if (hidKeysDown() & KEY_START)
+			break;
+		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+		C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
+		C2D_SceneBegin(top);
+		C3D_FrameEnd(0);
+	}
+	return false;
 }
 
 static bool loadFrontendData(void)
@@ -2675,6 +2727,14 @@ bool frontendRun(C3D_RenderTarget* top, FrontendChoice* out)
 	out->exitGame = false;
 	playlogSetContext("menu");
 	playlogNewStage();
+	static bool versionChecked; // (the app's start: data from another release's data builder can't be played)
+	if (!versionChecked) {
+		versionChecked = true;
+		if (!dataVersionCheck(top)) {
+			out->exitGame = true;
+			return false;
+		}
+	}
 	if (!loadFrontendData()) {
 		freeFrontendData();
 		return aptMainLoop();

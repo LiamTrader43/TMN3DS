@@ -163,6 +163,8 @@ sound and text. Please don't upload it or link to it: everyone builds their own 
 - **The top screen stays black and the bottom screen says it can't read `sdmc:/3ds/TMN3DS/characters.bin`.** The game
   data isn't where TMN3DS looks. The SD card needs the `3ds/TMN3DS` folder the Data Builder made (about 650 MB), at the
   card's root.
+- **The bottom screen says the game data on the SD card is from another version of TMN3DS.** A new release can need new
+  data. Build it again with the Data Builder from the same release as the `TMN3DS.cia` you installed.
 - **A party shows "Different version" in Join Friends, or joining says "Both systems need the same version of TMN3DS
   and the same game data."** Install the same TMN3DS release on both 3DSes, and build both systems' data with that
   release's Data Builder, from the same version of the game with the same DLC. A 3DS whose data has the DLC characters
