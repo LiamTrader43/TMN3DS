@@ -1,4 +1,5 @@
 #include "netlink.h"
+#include "playlog.h"
 #include <3ds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,8 @@ static struct {
 	udsBindContext     bind;
 	udsNetworkScanInfo found[NETLINK_MAX_FOUND]; // (the last scan's)
 	int                foundCount;
+	u16                peer, loggedPeer; // (peerNode's: the other 3DS's node, and the last one the log was told)
+	u64                peerAt;           // (when peer was looked up)
 } N;
 
 bool netlinkInit(void)
@@ -122,6 +125,7 @@ void netlinkLeave(void)
 		udsDisconnectNetwork();
 	udsUnbind(&N.bind);
 	N.inNetwork = N.host = false;
+	N.peer = N.loggedPeer = 0; // (the next network's own)
 }
 
 bool netlinkIsHost(void) { return N.inNetwork && N.host; }
@@ -148,11 +152,47 @@ void netlinkOwnName(char* out, size_t size)
 	snprintf(out, size, "%s", name[0] ? name : "3DS");
 }
 
+// The other 3DS's node, the packets' destination: a packet sent to one node is acknowledged and sent again by the
+// wireless hardware when it's lost, a broadcast isn't (at a distance the broadcasts got lost, each a hitch in the game
+// while the next packet brought the inputs again). The network has two nodes at most (NET_MAX_PLAYERS): a client's
+// other is the host (node 1); the host's is the one other node connected, looked up again now and then (a new client
+// can get another node). 0: none known (no one else here, or the status unreadable).
+static u16 peerNode(void)
+{
+	if (!N.host)
+		return UDS_HOST_NETWORKNODEID;
+	u64 now = osGetTime();
+	if (N.peer && now - N.peerAt < 100)
+		return N.peer;
+	N.peerAt = now;
+	N.peer = 0;
+	udsConnectionStatus st;
+	if (R_SUCCEEDED(udsGetConnectionStatus(&st)))
+		for (int k = 0; k < UDS_MAXNODES; k++)
+			if ((st.node_bitmask & (1u << k)) && k + 1 != st.cur_NetworkNodeID) {
+				N.peer = (u16)(k + 1);
+				break;
+			}
+	return N.peer;
+}
+
 static void linkSend(void* ctx, const void* data, size_t size)
 {
 	(void)ctx;
-	if (N.inNetwork)
-		udsSendTo(UDS_BROADCAST_NETWORKNODEID, DATA_CHANNEL, UDS_SENDFLAG_Default, data, size);
+	if (!N.inNetwork)
+		return;
+	u16 to = peerNode();
+	if (to != N.loggedPeer) { // (for the log: who the packets go to, when that changes)
+		N.loggedPeer = to;
+		if (to)
+			playlogNote("link: sending to node %u", (unsigned)to);
+		else
+			playlogNote("link: no other node, broadcasting");
+	}
+	if (to && !UDS_CHECK_SENDTO_FATALERROR(udsSendTo(to, DATA_CHANNEL, UDS_SENDFLAG_Default, data, size)))
+		return;
+	N.peer = 0; // (none, or it failed: this one broadcast, the node looked up again next time)
+	udsSendTo(UDS_BROADCAST_NETWORKNODEID, DATA_CHANNEL, UDS_SENDFLAG_Default, data, size);
 }
 
 // The packets read for another link than the one reading (by their magic), kept for it; the oldest go when it's full
