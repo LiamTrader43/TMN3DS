@@ -206,9 +206,11 @@ Give a build with options its own `BUILD=<folder>` and `TARGET=<name>` so it doe
 ### The CIA
 
 Run `make` first. The CIA also needs `makerom` (from Project_CTR) and `bannertool` in `$DEVKITPRO/tools/bin`. Its HOME
-Menu banner is `tools/cia/banner.png` (256x128, from `docs/banner.png`) with a short synthesized guitar chord
-(`tools/cia/banner.wav`); the picture goes in as `tools/cia/banner.cgfx`, which `py tools/cia/make_banner_cgfx.py` makes
-from the PNG (run it again when the PNG changes). In devkitPro's shell:
+Menu banner is `tools/cia/banner3d.cgfx`, a 3D model of `docs/banner.png`'s letters and weapons (made with pycgfx) that
+the HOME Menu turns itself, faster when the microphone hears something, with a short synthesized guitar chord
+(`tools/cia/banner.wav`). The flat picture banner
+is still there: `tools/cia/banner.cgfx`, which `py tools/cia/make_banner_cgfx.py` makes from `tools/cia/banner.png`
+(256x128); `BANNER=tools/cia/banner.cgfx` builds the CIA with it. In devkitPro's shell:
 
 ```sh
 sh tools/cia/build_cia.sh
@@ -295,6 +297,7 @@ joining player gets, over a simulated link that drops packets.
 - **[devkitPro](https://devkitpro.org/)**: devkitARM, libctru, citro3d, citro2d and tex3ds. `source/libctru_apt.c` is
   an altered copy of libctru's `apt.c` (zlib license).
 - **[Project_CTR](https://github.com/3DSGuy/Project_CTR)**'s makerom and **bannertool**, for the CIA.
+- **[pycgfx](https://github.com/skyfloogle/pycgfx)**, for the 3D HOME Menu banner.
 - **[FFmpeg](https://ffmpeg.org/)**, **[Python](https://www.python.org/)**, **[NumPy](https://numpy.org/)**,
   **[Pillow](https://python-pillow.org/)**, **[PyInstaller](https://pyinstaller.org/)** and
   **[.NET](https://dotnet.microsoft.com/)**, in the Data Builder.
