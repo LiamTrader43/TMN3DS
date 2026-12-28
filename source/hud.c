@@ -172,10 +172,10 @@ struct Hud {
 	Gauge  gauges[MAX_GAUGE];
 	int    gaugeCount;
 	const GameFont* fonts[3]; // NutshellNewsOutline (popups), AverageJoe (buttons), BigAppleOutline
-	// A, A pressed, X, X pressed, START; (the How To Play's co-op overlays) L, the reviver's gauge's background and bar;
-	// (the radical mode popup's taunt) L, L pressed
+	// A, A pressed, X, X pressed, START; (the co-op overlays) L, the reviver's button, the reviver's gauge's background
+	// and bar; (the radical mode popup's taunt) R, R pressed
 	struct { C3D_Tex tex; int w, h; bool ok; } glyphs[10];
-	float  flashA, flashX, flashL;
+	float  flashA, flashX, flashTaunt;
 	// (the How To Play's) a downed player's revive bubble (HUD/Revive's Revivebubble), from its start each time it shows
 	const AnimSet* reviveSet;
 	Animator       revive;
@@ -719,8 +719,8 @@ Hud* hudCreate(const HudEnv* env)
 	loadGlyph(h, 3, "ButtonX_Selected");
 	loadGlyph(h, 4, "ButtonStart3DS");
 	if (env->story) {
-		loadGlyph(h, 8, "ButtonLB");
-		loadGlyph(h, 9, "ButtonLB_Selected");
+		loadGlyph(h, 8, "ButtonRB");
+		loadGlyph(h, 9, "ButtonRB_Selected");
 	}
 	return h;
 }
@@ -1596,8 +1596,8 @@ static void flashesTick(Hud* h, float dt)
 		h->flashA -= dt;
 	if (h->flashX > 0)
 		h->flashX -= dt;
-	if (h->flashL > 0)
-		h->flashL -= dt;
+	if (h->flashTaunt > 0)
+		h->flashTaunt -= dt;
 }
 
 // What animates over the player (Player.Tick's): its revive bubble (co-op), the 1-UP, the button mash prompt
@@ -1683,7 +1683,7 @@ void hudPlayerTick(Hud* h, Player* pl, float x, float y, float dt)
 		overPlayerTick(h, pl, dt);
 }
 
-void hudButtonsPressed(Hud* h, bool a, bool x, bool l)
+void hudButtonsPressed(Hud* h, bool a, bool x, bool taunt)
 {
 	if (!h)
 		return;
@@ -1691,8 +1691,8 @@ void hudButtonsPressed(Hud* h, bool a, bool x, bool l)
 		h->flashA = 0.08f;
 	if (x)
 		h->flashX = 0.08f;
-	if (l)
-		h->flashL = 0.08f;
+	if (taunt)
+		h->flashTaunt = 0.08f;
 }
 
 // ---- Drawing ----
@@ -1706,7 +1706,7 @@ static void drawAnimated(const Hud* h, const HudCtl* c, float x, float y)
 		animDrawFrameColored(sheet, 0, animatorFrame(&c->anim), floorf(x), floorf(y), DEPTH, c->flipped, -1, c->animColor);
 }
 
-// A text's "[action=...]": its button's glyph (the menus' pause: START; the super attack: X; the taunt: L; else A, each
+// A text's "[action=...]": its button's glyph (the menus' pause: START; the super attack: X; the taunt: R; else A, each
 // flashing as pressed). Any case (a DialogControl's upper case text's).
 static int buttonGlyph(const Hud* h, const char* text)
 {
@@ -1719,7 +1719,7 @@ static int buttonGlyph(const Hud* h, const char* text)
 	if (strstr(code, "menupause"))
 		return 4;
 	int g = strstr(code, "specialattack") ? (h->flashX > 0 ? 3 : 2)
-	      : strstr(code, "playertaunt")   ? (h->flashL > 0 ? 9 : 8)
+	      : strstr(code, "playertaunt")   ? (h->flashTaunt > 0 ? 9 : 8)
 	                                      : (h->flashA > 0 ? 1 : 0);
 	return h->glyphs[g].ok ? g : g & ~1;
 }

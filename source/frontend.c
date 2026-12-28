@@ -3562,13 +3562,14 @@ static void saveSettings(void)
 bool frontendShakingEnabled(void) { return gShakingEnabled; }
 
 // An action's button on the 3DS, its glyph's name (the port's buttons: B jumps, Y attacks, A backflips, X the super
-// attack, L taunts and cheers up, the d-pad moves; the menus' pages, L and R); NULL for another. The game looks actions
+// attack, R taunts, L cheers up and revives (the game pad's bumpers), the d-pad moves; the menus' pages, L and R); NULL
+// for another. The game looks actions
 // up ignoring case (a text in upper case has them so).
 static const char* actionGlyphName(const char* action, size_t n)
 {
 	static const struct { const char* action; const char* glyph; } kActions[] = {
 		{ "PlayerJump", "ButtonB" }, { "PlayerAttack", "ButtonY" }, { "PlayerBackflip", "ButtonA" },
-		{ "PlayerSpecialAttack", "ButtonX" }, { "PlayerTaunt", "ButtonLB" }, { "PlayerCheerUpRevive", "ButtonLB" },
+		{ "PlayerSpecialAttack", "ButtonX" }, { "PlayerTaunt", "ButtonRB" }, { "PlayerCheerUpRevive", "ButtonLB" },
 		{ "PlayerMoveDigitalLeft", "ButtonArrowLeft" }, { "PlayerMoveDigitalRight", "ButtonArrowRight" },
 		{ "PlayerMoveDigitalUp", "ButtonArrowUp" }, { "PlayerMoveDigitalDown", "ButtonArrowDown" },
 		{ "PageLeft", "ButtonLB" }, { "PageRight", "ButtonRB" },

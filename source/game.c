@@ -297,7 +297,10 @@ static void storyLevelCompleted(int stageNumber, float time)
 #define BUTTON_ATTACK   KEY_Y
 #define BUTTON_BACKFLIP KEY_A
 #define BUTTON_SPECIAL  KEY_X // (the pad's top face button, as in the game)
-#define BUTTON_TAUNT    KEY_L
+// The shoulders as the game's pad has them (InputActions/Player: PlayerTaunt on the right bumper, PlayerCheerUpRevive on
+// the left): R taunts, L cheers an ally up or, held, revives a downed one
+#define BUTTON_TAUNT    KEY_R
+#define BUTTON_CHEER_UP KEY_L
 
 // The game reads the movement stick through FNA's circular dead zone, then counts each direction once
 // its axis passes 0.5 (the player input actions' dead zone); "just pressed" is an axis passing it this
@@ -358,6 +361,7 @@ static PlayerInput inputFrom(u32 held, u32 down, float sx, float sy, float* oldS
 	static const struct { u32 key; uint8_t button; } kButtons[] = {
 		{ BUTTON_JUMP, PLAYER_BUTTON_JUMP }, { BUTTON_ATTACK, PLAYER_BUTTON_ATTACK }, { BUTTON_BACKFLIP, PLAYER_BUTTON_BACKFLIP },
 		{ BUTTON_SPECIAL, PLAYER_BUTTON_SPECIAL }, { BUTTON_TAUNT, PLAYER_BUTTON_TAUNT },
+		{ BUTTON_CHEER_UP, PLAYER_BUTTON_CHEER_UP },
 	};
 	for (size_t i = 0; i < sizeof(kButtons) / sizeof(kButtons[0]); i++) {
 		if (held & kButtons[i].key)
@@ -7490,7 +7494,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 			// MainHUD.Tick: not in a freeze frame (Scene2d.TickFreezeFrame returns before the HUD's tick)
 			if (!scene->frozeThisFrame) {
 				u32 p1Down = coop ? netIn[0].down : simDown; // (each HUD's prompts flash with its own player's buttons)
-				hudButtonsPressed(hud, (p1Down & KEY_A) != 0, (p1Down & KEY_X) != 0, (p1Down & KEY_L) != 0);
+				hudButtonsPressed(hud, (p1Down & KEY_A) != 0, (p1Down & KEY_X) != 0, (p1Down & BUTTON_TAUNT) != 0);
 				if (coop && gInSession[0]) { // (P1 picking its hero again after a continue, in its panel)
 					if (picking(0)) {
 						if (!gContJustNow[0])
@@ -7509,7 +7513,7 @@ bool gameRun(C3D_RenderTarget* top, const char* animProject, int palette, int di
 							joinPickTick(&joinEnv, scene, k, netIn[k].down);
 					} else {
 						hudButtonsPressed(hudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
-						                  (netIn[k].down & KEY_L) != 0);
+						                  (netIn[k].down & BUTTON_TAUNT) != 0);
 						hudPanelInScene(hudOthers[k], gPlayersIn[k]);
 					}
 					hudPlayerTick(hudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);

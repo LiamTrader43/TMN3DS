@@ -75,7 +75,8 @@ keep a copy of the old file.
 | Y | Attack (hold, then release: heavy swing) |
 | A | Backflip (with a direction: roundoff) |
 | X | Super attack |
-| L | Taunt (at maximum Ninja Power, once unlocked: Radical Mode) |
+| L | Cheer up an ally next to you (costs 2 health points); hold next to a downed ally: revive them |
+| R | Taunt (at maximum Ninja Power, once unlocked: Radical Mode) |
 | START | Pause (hold during a cutscene: skip it) |
 
 The pause menu's Move List shows every move with the 3DS buttons.

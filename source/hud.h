@@ -52,9 +52,9 @@ void hudDraw(Hud* h, Scene* s, struct Player* pl);
 void hudDrawTop(Hud* h);
 // Player.RenderOverlay, over the player in the stage ((drawX, drawY): the view's top left in the world).
 void hudDrawOverlay(Hud* h, Scene* s, struct Player* pl, float drawX, float drawY);
-// ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, X, the special's, or L, the taunt's) shows
+// ButtonRender's flash: a button just pressed (the 3DS A, the backflip's, X, the special's, or R, the taunt's) shows
 // its pressed look for a moment wherever a prompt shows it.
-void hudButtonsPressed(Hud* h, bool a, bool x, bool l);
+void hudButtonsPressed(Hud* h, bool a, bool x, bool taunt);
 // Story mode (MainHUD on message 30): a challenge completed or failed, its text, shown at the screen's bottom left
 // (queued behind one showing)
 void hudChallengeUpdate(Hud* h, bool completed, const char* text);

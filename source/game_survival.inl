@@ -1447,7 +1447,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 			if (fr == SURVIVAL_FRAME_TICK && !scene->frozeThisFrame) { // (MainHUD.Tick: not in a freeze frame)
 				// (each HUD's button flashes: its player's own buttons)
 				u32 d0 = coop ? netIn[0].down : down;
-				hudButtonsPressed(hud, (d0 & KEY_A) != 0, (d0 & KEY_X) != 0, (d0 & KEY_L) != 0);
+				hudButtonsPressed(hud, (d0 & KEY_A) != 0, (d0 & KEY_X) != 0, (d0 & BUTTON_TAUNT) != 0);
 				hudTick(hud, scene, &gPlayer, &gCams[0], false, FRAME_TIME);
 				for (int k = 1; k < gPlayerCount; k++)
 					if (gSurvHudOthers[k] && gInSession[k]) {
@@ -1475,7 +1475,7 @@ bool gameSurvival(C3D_RenderTarget* top, const char* animProject, int palette, G
 							}
 						} else {
 							hudButtonsPressed(gSurvHudOthers[k], (netIn[k].down & KEY_A) != 0, (netIn[k].down & KEY_X) != 0,
-							                  (netIn[k].down & KEY_L) != 0);
+							                  (netIn[k].down & BUTTON_TAUNT) != 0);
 							hudPanelInScene(gSurvHudOthers[k], gPlayersIn[k]);
 						}
 						hudPlayerTick(gSurvHudOthers[k], &gPlayers[k], 80.0f * (float)k, 0, FRAME_TIME);
