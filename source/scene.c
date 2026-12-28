@@ -150,6 +150,22 @@ void sceneRemoveObject(Scene* s, SceneObject* o)
 	o->index = -1;
 }
 
+void sceneRemoveEntries(Scene* s, SceneObject* o)
+{
+	int first = -1;
+	for (int i = s->objectCount - 1; i >= 0; i--)
+		if (s->objects[i] == o) {
+			listRemoveAt(s, i);
+			first = i;
+		}
+	if (first < 0)
+		return;
+	s->staticBodies = NULL;
+	for (int i = first; i < s->objectCount; i++)
+		s->objects[i]->index = i;
+	o->index = -1;
+}
+
 void sceneLoseFocus(Scene* s)
 {
 	for (int i = s->objectCount - 1; i >= 0; i--) {

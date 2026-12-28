@@ -10630,6 +10630,10 @@ void playerRemoveLeft(Player* p, Scene* s)
 		p->heavySwingChargeFX->obj.active = false;
 	p->heavySwingChargeFX = NULL;
 	playerRemoveFromScene(p, s);
+	// (the game's Player goes with it: one joining the game again, or continuing, is a new object. The port's is the same
+	// one used again, so it leaves the list too: its old entry, inactive, would be active again beside the new one, the
+	// player in the list twice and ticked twice a frame)
+	sceneRemoveEntries(s, &p->c.obj);
 }
 
 

@@ -371,6 +371,8 @@ void sceneAdd(Scene* s, SceneObject* o);
 void sceneAddTransient(Scene* s, SceneObject* o);
 // Scene2d.RemoveGameObject (uninit: inactive); nothing if it isn't in the list.
 void sceneRemoveObject(Scene* s, SceneObject* o);
+// Every entry o has in the list taken out (its index field aside: found by looking)
+void sceneRemoveEntries(Scene* s, SceneObject* o);
 // !SettingsSaveGame.StaticShakingEnabled: each scene's disableCameraShake at its reset (false unless the options say)
 extern bool gDisableCameraShake;
 // Scene2d.Reset for the objects (each object's Reset, then PostReset).
