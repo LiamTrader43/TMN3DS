@@ -48,10 +48,50 @@
 #include "../../source/survival.h"
 #include "../../source/snapshot.h"
 
+// A recording kept xz-compressed (path.xz: extracted/scene's are, about 200 times smaller), unpacked on the way in by
+// tools/scene_test/unxz.py: its unpacked size first (8 bytes), then the data
+static void* readXz(const char* xz, size_t* size)
+{
+	char cmd[1200];
+	snprintf(cmd, sizeof(cmd), "py tools/scene_test/unxz.py \"%s\"", xz);
+	FILE* p = _popen(cmd, "rb");
+	uint64_t n = 0;
+	if (!p || fread(&n, 8, 1, p) != 1) {
+		fprintf(stderr, "can't unpack %s (py tools/scene_test/unxz.py, from the repository's root)\n", xz);
+		exit(2);
+	}
+	*size = (size_t)n;
+	uint8_t* d = malloc(*size + 1);
+	if (!d) {
+		fprintf(stderr, "out of memory reading %s\n", xz);
+		exit(2);
+	}
+	for (size_t done = 0; done < *size;) {
+		size_t k = fread(d + done, 1, *size - done > (1u << 24) ? (1u << 24) : *size - done, p);
+		if (!k) {
+			fprintf(stderr, "%s unpacked short\n", xz);
+			exit(2);
+		}
+		done += k;
+	}
+	if (_pclose(p) != 0) {
+		fprintf(stderr, "unpacking %s failed\n", xz);
+		exit(2);
+	}
+	return d;
+}
+
 static void* readAll(const char* path, size_t* size)
 {
 	FILE* f = fopen(path, "rb");
 	if (!f) {
+		char xz[1024];
+		snprintf(xz, sizeof(xz), "%s.xz", path);
+		FILE* t = fopen(xz, "rb");
+		if (t) {
+			fclose(t);
+			return readXz(xz, size);
+		}
 		fprintf(stderr, "can't open %s\n", path);
 		exit(2);
 	}

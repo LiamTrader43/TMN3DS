@@ -272,8 +272,9 @@ The port is checked frame by frame against the real game. TMNTExtract's `scene`,
 the game headless in its own engine with a scripted player and record every object's state and every random number
 drawn. `tools/scene_test` replays that run through the port's C code and reports the first frame that differs.
 
-The recordings aren't in the repository: they go in `extracted/scene/`, made from your copy of the game. The test needs
-a native gcc such as MinGW on PATH, not devkitPro's.
+The recordings aren't in the repository: they go in `extracted/scene/`, made from your copy of the game. They can be kept
+xz-compressed (`py tools/scene_test/unxz.py --pack <files>`, about 200 times smaller); the test unpacks them as it reads
+them. The test needs a native gcc such as MinGW on PATH, not devkitPro's.
 
 ```sh
 bash tools/scene_test/run.sh

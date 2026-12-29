@@ -9,16 +9,19 @@
 # s5 5, np4 4, ...), SCNNP=1 for the np recordings, SCNDIFF for the difficulty ones (d0 easy, d2 hard).
 # Needs the CLion MinGW gcc on PATH (tools/scene_test/run.sh builds scene_test.exe).
 # SCN_JOBS_ONLY=1: only lists the runs ("<name>|<env> <command>"), with SCN_EXE in place of scene_test.exe.
+# The recordings may be kept xz-compressed (<name>.scn.xz, <name>.rng.xz: tools/scene_test/unxz.py --pack): scene_test
+# unpacks them as it reads them.
 cd "$(dirname "$0")/../.."
 export PATH="/c/Program Files/JetBrains/CLion 2025.2.4/bin/mingw/bin:$PATH"
 [ -n "$SCN_JOBS_ONLY" ] || [ -x tools/scene_test/scene_test.exe ] || bash tools/scene_test/run.sh > /dev/null || exit 1
 exe=${SCN_EXE:-tools/scene_test/scene_test.exe}
 filter="${1:-}"
 jobs=$(mktemp)
-for scn in extracted/scene/Stage_*.scn; do
-	base=$(basename "$scn" .scn)
+for scn in extracted/scene/Stage_*.scn extracted/scene/Stage_*.scn.xz; do
+	[ -f "$scn" ] || continue
+	base=$(basename "${scn%.xz}" .scn)
 	case "$base" in *"$filter"*) ;; *) continue ;; esac
-	[ -f "extracted/scene/$base.rng" ] || continue
+	[ -f "extracted/scene/$base.rng" ] || [ -f "extracted/scene/$base.rng.xz" ] || continue
 	stage=$(echo "$base" | sed -E 's/^(Stage_[0-9]+)_.*/\1/')
 	name=${base#${stage}_}
 	stg=$(ls romfs/stage/Stage/$stage/*.stg 2>/dev/null | sort | head -1)
@@ -51,7 +54,7 @@ done
 # HowToPlay_s1pl6 in story mode with a played save (every hero at power level 6, score 1166: SCNPL, SCNSCORE)
 for base in HowToPlay_a1 HowToPlay_s1 HowToPlay_s1pl6; do
 	case "$base" in *"$filter"*) ;; *) continue ;; esac
-	[ -f "extracted/scene/$base.rng" ] || continue
+	[ -f "extracted/scene/$base.rng" ] || [ -f "extracted/scene/$base.rng.xz" ] || continue
 	env=""
 	[ "$base" = HowToPlay_s1 ] && env="SCNSTORY=1"
 	[ "$base" = HowToPlay_s1pl6 ] && env="SCNSTORY=1 SCNPL=6 SCNSCORE=1166"

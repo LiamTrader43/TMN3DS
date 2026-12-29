@@ -1,5 +1,14 @@
 """Reads TSCN scene traces written by TMNTExtract `scene` (SceneTrace.Recorder)."""
+import lzma
+import os
 import struct
+
+
+def open_trace(path):
+    """A recording, or its xz-compressed copy (<path>.xz, as extracted/scene keeps them)"""
+    if not os.path.exists(path) and os.path.exists(path + ".xz"):
+        return lzma.open(path + ".xz", "rb")
+    return open(path, "rb")
 
 
 def read_string(f):
@@ -15,7 +24,7 @@ def read_string(f):
 
 
 def load(path):
-    with open(path, "rb") as f:
+    with open_trace(path) as f:
         magic, version = struct.unpack("<Ii", f.read(8))
         assert magic == 0x4E435354, "not a TSCN file"
         spawn = struct.unpack("<3f", f.read(12))
@@ -49,7 +58,7 @@ def frames(path):
 
 def load_rng(path):
     """Reads a TRNG draw log: returns ([(frame, site, value)], [site names])."""
-    with open(path, "rb") as f:
+    with open_trace(path) as f:
         magic, version = struct.unpack("<Ii", f.read(8))
         assert magic == 0x474E5254, "not a TRNG file"
         draws = []

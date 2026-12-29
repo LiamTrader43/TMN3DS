@@ -15,9 +15,11 @@ SCNNP=1 run special_np5 "the end"
 run taunt_s6 "the end (taunts too)"
 run boss_s7 "the end (the Bebop fight, his defeat and outro)"
 # Each character's specials, one kind per run (SCNSPECIALKIND=dodge|dive|ground, SCNNP=1): all exact to the end.
-for f in extracted/scene/dodge_*.scn extracted/scene/dive_*.scn extracted/scene/ground_*.scn; do
+# (a recording kept xz-compressed, <name>.scn.xz: scene_test unpacks it, given the .scn's name)
+for f in extracted/scene/dodge_*.scn* extracted/scene/dive_*.scn* extracted/scene/ground_*.scn*; do
     [ -f "$f" ] || continue
-    b=$(basename "$f" .scn)
+    b=$(basename "${f%.xz}" .scn)
+    f="extracted/scene/$b.scn"
     c=${b#*_}
     printf "%-20s " "$b"
     SCNNP=1 tools/scene_test/scene_test.exe romfs romfs/stage/Stage/Stage_01/Level_01_complete.stg romfs/level/Stage_01.lvl "$c" \
