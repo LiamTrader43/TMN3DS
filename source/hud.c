@@ -1512,6 +1512,9 @@ static void gaugeStop(Gauge* g)
 	g->timer = g->duration = 0;
 }
 
+static void panelOwnTick(Hud* h, Player* pl, float x, float y, float dt);
+static void menuControlsTick(Hud* h, float dt);
+
 // The player's panel (CharacterSelectionPanel.Tick, and the container's placing of it at (x, y) plus its shake), then
 // the menu's controls (GameMenu.Tick)
 static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
@@ -1519,8 +1522,17 @@ static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
 	if (h->panelGone) { // (its player's left the game: no panel, whatever's set up in its place)
 		h->panelState = 0;
 		setVisible(h, h->panel, false);
-		return;
+	} else {
+		panelOwnTick(h, pl, x, y, dt);
 	}
+	// The menu's controls (GameMenu.Tick) tick on whoever's panel it was: the main HUD's boss bars, popups and the rest
+	// are the whole game's, not its first player's
+	menuControlsTick(h, dt);
+}
+
+// The panel's own part of panelTick (its player in the game)
+static void panelOwnTick(Hud* h, Player* pl, float x, float y, float dt)
+{
 	if (h->panelState == 0 && pl->c.obj.active)
 		panelReady(h, pl);
 	// (StateSelectCharacter, StateWaitForPlayerSpawn: what's shown is set as the hero's picked, hudPanelPick)
@@ -1557,9 +1569,13 @@ static void panelTick(Hud* h, Player* pl, float x, float y, float dt)
 			gaugeStop(gaugeOf(h, h->special[k]));
 		h->skipStatAnimations = false;
 	}
-	// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges (shown: it and its parents up the
-	// chain, 16 of them at most, visible). A parent before its child in the list has its own answer already (nothing
-	// here changes what's visible: the HUD's animators have no event hooks), unless its chain is that long.
+}
+
+// The menu's controls (GameMenu.Tick): the shown ones' animations and gauges (shown: it and its parents up the chain, 16
+// of them at most, visible). A parent before its child in the list has its own answer already (nothing here changes
+// what's visible: the HUD's animators have no event hooks), unless its chain is that long.
+static void menuControlsTick(Hud* h, float dt)
+{
 	bool shownAt[MAX_CTL];
 	uint8_t chainAt[MAX_CTL]; // (the controls its answer covers)
 	for (int i = 0; i < h->hud.count; i++) {
