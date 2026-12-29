@@ -307,6 +307,9 @@ joining player gets, over a simulated link that drops packets.
 
 ## Legal
 
+Copyright (C) 2026 LiamTrader43. TMN3DS is free software under the GNU General Public License, version 3; see
+[LICENSE](LICENSE).
+
 TMN3DS is a fan project, not affiliated with or endorsed by Dotemu, Tribute Games, Paramount or Nickelodeon. Teenage
 Mutant Ninja Turtles and Shredder's Revenge belong to their owners. The repository and the releases contain none of the
 game's code, art, audio or text. Never commit or share them: `extracted/`, `romfs/` and `decompiled/` are ignored for
