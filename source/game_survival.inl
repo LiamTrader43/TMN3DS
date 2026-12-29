@@ -157,6 +157,7 @@ static void survJoinAddPlayer(const JoinEnv* e, Scene* scene, int k, int charact
 	gPlayerPalettes[k] = palette > 0 ? palette : DEFAULT_PALETTE;
 	coop->controls[k] = *controls;
 	joinSetCoopCharacter(coop, k, kc->animSet, palette);
+	joinOwnHeroPicked(k);
 	gSurvSaves[k] = coop->saves[k] ? coop->saves[k] : saveGet();
 	gSurvCarrying[k] = gSurvTracked[k] = gPlayersIn[k] = false;
 	if (k == 1)

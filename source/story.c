@@ -122,6 +122,14 @@ static bool storyLoop(C3D_RenderTarget* top, FrontendChoice* choice, int from, i
 
 // The co-op story's loop: the world map in step and its stages (map: from the map; else the stage, `stage`), until the
 // party's game ends; `done`: a stage just played (a solo one a player joined), what follows it first
+// This 3DS's player's hero as the co-op game has it now (one picked on the map, or in a stage it joined as it went) its
+// own choice too: its story goes on with it should it go on alone
+static void choiceFromCoop(FrontendChoice* choice, const GameCoop* coop)
+{
+	snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
+	choice->palette = coop->palette[coop->local];
+}
+
 static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop, SaveGame* host, bool map, bool intro,
                           int stage, const GameStory* done)
 {
@@ -136,10 +144,10 @@ static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoo
 			if (map) {
 				// (this 3DS's player's hero as the game has it now: one picked in a stage it joined as it went; none yet:
 				// it picks it on the map, the host's in its place till then)
-				snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
-				choice->palette = coop->palette[coop->local];
+				choiceFromCoop(choice, coop);
 				worldMapSetCoop(coop, MAP_SESSION + coop->mapVisits++, coop->local);
 				int r = worldMapRun(top, choice, justCompleted, &stage);
+				choiceFromCoop(choice, coop); // (one picked on the map since)
 				alone = worldMapCoopAlone();
 				worldMapSetCoop(NULL, 0, 0);
 				justCompleted = 0;
@@ -187,6 +195,7 @@ static bool coopStoryLoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoo
 			intro = false;
 			coop->stage = stage;
 			gameRun(top, choice->animProject, choice->palette, coop->difficulty, &gs, coop);
+			choiceFromCoop(choice, coop); // (one picked in the stage, joining it as it went)
 		}
 		done = NULL;
 		if (coop->left && (coop->ended == COOP_END_QUIT || coop->ended == COOP_END_MENU) &&
@@ -234,8 +243,7 @@ bool storyRunCoop(C3D_RenderTarget* top, FrontendChoice* choice, GameCoop* coop)
 		return true;
 	}
 	// (this 3DS's player's hero: its own story, should it go on alone)
-	snprintf(choice->animProject, sizeof(choice->animProject), "%s", coop->animProject[coop->local]);
-	choice->palette = coop->palette[coop->local];
+	choiceFromCoop(choice, coop);
 	choice->difficulty = coop->difficulty;
 	// (a new story: CharacterSelect.StartLevel, its intro and first stage, the story intro in step on every 3DS; joining
 	// the host's game as it goes: its stage; else the world map)

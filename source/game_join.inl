@@ -171,6 +171,19 @@ static void joinSetCoopCharacter(GameCoop* c, int k, const char* animSet, int pa
 	c->palette[k] = palette;
 }
 
+// The hero this 3DS's player picked in the game (on the world map, or in its HUD panel joining or continuing) its party
+// member's too: the game's PlayerInfo.SelectedCharacter, which everything reads (the party's state to the other 3DS,
+// the party's character select when it goes back to it). The co-op game's (joinSetCoopCharacter) alone left the party
+// on the hero it started with.
+static void joinOwnHeroPicked(int k)
+{
+	if (!gCoop || k != gCoop->local || partyState() != PARTY_ONLINE)
+		return;
+	PlayerControls own;
+	frontendOwnControls(&own);
+	partySetOwn(gPickHero[k], gPickHero[k], gPickPalette[k], true, &own);
+}
+
 // The character a joining player takes the place of (the player whose 3DS left the game), when it's another: its sheets
 // and sound bank freed (an Old 3DS hasn't the memory for a third character's), unless another player's is the same. Its
 // data stays (the player's state points into it, the snapshot too); what of it's drawn again is loaded again.
@@ -238,6 +251,7 @@ static void joinAddPlayer(const JoinEnv* e, Scene* scene, int k, int character, 
 	gPlayerPalettes[k] = palette > 0 ? palette : DEFAULT_PALETTE;
 	coop->controls[k] = *controls;
 	joinSetCoopCharacter(coop, k, kc->animSet, palette); // (the next stage's player k too)
+	joinOwnHeroPicked(k);
 	if (k == 1)
 		gSecondPlayerSet = kc->animSet; // (its sounds: the stage's banks with P2's)
 	joinMusicFeed();
@@ -561,6 +575,7 @@ int gameMapPickTick(GameCoop* coop, int k, u32 down)
 	snprintf(set, sizeof(set), "anim/Players/%s/", frontendHeroAnimProject(gPickHero[k]));
 	joinSetCoopCharacter(coop, k, set, pickDrawPalette(k));
 	coop->selectedPalette[k] = (uint8_t)gPickPalette[k];
+	joinOwnHeroPicked(k);
 	coop->picking &= ~(1u << k);
 	playlogNote("join: player %d picked %s (palette %d) on the world map", k + 1, frontendHeroInternalName(gPickHero[k]),
 	            gPickPalette[k]);
