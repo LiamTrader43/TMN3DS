@@ -366,6 +366,25 @@ static int middleOfRun(const uint8_t* out, int want)
 	return best;
 }
 
+// Back from the HOME Menu (it used the GPU meanwhile: the LUTs and the lighting's registers hold its things now):
+// citro3d sends a light environment again then only if it's bound (C3Di_OnRestore), and the palettes' is bound only
+// while index sheets draw, so it's marked here to go again whole the next time it's bound: its registers, its light and
+// its four LUTs as gLut has them (what gEntry says the LUTs hold, so the palettes' upload goes on from there). Without it
+// every index sheet drew through the HOME Menu's LUT contents: black, only the direct color glyphs left.
+static aptHookCookie gRestoreHook;
+
+static void onRestore(APT_HookType hook, void* param)
+{
+	(void)param;
+	if (hook != APTHOOK_ONRESTORE)
+		return;
+	gEnv.flags |= C3DF_LightEnv_Dirty | C3DF_LightEnv_MtlDirty | C3DF_LightEnv_LCDirty;
+	for (int i = 0; i < 6; i++)
+		if (gEnv.luts[i])
+			gEnv.flags |= C3DF_LightEnv_LutDirty(i);
+	gLight.flags |= C3DF_Light_Dirty | C3DF_Light_MatDirty;
+}
+
 bool palInit(void)
 {
 	gShader = DVLB_ParseFile((u32*)pal2d_shbin, pal2d_shbin_size);
@@ -398,6 +417,7 @@ bool palInit(void)
 	C3D_LightColor(&gLight, 1, 1, 1);
 	C3D_FVec pos = FVec4_New(0, 0, 1, 0);
 	C3D_LightPosition(&gLight, &pos);
+	aptHook(&gRestoreHook, onRestore, NULL);
 
 	// The measure: a reference band (direct color: which texel value each column shows), the entries the L8 and L4
 	// values read, then every LUT value through all four LUTs (16 bands of 256)
